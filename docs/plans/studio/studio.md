@@ -107,12 +107,14 @@ Spec: [DAW-COMMANDS], [DAW-KEYS], [DAW-ACCESS], [DAW-STORE] in [Perception](../.
 - [ ] `Compressor` and `Limiter` graph components (Kinds, Components, Descriptors) that stream: detector, release and oversampler state carried across blocks, so block splits render the same samples as one buffer [DAW-DYNAMICS].
 - [ ] Compressor sidechain high-pass, from the EQ's biquads [DAW-DYNAMICS-COMPRESSOR].
 - [ ] Gain reduction and true-peak meters on the Mix page; bus strips with EQ and compressor controls [DAW-DYNAMICS] [DAW-MIX-BUS].
-- [ ] Multiband compressor and limiter: Linkwitz–Riley crossovers (3–5 bands) that sum flat, per-band dynamics, modules the user adds to a patch, a bus or Master with no built-in Master chain, settings in daw.td, native Osprey formulas and Lean proofs, flat-sum and per-band tests [DAW-DYNAMICS-MULTIBAND].
+- [x] Multiband compressor and limiter in `@osprey/synth`: Linkwitz–Riley crossovers (3–5 bands, `synth::Crossovers`) that sum to their shared allpass, per-band linked dynamics (`synth::Multibands`), native Osprey formulas, flat-sum, own-band and band-ceiling tests [DAW-DYNAMICS-MULTIBAND].
+- [ ] Multiband modules the user adds to a patch, a bus or Master (no built-in Master chain), their settings in daw.td, and Lean proofs of the crossover and gain bodies once ospreylang reflects them (osprey#463) [DAW-DYNAMICS-MULTIBAND].
 - [ ] Pitch effects on tracks and buses: the FFT pitch shifter in semitones and cents and autotune following key, scale or the timeline's notes, each with latency compensation in the renderer [DAW-PITCH-EFFECTS].
-- [ ] Parametric EQ: up to 8 bands (bell, low and high shelf, notch, band-pass, tilt, high- and low-pass at 6–48 dB/oct) as RBJ cookbook biquads in native Osprey, each with frequency, gain and Q [DAW-MIX-BUS-EQ].
+- [x] Parametric EQ: up to 8 bands (bell, low and high shelf, notch, band-pass, tilt, high- and low-pass at 6–48 dB/oct) as RBJ cookbook biquads in native Osprey, each with frequency, gain and Q [DAW-MIX-BUS-EQ].
 - [ ] Analog-matched response near Nyquist (oversampled or matched-z), a linear-phase mode for mastering with its latency reported, mid/side and left/right per band, dynamic EQ keyed by a sidechain, and smooth parameter changes without zipper noise or filter blow-up under automation [DAW-MIX-BUS-EQ].
 - [ ] Spectrum overlay with the curve drawn on the Mix page and a band dragged on the curve [DAW-MIX-BUS-EQ].
-- [ ] EQ tests: magnitude and phase response on swept sines at many frequencies, gains and Qs within 0.01 dB of the analytic curve, flat at 0 dB within 1e-9, stable at the extremes, settings in daw.td round-tripping through the project [DAW-MIX-BUS-EQ].
+- [x] EQ tests: magnitude and phase response on swept sines at many frequencies, gains and Qs within 0.01 dB of the analytic curve, flat at 0 dB within 1e-9, stable at the extremes [DAW-MIX-BUS-EQ].
+- [ ] EQ settings in daw.td round-tripping through the project, and Lean proofs of the EqMath bodies once ospreylang reflects them (osprey#463) [DAW-MIX-BUS-EQ].
 - [ ] Natively heard on the full codex render [DAW-MIX-BUS].
 
 ## Analysis and mix advice [DAW-ANALYSIS]
@@ -139,6 +141,7 @@ Spec: [DAW-COMMANDS], [DAW-KEYS], [DAW-ACCESS], [DAW-STORE] in [Perception](../.
 - [x] The address router: a checked packet goes to the project addresses or to every module whose prefix it is under; an unknown address is refused [DAW-OSC-MODULE] [DAW-OSC-CHECK]. `OscRoutes` in `src/studio/src/osc_routes.ospml`; journeys play every pitch × velocity, control × value and silence under six prefixes, refuse each malformed message with its reason, route nested and shared prefixes in every order and open bundles in written order; the hunt driver `src/studio/hunt/osc` runs in CI. Project addresses join with the listener.
 - [ ] UDP listener on localhost behind an effect. Blocked upstream: ospreylang v0.34 has no UDP socket; a UDP effect (bind, receive a datagram with its sender, send) is requested from ospreylang.
 - [ ] Live OSC notes: an OSC note-on starts a voice on the module's track at its arrival frame and its note-off ends it; the live stream holds voices open until their note-off, `silence` or the transport stops [DAW-OSC-MODULE].
+- [ ] PENDING_EDITS
 - [ ] Addresses generated from daw.td; messages go through the same checked edits.
 - [ ] Feedback of playhead, meters and changed values.
 
