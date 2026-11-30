@@ -103,7 +103,8 @@ Spec: [DAW-COMMANDS], [DAW-KEYS], [DAW-ACCESS], [DAW-STORE] in [Perception](../.
 
 ## Dynamics, buses and EQ [DAW-DYNAMICS] [DAW-MIX-BUS] [DAW-MIX-BUS-EQ]
 
-- [ ] `Compressor` and `Limiter` components in `@osprey/synth`, any channel count, linked (`synth::Limiters` limits a stereo buffer only); tests: sine against the curve within 0.01 dB, inter-sample peaks under the ceiling [DAW-DYNAMICS].
+- [x] `Compressor` and `Limiter` components in `@osprey/synth`, any channel count, linked (`synth::Compressors`, `synth::Limiters`: peak/RMS detector, program-dependent release); tests: sine against the curve within 0.01 dB, inter-sample peaks under the ceiling [DAW-DYNAMICS].
+- [ ] Compressor sidechain high-pass, from the EQ's biquads [DAW-DYNAMICS-COMPRESSOR].
 - [ ] Gain reduction and true-peak meters on the Mix page; bus strips with EQ and compressor controls [DAW-DYNAMICS] [DAW-MIX-BUS].
 - [ ] Multiband compressor and limiter: Linkwitz–Riley crossovers (3–5 bands) that sum flat, per-band dynamics, modules the user adds to a patch, a bus or Master with no built-in Master chain, settings in daw.td, native Osprey formulas and Lean proofs, flat-sum and per-band tests [DAW-DYNAMICS-MULTIBAND].
 - [ ] Pitch effects on tracks and buses: the FFT pitch shifter in semitones and cents and autotune following key, scale or the timeline's notes, each with latency compensation in the renderer [DAW-PITCH-EFFECTS].
