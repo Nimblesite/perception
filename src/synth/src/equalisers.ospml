@@ -1,0 +1,110 @@
+// [DAW-MIX-BUS-EQ] Parametric EQ: up to eight bands over a buffer of any channel count, each band a cascade of
+// biquads from eq_math.ospml.
+namespace synth
+
+(** Bell, low and high shelf, notch, band-pass, tilt, and high- and low-pass at 6 to 48 dB/oct, each with frequency,
+    gain and Q. A 12 dB/oct pass is one cookbook section at the band's Q; other slopes are Butterworth (the Q is
+    unused): a first-order section for an odd order and the cascade's own Qs for the rest. *)
+module Equalisers
+    // The Butterworth cascade of order `n` built from `second` sections, with a first-order one when `n` is odd.
+    cascade (w, n, first, second) =
+        pairs = mapList (toList (range (1, intDiv n 2 + 1)), \k => second (w, EqMath::alpha (w, EqMath::butterworthQ (toFloat k, toFloat n))))
+        match n % 2 == 1
+            true => listPrepend pairs (first w)
+            false => pairs
+
+    // A pass band at `slope` dB/oct: one cookbook section at Q for 12, else Butterworth.
+    pass (w, band, first, second) = match band.slope == 12
+        true => [second (w, EqMath::alpha (w, band.q))]
+        false => cascade (w, intDiv band.slope 6, first, second)
+
+    shaped (w, band) =
+        a = EqMath::amplitude band.gain
+        al = EqMath::alpha (w, band.q)
+        match band.shape
+            Bell => [EqMath::bell (w, a, al)]
+            LowShelf => [EqMath::lowShelf (w, a, al)]
+            HighShelf => [EqMath::highShelf (w, a, al)]
+            Notch => [EqMath::notch (w, al)]
+            BandPass => [EqMath::bandPass (w, al)]
+            Tilt => [EqMath::tilt (w, a)]
+            HighPass => pass (w, band, EqMath::firstHighPass, EqMath::highPass)
+            LowPass => pass (w, band, EqMath::firstLowPass, EqMath::lowPass)
+
+    fits (rate, band) = band.frequency >= 10.0 && band.frequency <= 0.49 * rate && band.gain >= -24.0 && band.gain <= 24.0 && band.q >= 0.1 && band.q <= 40.0 && band.slope >= 6 && band.slope <= 48 && band.slope % 6 == 0
+
+    valid (rate, bands) = rate >= 8000.0 && rate <= 384000.0 && length bands <= 8 && foldList (bands, true, \(ok, band) => ok && fits (rate, band))
+
+    why = "An EQ needs a rate of 8 to 384 kHz and at most 8 bands, each at 10 Hz to 0.49 of the rate, a gain of -24 to 24 dB, a Q of 0.1 to 40 and a slope of 6 to 48 dB/oct in steps of 6."
+
+    checked (rate, bands, next) = match valid (rate, bands)
+        false => Error(message = InvalidConfiguration(detail = why))
+        true => Success(value = next (foldList (bands, [], \(all, band) => listConcat all (shaped (EqMath::omega (band.frequency, rate), band)))))
+
+    (** Every biquad the bands make at `rate`, in the order they run.
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    counted outcome = match outcome
+        Success value => "${length value} sections"
+        Error why => Faults::detail why
+    band = EqBand(shape = HighPass, frequency = 1000.0, gain = 0.0, q = 0.7, slope = 36)
+    print "${counted (arithmetic (\() => Equalisers::sections (48000.0, [band])))}: ${counted (arithmetic (\() => Equalisers::sections (48000.0, [band, band, band, band, band, band, band, band, band])))}"
+    ```
+    ```output
+    3 sections: An EQ needs a rate of 8 to 384 kHz and at most 8 bands, each at 10 Hz to 0.49 of the rate, a gain of -24 to 24 dB, a Q of 0.1 to 40 and a slope of 6 to 48 dB/oct in steps of 6.
+    ```
+    *)
+    export sections (rate, bands) = checked (rate, bands, \all => all)
+
+    // One section's response at `w`, multiplied into the running complex product.
+    times (product, s, w) =
+        nr = EqMath::part (s.b0, s.b1, s.b2, w)
+        ni = EqMath::quadrature (s.b1, s.b2, w)
+        dr = EqMath::part (1.0, s.a1, s.a2, w)
+        di = EqMath::quadrature (s.a1, s.a2, w)
+        size = dr * dr + di * di
+        re = floatDiv (nr * dr + ni * di, size)
+        im = floatDiv (ni * dr - nr * di, size)
+        { re = product.re * re - product.im * im, im = product.re * im + product.im * re }
+
+    (** The bands' complex response `{ re, im }` at `frequency`: the curve the UI draws and the tests hold the filter to.
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Equalisers::response (48000.0, [], 1000.0))}"
+    ```
+    ```output
+    Success({ im: 0.0, re: 1.0 })
+    ```
+    *)
+    export response (rate, bands, frequency) = checked (rate, bands, \all => foldList (all, { re = 1.0, im = 0.0 }, \(product, s) => times (product, s, EqMath::omega (frequency, rate))))
+
+    step (run, s, x) =
+        y = EqMath::output (s, x, run.first)
+        { first = EqMath::firstState (s, x, y, run.second), second = EqMath::secondState (s, x, y), out = listPrepend run.out y }
+
+    section (side, s) =
+        last = foldList (side, { first = 0.0, second = 0.0, out = [] }, \(run, x) => step (run, s, x))
+        listReverse last.out
+
+    (** Every channel through every band, from silent state.
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Equalisers::filtered ([[1.0, 0.0], [0.5, 0.5]], 48000.0, [EqBand(shape = Bell, frequency = 1000.0, gain = 0.0, q = 1.0, slope = 12)]))}"
+    ```
+    ```output
+    Success([[1.0, 0.0], [0.5, 0.5]])
+    ```
+    *)
+    export filtered (channels, rate, bands) = checked (rate, bands, \all => mapList (channels, \side => foldList (all, side, section)))
