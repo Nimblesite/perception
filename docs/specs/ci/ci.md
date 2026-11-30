@@ -24,7 +24,7 @@ Every Osprey source under `src/synth` and `src/studio` is formatted: `osprey fmt
 
 ## Hunt [CI-HUNT]
 
-`make _perception-hunt` runs [`osprey hunt`](https://www.ospreylang.dev/docs/hunt/) (KLEE symbolic execution) on every driver in `HUNT_DRIVERS` (`scripts/make/perception.mk`). A driver is a small program under `src/osc/hunt/`, `src/synth/hunt/` or `src/studio/hunt/` that reads standard input and hands it to code that reads untrusted bytes, both whole and spliced into an input that is otherwise valid so the search starts past the first check:
+`make _perception-hunt` runs [`osprey hunt`](https://www.ospreylang.dev/docs/hunt/) (KLEE symbolic execution) on every driver in `HUNT_DRIVERS` (`scripts/make/perception.mk`). A driver is a small program under `src/osc/hunt/`, `src/synth/hunt/` or `src/studio/hunt/` that reads standard input (each byte one above the value it stands for, so a zero byte, which ends standard input, is reachable) and hands it to code that reads untrusted bytes, both whole and spliced into an input that is otherwise valid so the search starts past the first check:
 
 | Driver | Reads | Through |
 |---|---|---|
@@ -33,6 +33,7 @@ Every Osprey source under `src/synth` and `src/studio` is formatted: `osprey fmt
 | `src/studio/hunt/project` | A song project: the whole file, and its tempo, meter, decay and pitch | `SongFiles::decode` |
 | `src/studio/hunt/plugin` | The worker's class inventory, folder inventory and descriptor | `PluginDocuments` |
 | `src/osc/hunt/packet` | An OSC datagram: raw, behind an address, behind the tags `,ifsb`, and as a bundle's elements | `Osc::decode`, `Osc::encode` |
+| `src/studio/hunt/osc` | An OSC datagram routed to OSC in modules: raw, as a note's pitch and velocity, and as a control's number and value | `OscRoutes::received` |
 
 The gate fails on a finding of any verdict (reproduced, KLEE-only or unmodelled), on a driver that fails to build and on a driver that completes no path within `HUNT_TIME`. Paths cut at the budget do not fail it: an empty report is not a proof, and what must hold for every input is proved ([SYNTH-DSP-PROOFS]). KLEE concretises floats, so numeric code keeps its oracle tests. Code that parses bytes from a file, a worker or the network lands with a driver. A finding is fixed test-first: the input becomes a journey assertion before the fix (the first run found that a bare JSON number opened as an untitled project at 0 bpm; `emptyProjectJourney`). Drivers are linted like every other project ([CI-LINT]).
 

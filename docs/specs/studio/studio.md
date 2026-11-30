@@ -281,7 +281,7 @@ flowchart LR
 ```
 
 - **Ports.** No inlets. One `Events/Notes` outlet and eight control outlets, each 0 to 1 and smoothed over 20 ms ([STUDIO-INSTRUMENT-SMOOTH]); a control outlet holds its last value and starts at 0.
-- **Prefix.** One text setting, the address prefix, `/osc` by default and saved with the patch. Two modules may share a prefix, and each receives the message.
+- **Prefix.** One text setting, the address prefix, `/osc` by default and saved with the patch: an OSC address of 2 to 255 bytes that does not end in `/`. A message goes to the modules with the longest prefix it is under, so `/orchestra/1/drums/note` reaches a module at `/orchestra/1/drums` and not one at `/orchestra/1`. Two modules may share a prefix, and each receives the message. The order modules were added never changes who hears it.
 - **Messages.** `<prefix>/note <pitch: i> <velocity: f>` starts the note at a velocity above 0 and ends it at 0; `<prefix>/control/<1 to 8> <value: f>` sets that outlet; `<prefix>/silence` ends every note the module holds. A message in a bundle is handled as it arrives: time tags are not scheduled yet.
 - **Checked.** A pitch outside 0 to 127, a velocity or value outside 0 to 1, a control number outside 1 to 8, a missing or extra argument and an argument of the wrong type are refused with the reason ([DAW-OSC-CHECK]); nothing is clamped. An address under no module's prefix and no project address is refused as unknown.
 - **Timing.** A message enters the block being made at its arrival frame, like a MIDI event ([STUDIO-ROUTING-MIDI]); two messages in one frame keep their arrival order.

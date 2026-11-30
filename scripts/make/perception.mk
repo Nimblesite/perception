@@ -26,7 +26,7 @@ canary: $(if $(filter Darwin,$(UNAME_S)),_runtime_macos_arc)
 ##                  warning, one unformatted file or one target sharing an ospreylang target's name (this file
 ##                  includes ospreylang's Makefile, where make only warns and silently swaps the recipe) fails the
 ##                  build [CI-LINT]. scripts/lint.sh checks everything else.
-HUNT_DRIVERS := src/synth/hunt/wave:24 src/synth/hunt/worker:16 src/studio/hunt/project:3 src/studio/hunt/plugin:8 src/osc/hunt/packet:16
+HUNT_DRIVERS := src/synth/hunt/wave:24 src/synth/hunt/worker:16 src/studio/hunt/project:3 src/studio/hunt/plugin:8 src/osc/hunt/packet:16 src/studio/hunt/osc:12
 LINT_PROJECTS := src/osc src/osc/tests src/synth src/synth/tests src/studio src/studio/render src/studio/test $(foreach driver,$(HUNT_DRIVERS),$(firstword $(subst :, ,$(driver))))
 perception-lint:
 	@! $(DAW_MAKE) -n -q compiler 2>&1 >/dev/null | grep "warning: overriding" || { echo "a Perception target shares an ospreylang target's name: rename it [CI-LINT]"; false; }
