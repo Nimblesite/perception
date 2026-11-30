@@ -16,7 +16,7 @@
 - ⚡ Effects = how Osprey does I/O and testing: [effects](https://www.ospreylang.dev/docs/effects/)
 - ✅ Proofs + bug hunting: [formal verification](https://www.ospreylang.dev/docs/proofs/formal-verification/) · [hunt](https://www.ospreylang.dev/docs/hunt/)
 - 🤖 For agents: [Python flavor for AI](https://www.ospreylang.dev/docs/python/for-ai/) · 📜 [language spec](https://www.ospreylang.dev/spec/) · 🏷️ [releases](https://www.ospreylang.dev/docs/releases/)
-- 🎛️ Here: [audio synthesis](https://www.ospreylang.dev/docs/audio-synthesis/) · [reactive signals](https://www.ospreylang.dev/docs/reactive-signals/)
+- 🎛️ Here: [audio synthesis](https://perceptionsynth.studio/learn/) · [reactive signals](https://www.ospreylang.dev/docs/reactive-signals/)
 
 ## 🏗️ Workspace
 - 📍 Files keep their ospreylang paths. `scripts/workspace.sh` lays [ospreylang](https://github.com/Nimblesite/osprey) at the tag in `scripts/osprey-version` into `~/.cache/perception/workspace` (outside the checkout, so editors never index ospreylang), then this repo over it. Every make goal does that first

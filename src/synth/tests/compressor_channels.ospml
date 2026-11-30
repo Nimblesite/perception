@@ -1,0 +1,115 @@
+import synth::Compressors
+import synth::DynamicsMath
+
+// [DAW-DYNAMICS] The compressor at any channel count. A held sine settles on the static curve within 0.01 dB at
+// every threshold, ratio, knee and level; one linked gain serves every channel, so order, silence, repeats and
+// mono layout leave it alone and a louder channel only lowers it; ratio 1 and silence pass at unity; mix 0 is the
+// dry signal bit for bit; bad settings are refused.
+pressFrames = 24000
+
+pressTone (amplitude, frequency) = mapList (toList (range (0, pressFrames)), \i => sineAt (amplitude, frequency, i))
+
+pressConfig (threshold, ratio, knee, makeup) = pressKeyed (threshold, ratio, knee, makeup, 1.0)
+
+pressKeyed (threshold, ratio, knee, makeup, detector) = pressTimed (rate, threshold, ratio, knee, makeup, detector, pressTimes)
+
+// Attack, release and RMS window in seconds for most journeys.
+pressTimes = [0.01, 0.05, 0.05]
+
+// Every compressor setting: `times` holds the attack, release and RMS window in seconds.
+pressTimed (r, threshold, ratio, knee, makeup, detector, times) = synth::CompressorConfig(sampleRate = r, threshold = threshold, ratio = ratio, knee = knee, attack = listGet times 0 ?: 0.0, release = listGet times 1 ?: 0.0, window = listGet times 2 ?: 0.0, detector = detector, makeup = makeup)
+
+// Standard settings at another rate or with other times.
+pressAt (r, times) = pressTimed (r, -20.0, 4.0, 0.0, 0.0, 1.0, times)
+
+pressGains (channels, c, check) = successOr (Compressors::gains (channels, c), check)
+
+// The settled gain of a sine of `amplitude` sits on the curve at its RMS level, plus make-up.
+pressSettled (amplitude, frequency, c) =
+    level = DynamicsMath::decibels (amplitude * 0.7071067811865476)
+    wanted = DynamicsMath::reduction (level, c.threshold, c.ratio, c.knee) + DynamicsMath::makeup (c.threshold, c.ratio, c.knee, c.makeup)
+    pressGains ([pressTone (amplitude, frequency)], c, \gains => near (DynamicsMath::decibels (listGet gains (pressFrames - 1) ?: 0.0), wanted, 0.01))
+
+pressCurves () = [
+pressConfig (-20.0, 4.0, 0.0, 0.0), pressConfig (-20.0, 4.0, 6.0, 0.0), pressConfig (-30.0, 2.0, 12.0, 1.0), pressConfig (-10.0, 10.0, 3.0, 0.5),
+pressConfig (-40.0, 1.5, 0.0, 1.0), pressConfig (0.0, 100.0, 48.0, 0.0), pressConfig (-6.0, 20.0, 0.0, 0.25)]
+
+pressCurveJourney () = forEachList (pressCurves (), \c => forEachList ([0.01, 0.1, 0.3, 0.7, 1.0], \amplitude => forEachList ([500.0, 997.0, 3001.0], \frequency => pressSettled (amplitude, frequency, c))))
+
+pressSame (channels, other, c) = pressGains (channels, c, \gains => pressGains (other, c, \again => expect (again, gains)))
+
+pressNoHigher (fewer, more) = forEachList (toList (range (0, length fewer)), \i => expect ((listGet more i ?: 9.0) <= (listGet fewer i ?: 0.0), true))
+
+pressBounded (gains, c) =
+    top = DynamicsMath::linear (DynamicsMath::makeup (c.threshold, c.ratio, c.knee, c.makeup))
+    expect (length gains, pressFrames)
+    forEachList (gains, \g => expect (g > 0.0 && g <= top * 1.000000001, true))
+
+pressLinked c =
+    channels = [pressTone (0.2, 997.0), pressTone (0.9, 220.0), pressTone (0.05, 3001.0)]
+    silent = pressTone (0.0, 1.0)
+    pressGains (channels, c, \gains => pressBounded (gains, c))
+    pressSame (channels, listReverse channels, c)
+    pressSame (channels, listAppend channels silent, c)
+    pressSame (channels, listPrepend channels (pressTone (0.9, 220.0)), c)
+    pressSame ([pressTone (0.5, 440.0)], [pressTone (0.5, 440.0), pressTone (0.5, 440.0)], c)
+    pressGains ([pressTone (0.2, 997.0)], c, \fewer => pressGains (channels, c, \more => pressNoHigher (fewer, more)))
+
+pressUnity () =
+    loud = [pressTone (1.0, 997.0), pressTone (0.5, 50.0)]
+    pressGains (loud, pressConfig (-40.0, 1.0, 6.0, 0.0), \gains => forEachList (gains, \g => near (g, 1.0, 0.000000000001)))
+    pressGains ([pressTone (0.0, 1.0), pressTone (0.0, 1.0)], pressConfig (-96.0, 100.0, 0.0, 0.0), \gains => forEachList (gains, \g => expect (g, 1.0)))
+    pressGains (loud, pressConfig (-30.0, 8.0, 0.0, 0.0), \gains => forEachList (loud, \side => succeeds (Compressors::applied (side, gains, 0.0), \out => expect (out, side))))
+    pressGains (loud, pressConfig (-30.0, 8.0, 0.0, 0.0), \gains => forEachList (loud, \side => succeeds (Compressors::applied (side, gains, 1.0), \out => forEachList (out, \x => expect (abs x <= 1.0, true)))))
+    forEachList ([{ gains = [1.0], mix = 0.5 }, { gains = [1.0, 1.0, 1.0], mix = 0.5 }, { gains = [1.0, 1.0], mix = -0.1 }, { gains = [1.0, 1.0], mix = 1.1 }], \row => refusedWith (Compressors::applied ([0.5, -0.5], row.gains, row.mix), "A compressor applies one gain per sample at a mix of 0 to 1."))
+
+pressWhy = "A compressor needs at least one channel, every channel the same length, a rate of 8 to 384 kHz, a threshold of -96 to 0 dB, a ratio of 1 to 100, a knee of 0 to 48 dB, an attack of 0 to 1 s, a release of 1 ms to 5 s, an RMS window of 0.1 ms to 1 s, a detector of 0 (peak) to 1 (RMS) and make-up of 0 to 1."
+
+pressBad () = listConcat [pressAt (7999.0, pressTimes), pressAt (384001.0, pressTimes),
+pressConfig (-96.5, 4.0, 0.0, 0.0), pressConfig (0.5, 4.0, 0.0, 0.0), pressConfig (-20.0, 0.99, 0.0, 0.0), pressConfig (-20.0, 100.5, 0.0, 0.0),
+pressConfig (-20.0, 4.0, -0.1, 0.0), pressConfig (-20.0, 4.0, 48.5, 0.0), pressConfig (-20.0, 4.0, 0.0, -0.1), pressConfig (-20.0, 4.0, 0.0, 1.1),
+pressKeyed (-20.0, 4.0, 0.0, 0.0, -0.1), pressKeyed (-20.0, 4.0, 0.0, 0.0, 1.1)] (mapList ([[-0.001, 0.05, 0.05], [1.5, 0.05, 0.05], [0.01, 0.0005, 0.05], [0.01, 6.0, 0.05], [0.01, 0.05, 0.00005], [0.01, 0.05, 1.5]], \times => pressAt (rate, times)))
+
+pressRefusals () =
+    one = [0.5, -0.5]
+    forEachList (pressBad (), \c => refusedWith (Compressors::gains ([one, one], c), pressWhy))
+    forEachList ([[], [one, [0.5]], [[0.5], one], [one, [], one]], \channels => refusedWith (Compressors::gains (channels, pressConfig (-20.0, 4.0, 0.0, 0.0)), pressWhy))
+    succeeds (Compressors::gains ([[], []], pressConfig (-20.0, 4.0, 0.0, 0.0)), \gains => expect (length gains, 0))
+
+compressChannelsJourney () =
+    pressCurveJourney ()
+    forEachList ([pressKeyed (-30.0, 4.0, 6.0, 0.0, 1.0), pressKeyed (-12.0, 2.0, 0.0, 1.0, 0.0), pressKeyed (-50.0, 20.0, 24.0, 0.5, 0.5)], \c => pressLinked c)
+    pressDirect ()
+    pressProgram ()
+    pressUnity ()
+    pressRefusals ()
+
+pressLevel (amplitude, count) = mapList (toList (range (0, count)), \_ => amplitude)
+
+// DC has the same peak and RMS level, so every detector blend settles on the curve at that level.
+pressDirect () = forEachList ([0.0, 0.25, 0.5, 1.0], \detector => forEachList ([0.05, 0.3, 1.0], \amplitude =>
+    c = pressKeyed (-24.0, 3.0, 6.0, 0.5, detector)
+    wanted = DynamicsMath::reduction (DynamicsMath::decibels amplitude, -24.0, 3.0, 6.0) + DynamicsMath::makeup (-24.0, 3.0, 6.0, 0.5)
+    pressGains ([pressLevel (amplitude, pressFrames), pressLevel (-1.0 * amplitude, pressFrames)], c, \gains => near (DynamicsMath::decibels (listGet gains (pressFrames - 1) ?: 0.0), wanted, 0.001))))
+
+// Loud for `loud` frames, then silence to the end.
+pressBurstAt (loud, i) = match i < loud
+    true => 0.9
+    false => 0.0
+
+pressBurst loud = mapList (toList (range (0, pressFrames)), \i => pressBurstAt (loud, i))
+
+// Program-dependent release: 50 ms after a 10 ms burst the gain is nearer unity than 50 ms after 400 ms of the same level.
+// With an instant attack the slow detector still falls only at the release time, so a lone burst still recovers at
+// least 6 dB sooner than dense material.
+pressSnap detector = pressTimed (rate, -30.0, 6.0, 0.0, 0.0, detector, [0.0, 0.05, 0.05])
+
+pressSnapped detector = pressGains ([pressBurst 480], pressSnap detector, \lone => pressGains ([pressBurst 19200], pressSnap detector, \dense =>
+    expect (DynamicsMath::decibels (listGet lone 2880 ?: 0.0) - DynamicsMath::decibels (listGet dense 21600 ?: 1.0) >= 6.0, true)))
+
+pressProgram () = forEachList ([0.0, 1.0], \detector =>
+    pressSnapped detector
+    c = pressKeyed (-30.0, 6.0, 0.0, 0.0, detector)
+    pressGains ([pressBurst 480], c, \lone => pressGains ([pressBurst 19200], c, \dense =>
+        expect ((listGet lone 2880 ?: 0.0) > (listGet dense 21600 ?: 1.0), true)
+        expect ((listGet dense 21600 ?: 1.0) < 1.0, true))))

@@ -1,0 +1,98 @@
+import synth::Limiters
+
+// [DAW-DYNAMICS] The limiter at any channel count: one gain per frame serves every channel, so the gain does not
+// depend on the channels' order, a silent or repeated channel, or the layout a mono signal arrives in, and every
+// channel leaves under the ceiling.
+linkTones = [
+{ amplitude = 0.3, frequency = 997.0 }, { amplitude = 1.5, frequency = 220.0 }, { amplitude = 0.9, frequency = 3001.0 }, { amplitude = 4.0, frequency = 50.0 },
+{ amplitude = 0.05, frequency = 7000.0 }, { amplitude = 2.2, frequency = 440.0 }, { amplitude = 1.1, frequency = 12000.0 }, { amplitude = 0.6, frequency = 1500.0 }]
+
+linkFrames = 2400
+
+linkTone t = mapList (toList (range (0, linkFrames)), \i => sineAt (t.amplitude, t.frequency, i))
+
+// The first `count` tones, one channel each.
+linkChannels count = mapList (toList (range (0, count)), \k => linkTone (listGet linkTones k ?: { amplitude = 0.0, frequency = 1.0 }))
+
+linkSettings = [{ ceiling = 0.7, ms = 2.0, release = 0.02 }, { ceiling = 0.95, ms = 0.1, release = 0.001 }, { ceiling = 0.25, ms = 20.0, release = 2.0 }]
+
+linkGains (channels, c, check) = successOr (Limiters::gains (channels, rate, c.ceiling, c.ms, c.release), check)
+
+// The same gains, bit for bit, for `other` as for `channels`.
+linkSame (channels, other, c) = linkGains (channels, c, \gains => linkGains (other, c, \again => expect (again, gains)))
+
+// Every gain lies in (0, 1] and already brings every channel under the ceiling before the last clamp.
+linkHeld (channels, gains, c) =
+    expect (length gains, linkFrames)
+    forEachList (gains, \g => expect (g > 0.0 && g <= 1.0, true))
+    forEachList (channels, \side => forEachList (toList (range (0, linkFrames)), \i => expect (abs (listGet side i ?: 0.0) * (listGet gains i ?: 9.0) <= c.ceiling * 1.000000001, true)))
+    forEachList (channels, \side => succeeds (Limiters::applied (side, gains, c.ceiling), \out => forEachList (out, \x => expect (abs x <= c.ceiling, true))))
+
+// A channel more never raises the gain anywhere: it can only add a louder peak.
+linkNoHigher (fewer, more) = forEachList (toList (range (0, linkFrames)), \i => expect ((listGet more i ?: 9.0) <= (listGet fewer i ?: 0.0) + 0.000000000001, true))
+
+linkCount (c, count) =
+    channels = linkChannels count
+    silent = mapList (toList (range (0, linkFrames)), \_ => 0.0)
+    linkGains (channels, c, \gains => linkHeld (channels, gains, c))
+    linkSame (channels, listReverse channels, c)
+    linkSame (channels, listAppend channels silent, c)
+    linkSame (channels, listPrepend channels (listGet channels 0 ?: silent), c)
+    linkGains (channels, c, \gains => linkGains (linkChannels (count + 1), c, \more => linkNoHigher (gains, more)))
+
+limitChannelsJourney () = forEachList (linkSettings, \c =>
+    forEachList (toList (range (1, 8)), \count => linkCount (c, count))
+    linkSame ([linkTone { amplitude = 3.0, frequency = 997.0 }], [linkTone { amplitude = 3.0, frequency = 997.0 }, linkTone { amplitude = 3.0, frequency = 997.0 }], c)
+    succeeds (Limiters::gains ([[], [], []], rate, c.ceiling, c.ms, c.release), \gains => expect (length gains, 0)))
+
+linkBurstAt (start, count, i) = match i >= start && i < start + count
+    true => 0.9 * sineWave (997.0, i)
+    false => 0.0
+
+linkBurst (start, count) = mapList (toList (range (0, 14000)), \i => linkBurstAt (start, count, i))
+
+// Program-dependent release: 20 ms after a 0.5 or 1 ms burst the gain is at least 0.02 nearer unity than 20 ms after 250 ms of the
+// same level, at every release time.
+limitProgramJourney () = forEachList ([0.005, 0.01, 0.05], \release => forEachList ([[100, 24], [100, 48]], \lone =>
+    c = { ceiling = 0.5, ms = 1.0, release = release }
+    end = (listGet lone 0 ?: 0) + (listGet lone 1 ?: 0)
+    linkGains ([linkBurst (listGet lone 0 ?: 0, listGet lone 1 ?: 0)], c, \short => linkGains ([linkBurst (100, 12000)], c, \dense =>
+        expect ((listGet short (end + 960) ?: 0.0) > (listGet dense 13060 ?: 1.0) + 0.02, true)
+        expect ((listGet dense 12000 ?: 1.0) < 0.6, true)))))
+
+// A sum of sines `[amplitude, frequency, phase]` at continuous time `t` seconds.
+linkWave (parts, t) = foldList (parts, 0.0, \(sum, p) => sum + (listGet p 0 ?: 0.0) * sin (6.283185307179586 * (listGet p 1 ?: 0.0) * t + (listGet p 2 ?: 0.0)))
+
+// The analytic true peak: the largest |x(t)| on a 64-times grid over 480 frames (whole periods of every tone here).
+linkTruePeak parts = foldList (toList (range (0, 480 * 64)), 0.0, \(high, k) => larger (high, abs (linkWave (parts, toFloat k / (rate * 64.0)))))
+
+// [DAW-DYNAMICS-LIMITER] Bright material: once the gain settles on a steady tone, gain times the continuous true peak
+// stays inside the ceiling (within the detector's 0.5%) and the limiter does not over-reduce it either.
+limitBright parts = forEachList ([0.25, 0.7, 0.95], \ceiling =>
+    signal = mapList (toList (range (0, 4800)), \i => linkWave (parts, toFloat i / rate))
+    peak = linkTruePeak parts
+    linkGains ([signal], { ceiling = ceiling, ms = 5.0, release = 0.05 }, \gains => forEachList (toList (range (2400, 2600)), \i =>
+        expect ((listGet gains i ?: 9.0) * peak <= ceiling * 1.005, true)
+        expect ((listGet gains i ?: 0.0) * peak >= ceiling * 0.95, true))))
+
+limitBrightJourney () = forEachList ([
+[[0.5, 12000.0, 0.0], [0.5, 20000.0, 0.0]], [[1.0, 18000.0, 0.0]], [[1.0, 18000.0, 0.4487989505128276]], [[1.0, 18000.0, 0.7853981633974483]],
+[[1.0, 19900.0, 1.0]], [[2.0, 15000.0, 0.3]], [[1.5, 997.0, 0.0]], [[0.6, 12000.0, 0.2], [0.6, 16000.0, 1.1], [0.6, 20000.0, 2.0]]], limitBright)
+
+linkUnity = [1.0, 1.0, 1.0]
+
+linkFinite = "Every sample must be a finite number."
+
+limitAppliedWhy = "A limiter applies one gain per sample under a ceiling above 0 up to 1."
+
+// [DAW-DYNAMICS] A NaN or infinity anywhere is a numerical failure, never a gain; `applied` needs one gain per sample
+// and a ceiling it can hold.
+limitGuardJourney () =
+    one = [0.5, -0.5, 0.25]
+    forEachList ([sqrt (-1.0), pow (10.0, 31.0), -1.0 * pow (10.0, 31.0), pow (10.0, 400.0)], \bad => forEachList ([[[bad, 0.0, 0.0]], [one, [0.0, bad, 0.0]], [one, one, [0.0, 0.0, bad]]], \channels =>
+        refusedWith (Limiters::gains (channels, rate, 0.9, 5.0, 0.1), linkFinite)
+        refusedWith (synth::Compressors::gains (channels, pressConfig (-20.0, 4.0, 0.0, 0.0)), linkFinite)
+        refusedWith (synth::Equalisers::filtered (channels, rate, []), linkFinite)))
+    succeeds (Limiters::gains ([[pow (10.0, 30.0), -1.0 * pow (10.0, 30.0)]], rate, 0.9, 5.0, 0.1), \gains => expect (length gains, 2))
+    forEachList ([{ gains = [1.0, 1.0], ceiling = 0.9 }, { gains = [1.0, 1.0, 1.0, 1.0], ceiling = 0.9 }, { gains = linkUnity, ceiling = 0.0 }, { gains = linkUnity, ceiling = 1.1 }, { gains = linkUnity, ceiling = -0.5 }], \row => refusedWith (Limiters::applied (one, row.gains, row.ceiling), limitAppliedWhy))
+    succeeds (Limiters::applied ([], [], 1.0), \out => expect (out, []))

@@ -1,0 +1,109 @@
+import synth::Equalisers
+import synth::StereoEqs
+
+// [DAW-MIX-BUS-EQ] Bands placed on both channels, the left, the right, the mid or the side, and bands that glide
+// under automation without zipper noise or blow-up.
+moveFrames = 4800
+
+moveLeft () = mapList (toList (range (0, moveFrames)), \i => eqInput i)
+
+moveRight () = mapList (toList (range (0, moveFrames)), \i => 0.7 * sin (2.0 * eqPi * 330.0 * toFloat i / rate) - 0.2 * sin (2.0 * eqPi * 5110.0 * toFloat i / rate))
+
+moveBands () = [eqBand (synth::Bell, 1000.0, 6.0, 1.4, 12), eqBand (synth::HighShelf, 3000.0, -4.5, 0.707, 12), eqBand (synth::HighPass, 120.0, 0.0, 0.707, 24), eqBand (synth::Notch, 3330.0, 0.0, 6.0, 12)]
+
+movePlaced (band, placement) = synth::PlacedBand(band = band, placement = placement)
+
+moveFiltered (side, band) = Equalisers::through (side, Equalisers::sections (rate, [band]) ?: [])
+
+moveSame (got, want) = forEachList (toList (range (0, length want)), \i => near (listGet got i ?: 9.0, listGet want i ?: 0.0, 0.000000000001))
+
+moveNegated side = mapList (side, \x => -1.0 * x)
+
+// One band at each placement against the same band run by hand on the part it sits on.
+movePlacement band =
+    pair = [(moveLeft ()), (moveRight ())]
+    succeeds (StereoEqs::placed (pair, rate, [movePlaced (band, synth::BothSides)]), \out => expect (out, [moveFiltered ((moveLeft ()), band), moveFiltered ((moveRight ()), band)]))
+    succeeds (StereoEqs::placed (pair, rate, [movePlaced (band, synth::LeftSide)]), \out => expect (out, [moveFiltered ((moveLeft ()), band), (moveRight ())]))
+    succeeds (StereoEqs::placed (pair, rate, [movePlaced (band, synth::RightSide)]), \out => expect (out, [(moveLeft ()), moveFiltered ((moveRight ()), band)]))
+    succeeds (StereoEqs::placed ([(moveLeft ()), (moveLeft ())], rate, [movePlaced (band, synth::MidSide)]), \out => forEachList (out, \side => moveSame (side, moveFiltered ((moveLeft ()), band))))
+    succeeds (StereoEqs::placed ([(moveLeft ()), (moveLeft ())], rate, [movePlaced (band, synth::SideOnly)]), \out => forEachList (out, \side => moveSame (side, (moveLeft ()))))
+    succeeds (StereoEqs::placed ([(moveLeft ()), moveNegated (moveLeft ())], rate, [movePlaced (band, synth::SideOnly)]), \out =>
+        moveSame (listGet out 0 ?: [], moveFiltered ((moveLeft ()), band))
+        moveSame (listGet out 1 ?: [], moveNegated (moveFiltered ((moveLeft ()), band))))
+    succeeds (StereoEqs::placed ([(moveLeft ()), moveNegated (moveLeft ())], rate, [movePlaced (band, synth::MidSide)]), \out =>
+        moveSame (listGet out 0 ?: [], (moveLeft ()))
+        moveSame (listGet out 1 ?: [], moveNegated (moveLeft ())))
+    moveDecoded (band)
+
+// A general pair through a mid band decodes back to the filtered mid and the untouched side.
+moveDecoded band = succeeds (StereoEqs::placed ([(moveLeft ()), (moveRight ())], rate, [movePlaced (band, synth::MidSide)]), \out =>
+    left = listGet out 0 ?: []
+    right = listGet out 1 ?: []
+    mid = moveFiltered (mapList (toList (range (0, moveFrames)), \i => ((listGet (moveLeft ()) i ?: 0.0) + (listGet (moveRight ()) i ?: 0.0)) / 2.0), band)
+    forEachList (toList (range (0, moveFrames)), \i =>
+        near (((listGet left i ?: 0.0) + (listGet right i ?: 0.0)) / 2.0, listGet mid i ?: 9.0, 0.000000000001)
+        near (((listGet left i ?: 0.0) - (listGet right i ?: 0.0)) / 2.0, ((listGet (moveLeft ()) i ?: 0.0) - (listGet (moveRight ()) i ?: 0.0)) / 2.0, 0.000000000001)))
+
+// The chain by hand: the mid through the bell, the side through the shelf, then both rebuilt sides through the tilt.
+moveChained (out, bell, shelf, tilt) =
+    m = moveFiltered (mapList (toList (range (0, moveFrames)), \i => ((listGet (moveLeft ()) i ?: 0.0) + (listGet (moveRight ()) i ?: 0.0)) / 2.0), bell)
+    d = moveFiltered (mapList (toList (range (0, moveFrames)), \i => ((listGet (moveLeft ()) i ?: 0.0) - (listGet (moveRight ()) i ?: 0.0)) / 2.0), shelf)
+    moveSame (listGet out 0 ?: [], moveFiltered (mapList (toList (range (0, moveFrames)), \i => (listGet m i ?: 0.0) + (listGet d i ?: 0.0)), tilt))
+    moveSame (listGet out 1 ?: [], moveFiltered (mapList (toList (range (0, moveFrames)), \i => (listGet m i ?: 0.0) - (listGet d i ?: 0.0)), tilt))
+
+movePlacedWhy = "A placed EQ needs at most 8 bands, and exactly two channels when any band sits on the left, right, mid or side."
+
+movePlacementJourney () =
+    forEachList (moveBands (), movePlacement)
+    bell = eqBand (synth::Bell, 1000.0, 6.0, 1.4, 12)
+    shelf = eqBand (synth::LowShelf, 200.0, 3.0, 0.707, 12)
+    tilt = eqBand (synth::Tilt, 1500.0, -2.0, 1.0, 12)
+    succeeds (StereoEqs::placed ([(moveLeft ()), (moveRight ())], rate, [movePlaced (bell, synth::MidSide), movePlaced (shelf, synth::SideOnly), movePlaced (tilt, synth::BothSides)]), \out => moveChained (out, bell, shelf, tilt))
+    succeeds (StereoEqs::placed ([(moveLeft ())], rate, [movePlaced (eqBand (synth::Bell, 1000.0, 6.0, 1.4, 12), synth::BothSides)]), \out => expect (out, [moveFiltered ((moveLeft ()), eqBand (synth::Bell, 1000.0, 6.0, 1.4, 12))]))
+    forEachList ([synth::LeftSide, synth::RightSide, synth::MidSide, synth::SideOnly], \placement => forEachList ([[(moveLeft ())], [(moveLeft ()), (moveLeft ()), (moveLeft ())]], \channels => refusedWith (StereoEqs::placed (channels, rate, [movePlaced (eqBand (synth::Bell, 1000.0, 6.0, 1.4, 12), placement)]), movePlacedWhy)))
+    refusedWith (StereoEqs::placed ([(moveLeft ()), (moveRight ())], rate, mapList (toList (range (0, 9)), \_ => movePlaced (eqBand (synth::Bell, 1000.0, 1.0, 1.0, 12), synth::BothSides))), movePlacedWhy)
+    refusedWith (StereoEqs::placed ([(moveLeft ()), (moveRight ())], rate, [movePlaced (eqBand (synth::Bell, 5.0, 1.0, 1.0, 12), synth::MidSide)]), eqWhy)
+
+// The glide from a set to itself is the set, sample for sample.
+moveStill bands = succeeds (Equalisers::glided ([(moveLeft ()), (moveRight ())], rate, bands, bands), \out => succeeds (Equalisers::filtered ([(moveLeft ()), (moveRight ())], rate, bands), \want => expect (out, want)))
+
+// The widest sweeps every shape allows stay finite and bounded, both ways.
+moveBounded (from, to) = succeeds (Equalisers::glided ([(moveLeft ())], rate, [from], [to]), \out => forEachList (listGet out 0 ?: [], \y => expect (y == y && abs y <= 100.0, true)))
+
+moveExtremes () = forEachList (eqShaped (), \shape => forEachList ([12, 48], \slope =>
+    low = eqBand (shape, 10.0, -24.0, 0.1, slope)
+    high = eqBand (shape, 0.49 * rate, 24.0, 40.0, slope)
+    moveBounded (low, high)
+    moveBounded (high, low)))
+
+movePassExtremes () = forEachList ([synth::HighPass, synth::LowPass], \shape => forEachList ([6, 18, 48], \slope => moveBounded (eqBand (shape, 10.0, 0.0, 0.1, slope), eqBand (shape, 0.49 * rate, 0.0, 40.0, slope))))
+
+// A held 1 kHz tone through a bell on it while the gain glides 0 to +12 dB over a second: cycle by cycle the
+// level only rises, from unity to within 0.05 dB of +12 dB, with no step along the way.
+movePeaks out = mapList (toList (range (0, 1000)), \cycle => foldList (toList (range (cycle * 48, cycle * 48 + 48)), 0.0, \(high, i) => larger (high, abs (listGet out i ?: 0.0))))
+
+moveRising () =
+    tone = mapList (toList (range (0, 48000)), \i => sin (2.0 * eqPi * 1000.0 * toFloat i / rate))
+    succeeds (Equalisers::glided ([tone], rate, [eqBand (synth::Bell, 1000.0, 0.0, 2.0, 12)], [eqBand (synth::Bell, 1000.0, 12.0, 2.0, 12)]), \out =>
+        peaks = movePeaks (listGet out 0 ?: [])
+        forEachList (toList (range (1, 1000)), \c => expect ((listGet peaks c ?: 0.0) >= (listGet peaks (c - 1) ?: 9.0) - 0.001, true))
+        forEachList (toList (range (1, 1000)), \c => expect ((listGet peaks c ?: 0.0) - (listGet peaks (c - 1) ?: 9.0) <= 0.01, true))
+        near (decibels (listGet peaks 2 ?: 0.0), 0.0, 0.05)
+        near (decibels (listGet peaks 999 ?: 0.0), 12.0, 0.05))
+
+moveGlideWhy = "A glide needs two valid EQs with the same bands in the same order: the same shapes and slopes."
+
+moveGlideJourney () =
+    moveStill (moveBands ())
+    moveStill []
+    moveExtremes ()
+    movePassExtremes ()
+    moveRising ()
+    bell = eqBand (synth::Bell, 1000.0, 6.0, 1.4, 12)
+    forEachList ([[[bell], []], [[bell], [bell, bell]], [[bell], [eqBand (synth::Notch, 1000.0, 6.0, 1.4, 12)]], [[eqBand (synth::LowPass, 1000.0, 0.0, 1.0, 12)], [eqBand (synth::LowPass, 1000.0, 0.0, 1.0, 24)]]], \pair => refusedWith (Equalisers::glided ([(moveLeft ())], rate, listGet pair 0 ?: [], listGet pair 1 ?: []), moveGlideWhy))
+    refusedWith (Equalisers::glided ([(moveLeft ())], rate, [bell], [eqBand (synth::Bell, 1000.0, 30.0, 1.4, 12)]), eqWhy)
+    refusedWith (Equalisers::glided ([[sqrt (-1.0)]], rate, [bell], [bell]), linkFinite)
+
+moveJourney () =
+    movePlacementJourney ()
+    moveGlideJourney ()

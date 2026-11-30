@@ -1,0 +1,260 @@
+// [DAW-OSC] [DAW-OSC-SAFETY] OSC 1.0 packets as checked values: every byte of a packet is read behind a bounds check.
+namespace osc
+
+(** OSC 1.0 messages and bundles to and from bytes. A packet is at most one UDP datagram (65,507 bytes), text is
+    printable ASCII of at most 1,024 bytes, a message carries at most 1,024 arguments of type `i`, `f`, `s` or `b`,
+    and bundles nest at most eight deep. Anything else is refused with its reason; nothing is skipped or guessed. *)
+module Osc
+    refused why = Error(message = why)
+
+    // No word read here leaves 32 bits, so the checked arithmetic never trips; the handler keeps `Arith` out of the callers.
+    exact step =
+        guarded = handler Arith
+            overflow _ _ _ wrapped => wrapped
+            divideByZero _ _ => 0.0
+            remainderByZero _ => 0
+        guarded step
+
+    ascii = "OSC text is printable ASCII."
+
+    ranged = "An OSC packet holds bytes 0 to 255."
+
+    carried (outcome, step) = match outcome
+        Error why => Error(message = why)
+        Success held => step held
+
+    smaller (one, other) = match one < other
+        true => one
+        false => other
+
+    // The count rounded up to OSC's four-byte boundary.
+    aligned count = shiftLeft (shiftRight (satAdd count 3) 2) 2
+
+    byte (bytes, at) = match listGet bytes at
+        Error _ => refused "Truncated OSC packet."
+        Success held => match held >= 0 && held <= 255
+            true => Success(value = held)
+            false => refused ranged
+
+    // A big-endian unsigned 32-bit word.
+    word (bytes, at) =
+        use first <- carried (byte (bytes, at))
+        use second <- carried (byte (bytes, satAdd at 1))
+        use third <- carried (byte (bytes, satAdd at 2))
+        use fourth <- carried (byte (bytes, satAdd at 3))
+        Success(value = bitOr (bitOr (shiftLeft first 24) (shiftLeft second 16)) (bitOr (shiftLeft third 8) fourth))
+
+    signed bits = match bits >= 2147483648
+        true => satSub bits 4294967296
+        false => bits
+
+    zero (bytes, at) = match listGet bytes at
+        Error _ => false
+        Success held => held == 0
+
+    // Every byte from `from` up to `end` is a zero inside the packet.
+    zeros (bytes, from, end) = end <= length bytes && foldList (toList (range (from, end)), true, \(clear, at) => clear && zero (bytes, at))
+
+    earlier (bytes, found, at) = match found >= 0
+        true => found
+        false => match zero (bytes, at)
+            true => at
+            false => -1
+
+    // The first zero byte at or after `at` that ends a text of at most `limit` bytes; -1 when there is none.
+    terminator (bytes, at, limit) = foldList (toList (range (at, smaller (length bytes, satAdd (satAdd at limit) 1))), -1, \(found, index) => earlier (bytes, found, index))
+
+    glyph code = match code >= 32 && code <= 126
+        false => refused ascii
+        true => match fromCodePoint code
+            Error _ => refused ascii
+            Success shown => Success(value = shown)
+
+    spelled (bytes, outcome, at) =
+        use parts <- carried (outcome)
+        use code <- carried (byte (bytes, at))
+        use shown <- carried (glyph code)
+        Success(value = listPrepend parts shown)
+
+    // The text of at most `limit` bytes starting at `at`, with the cursor after its zero padding.
+    text (bytes, at, limit) =
+        end = terminator (bytes, at, limit)
+        next = satAdd at (aligned (satAdd (satSub end at) 1))
+        match end >= 0
+            false => refused "OSC text ends with a zero byte within ${limit} bytes."
+            true => match zeros (bytes, end, next)
+                false => refused "OSC text is padded with zero bytes to four."
+                true => carried (foldList (toList (range (at, end)), Success(value = []), \(outcome, index) => spelled (bytes, outcome, index)), \parts => Success(value = OscRead(item = join (listReverse parts) "", next = next)))
+
+    real (bytes, at) =
+        use bits <- carried (word (bytes, at))
+        held = toFloat (float32FromBits (toInt32 (signed bits)))
+        match held == held && abs held <= 340282346638528860000000000000000000000.0
+            false => refused "An OSC float is finite."
+            true => Success(value = OscRead(item = OscFloat(real = held), next = satAdd at 4))
+
+    octet (bytes, outcome, at) =
+        use held <- carried (outcome)
+        use value <- carried (byte (bytes, at))
+        Success(value = listPrepend held value)
+
+    blob (bytes, at) =
+        use size <- carried (word (bytes, at))
+        start = satAdd at 4
+        next = satAdd start (aligned size)
+        match size <= satSub (length bytes) start && zeros (bytes, satAdd start size, next)
+            false => refused "An OSC blob fits its packet and is padded with zero bytes to four."
+            true => carried (foldList (toList (range (start, satAdd start size)), Success(value = []), \(outcome, index) => octet (bytes, outcome, index)), \held => Success(value = OscRead(item = OscBlob(bytes = listReverse held), next = next)))
+
+    // One argument of type `tag` at `at`.
+    argument (bytes, tag, at) = match tag
+        105 => carried (word (bytes, at), \bits => Success(value = OscRead(item = OscInt(whole = signed bits), next = satAdd at 4)))
+        102 => real (bytes, at)
+        115 => carried (text (bytes, at, 1024), \read => Success(value = OscRead(item = OscText(text = read.item), next = read.next)))
+        98 => blob (bytes, at)
+        _ => refused "OSC arguments are of type i, f, s or b."
+
+    letter (source, at) = match byteAt source at
+        Error _ => refused ascii
+        Success code => Success(value = code)
+
+    gathered (bytes, tags, outcome, index) =
+        use held <- carried (outcome)
+        use tag <- carried (letter (tags, index))
+        use read <- carried (argument (bytes, tag, held.next))
+        Success(value = OscRead(item = listPrepend held.item read.item, next = read.next))
+
+    // The address names one method: OSC's pattern characters and spaces are refused, never matched.
+    plain address = startsWith address "/" && !contains address " " && !contains address "#" && !contains address "*" && !contains address "," && !contains address "?" && !contains address "[" && !contains address "]" && !contains address "{" && !contains address "}"
+
+    arguments (bytes, address, tags) = match startsWith tags.item "," && length tags.item <= 1025
+        false => refused "An OSC message has a type tag string of at most 1024 arguments."
+        true => carried (foldList (toList (range (1, length tags.item)), Success(value = OscRead(item = [], next = tags.next)), \(outcome, index) => gathered (bytes, tags.item, outcome, index)), \read =>
+            match read.next == length bytes
+                false => refused "An OSC message ends with its last argument."
+                true => Success(value = OscSingle(message = OscMessage(address = address, arguments = listReverse read.item))))
+
+    single bytes =
+        use address <- carried (text (bytes, 0, 1024))
+        match plain address.item
+            false => refused "An OSC address starts with / and names one method."
+            true => match address.next < length bytes
+                false => refused "An OSC message has a type tag string of at most 1024 arguments."
+                true => carried (text (bytes, address.next, 1025), \tags => arguments (bytes, address.item, tags))
+
+    slice (bytes, first, count) = mapList (toList (range (first, satAdd first count)), \at => listGet bytes at ?: 0)
+
+    // The elements from `at`: each is its size, then a packet of that size.
+    elements (bytes, at, depth, held) = match at == length bytes
+        true => Success(value = listReverse held)
+        false => match length held < 1024
+            false => refused "An OSC bundle holds at most 1024 elements."
+            true => carried (word (bytes, at), \size =>
+                match size >= 4 && bitAnd size 3 == 0 && size <= satSub (satSub (length bytes) at) 4
+                    false => refused "An OSC bundle element is a whole packet inside its bundle."
+                    true => carried (packet (slice (bytes, satAdd at 4, size), satAdd depth 1), \element => elements (bytes, satAdd (satAdd at 4) size, depth, listPrepend held element)))
+
+    bundle (bytes, depth) = match depth < 8 && length bytes >= 16 && structuralEquals (slice (bytes, 0, 8), [35, 98, 117, 110, 100, 108, 101, 0])
+        false => refused "An OSC bundle starts with #bundle and a time tag, at most eight deep."
+        true =>
+            use seconds <- carried (word (bytes, 8))
+            use fraction <- carried (word (bytes, 12))
+            use held <- carried (elements (bytes, 16, depth, []))
+            Success(value = OscBundle(seconds = seconds, fraction = fraction, elements = held))
+
+    packet (bytes, depth) = match listGet bytes 0 ?: 0
+        35 => bundle (bytes, depth)
+        47 => single bytes
+        _ => refused "An OSC packet is a message or a bundle."
+
+    (** Read one packet: a message, or a bundle of packets. The whole datagram must be the packet.
+    # Examples
+    ```osprey
+    named held = match held
+        OscSingle message => "${message.address} with ${length message.arguments} arguments"
+        OscBundle _ _ elements => "a bundle of ${length elements}"
+    shown outcome = match outcome
+        Error why => why
+        Success held => named held
+    print "${shown (Osc::decode [47, 97, 0, 0, 44, 105, 0, 0, 0, 0, 0, 7])}; ${shown (Osc::decode [47, 97, 0])}; ${shown (Osc::decode [1, 2, 3, 4])}"
+    ```
+    ```output
+    /a with 1 arguments; An OSC packet is 4 to 65507 bytes, a multiple of four.; An OSC packet is a message or a bundle.
+    ```
+    *)
+    export decode bytes = match length bytes >= 4 && length bytes <= 65507 && bitAnd (length bytes) 3 == 0
+        false => refused "An OSC packet is 4 to 65507 bytes, a multiple of four."
+        true => match length (filterList (bytes, \held => held >= 0 && held <= 255)) == length bytes
+            false => refused ranged
+            true => exact (\() => packet (bytes, 0))
+
+    big bits = [bitAnd (shiftRight bits 24) 255, bitAnd (shiftRight bits 16) 255, bitAnd (shiftRight bits 8) 255, bitAnd bits 255]
+
+    lettered (source, outcome, at) =
+        use held <- carried (outcome)
+        use code <- carried (letter (source, at))
+        use _ <- carried (glyph code)
+        Success(value = listPrepend held code)
+
+    // The text's bytes, its terminator and its padding.
+    written (source, limit) = match length source <= limit
+        false => refused "OSC text is at most ${limit} bytes."
+        true => carried (foldList (toList (range (0, length source)), Success(value = []), \(outcome, index) => lettered (source, outcome, index)), \held =>
+            Success(value = listConcat (listReverse held) (mapList (toList (range (length source, aligned (satAdd (length source) 1))), \_ => 0))))
+
+    tag held = match held
+        OscInt _ => "i"
+        OscFloat _ => "f"
+        OscText _ => "s"
+        OscBlob _ => "b"
+
+    payload held = match held
+        OscInt whole => match whole >= -2147483648 && whole <= 2147483647
+            false => refused "An OSC int is 32 bits."
+            true => Success(value = big (bitAnd whole 4294967295))
+        OscFloat real => match real == real && abs real <= 340282346638528860000000000000000000000.0
+            false => refused "An OSC float is finite."
+            true => Success(value = big (bitAnd (toInt (float32Bits (toFloat32 real))) 4294967295))
+        OscText text => written (text, 1024)
+        OscBlob bytes => match length (filterList (bytes, \value => value >= 0 && value <= 255)) == length bytes
+            false => refused ranged
+            true => Success(value = listConcat (big (length bytes)) (listConcat bytes (mapList (toList (range (length bytes, aligned (length bytes))), \_ => 0))))
+
+    joined (outcome, held) =
+        use bytes <- carried (outcome)
+        use more <- carried (payload held)
+        Success(value = listConcat bytes more)
+
+    lone message = match plain message.address && length message.arguments <= 1024
+        false => refused "An OSC address starts with / and names one method, with at most 1024 arguments."
+        true =>
+            use address <- carried (written (message.address, 1024))
+            use tags <- carried (written (",${join (mapList (message.arguments, tag)) ""}", 1025))
+            foldList (message.arguments, Success(value = listConcat address tags), joined)
+
+    sized (depth, outcome, element) =
+        use bytes <- carried (outcome)
+        use more <- carried (packed (element, satAdd depth 1))
+        Success(value = listConcat bytes (listConcat (big (length more)) more))
+
+    stamp value = value >= 0 && value <= 4294967295
+
+    packed (held, depth) = match held
+        OscSingle message => lone message
+        OscBundle seconds fraction elements => match depth < 8 && stamp seconds && stamp fraction && length elements <= 1024
+            false => refused "An OSC bundle has a 64-bit time tag and at most 1024 elements, at most eight deep."
+            true => foldList (elements, Success(value = listConcat [35, 98, 117, 110, 100, 108, 101, 0] (listConcat (big seconds) (big fraction))), \(outcome, element) => sized (depth, outcome, element))
+
+    (** Write one packet as the bytes of a datagram; a packet `decode` would refuse is refused here too.
+    # Examples
+    ```osprey
+    print "${Osc::encode (OscSingle(message = OscMessage(address = "/a", arguments = [OscInt(whole = 7)])))} ${Osc::encode (OscSingle(message = OscMessage(address = "a", arguments = [])))}"
+    ```
+    ```output
+    Success([47, 97, 0, 0, 44, 105, 0, 0, 0, 0, 0, 7]) Error(An OSC address starts with / and names one method, with at most 1024 arguments.)
+    ```
+    *)
+    export encode held = carried (exact (\() => packed (held, 0)), \bytes =>
+        match length bytes <= 65507
+            false => refused "An OSC packet is 4 to 65507 bytes, a multiple of four."
+            true => Success(value = bytes))

@@ -1,0 +1,93 @@
+// [DAW-DYNAMICS-MULTIBAND] Multiband compressor and limiter over a whole buffer of any channel count.
+namespace synth
+
+(** The buffer is split by the Linkwitz–Riley crossovers, each band runs its own linked compressor or limiter, and
+    the bands are summed back. With every band left alone (ratio 1, or a ceiling the band never reaches) the sum is
+    the input through the crossovers' allpasses: flat in magnitude. The multiband limiter holds each band under its
+    own ceiling, then a full-band true-peak limiter holds the sum. *)
+module Multibands
+    // One band's channels at their gains.
+    scaled (band, gains) = mapList (band, \side => mapList (toList (range (0, length side)), \i => (listGet side i ?: 0.0) * (listGet gains i ?: 1.0)))
+
+    (** The bands added back, channel by channel and frame by frame: `bands` holds one list of channels per band.
+    # Examples
+    ```osprey
+    print "${Multibands::summed [[[1.0, 2.0]], [[0.5, -2.0]]]}"
+    ```
+    ```output
+    [[1.5, 0.0]]
+    ```
+    *)
+    export summed bands =
+        first = listGet bands 0 ?: []
+        mapList (toList (range (0, length first)), \c => mapList (toList (range (0, length (listGet first c ?: []))), \i => foldList (bands, 0.0, \(sum, band) => sum + (listGet (listGet band c ?: []) i ?: 0.0))))
+
+    // Band `k` of the split compressed by its own settings.
+    pressed (bands, configs, k) =
+        band = listGet bands k ?: []
+        Outcomes::carried (Outcomes::picked (configs, k, why), \c => Outcomes::carried (Compressors::gains (band, c), \gains => Success(value = scaled (band, gains))))
+
+    why = "A multiband compressor or limiter needs one setting per band, each at the buffer's rate."
+
+    matched (rate, frequencies, configs) = length configs == length frequencies + 1 && foldList (configs, true, \(ok, c) => ok && c.sampleRate == rate)
+
+    (** Every channel split at `frequencies` (2 to 4 splits), each band compressed by its own `configs` entry
+        (lowest band first, one per band, every channel of a band linked), and the bands summed.
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    c = CompressorConfig(sampleRate = 48000.0, threshold = -20.0, ratio = 1.0, knee = 0.0, attack = 0.01, release = 0.1, window = 0.01, detector = 1.0, makeup = 0.0)
+    print "${arithmetic (\() => Multibands::compressed ([[0.0, 0.0]], 48000.0, [200.0, 2000.0], [c, c, c]))} ${arithmetic (\() => Multibands::compressed ([[0.0]], 48000.0, [200.0, 2000.0], [c]))}"
+    ```
+    ```output
+    Success([[0.0, 0.0]]) Error(InvalidConfiguration { detail: "A multiband compressor or limiter needs one setting per band, each at the buffer's rate." })
+    ```
+    *)
+    export compressed (channels, rate, frequencies, configs: List<CompressorConfig>) = match matched (rate, frequencies, configs)
+        false => Error(message = InvalidConfiguration(detail = why))
+        true => Outcomes::carried (Crossovers::split (channels, rate, frequencies), \bands => Outcomes::carried (Outcomes::every (toList (range (0, length bands)), \k => pressed (bands, configs, k)), \done => Success(value = summed done)))
+
+    // Every side of `band` through the limiter's gains under `ceiling`.
+    held (band, gains, ceiling) = Outcomes::every (band, \side => Limiters::applied (side, gains, ceiling))
+
+    limitedBand (band, rate, ceiling, timing) = Outcomes::carried (Limiters::gains (band, rate, ceiling, timing.milliseconds, timing.release), \gains => held (band, gains, ceiling))
+
+    banded (bands, rate, ceilings, timing, k) = Outcomes::carried (Outcomes::picked (ceilings, k, why), \ceiling => limitedBand (listGet bands k ?: [], rate, ceiling, timing))
+
+    (** Every channel split at `frequencies`, each band held under its own entry of `ceilings` (lowest band first),
+        one list of channels per band; lookahead and release as `Limiters::gains`.
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Multibands::heldBands ([[0.0]], 48000.0, [200.0, 2000.0], [0.5, 0.5, 0.5], 5.0, 0.1))}"
+    ```
+    ```output
+    Success([[[0.0]], [[0.0]], [[0.0]]])
+    ```
+    *)
+    export heldBands (channels, rate, frequencies, ceilings, milliseconds, release) = match length ceilings == length frequencies + 1
+        false => Error(message = InvalidConfiguration(detail = why))
+        true =>
+            timing = { milliseconds = milliseconds, release = release }
+            Outcomes::carried (Crossovers::split (channels, rate, frequencies), \bands => Outcomes::every (toList (range (0, length bands)), \k => banded (bands, rate, ceilings, timing, k)))
+
+    (** `heldBands`, summed, then the sum held under `ceiling`.
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Multibands::limited ([[0.0, 0.0]], 48000.0, [200.0, 2000.0], [0.5, 0.5, 0.5], 0.9, 5.0, 0.1))}"
+    ```
+    ```output
+    Success([[0.0, 0.0]])
+    ```
+    *)
+    export limited (channels, rate, frequencies, ceilings, ceiling, milliseconds, release) = Outcomes::carried (heldBands (channels, rate, frequencies, ceilings, milliseconds, release), \done => limitedBand (summed done, rate, ceiling, { milliseconds = milliseconds, release = release }))

@@ -25,6 +25,9 @@ hostNode outcome = match outcome
         expect (false, true)
         node (-1, synth::Sink, [], [])
 
+// A repatch published `revision`, and `got` is structurally `want`.
+revisedWith (next, revision, got, want) = expect (next.observation.revision == revision && structuralEquals (got, want), true)
+
 // [SYNTH-HOST-DESCRIPTOR] Real worker layouts become checked graph ports and normalized controls.
 succeeds (outcome, check) = match outcome
     Success value => check value
@@ -77,7 +80,13 @@ finishedGraph (graph, output, clips) = \last => readyBlock (last, \(finished, bu
 
 // [SYNTH-HOST-GRAPH] A complete stereo/modulation chain shares the reusable kernels.
 // The fixture's single dial.
-toneDial () = synth::HostControl(identity = 100, name = "Tone", initial = 0.25, automatable = true)
+// An automatable VST dial; the fixture's single one is Tone.
+hostControl (identity, name, initial) = synth::HostControl(identity = identity, name = name, initial = initial, automatable = true)
+
+// The same parameters, each with its initial value moved to `initial`.
+atInitial (parameters, initial) = mapList (parameters, \p => p(initial = initial))
+
+toneDial () = hostControl (100, "Tone", 0.25)
 
 hostDescriptor () = synth::HostDescriptor(latency = 0, identifier = "instrument", name = "Fixture", inputChannels = 0, outputChannels = 2, notes = true, controls = [toneDial ()])
 
@@ -94,7 +103,8 @@ hostClip (samples) = audioClipFixture (2, 2, samples)
 
 nodeClipAt (identity, samples) = audioClipFixture (identity, 1, samples)
 
-steady (count, level) = mapList (toList (range (0, count)), \_ => level)
+// `count` frames of one `level`: the flat blocks the hosted replies carry.
+steady (count, level) = mapList (synth::Sequences::zeros count, \_ => level)
 
 pointValue (request, want) = reads (listGet request.parameters 0, \point => expect (point.value, want))
 
@@ -151,7 +161,7 @@ stereoMarker frame = match frame
 // [SYNTH-HOST-GRAPH] A real host resumes each suspended node separately.
 twoPluginBlock frames =
     instrument = hostDescriptor ()
-    reverb = instrument(identifier = "reverb", inputChannels = 2, notes = false, controls = mapList (instrument.controls, \p => p(initial = 0.75)))
+    reverb = instrument(identifier = "reverb", inputChannels = 2, notes = false, controls = atInitial (instrument.controls, 0.75))
     graph = built ([Components::midiNote (1, 72.0, 0.75, 1.0), hostedAs (2, instrument), hostedAs (3, reverb), Components::stereoOutput 4], [cable (1, 2), cable (2, 3), cable (3, 4)])
     dry = hostClip (foldList (toList (range (0, frames)), [], \(samples, frame) => listConcat samples (stereoMarker frame)))
     match synth::GraphClips::start (graph, 48000.0, frames)
@@ -193,6 +203,9 @@ hostBlock (outcome, phase, inspect) = match outcome
     Error why => expect (synth::Faults::detail why, phase)
     Success step => inspect step
 
+// Every malformed worker reply refused for a block of `frames` through `layout`.
+repliesRefused (layout, replies, frames) = forEachList (replies, \reply => renderRefused (synth::HostResponses::clip (reply, layout, frames)))
+
 // A 256-frame advance of `graph` from silence: its action handed to `check` once `phase` succeeds.
 advanced (graph, phase, check) = hostBlock (synth::GraphClips::advance (graph, 48000.0, [], 256), phase, check)
 
@@ -211,9 +224,13 @@ inlet (n, at) = listGet n.inputs at ?: missingPort ()
 // A parameter whose initial value sits outside its range, so the graph refuses it.
 invalidParameter (key, label, unit, maximum) = synth::Parameter(key = key, label = label, unit = unit, minimum = -1.0, maximum = maximum, initial = -1.0, automatable = true)
 
-readyBlock (step, inspect) = match step
-    synth::BlockWaiting _ _ => unexpected ()
-    synth::BlockReady held clips => inspect (held, clips)
+// A block action split: a waiting block hands its request and pending reply to `waiting`, a ready one its state and clips to `ready`.
+blockSplit (step, waiting, ready) = match step
+    synth::BlockWaiting request pending => waiting (request, pending)
+    synth::BlockReady held clips => ready (held, clips)
+
+// A ready block's state and clips handed to `inspect`; a waiting block is unexpected here.
+readyBlock (step, inspect) = blockSplit (step, \(_, _) => unexpected (), inspect)
 
 streamedHost graph =
     hostBlock (synth::GraphClips::start (graph, 48000.0, 64), "first hosted block", \first =>
@@ -265,7 +282,7 @@ latencyPartitions (graph, held, history, sizes) = match sizes
                     latencyPartitions (edited, next, synth::Sequences::drop (joined, size), rest)))))
 
 moveHostDial n = match n.identity == 2
-    true => n(parameters = mapList (n.parameters, \p => p(initial = 0.125)))
+    true => n(parameters = atInitial (n.parameters, 0.125))
     false => n
 
 latencyJourney () =
@@ -280,10 +297,8 @@ latencyJourney () =
                 expect (length graph.nodes, 4)
                 latencyPartitions (aligned, synth::GraphState(graphHosted = [], graphPosition = 0, graphRate = 48000.0, graphKernels = []), steady (5, 0.0), [2, 3, 9, 12]))
 
-(** [SYNTH-HOST-MODULATION] Inspect a running VST awaiting its next audio block. *)
-waitingBlock (step, consume) = match step
-    synth::BlockReady _ _ => unexpected ()
-    synth::BlockWaiting request pending => consume (request, pending)
+// [SYNTH-HOST-MODULATION] A running VST's request and pending reply handed to `consume`; a ready block is unexpected here.
+waitingBlock (step, consume) = blockSplit (step, consume, \(_, _) => unexpected ())
 
 // The same two shapes for a clip action: completed clips, or a plug-in awaited with its pending identity, request and clips.
 readyClips (action, inspect) = match action
@@ -345,7 +360,7 @@ registerHostedJourneys () =
         replaced (original, bypassed, snapshot, first, \next =>
             expect (next.audio.position, 31)
             expect (next.observation.samplePosition, 31)
-            expect (next.observation.revision == 1 && structuralEquals (next.audio.states, first.states), true)
+            revisedWith (next, 1, next.audio.states, first.states)
             expect (length next.audio.samples, 0)
             continued = continuedOn (bypassed, next, 127)
             reference = renderBlock (planFor original, snapshot, first, 127)
@@ -361,7 +376,7 @@ registerHostedJourneys () =
         match Parameters::apply (original, now, editAt (1, "frequency", 880.0, 31))
             synth::Invalid _ => unexpected ()
             synth::Valid tuned => succeeds (Repatch::apply (original, bypassed, tuned, first), \next =>
-                expect (next.observation.revision == 2 && structuralEquals (next.observation.parameters, tuned.parameters), true)
+                revisedWith (next, 2, next.observation.parameters, tuned.parameters)
                 repatchObserved (Renderer::observed (next.observation, continuedOn (bypassed, next, 64)), 2, 95, 880.0))
         changed = sineDelayed 2
         succeeds (Repatch::apply (original, changed, now, first), \next =>
@@ -388,8 +403,9 @@ registerHostedJourneys () =
         forEachList ([9218868437227405312, 9221120237041090560], \bits => renderRefused (synth::WaveFiles::monoFloat (48000, [floatFromBits bits])))))
     test ("parallel hosted and dry paths arrive at the mixer on the same sample", \() => arithmetic latencyJourney)
     test ("external descriptors preserve channel types, MIDI ports and independent parameter identities", \() => arithmetic (\() =>
-        control = synth::HostControl(identity = 100, name = "Delay", initial = 1.0, automatable = true)
-        descriptor = synth::HostDescriptor(latency = 0, identifier = "0CDBB66985D548A9BFD8371909D24BB3", name = "ADelay", inputChannels = 2, outputChannels = 2, notes = false, controls = [control])
+        control = hostControl (100, "Delay", 1.0)
+        fixture = hostDescriptor ()
+        descriptor = fixture(identifier = "0CDBB66985D548A9BFD8371909D24BB3", name = "ADelay", inputChannels = 2, notes = false, controls = [control])
         first = hostedAs (10, descriptor)
         second = hostedAs (11, descriptor)
         sameStructure ([length first.inputs, length first.outputs], [1, 1])
@@ -446,7 +462,7 @@ registerHostedJourneys () =
                     expect (reply.renderLatency, 0)
                     result = hostClip (reply.renderSamples)
                     hostBlock (synth::GraphClips::advance (graph, 48000.0, listAppend clips result, 256), "resumed graph", \finished => readyClips (finished, \completed => outputIs (completed, reply.renderSamples))))
-                forEachList ([hostReply () + "00", take (hostReply ()) 100, "", "4F535631010000000200000001000000"], \reply => renderRefused (synth::HostResponses::clip (reply, layout, 256)))
+                repliesRefused (layout, [hostReply () + "00", take (hostReply ()) 100, "", "4F535631010000000200000001000000"], 256)
                 renderRefused (synth::HostPackets::clip (layout(acceptsNotes = false), request))
                 forEachList ([{ slot = 0, bad = request(frames = 0) }, { slot = 1, bad = request(samples = []) }], \r => renderRefused (synth::HostPackets::packet (r.slot, r.bad)))
                 renderRefused (synth::HostPackets::slice ([0.0], 1, 1))))
@@ -473,7 +489,7 @@ registerHostedJourneys () =
         succeeds (synth::HostPackets::clip (layout, block), \bytes => expect (length bytes, 4160))
         short = "4F53563102000000020000000000000002000000000000000000803E000000BF0000803E000000BF"
         succeeds (synth::HostResponses::clip (short, layout, 2), \reply => sameSamples (reply.renderSamples, [0.25, -0.5, 0.25, -0.5]))
-        forEachList (["4F535631ZZZZZZZZ", "4F53563102000000ZZZZZZZZ", "4F5356310200000002000000ZZZZZZZZ", "4F535631020000000200000000000000ZZZZZZZZ", "4F53563102000000020000000000000002000000ZZZZZZZZ", "4F53563102000000020000000000000002000000FFFFFFFF", "4F5356310200000002000000000000000100000000000000", "4F53563102000000020000000000000002000000000000000000807F000000000000000000000000"], \reply => renderRefused (synth::HostResponses::clip (reply, layout, 2)))
+        repliesRefused (layout, ["4F535631ZZZZZZZZ", "4F53563102000000ZZZZZZZZ", "4F5356310200000002000000ZZZZZZZZ", "4F535631020000000200000000000000ZZZZZZZZ", "4F53563102000000020000000000000002000000ZZZZZZZZ", "4F53563102000000020000000000000002000000FFFFFFFF", "4F5356310200000002000000000000000100000000000000", "4F53563102000000020000000000000002000000000000000000807F000000000000000000000000"], 2)
         // [SYNTH-HOST-STREAM] A wide input can exceed the worker's one-MiB read limit even with a mono output.
         wide = block(frames = 4096, samples = synth::Sequences::zeros 262144, notes = [], parameters = [])
         renderRefused (synth::HostPackets::clip (layout(inputChannels = 64, outputChannels = 1), wide))
@@ -492,7 +508,7 @@ registerHostedJourneys () =
         renderRefused (synth::HostModulation::points (duplicated, [], n, 256))
         renderRefused (synth::ClipInputs::request (controlled, [], n, 256))
         noVelocity = Components::midiNote (1, 60.0, 0.5, 1.0)
-        renderRefused (synth::MidiClips::window (noVelocity(parameters = filterList (noVelocity.parameters, \p => p.key != "velocity")), 0, 2))))
+        renderRefused (synth::MidiClips::window (withoutGrainKey (noVelocity, "velocity"), 0, 2))))
     test ("corrupt graph layouts, buffers and kernel states return explicit failures", \() => arithmetic (\() =>
         source = Components::sine (1, 440.0)
         gain = Components::gain (2, 0.5)
@@ -527,13 +543,15 @@ registerHostedJourneys () =
         renderRefused (synth::RenderInputs::sample (frame(values = [synth::NodeSample(identity = 1, value = floatFromBits 9218868437227405312)]), 1))
         forEachList ([source(parameters = []), source(parameters = [invalidParameter ("frequency", "Frequency", synth::Hertz, 19000.0)])], \bad => kernelRefused (plan, graph(nodes = [bad, gain, Components::output 3]), [], bad, 1))
         filtered = Components::lowpass (2, 1000.0, 0.7)
-        missingResonance = filtered(parameters = filterList (filtered.parameters, \p => p.key != "resonance"))
+        missingResonance = withoutGrainKey (filtered, "resonance")
         invalidGain = gain(parameters = [invalidParameter ("gain", "Gain", synth::Amplitude, 8.0)])
         forEachList ([gain(parameters = []), invalidGain, filtered(parameters = []), missingResonance, Components::lowpass (2, 0.0, 0.7), Components::mixer 2, Components::delay (2, 0)], \bad => kernelRefused (plan, graph(nodes = [source, bad, Components::output 3]), [clip], bad, 1))
         controlledGain = Components::modulatedGain (2, 1, 1.0)
-        controlGraph = graph(nodes = [source, controlledGain, Components::lfo (4, 2.0), Components::output 3], cables = modulatedRoute ())
+        // The sine through `gain`, its cutoff swept by an LFO: the graph every controlled-gain refusal is checked against.
+        controlledBy = \gain => graph(nodes = [source, gain, Components::lfo (4, 2.0), Components::output 3], cables = modulatedRoute ())
+        controlGraph = controlledBy controlledGain
         controlClip = nodeClipAt (4, [0.5, 0.5])
         kernelRefused (plan, controlGraph, [clip, controlClip(clipSamples = [1.1, 1.1])], controlledGain, 1)
-        forEachList ([controlledGain(parameters = []), controlledGain(parameters = invalidGain.parameters)], \bad => kernelRefused (plan, controlGraph(nodes = [source, bad, Components::lfo (4, 2.0), Components::output 3]), [clip, controlClip], bad, 1))
+        forEachList ([controlledGain(parameters = []), controlledGain(parameters = invalidGain.parameters)], \bad => kernelRefused (plan, controlledBy bad, [clip, controlClip], bad, 1))
         started = rendered (Renderer::start graph)
         renderRefused (Renderer::block (plan, 48000.0, Parameters::initial graph, started(states = []), 1))))

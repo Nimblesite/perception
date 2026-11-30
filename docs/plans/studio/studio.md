@@ -4,6 +4,16 @@ Perception Studio is the daw. It is one app: it plays and renders a project, edi
 
 Requirements: [Perception Studio](../../specs/studio/studio.md), [patch editor and instrument builder](../../specs/studio/patch-editor.md), [VST3 hosting](../../specs/synth/vst-hosting.md) and the [scope](../../specs/studio/studio.md#scope-daw-scope). Designs: [timeline](../../designs/studio-timeline/README.md) and [device](../../designs/studio-device/README.md). Checks: `make test`, `make -C src/toolchain/targets/macos/tests daw-playback-rate`, `daw-profile`, `daw-events-headless`, `daw-video`; `make -C src/toolchain/targets/tests synth`, `synth-vst`.
 
+## Modulator modules [DAW-MODULATORS]
+
+The patch palette has one modulator: an LFO with a single sine and a frequency, wired only into Modulated gain. `synth::Envelopes` (ADSR) exists as DSP but is no module, and the voice gate is hard-coded in `arrange_math`. A modular DAW without envelopes and real LFOs cannot patch a sound; these come straight after real-time play. The spec section owed with them is [DAW-MODULATORS] in `docs/specs/synth/graph.md`.
+
+- [ ] **ADSR envelope module**: an `Envelope` processor in `graph.td` over `synth::Envelopes`, gated per voice by the note on its MIDI input (with retrigger and legato), attack, decay, sustain and release dials plus curve, velocity depth, and a control output; it replaces the hard-coded voice gate in `arrange_math` and is in the editor's Modulators group, card art and the skin's labels. Journey: every stage's level and timing at many settings and rates, release from every stage, and refusals.
+- [ ] **A real LFO**: sine, triangle, saw up and down, square with pulse width, sample and hold, and smoothed random; rate in hertz or tempo-synced note values (dotted and triplet), phase, retrigger on note or free-running, fade-in, unipolar or bipolar, depth. Journey: each shape's values against its closed form at many rates, phases and tempos, and sync drift zero over a whole song.
+- [ ] **Any parameter is a modulation target**: a control cable into any automatable dial (not only Modulated gain) adds the modulator's value times a per-cable depth to the dial, clamped to its range, both in the block loop and in the render; the editor draws the modulation ring on the dial. Journey: every module's every automatable parameter driven by an LFO and an envelope, with the clamped result checked sample for sample.
+- [ ] **More modulators**: an envelope follower, a step sequencer (1–64 steps, glide, tempo-synced), a multi-segment envelope with loop points, and macro knobs as sources, each with its own journey.
+- [ ] Polyphonic modulation: each voice runs its own envelope and LFO phase; the voice journey shows two overlapping notes with independent envelopes.
+
 ## Real-time play [DAW-TRANSPORT-LIVE]
 
 - [ ] **Keep Elise Unbound supplied through the first 16 beats**: `make -C src/toolchain/targets/macos/tests daw-playback-rate DAW_RATE_SONG=src/studio/tracks/elise-unbound.json DAW_RATE_BEATS=16` reports zero deadline misses and at least 1.5× on ARC and GC (today 0.71× and 0.22×; 909 of 1,538 main-thread samples sit under `SpectralKernels::streamed`) [DAW-TRANSPORT-LIVE-SPEED].
@@ -103,14 +113,18 @@ Spec: [DAW-COMMANDS], [DAW-KEYS], [DAW-ACCESS], [DAW-STORE] in [Perception](../.
 
 ## Dynamics, buses and EQ [DAW-DYNAMICS] [DAW-MIX-BUS] [DAW-MIX-BUS-EQ]
 
-- [ ] `Compressor` and `Limiter` components in `@osprey/synth`, any channel count, linked (`synth::Limiters` limits a stereo buffer only); tests: sine against the curve within 0.01 dB, inter-sample peaks under the ceiling [DAW-DYNAMICS].
+- [x] Compressor and limiter gain laws in `@osprey/synth` over whole buffers, any channel count, linked (`synth::Compressors`, `synth::Limiters`: peak/RMS detector, program-dependent release, 16× true peak, non-finite refused); tests: sine against the curve within 0.01 dB, inter-sample peaks under the ceiling [DAW-DYNAMICS].
+- [ ] `Compressor` and `Limiter` graph components (Kinds, Components, Descriptors) that stream: detector, release and oversampler state carried across blocks, so block splits render the same samples as one buffer [DAW-DYNAMICS].
+- [ ] Compressor sidechain high-pass, from the EQ's biquads [DAW-DYNAMICS-COMPRESSOR].
 - [ ] Gain reduction and true-peak meters on the Mix page; bus strips with EQ and compressor controls [DAW-DYNAMICS] [DAW-MIX-BUS].
-- [ ] Multiband compressor and limiter: Linkwitz–Riley crossovers (3–5 bands) that sum flat, per-band dynamics, modules the user adds to a patch, a bus or Master with no built-in Master chain, settings in daw.td, native Osprey formulas and Lean proofs, flat-sum and per-band tests [DAW-DYNAMICS-MULTIBAND].
+- [x] Multiband compressor and limiter in `@osprey/synth`: Linkwitz–Riley crossovers (3–5 bands, `synth::Crossovers`) that sum to their shared allpass, per-band linked dynamics (`synth::Multibands`), native Osprey formulas, flat-sum, own-band and band-ceiling tests [DAW-DYNAMICS-MULTIBAND].
+- [ ] Multiband modules the user adds to a patch, a bus or Master (no built-in Master chain), their settings in daw.td, and Lean proofs of the crossover and gain bodies once ospreylang reflects them (osprey#463) [DAW-DYNAMICS-MULTIBAND].
 - [ ] Pitch effects on tracks and buses: the FFT pitch shifter in semitones and cents and autotune following key, scale or the timeline's notes, each with latency compensation in the renderer [DAW-PITCH-EFFECTS].
-- [ ] Parametric EQ: up to 8 bands (bell, low and high shelf, notch, band-pass, tilt, high- and low-pass at 6–48 dB/oct) as RBJ cookbook biquads in native Osprey, each with frequency, gain and Q [DAW-MIX-BUS-EQ].
+- [x] Parametric EQ: up to 8 bands (bell, low and high shelf, notch, band-pass, tilt, high- and low-pass at 6–48 dB/oct) as RBJ cookbook biquads in native Osprey, each with frequency, gain and Q [DAW-MIX-BUS-EQ].
 - [ ] Analog-matched response near Nyquist (oversampled or matched-z), a linear-phase mode for mastering with its latency reported, mid/side and left/right per band, dynamic EQ keyed by a sidechain, and smooth parameter changes without zipper noise or filter blow-up under automation [DAW-MIX-BUS-EQ].
 - [ ] Spectrum overlay with the curve drawn on the Mix page and a band dragged on the curve [DAW-MIX-BUS-EQ].
-- [ ] EQ tests: magnitude and phase response on swept sines at many frequencies, gains and Qs within 0.01 dB of the analytic curve, flat at 0 dB within 1e-9, stable at the extremes, settings in daw.td round-tripping through the project [DAW-MIX-BUS-EQ].
+- [x] EQ tests: magnitude and phase response on swept sines at many frequencies, gains and Qs within 0.01 dB of the analytic curve, flat at 0 dB within 1e-9, stable at the extremes [DAW-MIX-BUS-EQ].
+- [ ] EQ settings in daw.td round-tripping through the project, and Lean proofs of the EqMath bodies once ospreylang reflects them (osprey#463) [DAW-MIX-BUS-EQ].
 - [ ] Natively heard on the full codex render [DAW-MIX-BUS].
 
 ## Analysis and mix advice [DAW-ANALYSIS]
@@ -132,8 +146,12 @@ Spec: [DAW-COMMANDS], [DAW-KEYS], [DAW-ACCESS], [DAW-STORE] in [Perception](../.
 
 ## OSC [DAW-OSC]
 
-- [ ] OSC 1.0 packet reader and writer in Osprey with bounds checks, as a package with tests.
-- [ ] UDP listener on localhost behind an effect.
+- [x] OSC 1.0 packet reader and writer in Osprey with bounds checks, as a package with tests: `@osprey/osc` in `src/osc`, its model generated from `osc.td`; seven journeys read and write the specification's examples byte for byte, carry every type at its edges, cut and change a loaded packet at every byte and hold each limit; the hunt driver `src/osc/hunt/packet` runs in CI [DAW-OSC-PACKET] [CI-HUNT].
+- [ ] **The OSC in module**: declared in `@osprey/synth` (an `Events/Notes` outlet and eight smoothed control outlets, a prefix setting), in the module browser and saved with the patch; typed OSC events enter a block at their frame; journey: notes and controls played into a patch are heard in Master at their frames, each out-of-range message is refused with its reason, `silence` and removing the module end the held notes [DAW-OSC-MODULE].
+- [x] The address router: a checked packet goes to the project addresses or to every module whose prefix it is under; an unknown address is refused [DAW-OSC-MODULE] [DAW-OSC-CHECK]. `OscRoutes` in `src/studio/src/osc_routes.ospml`; journeys play every pitch × velocity, control × value and silence under six prefixes, refuse each malformed message with its reason, route nested and shared prefixes in every order and open bundles in written order; the hunt driver `src/studio/hunt/osc` runs in CI. Project addresses join with the listener.
+- [ ] UDP listener on localhost behind an effect. Blocked upstream: ospreylang v0.34 has no UDP socket; a UDP effect (bind, receive a datagram with its sender, send) is requested from ospreylang.
+- [ ] Live OSC notes: an OSC note-on starts a voice on the module's track at its arrival frame and its note-off ends it; the live stream holds voices open until their note-off, `silence` or the transport stops [DAW-OSC-MODULE].
+- [ ] PENDING_EDITS
 - [ ] Addresses generated from daw.td; messages go through the same checked edits.
 - [ ] Feedback of playhead, meters and changed values.
 

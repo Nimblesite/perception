@@ -38,6 +38,32 @@ Actual host-widget inspection and interaction tests must establish this distinct
 
 Linux is a follow-on desktop target. Its native-widget host, audio adapter and test infrastructure require a separate readiness decision. Initial completion requires every row above, including Windows.
 
+## OSC controller for Perception [ORCHESTRA-OSC]
+
+Pocket Orchestra is an OSC controller: the phones play the synths patched in Perception Studio. The session host sends every accepted performance event as OSC 1.0 ([DAW-OSC-PACKET](../studio/studio.md#osc-daw-osc)) to Perception Studio's OSC port, where an **OSC in** module ([DAW-OSC-MODULE](../studio/studio.md#the-osc-module-daw-osc-module)) turns it into notes and control signals for the patch after it. Phones still reach the host over WebSockets, because a browser cannot send UDP; the host is the one OSC sender, so admission, ordering and voice ownership stay where they are.
+
+```mermaid
+flowchart LR
+    Phone[Phone controllers] <-->|WebSocket gestures| Host[Session host]
+    Host -->|"OSC 1.0 over UDP: /orchestra/<player>/..."| Studio[Perception Studio OSC port]
+    Studio --> Module["OSC in module, prefix /orchestra/<player>"]
+    Module --> Patch[The player's patch] --> Master[Master]
+```
+
+| Event | OSC message |
+| --- | --- |
+| Percussion pad 1 to 6 down, up | `/orchestra/<player>/note <36 to 41> <velocity>`, then velocity 0 |
+| Bass ribbon start, move, end | `/orchestra/<player>/note <pitch> <velocity>`; `/orchestra/<player>/control/1 <tone>` while it moves; the note at velocity 0 |
+| Chord field press, drag, release | One `note` per chord tone; `/orchestra/<player>/control/2 <expression>` while it drags; each tone at velocity 0 |
+| Player level | `/orchestra/<player>/control/8 <level>` |
+| Instrument change, disconnect, reconnect, mute | `/orchestra/<player>/silence` |
+| Silence | `/orchestra/<player>/silence` for every player |
+
+- `<player>` is the host-assigned player number, 1 to 8, so one OSC in module per player gives each phone its own patch and a shared prefix `/orchestra` cannot be claimed by a client.
+- Only accepted events are sent, in the host's authoritative order ([ORCHESTRA-NETWORK-PROTOCOL]); a refused or coalesced gesture sends nothing. Every value is already in the module's ranges, so Perception refusing a message is a defect and is logged with its reason.
+- The target is a host and port, `127.0.0.1:9000` by default. With a target set, the host's own voices are off and Perception makes the sound; with none, the host plays as before. The choice is the conductor's and is shown on the stage.
+- Every note the host started is ended before the target changes, the session closes or the host sleeps.
+
 ## Session topology [ORCHESTRA-NETWORK]
 
 ```mermaid

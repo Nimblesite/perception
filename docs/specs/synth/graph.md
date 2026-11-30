@@ -51,6 +51,10 @@ A normalized sine LFO is a separate control-rate component with its own phase an
 
 The current graph clip path renders modulation at sample resolution. This establishes LFO-driven stereo amplitude modulation. Hosted parameter routes are described below; continuous device processing remains delivery work.
 
+### Modulator modules [DAW-MODULATORS]
+
+The palette's modulators are an ADSR envelope gated per voice by its MIDI input (attack, decay, sustain, release, curve, velocity depth, retrigger or legato), an LFO (sine, triangle, saw up and down, square with pulse width, sample and hold, smoothed random; hertz or tempo-synced rate, phase, note retrigger or free-running, fade-in, unipolar or bipolar), an envelope follower, a step sequencer, a multi-segment envelope and macro knobs. A control cable into any automatable parameter adds the source times the cable's depth to the dial's value, clamped to its range; each voice runs its own modulator state. Plan: [Modulator modules](../../plans/studio/studio.md).
+
 ## Verification and delivery [SYNTH-VERIFY]
 
 - [x] Extract reusable synthesis from Perception without introducing a UI dependency into the package.

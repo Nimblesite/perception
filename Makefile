@@ -4,7 +4,7 @@
 # Everyday targets have plain names; the rest start with `_`.
 WORKSPACE ?= $(HOME)/.cache/perception/workspace
 RUN = $(MAKE) -C "$(WORKSPACE)" -f scripts/make/perception.mk
-RARE := compiler synth-proofs perception-test synth synth-headless synth-vst synth-vst-ui synth-vst-ui-headless synth-vst-spectrum synth-vst-editors daw-models daw-gpui daw-render daw-play daw-events-headless daw-playback-rate daw-profile daw-video
+RARE := compiler synth-proofs perception-hunt perception-test synth synth-headless synth-vst synth-vst-ui synth-vst-ui-headless synth-vst-spectrum synth-vst-editors daw-models daw-gpui daw-render daw-play daw-events-headless daw-playback-rate daw-profile daw-video
 
 .PHONY: help packages studio lint test ci website _workspace $(addprefix _,$(RARE))
 
@@ -42,6 +42,6 @@ _workspace: packages
 packages:
 	scripts/osprey-packages.sh
 
-## _<recipe>: Run any other recipe in scripts/make/perception.mk, e.g. `make _synth-vst` or `make _daw-profile`.
+## _<recipe>: Run any other recipe in scripts/make/perception.mk, e.g. `make _synth-vst`, `make _perception-hunt` or `make _daw-profile`.
 $(addprefix _,$(RARE)): _workspace
 	$(RUN) $(@:_%=%)

@@ -10,6 +10,11 @@ Phones as instruments around one desktop session host: LAN WebSockets, host-gene
 - [ ] The controller served from the desktop: local-network permission and HTTP/WebSocket behaviour verified in mobile Safari, Chromium and Firefox, with the supported local deployment procedure recorded; native controls beside a canvas and a switch to canvas-rendered controls proven on each required host, with simultaneous touches and accessible actions [ORCHESTRA-PLAN-SPIKE].
 - [ ] Canonical models declared in typeDiagram, generation verified for Osprey and the required host bindings, JSON and TDBIN compared for codec support, framing and payload size, and the protocol recorded [ORCHESTRA-PLAN-SPIKE].
 
+## OSC controller for Perception [ORCHESTRA-PLAN-OSC]
+
+- [ ] The session host sends each accepted event as OSC to a configured target with `@osprey/osc`, behind an effect: the address map in [ORCHESTRA-OSC], host voices off while a target is set, every started note ended on silence, disconnect, target change and close; journey on the virtual clock with an in-memory target: all three instruments, eight players, refused and coalesced gestures sending nothing [ORCHESTRA-OSC].
+- [ ] A phone plays a Perception patch end to end: Pocket Orchestra into Perception Studio's OSC port and an OSC in module per player ([DAW-OSC-MODULE]), heard from Master, with phone-to-speaker latency measured [ORCHESTRA-OSC].
+
 ## Shared session core [ORCHESTRA-PLAN-CORE]
 
 - [ ] Typed session transitions, admission, roster, player ownership, sequence and epoch validation and state snapshots [ORCHESTRA-NETWORK-PROTOCOL]; bounded queues, update coalescing, heartbeat expiry, reconnect and explicit voice release [ORCHESTRA-NETWORK-TIMING].

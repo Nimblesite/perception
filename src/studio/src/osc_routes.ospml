@@ -1,0 +1,189 @@
+// Implements [DAW-OSC-MODULE] [DAW-OSC-CHECK]: checked OSC messages become what they play into OSC in modules.
+namespace daw
+
+(** The OSC address router. A datagram is read by `@osprey/osc`; each of its messages, bundles opened in order, goes
+    to the OSC in modules with the longest prefix it is under and becomes a note, a control value or silence. A
+    message nothing answers, or one outside its ranges, is refused with its reason; nothing is clamped. *)
+module OscRoutes
+    refused why = Error(message = why)
+
+    whole argument = match argument
+        osc::OscInt held => Success(value = held)
+        _ => refused "An OSC pitch is an int (i)."
+
+    real argument = match argument
+        osc::OscFloat held => Success(value = held)
+        _ => refused "An OSC velocity or value is a float (f)."
+
+    // The argument at `at` of exactly `count`: a missing or an extra argument is refused.
+    argument (arguments, at, count, takes) = match length arguments == count
+        false => refused takes
+        true => match listGet arguments at
+            Error _ => refused takes
+            Success held => Success(value = held)
+
+    level (value, what) = match value >= 0.0 && value <= 1.0
+        true => Success(value = value)
+        false => refused "An OSC ${what} is 0 to 1."
+
+    struck (pitch, velocity) = match pitch >= 0 && pitch <= 127
+        false => refused "An OSC pitch is 0 to 127."
+        true => synth::Outcomes::carried (level (velocity, "velocity"), \loud => Success(value = OscPlayedNote(pitch = pitch, velocity = loud)))
+
+    noteTakes = "An OSC note takes a pitch (i) and a velocity (f)."
+
+    note arguments = synth::Outcomes::carried (argument (arguments, 0, 2, noteTakes), \first => synth::Outcomes::carried (whole first, \pitch =>
+        synth::Outcomes::carried (argument (arguments, 1, 2, noteTakes), \second => synth::Outcomes::carried (real second, \velocity => struck (pitch, velocity)))))
+
+    // Control outlets are named by one digit, 1 to 8.
+    outlet text = match length text == 1 && (byteAt text 0 ?: 0) >= 49 && (byteAt text 0 ?: 0) <= 56
+        true => Success(value = satSub (byteAt text 0 ?: 0) 48)
+        false => refused "An OSC control is numbered 1 to 8."
+
+    control (text, arguments) = synth::Outcomes::carried (outlet text, \number => synth::Outcomes::carried (argument (arguments, 0, 1, "An OSC control takes one value (f)."), \first =>
+        synth::Outcomes::carried (real first, \value => synth::Outcomes::carried (level (value, "control value"), \held => Success(value = OscPlayedControl(outlet = number, value = held))))))
+
+    silence arguments = match arguments
+        [] => Success(value = OscPlayedSilence)
+        _ => refused "OSC silence takes no arguments."
+
+    controls = "control/"
+
+    method (name, arguments) = match name
+        "note" => note arguments
+        "silence" => silence arguments
+        other => match startsWith other controls
+            true => control (substring other (length controls) (length other) ?: "", arguments)
+            false => refused "An OSC in module answers note, control/1 to control/8 and silence."
+
+    under (prefix, address) = startsWith address "${prefix}/"
+
+    (** Whether `text` can be an OSC in module's prefix: an OSC address of 2 to 255 bytes that does not end in `/`.
+    # Examples
+    ```osprey
+    print "${OscRoutes::prefix "/osc"} ${OscRoutes::prefix "/orchestra/3"} ${OscRoutes::prefix "/"} ${OscRoutes::prefix "osc"} ${OscRoutes::prefix "/a/"} ${OscRoutes::prefix "/a*"}"
+    ```
+    ```output
+    true true false false false false
+    ```
+    *)
+    export prefix text = match osc::Osc::encode (osc::OscSingle(message = osc::OscMessage(address = text, arguments = [])))
+        Error _ => false
+        Success _ => length text >= 2 && length text <= 255 && endsWith text "/" == false
+
+    (** What `message` plays into a module listening at `prefix`.
+    # Examples
+    ```osprey
+    print "${OscRoutes::played ("/osc", osc::OscMessage(address = "/osc/note", arguments = [osc::OscInt(whole = 60), osc::OscFloat(real = 0.5)]))} ${OscRoutes::played ("/osc", osc::OscMessage(address = "/osc/control/9", arguments = []))}"
+    ```
+    ```output
+    Success(OscPlayedNote { pitch: 60, velocity: 0.5 }) Error(An OSC control is numbered 1 to 8.)
+    ```
+    *)
+    export played (prefix, message) = match under (prefix, message.address)
+        false => unknown message.address
+        true => method (substring message.address (satAdd (length prefix) 1) (length message.address) ?: "", message.arguments)
+
+    longer (best, held) = match under (held.prefix, best.address) && length held.prefix > length best.prefix
+        true => best(prefix = held.prefix)
+        false => best
+
+    // The longest prefix among `receivers` that `address` is under, or "" when none answers.
+    nearest (receivers, address) = (foldList (receivers, { address = address, prefix = "" }, longer)).prefix
+
+    (** Where one message goes: every module in `receivers` listening at the longest prefix the address is under, in
+        their order. An address under no prefix is refused as unknown.
+    # Examples
+    ```osprey
+    print "${OscRoutes::delivered ([OscReceiver(receiver = 4, prefix = "/osc")], osc::OscMessage(address = "/osc/silence", arguments = []))} ${OscRoutes::delivered ([], osc::OscMessage(address = "/osc/silence", arguments = []))}"
+    ```
+    ```output
+    Success([{ receiver: 4, played: OscPlayedSilence }]) Error(No OSC in module or project address answers /osc/silence.)
+    ```
+    *)
+    export delivered (receivers, message) = routedTo (receivers, nearest (receivers, message.address), message)
+
+    unknown address = refused "No OSC in module or project address answers ${address}."
+
+    // With no module's prefix over the address, nothing answers it: the empty prefix never stands for every address.
+    routedTo (receivers, prefix, message) = match prefix == ""
+        true => unknown message.address
+        false => synth::Outcomes::carried (played (prefix, message), \event =>
+            Success(value = mapList (filterList (receivers, \held => held.prefix == prefix), \held => OscDelivery(receiver = held.receiver, played = event))))
+
+    // A bundle's messages in the order they were written, nested bundles opened in place.
+    messages packet = match packet
+        osc::OscSingle message => [message]
+        osc::OscBundle _ _ elements => foldList (elements, [], \(all, element) => listConcat all (messages element))
+
+    outcome (receivers, message) = match delivered (receivers, message)
+        Error why => OscRefused(reason = why)
+        Success deliveries => OscRouted(deliveries = deliveries)
+
+    // A project address's one value: exactly one float.
+    value (arguments, what) = synth::Outcomes::carried (argument (arguments, 0, 1, "An OSC ${what} takes one value (f)."), real)
+
+    // Tracks are numbered from 1 in plain decimal: no sign, no leading zero.
+    numbered (song, text) = match parseInt text
+        Success number => match "${number}" == text && number >= 1 && number <= length song.tracks
+            true => Success(value = satSub number 1)
+            false => refused "There is no track ${text}."
+        Error _ => refused "There is no track ${text}."
+
+    sendLevel (song, index, track, identity, level) = match ui::Lists::any (track.sends, \held => "${held.sendId}" == identity)
+        false => refused "Track ${satAdd index 1} has no send ${identity}."
+        true => Projects::replaced (song, index, track(sends = mapList (track.sends, \held => ui::Pick::either ("${held.sendId}" == identity, held(level = level), held))))
+
+    sent (song, index, track, identity, arguments) = synth::Outcomes::carried (value (arguments, "send level"), \level =>
+        synth::Outcomes::carried (Projects::limited (level, 0.0, 1.0, "A send level is 0 to 1."), \_ => sendLevel (song, index, track, identity, level)))
+
+    sends = "send/"
+
+    trackSetting (song, index, track, setting, message) = match setting
+        "gain" => synth::Outcomes::carried (value (message.arguments, "gain"), \gain => Projects::mixed (song, index, gain, track.pan))
+        "pan" => synth::Outcomes::carried (value (message.arguments, "pan"), \pan => Projects::mixed (song, index, track.gain, pan))
+        other => match startsWith other sends && contains (drop other (length sends)) "/" == false
+            true => sent (song, index, track, drop other (length sends), message.arguments)
+            false => unknown message.address
+
+    // `/track/<n>/<setting>`: the track's number, then what the setting after it changes.
+    trackEdit (song, rest, message) = match split rest "/" ?: []
+        [] => unknown message.address
+        [_] => unknown message.address
+        [number, ..._] => synth::Outcomes::carried (numbered (song, number), \index =>
+            synth::Outcomes::carried (Projects::required (song.tracks, index, "There is no track ${number}."), \track =>
+                trackSetting (song, index, track, drop rest (satAdd (length number) 1), message)))
+
+    busEdit (song, rest, message) = match endsWith rest "/gain" && length rest > 5
+        true => synth::Outcomes::carried (value (message.arguments, "bus gain"), \gain => Projects::busGain (song, take rest (satSub (length rest) 5), gain))
+        false => unknown message.address
+
+    (** [DAW-OSC-ADDRESS] `song` with one project address's edit made: `/track/<n>/gain`, `/track/<n>/pan`,
+        `/track/<n>/send/<id>` and `/bus/<name>/gain`, each taking one float. Tracks count from 1. The edit is the
+        project's own checked edit, so its ranges and reasons are the ones the window gives; nothing is clamped.
+    # Examples
+    ```osprey
+    print "${OscRoutes::edited (Arrangement(title = "", tempo = 120.0, meterTop = 4, meterBottom = 4, sampleRate = 48000, buses = [], tracks = []), osc::OscMessage(address = "/track/1/gain", arguments = [osc::OscFloat(real = 0.5)]))}"
+    ```
+    ```output
+    Error(There is no track 1.)
+    ```
+    *)
+    export edited (song, message) = match startsWith message.address "/track/"
+        true => trackEdit (song, drop message.address 7, message)
+        false => match startsWith message.address "/bus/"
+            true => busEdit (song, drop message.address 5, message)
+            false => unknown message.address
+
+    (** One datagram routed: the outcome of each message it carries, in order. A packet `@osprey/osc` refuses is
+        refused whole with that reason.
+    # Examples
+    ```osprey
+    print "${OscRoutes::received ([OscReceiver(receiver = 1, prefix = "/a")], [47, 97, 47, 115, 105, 108, 101, 110, 99, 101, 0, 0, 44, 0, 0, 0])} ${OscRoutes::received ([], [1, 2, 3])}"
+    ```
+    ```output
+    Success([OscRouted { deliveries: [{ receiver: 1, played: OscPlayedSilence }] }]) Error(An OSC packet is 4 to 65507 bytes, a multiple of four.)
+    ```
+    *)
+    export received (receivers, bytes) = synth::Outcomes::carried (osc::Osc::decode bytes, \packet =>
+        Success(value = mapList (messages packet, \message => outcome (receivers, message))))

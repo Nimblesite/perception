@@ -50,6 +50,11 @@ type Keyed { name: String samples: List<Float> }
 type Buses { left: List<Float> right: List<Float> groups: List<Stereo> keys: List<Keyed> }
 type BandState { low: Float band: Float level: Float }
 type Mixdown { left: List<Float> right: List<Float> peak: Float }
+# [DAW-OSC-MODULE] What one OSC message plays into an OSC in module, the modules listening and where the router sends it.
+union OscPlayed { OscPlayedNote { pitch: Int velocity: Float } OscPlayedControl { outlet: Int value: Float } OscPlayedSilence {} }
+type OscReceiver { receiver: Int prefix: String }
+type OscDelivery { receiver: Int played: OscPlayed }
+union OscOutcome { OscRouted { deliveries: List<OscDelivery> } OscRefused { reason: String } }
 
 # osprey namespace synth
 # osprey import ui::Stamp ui::Primitive ui::Accessible ui::PathStep

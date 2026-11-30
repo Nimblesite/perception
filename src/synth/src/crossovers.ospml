@@ -1,0 +1,68 @@
+// [DAW-DYNAMICS-MULTIBAND] Linkwitz–Riley crossovers: 24 dB/oct splits into 3 to 5 bands that sum back flat.
+namespace synth
+
+(** Each split is a Linkwitz–Riley pair, two Butterworth (`Q = 1/√2`) sections a side; its low and high outputs sum
+    to the second-order allpass at the split. Band `k` is high-passed at every split below it and low-passed at its
+    own, then turned by the allpass of every split above, so all bands share one phase and their sum is the product
+    of the allpasses: unity magnitude at every frequency. Sections: eq_math.ospml. *)
+module Crossovers
+    butterworth = 0.7071067811865476
+
+    pair (w, side) = [side (w, EqMath::alpha (w, butterworth)), side (w, EqMath::alpha (w, butterworth))]
+
+    turned w = [EqMath::allPass (w, EqMath::alpha (w, butterworth))]
+
+    // The sections `make` builds at the splits from `first` up to (not including) `last`.
+    over (ws, first, last, make) = foldList (toList (range (first, last)), [], \(all, i) => listConcat all (make (listGet ws i ?: 0.0)))
+
+    band (ws, k) =
+        below = over (ws, 0, k, \w => pair (w, EqMath::highPass))
+        own = over (ws, k, smaller (k + 1, length ws), \w => pair (w, EqMath::lowPass))
+        listConcat (listConcat below own) (over (ws, k + 1, length ws, turned))
+
+    smaller (one: int, other) = match one < other
+        true => one
+        false => other
+
+    rising frequencies = foldList (toList (range (1, length frequencies)), true, \(ok, i) => ok && (listGet frequencies (i - 1) ?: 0.0) < (listGet frequencies i ?: 0.0))
+
+    valid (rate, frequencies) = rate >= 8000.0 && rate <= 384000.0 && length frequencies >= 2 && length frequencies <= 4 && rising frequencies && foldList (frequencies, true, \(ok, f) => ok && f >= 20.0 && f <= 0.45 * rate)
+
+    why = "A crossover needs a rate of 8 to 384 kHz and 2 to 4 rising split frequencies (3 to 5 bands), each 20 Hz to 0.45 of the rate."
+
+    (** The biquads of every band, lowest band first: one cascade per band.
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    counted outcome = match outcome
+        Success bands => "${mapList (bands, \chain => length chain)}"
+        Error why => Faults::detail why
+    print "${counted (arithmetic (\() => Crossovers::chains (48000.0, [200.0, 2000.0])))}: ${counted (arithmetic (\() => Crossovers::chains (48000.0, [2000.0, 200.0])))}"
+    ```
+    ```output
+    [3, 4, 4]: A crossover needs a rate of 8 to 384 kHz and 2 to 4 rising split frequencies (3 to 5 bands), each 20 Hz to 0.45 of the rate.
+    ```
+    *)
+    export chains (rate, frequencies) = match valid (rate, frequencies)
+        false => Error(message = InvalidConfiguration(detail = why))
+        true =>
+            ws = mapList (frequencies, \f => EqMath::omega (f, rate))
+            Success(value = mapList (toList (range (0, length ws + 1)), \k => band (ws, k)))
+
+    (** Every channel split into its bands, lowest first: one list of channels per band.
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Crossovers::split ([[0.0, 0.0]], 48000.0, [200.0, 2000.0]))}"
+    ```
+    ```output
+    Success([[[0.0, 0.0]], [[0.0, 0.0]], [[0.0, 0.0]]])
+    ```
+    *)
+    export split (channels, rate, frequencies) = Channels::finite (channels, \() => Outcomes::carried (chains (rate, frequencies), \bands => Success(value = mapList (bands, \chain => mapList (channels, \side => Equalisers::through (side, chain))))))

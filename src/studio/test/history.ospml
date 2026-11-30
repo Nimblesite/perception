@@ -113,7 +113,7 @@ wireDragJourney () =
 // sends the user to another panel.
 grainPan d = match synth::Graphs::node ((Drive::holding d).graph, 0)
     synth::Invalid _ => 0.0 - 9.0
-    synth::Valid n => match listGet (filterList (n.parameters, \p => p.label == "Pan")) 0
+    synth::Valid n => match listGet (parameterLabelled (n, "Pan")) 0
         Error _ => 0.0 - 9.0
         Success p => p.initial
 
@@ -127,7 +127,7 @@ canvasInspectorJourney added =
     nodeHeld (added, 0, \n =>
         expect (length n.parameters, 21)
         forEachList (n.parameters, \p => expect (p.minimum < p.maximum && p.initial >= p.minimum && p.initial <= p.maximum, true))
-        forEachList (["Source position (samples)", "Grain length (frames)", "Onset interval / mean (frames)", "Timing jitter (frames)", "Region end frame (exclusive)", "Boundary (0 loop, 1 one-shot)", "Window (0 Hann, 1 ASR)"], \label => expect (length (filterList (n.parameters, \p => p.label == label)), 1)))
+        forEachList (["Source position (samples)", "Grain length (frames)", "Onset interval / mean (frames)", "Timing jitter (frames)", "Region end frame (exclusive)", "Boundary (0 loop, 1 one-shot)", "Window (0 Hann, 1 ASR)"], \label => expect (length (parameterLabelled (n, label)), 1)))
     // [DAW-CONTROLS-DIAL] Pan is a dial in the panel's Controls scene: press it, hold, lift 45 units for a quarter
     // of its range; sideways movement does nothing; the turn is one undo; Escape puts back the value it began with.
     before = (Drive::holding added).graph
@@ -159,11 +159,13 @@ canvasDialUndo (released, before, at, start, liftedValue) =
     idle = dialMoved (escaped, at, -90.0, false, false)
     expect (grainPan idle, start)
 
-// The loadWavSample request opened from `driven`: its ticket is pending.
-askedSample driven =
-    asked = Drive::press (driven, loadWavSample)
-    nonEmpty (Drive::holding asked).sampleTicket
+// `asked`: the driven editor after a request, which must hold a non-empty `read`.
+asking (asked, read) =
+    nonEmpty (read (Drive::holding asked))
     asked
+
+// The loadWavSample request opened from `driven`: its ticket is pending.
+askedSample driven = asking (Drive::press (driven, loadWavSample), \held => held.sampleTicket)
 
 // [SYNTH-ADVANCED-GRAINS-IMPORT] Only the latest request may change the selected grain source.
 sampleChoiceJourney () =
@@ -200,7 +202,7 @@ pitchRangeJourney () =
 // [DAW-PROJECT] A project the renderer could not play is refused when it opens and says why: a zero or 500 bpm tempo,
 // or a routing whose gate is zero or missing. A new, empty project still opens.
 projectRefusalJourney () = encoded ((timeline [keysTrack ()]), \text =>
-    decoded (text, \song => countOf (song.tracks, 1))
+    trackCount (text, 1)
     arranged = anArrangementNeedsA
     gated = "keys: A routing's attack and release must be 0.001 to 10 s."
     forEachList ([
@@ -217,7 +219,7 @@ projectRefusalJourney () = encoded ((timeline [keysTrack ()]), \text =>
     forEachList ([
     { from = tempoJson, to = "\"tempo\":20.0" }, { from = tempoJson, to = "\"tempo\":400.0" }, { from = attackJson, to = "\"attack\":0.001" },
     { from = attackJson, to = "\"attack\":10.0" }, { from = releaseJson, to = "\"release\":0.001" }, { from = releaseJson, to = "\"release\":10.0" }], \c =>
-        decoded ((replace text c.from c.to ?: text), \song => countOf (song.tracks, 1)))
+        trackCount (swapped (text, c.from, c.to), 1))
     namesRefusalJourney ()
     // Fields the project type no longer declares (the old drive, space, sustains and track reverb) are refused by
     // name, at the root or on the track that carries them.
@@ -225,16 +227,54 @@ projectRefusalJourney () = encoded ((timeline [keysTrack ()]), \text =>
     forEachList ([
     { to = "\"tempo\":120.0,\"drive\":2.0", why = unknown "drive" }, { to = "\"tempo\":120.0,\"space\":{\"size\":1.4}", why = unknown "space" },
     { to = "\"tempo\":120.0,\"sustains\":[]", why = unknown "sustains" }], \c =>
-        failsWith (daw::SongFiles::decode (replace text tempoJson c.to ?: text), c.why))
+        failsWith (daw::SongFiles::decode (swapped (text, tempoJson, c.to)), c.why))
     expect (contains text "\"pan\":0.0", true)
-    failsWith (daw::SongFiles::decode (replace text "\"pan\":0.0" "\"pan\":0.0,\"reverb\":0.3" ?: text), "keys: ${unknown "reverb"}")
-    encoded ((timeline []), \empty => decoded (empty, \song => countOf (song.tracks, 0))))
+    failsWith (daw::SongFiles::decode (swapped (text, "\"pan\":0.0", "\"pan\":0.0,\"reverb\":0.3")), "keys: ${unknown "reverb"}")
+    encoded ((timeline []), \empty =>
+        trackCount (empty, 0)
+        emptyProjectJourney empty))
+
+// [DAW-PROJECT] A project with no tracks still states a playable tempo and rate, and a JSON value that is not a
+// project at all (found by `osprey hunt` on `src/studio/hunt/project`: a bare `12` opened as an untitled project at
+// 0 bpm) is refused instead of opened.
+emptyProjectJourney empty =
+    timed = "A project needs a tempo of 20 to 400 and a rate of 8000 to 192000."
+    rateJson = "\"sampleRate\":48000"
+    expect (contains empty tempoJson && contains empty rateJson, true)
+    forEachList (["12", "-1", "0.5", "null", "true", "false", "\"Bridge\"", "[]", "[1,2]", "{}", "{\"title\":\"Bridge\"}", "{\"tracks\":[]}", "{\"tempo\":120.0}", "{\"sampleRate\":48000}", "{\"tempo\":120.0,\"sampleRate\":0}", "{\"tempo\":\"fast\",\"sampleRate\":48000}"], \text =>
+        failsWith (daw::SongFiles::decode text, timed))
+    forEachList (["", " ", "{", "[", "{\"tempo\":}", "12 13", "nul"], \text => failsWith (daw::SongFiles::decode text, "The song project is not valid JSON."))
+    forEachList ([
+    { from = tempoJson, to = "\"tempo\":0.0" }, { from = tempoJson, to = "\"tempo\":-120.0" }, { from = tempoJson, to = "\"tempo\":19.9" }, { from = tempoJson, to = "\"tempo\":400.5" },
+    { from = tempoJson, to = "\"tempo\":1e9" }, { from = rateJson, to = "\"sampleRate\":0" }, { from = rateJson, to = "\"sampleRate\":-48000" }, { from = rateJson, to = "\"sampleRate\":7999" },
+    { from = rateJson, to = "\"sampleRate\":192001" }], \c => refusedProject (empty, { from = c.from, to = c.to, why = timed }))
+    forEachList ([
+    { from = tempoJson, to = "\"tempo\":20.0", tempo = 20.0, rate = 48000 }, { from = tempoJson, to = "\"tempo\":400.0", tempo = 400.0, rate = 48000 },
+    { from = rateJson, to = "\"sampleRate\":8000", tempo = 120.0, rate = 8000 }, { from = rateJson, to = "\"sampleRate\":192000", tempo = 120.0, rate = 192000 },
+    { from = rateJson, to = "\"sampleRate\":44100", tempo = 120.0, rate = 44100 }], \c =>
+        decoded (swapped (empty, c.from, c.to), \song =>
+            countOf (song.tracks, 0)
+            expect (song.tempo, c.tempo)
+            expect (song.sampleRate, c.rate)
+            expect (song.title, "Bridge")
+            gives (reopened song, song)))
+    forEachList ([{ top = 0, bottom = 4 }, { top = 33, bottom = 4 }, { top = 4, bottom = 3 }, { top = 4, bottom = 0 }, { top = 4, bottom = 64 }], \c =>
+        failsWith (daw::SongFiles::decode (replace empty "\"meterTop\":4,\"meterBottom\":4" "\"meterTop\":${c.top},\"meterBottom\":${c.bottom}" ?: "{}"), "The project time signature is invalid."))
+
+// `text` with every `needle` swapped for `replacement`.
+swapped (text, needle, replacement) = replace text needle replacement ?: text
 
 // The project text with `c.from` swapped for `c.to`, which the reader refuses with `c.why`.
-refusedProject (text, c) = failsWith (daw::SongFiles::decode (replace text c.from c.to ?: text), c.why)
+refusedProject (text, c) = failsWith (daw::SongFiles::decode (swapped (text, c.from, c.to)), c.why)
+
+// The song `text` decodes to, which must hold `count` tracks.
+trackCount (text, count) = decoded (text, \song => countOf (song.tracks, count))
 
 // [DAW-PROJECT] A project whose tracks share a name is refused on opening.
 reopened song = synth::Outcomes::carried (daw::SongFiles::encode song, daw::SongFiles::decode)
+
+// `outcome` succeeds with a value structurally equal to `want`.
+gives (outcome, want) = succeeds (outcome, \again => expect (structuralEquals (again, want), true))
 
 // The keys `style` gives `command`.
 keyOf (style, command, want) = expect (synth::Keymaps::keys (synth::Keymaps::preset style, command), want)
@@ -330,9 +370,12 @@ keyedRate (driven, note, want) =
 
 initialOf (graph, identity, key) = match synth::Graphs::node (graph, identity)
     synth::Invalid _ => -1.0
-    synth::Valid n => match listGet (filterList (n.parameters, \p => p.key == key)) 0
+    synth::Valid n => match synth::Graphs::parameterNamed (n, key)
         Error _ => -1.0
         Success p => p.initial
+
+// The parameters of `n` whose label is `label`.
+parameterLabelled (n, label) = filterList (n.parameters, \p => p.label == label)
 
 // The selected grain cloud plays the resource called `name` of `frames` frames.
 grainSource (driven, name, frames) = valid (synth::Graphs::node ((Drive::holding driven).graph, (Drive::holding driven).selected), \n => sourceOf (n, name, frames))
@@ -419,6 +462,9 @@ arrangedBell (name, decay, notes) = daw::Track(name = name, instrument = daw::Be
 // A pure drum body: no noise, no sweep, so each sample is velocity * ringing * -cos of the phase.
 arrangedDrum (name, gain, decay, notes) = daw::Track(name = name, instrument = daw::DrumInstrument(hit = daw::Hit(sweep = 0.0, noise = 0.0, colour = 0.0, decay = decay)), gain = gain, pan = 0.0, bus = "", sends = [], positions = [], notes = notes)
 
+// Rendering the kick `track` of `song` for five frames is refused: "kick: `why`".
+kickRefused (song, track, why) = failsWith (trackPart (song, track, 5), "kick: ${why}")
+
 // One bell note at beat 0 on an otherwise plain song.
 // One bell at beat 0 whose single note lasts `beats`.
 oneBell (tempo, rate, beats) = arrangedSong (tempo, rate, [arrangedBell ("bell", 1.0, [arrangedNote (0.0, beats)])])
@@ -427,12 +473,18 @@ lasts (tempo, rate, frames) = succeeds (daw::Arrangements::frames (oneBell (temp
 
 refusedBell (tempo, rate) = failsWith (daw::Arrangements::frames (oneBell (tempo, rate, 1.0)), anArrangementNeedsA)
 
-arrangedNote (start, length) = daw::Note(pitch = 60, start = start, length = length, velocity = 0.5)
+// Two lengths that are not finite.
+notFinite () = [sqrt (-1.0), pow (10.0, 400.0)]
+
+// A note of `pitch` from beat `start` lasting `length` beats at `velocity`.
+struck (pitch, start, length, velocity) = daw::Note(pitch = pitch, start = start, length = length, velocity = velocity)
+
+arrangedNote (start, length) = struck (60, start, length, 0.5)
 
 // One middle-C note of half a beat from beat 0.
 halfBeat () = [arrangedNote (0.0, 0.5)]
 
-arrangedPitched (pitch, start) = daw::Note(pitch = pitch, start = start, length = 0.5, velocity = 0.5)
+arrangedPitched (pitch, start) = struck (pitch, start, 0.5, 0.5)
 
 arrangedAt (samples, index) = listGet samples index ?: 999.0
 
@@ -527,8 +579,7 @@ arrangementsJourney () =
     { song = song200, beat = 1.5, want = 21600 }, { song = song20, beat = 2.0, want = 288000 }]
     forEachList (frameCases, \row =>
         succeeds (daw::Arrangements::frame (row.song, row.beat), \at => expect (at, row.want)))
-    forEachList ([sqrt (-1.0), pow (10.0, 400.0)], \beat =>
-        failsWith (daw::Arrangements::frame (song120, beat), "A start beat is not finite."))
+    forEachList (notFinite (), \beat => failsWith (daw::Arrangements::frame (song120, beat), "A start beat is not finite."))
     // frames: the last note end plus two seconds, each guard at its boundary.
     repeated = \count => song120(tracks = mapList (toList (range (0, count)), \_ => bell))
     forEachList ([{ song = song120, want = 120000 }, { song = song20, want = 240000 }, { song = repeated 64, want = 120000 }, { song = oneBell (20.0, 48000, 198.5), want = 28680000 }, { song = oneBell (20.0, 48000, 199.0), want = 28752000 }], \row => succeeds (daw::Arrangements::frames row.song, \total => expect (total, row.want)))
@@ -537,8 +588,7 @@ arrangementsJourney () =
     forEachList ([{ tempo = 19.99, rate = 48000 }, { tempo = 400.01, rate = 48000 }, { tempo = 120.0, rate = 7999 }, { tempo = 120.0, rate = 192001 }], \row => refusedBell (row.tempo, row.rate))
     forEachList ([0, 65], \count => failsWith (daw::Arrangements::frames (repeated count), refusesSong))
     failsWith (daw::Arrangements::frames (oneBell (20.0, 48000, 199.5)), "An arrangement must last 1 to 28800000 frames.")
-    failsWith (daw::Arrangements::frames (oneBell (120.0, 48000, sqrt (-1.0))), "The arrangement length is not finite.")
-    failsWith (daw::Arrangements::frames (oneBell (120.0, 48000, pow (10.0, 400.0))), "The arrangement length is not finite.")
+    forEachList (notFinite (), \bad => failsWith (daw::Arrangements::frames (oneBell (120.0, 48000, bad)), "The arrangement length is not finite."))
     // [DAW-MODULAR-LAYOUT] layered: a track's two channels at unity balance in the centre, equal power around it,
     // placed at an offset, every gain and balance guard, and the offset rule.
     succeeds (daw::Arrangements::layered (silent, [1.0, 0.5, -0.25], [0.25, -1.0, 0.0], 0, 2.0, 0.0), \centre =>
@@ -569,12 +619,11 @@ arrangementsJourney () =
     failsWith (daw::Arrangements::frames (song120(tracks = [arrangedBell ("far", 1.0, [arrangedNote (1201.0, 0.5)])])), "An arrangement must last 1 to 28800000 frames.")
     forEachList ([{ frames = 4, want = [0.0, 0.0, 0.0, 0.0] }, { frames = 0, want = [] }], \row => succeeds (trackPart (song120, arrangedBell ("rest", 1.0, []), row.frames), \hush => expect (hush, row.want)))
     refusesNote = "A note needs pitch 0 to 127, velocity 0 to 1, a positive length and a tempo of 20 to 400."
-    invalidNotes = [arrangedPitched (128, 0.0), arrangedPitched (-1, 0.0), daw::Note(pitch = 60, start = 0.0, length = 0.5, velocity = 1.5), arrangedNote (0.0, 0.0)]
-    forEachList (invalidNotes, \note =>
-        failsWith (trackPart (song120, kick(notes = [note]), 5), "kick: ${refusesNote}"))
-    failsWith (trackPart (song120, arrangedDrum ("kick", 1.0, 0.25, [arrangedNote (-0.5, 0.5)]), 5), "kick: a note starts before the piece.")
-    failsWith (trackPart (song120, arrangedDrum ("kick", 1.0, 0.25, [arrangedNote (sqrt (-1.0), 0.5)]), 5), "kick: a note start is not finite.")
-    failsWith (trackPart (song120, arrangedDrum ("kick", 1.0, 1.5, halfBeat ()), 5), "kick: Drum noise must be 0 to 1, sweep 0 to 8 and decay 0.01 to 1 s.")
+    invalidNotes = [arrangedPitched (128, 0.0), arrangedPitched (-1, 0.0), struck (60, 0.0, 0.5, 1.5), arrangedNote (0.0, 0.0)]
+    forEachList (invalidNotes, \note => kickRefused (song120, kick(notes = [note]), refusesNote))
+    forEachList ([{ notes = [arrangedNote (-0.5, 0.5)], why = "a note starts before the piece." }, { notes = [arrangedNote (sqrt (-1.0), 0.5)], why = "a note start is not finite." }], \c =>
+        kickRefused (song120, arrangedDrum ("kick", 1.0, 0.25, c.notes), c.why))
+    kickRefused (song120, arrangedDrum ("kick", 1.0, 1.5, halfBeat ()), "Drum noise must be 0 to 1, sweep 0 to 8 and decay 0.01 to 1 s.")
     forEachList ([0.00001, 25.0], \decay => failsWith (trackPart (song120, arrangedBell ("ghost", decay, halfBeat ()), 5), "ghost: A note must last 1 to 960000 frames including its ring."))
     // added: the rendered part placed on the buses at its own mix settings, faults prefixed by track.
     succeeds (trackBuses (song120, silent, kick(gain = 2.0), 3), \mixed => arrangedAddedBuses mixed)
@@ -597,15 +646,19 @@ chainOf parts =
     nodes = mapList (toList (range (0, length parts)), \index => chainNode (index, listGet parts index ?: piece (0, "output", [])))
     daw::PatchInstrument(routing = daw::Routing(nodes = listAppend nodes (piece (length parts, "output", [])), cables = mapList (toList (range (0, length parts)), chainCable), attack = 0.005, release = 0.05))
 
-part (component, size, settings) = daw::PatchNode(identity = 0, component = component, size = size, seed = 1, asset = "", settings = settings)
+// A patch node of `component` at `size`: `piece`, sized and seeded 1.
+part (component, size, settings) =
+    plain = piece (0, component, settings)
+    plain(size = size, seed = 1)
 
 pitched key = daw::Setting(key = key, value = 1.0, follow = daw::Pitched)
 
+// A `component` of `size` whose frequency follows the note.
+pitchedPart (component, size) = part (component, size, [pitched "frequency"])
+
 fixed (key, value) = daw::Setting(key = key, value = value, follow = daw::Constant)
 
-middleC () = daw::Note(pitch = 60, start = 0.0, length = 0.5, velocity = 0.8)
-
-peakOf samples = foldList (samples, 0.0, \(high, value) => synth::TableMath::larger (high, synth::TableMath::magnitude value))
+middleC () = struck (60, 0.0, 0.5, 0.8)
 
 finite samples = length (filterList (samples, \value => value == value && synth::TableMath::magnitude value < 1000.0)) == length samples
 
@@ -620,17 +673,17 @@ periodic (samples, period, half, near) =
     energy = lagged (samples, 0)
     expect (energy > 0.0, true)
     expect (lagged (samples, period) > 0.6 * energy, true)
-    expect ([lagged (samples, period) > lagged (samples, half), lagged (samples, period) > lagged (samples, near)], [true, true])
+    forEachList ([half, near], \lag => expect (lagged (samples, period) > lagged (samples, lag), true))
 
 // A family's rendered note: a quarter second plus release, finite, peaking above `least`.
 heardSamples (samples, least) =
     expect (length samples, 14400)
     expect (finite samples, true)
-    expect (peakOf samples > least, true)
+    expect (loudest samples > least, true)
 
 // [SYNTH-SPECTRAL-PITCH-EFFECT] The FFT pitch shifter moves middle C up a fifth (7 semitones, G4 at 122 frames) and an
 // octave (12 semitones, C5 at 92 frames), anti-correlated at its half period, with the shifted level kept.
-shifted (semitones, period, half, near) = succeeds (sampledNote (middleC (), chainOf [part ("sine", 0, [pitched "frequency"]), part ("pitchShifter", 1024, [fixed ("semitones", semitones)])]), \samples =>
+shifted (semitones, period, half, near) = succeeds (sampledNote (middleC (), chainOf [pitchedPart ("sine", 0), part ("pitchShifter", 1024, [fixed ("semitones", semitones)])]), \samples =>
     heardSamples (samples, 0.05)
     periodic (samples, period, half, near)
     expect (lagged (samples, half) < 0.0 - 0.5 * lagged (samples, 0), true)
@@ -642,8 +695,8 @@ heardFamily (name, instrument, pitch) = succeeds (sampledNote (middleC (), instr
 familyHeard (name, instrument, pitch, samples) =
     // A quarter-second note plus its 50 ms release.
     heardSamples (samples, 0.01)
-    expect (peakOf samples <= 4.0, true)
-    succeeds (sampledNote (middleC (), instrument), \again => expect (structuralEquals (again, samples), true))
+    expect (loudest samples <= 4.0, true)
+    gives (sampledNote (middleC (), instrument), samples)
     match pitch
         true => inTune samples
         false => expect (name != "", true)
@@ -651,12 +704,12 @@ familyHeard (name, instrument, pitch, samples) =
 familiesJourney () =
     forEachList ([
     { name = "granular", parts = [part ("grainCloud", 16, []), part ("downmix", 0, [])], pitch = false },
-    { name = "physical", parts = [part ("exciter", 0, []), part ("waveguide", 2400, [pitched "frequency"])], pitch = true },
+    { name = "physical", parts = [part ("exciter", 0, []), pitchedPart ("waveguide", 2400)], pitch = true },
     { name = "wavetable", parts = [part ("wavetable", 0, [pitched "frequency", fixed ("position", 0.5)])], pitch = true },
-    { name = "additive", parts = [part ("additive", 0, [pitched "frequency"])], pitch = true },
-    { name = "spectral", parts = [part ("sine", 0, [pitched "frequency"]), part ("spectral", 1024, [])], pitch = true },
-    { name = "nonlinear", parts = [part ("sine", 0, [pitched "frequency"]), part ("shaper", 0, [fixed ("drive", 3.0)])], pitch = true },
-    { name = "phase", parts = [part ("operator", 0, [pitched "frequency"])], pitch = true }], \row => heardFamily (row.name, chainOf row.parts, row.pitch))
+    { name = "additive", parts = [pitchedPart ("additive", 0)], pitch = true },
+    { name = "spectral", parts = [pitchedPart ("sine", 0), part ("spectral", 1024, [])], pitch = true },
+    { name = "nonlinear", parts = [pitchedPart ("sine", 0), part ("shaper", 0, [fixed ("drive", 3.0)])], pitch = true },
+    { name = "phase", parts = [pitchedPart ("operator", 0)], pitch = true }], \row => heardFamily (row.name, chainOf row.parts, row.pitch))
     shifted (7.0, 122, 61, 140)
     shifted (12.0, 92, 46, 110)
     // [DAW-TRANSPORT-REFUSAL] A note that cannot play names its track and the module at fault in plain words.

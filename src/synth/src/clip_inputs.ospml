@@ -38,11 +38,21 @@ module ClipInputs
     filterIndexedChannel (clip, outlet) = foldList (toList (range (0, intDiv (length clip.clipSamples) clip.clipChannels)), Success(value = []), \(result, frame) =>
         Outcomes::carried (result, \samples => appended (samples, listGet clip.clipSamples (satAdd (satMul frame clip.clipChannels) outlet))))
 
-    fromOutlet (graph, source, outlet, clip) = match Graphs::node (graph, source)
-        Invalid _ => Error(message = MissingResource(detail = "The routed source is missing."))
-        Valid n => match n.processor
+    fromOutlet (graph, source, outlet, clip) =
+        use n <- Outcomes::carried (nodeOr (graph, source, "The routed source is missing."))
+        match n.processor
             Split => splitOutlet (clip, outlet)
             _ => Success(value = clip)
+
+    // A graph node by identity, else the fault naming what is missing.
+    nodeOr (graph, source, detail) = match Graphs::node (graph, source)
+        Invalid _ => Error(message = MissingResource(detail = detail))
+        Valid n => Success(value = n)
+
+    // One declared outlet of a node by index, else the given fault.
+    outletOr (n, index, fault) = match listGet n.outputs index
+        Error _ => Error(message = fault)
+        Success port => Success(value = port)
 
     audioOutlet port = port.rate == Audio && port.unit == Amplitude
 
@@ -58,13 +68,12 @@ module ClipInputs
     Success({ name: "left", rate: Audio, channels: 2, unit: Amplitude }) Error(MissingResource { detail: "The send source outlet is missing." }) Error(MissingResource { detail: "The send source node is missing." })
     ```
     *)
-    export audioPort (graph, identity, outlet) = match Graphs::node (graph, identity)
-        Invalid _ => Error(message = MissingResource(detail = "The send source node is missing."))
-        Valid n => match listGet n.outputs outlet
-            Error _ => Error(message = MissingResource(detail = "The send source outlet is missing."))
-            Success port => match audioOutlet port
-                true => Success(value = port)
-                false => Error(message = IncompatibleLayout(detail = "A bus send needs an audio outlet."))
+    export audioPort (graph, identity, outlet) =
+        use n <- Outcomes::carried (nodeOr (graph, identity, "The send source node is missing."))
+        use port <- Outcomes::carried (outletOr (n, outlet, MissingResource(detail = "The send source outlet is missing.")))
+        match audioOutlet port
+            true => Success(value = port)
+            false => Error(message = IncompatibleLayout(detail = "A bus send needs an audio outlet."))
 
     (** Read one channel of an internal audio outlet from a completed block, preserving its existing cables.
     # Examples
@@ -124,21 +133,23 @@ module ClipInputs
     Success(0) Error(MissingResource { detail: "index out of bounds" })
     ```
     *)
-    export sourceChannel (graph, cable, channel) = match Graphs::node (graph, cable.source)
-        Invalid _ => Error(message = MissingResource(detail = "The routed source is missing."))
-        Valid n => match listGet n.outputs cable.outlet
-            Error _ => Error(message = Outcomes::indexOutOfBounds)
-            Success port => match port.rate
-                Control => Success(value = 0)
-                Audio => match n.processor
-                    Split => Success(value = cable.outlet)
-                    _ => Success(value = channel)
+    export sourceChannel (graph, cable, channel) =
+        use n <- Outcomes::carried (nodeOr (graph, cable.source, "The routed source is missing."))
+        use port <- Outcomes::carried (outletOr (n, cable.outlet, Outcomes::indexOutOfBounds))
+        match port.rate
+            Control => Success(value = 0)
+            Audio => match n.processor
+                Split => Success(value = cable.outlet)
                 _ => Success(value = channel)
+            _ => Success(value = channel)
 
     channels ports = match ports
         [] => Success(value = 0)
         [port] => Success(value = port.channels)
         _ => Error(message = IncompatibleLayout(detail = "The VST host supports one audio bus per direction."))
+
+    // The ports of one rate and unit: the worker counts buses by their exact contracts.
+    portsWith (ports, rate, unit) = filterList (ports, \p => p.rate == rate && p.unit == unit)
 
     (** The worker must confirm these exact audio and MIDI bus counts.
     # Examples
@@ -152,29 +163,19 @@ module ClipInputs
     Success({ inputChannels: 2, outputChannels: 2, acceptsNotes: true }) Success({ inputChannels: 0, outputChannels: 0, acceptsNotes: false })
     ```
     *)
-    export layout n = match channels (filterList (n.inputs, \p => p.rate == Audio && p.unit == Amplitude))
-        Error why => Error(message = why)
-        Success inputs => match channels (filterList (n.outputs, \p => p.rate == Audio && p.unit == Amplitude))
-            Error why => Error(message = why)
-            Success outputs => Success(value = HostLayout(inputChannels = inputs, outputChannels = outputs, acceptsNotes = length (filterList (n.inputs, \p => p.rate == Events && p.unit == Notes)) == 1))
+    export layout n =
+        use inputs <- Outcomes::carried (channels (portsWith (n.inputs, Audio, Amplitude)))
+        use outputs <- Outcomes::carried (channels (portsWith (n.outputs, Audio, Amplitude)))
+        Success(value = HostLayout(inputChannels = inputs, outputChannels = outputs, acceptsNotes = length (portsWith (n.inputs, Events, Notes)) == 1))
 
     matchingRate (n, rate, index) = match listGet n.inputs index
         Error _ => false
         Success port => port.rate == rate
 
-    source (graph, clips, n, rate) = match listGet (filterList (toList (range (0, length n.inputs)), \index => matchingRate (n, rate, index))) 0
-        Error _ => Error(message = Outcomes::indexOutOfBounds)
-        Success inlet => routed (graph, clips, n.identity, inlet)
-
-    (** The node's audio inlet samples, or empty when it has no audio inlet. *)
-    audioInput (graph, clips, n) = inputSamples (graph, clips, n, Audio, \clip => clip.clipSamples)
-
-    (** The node's note events, or empty when it has no event inlet. *)
-    noteInput (graph, clips, n) = inputSamples (graph, clips, n, Events, \clip => clip.clipNotes)
-
-    inputSamples (graph, clips, n, rate, read) = match length (filterList (n.inputs, \p => p.rate == rate)) == 0
-        true => Success(value = [])
-        false => Outcomes::carried (source (graph, clips, n, rate), \clip => Success(value = read clip))
+    // The node's first inlet of `rate` read through `read`, or empty when it has no such inlet.
+    inputSamples (graph, clips, n, rate, read) = match Seek::first (toList (range (0, length n.inputs)), \index => matchingRate (n, rate, index))
+        Error _ => Success(value = [])
+        Success inlet => Outcomes::carried (routed (graph, clips, n.identity, inlet), \clip => Success(value = read clip))
 
     (** Assemble audio, events and current normalized controls into one bounded worker request.
     # Examples
@@ -190,11 +191,11 @@ module ClipInputs
     Success({ frames: 64, notes: [], parameters: [], samples: [] })
     ```
     *)
-    export requestAt (graph, clips, n, first, frames) = match audioInput (graph, clips, n)
-        Error why => Error(message = why)
-        Success samples => match noteInput (graph, clips, n)
-            Error why => Error(message = why)
-            Success notes => Outcomes::carried (HostModulation::window (graph, clips, n, first, frames), \parameters => Success(value = HostBlock(frames = frames, notes = notes, parameters = parameters, samples = samples)))
+    export requestAt (graph, clips, n, first, frames) =
+        use samples <- Outcomes::carried (inputSamples (graph, clips, n, Audio, \clip => clip.clipSamples))
+        use notes <- Outcomes::carried (inputSamples (graph, clips, n, Events, \clip => clip.clipNotes))
+        use parameters <- Outcomes::carried (HostModulation::window (graph, clips, n, first, frames))
+        Success(value = HostBlock(frames = frames, notes = notes, parameters = parameters, samples = samples))
 
     (** A whole clip starts its event and automation clock at zero.
     # Examples

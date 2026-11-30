@@ -14,12 +14,16 @@ module TableKernels
 
     pitched (base, control) = base * TableMath::octaveScale (control, 2.0)
 
+    // The optional inlets in index order, each with its base value and its combination rule.
+    inlets (position, amplitude, frequency) = [{ inlet = 0, base = position, rule = replaced }, { inlet = 1, base = amplitude, rule = scaled }, { inlet = 2, base = frequency, rule = pitched }, { inlet = 3, base = 0.0, rule = replaced }]
+
+    controlled (plan, frame, held, requests) = foldList (requests, Success(value = []), \(found, request) => Outcomes::carried (found, \values => Outcomes::carried (RenderInputs::controlled (plan, frame, held.identity, request.inlet, request.base, request.rule), \value => Success(value = listAppend values value))))
+
     modulatedTable (rate, plan, frame, held, table, frequency, position, amplitude) =
-        use place <- Outcomes::carried (RenderInputs::controlled (plan, frame, held.identity, 0, position, \(base, control) => replaced (base, control)))
-        use level <- Outcomes::carried (RenderInputs::controlled (plan, frame, held.identity, 1, amplitude, \(base, control) => scaled (base, control)))
-        use pitch <- Outcomes::carried (RenderInputs::controlled (plan, frame, held.identity, 2, frequency, \(base, control) => pitched (base, control)))
-        use offset <- Outcomes::carried (RenderInputs::controlled (plan, frame, held.identity, 3, 0.0, \(base, control) => replaced (base, control)))
-        tabled (table, frame, held, Wavetables::configure (WavetableConfig(sampleRate = rate, frequency = pitch, position = place, amplitude = level, phase = offset)))
+        use values <- Outcomes::carried (controlled (plan, frame, held, inlets (position, amplitude, frequency)))
+        match values
+            [place, level, pitch, offset] => tabled (table, frame, held, Wavetables::configure (WavetableConfig(sampleRate = rate, frequency = pitch, position = place, amplitude = level, phase = offset)))
+            _ => Error(message = IncompatibleLayout(detail = "Incomplete wavetable controls."))
 
     (** A wavetable source: phase is the cycle position. Optional inlets: `position` replaces the position,
         `amplitude` multiplies the level, `pitch` scales frequency by ±2 octaves (0.5 unchanged) and
@@ -39,10 +43,10 @@ module TableKernels
     ```
     *)
     export wavetable (rate, plan, snapshot, frame, held, table) =
-        use frequency <- RenderInputs::bound (snapshot, held, "frequency")
-        use position <- RenderInputs::bound (snapshot, held, "position")
-        use amplitude <- RenderInputs::bound (snapshot, held, "amplitude")
-        modulatedTable (rate, plan, frame, held, table, frequency, position, amplitude)
+        use values <- Outcomes::carried (readSettings (snapshot, held.identity, ["frequency", "position", "amplitude"]))
+        match values
+            [frequency, position, amplitude] => modulatedTable (rate, plan, frame, held, table, frequency, position, amplitude)
+            _ => Error(message = MissingResource(detail = "Incomplete wavetable controls."))
 
     // A positive interval restarts every partial envelope at that exact sample period.
     restarted (held, interval) = match interval > 0.0 && held.integratorOne + 1.0 >= interval
@@ -64,18 +68,14 @@ module TableKernels
         false => Error(message = InvalidConfiguration(detail = "Retrigger interval must be 0 to 1048576 samples."))
         true => Outcomes::carried (configured, \config => Success(value = PartialSettings(interval = interval, config = config)))
 
+    // Every named parameter in order; the first one missing stops with its error.
+    readSettings (snapshot, identity, keys) = foldList (keys, Success(value = []), \(found, key) => Outcomes::carried (found, \values => RenderInputs::setting (snapshot, identity, key, \value => Success(value = listAppend values value))))
+
     settings (rate, snapshot, identity) =
-        use frequency <- RenderInputs::setting (snapshot, identity, "frequency")
-        use count <- RenderInputs::setting (snapshot, identity, "partials")
-        use tilt <- RenderInputs::setting (snapshot, identity, "tilt")
-        use parity <- RenderInputs::setting (snapshot, identity, "parity")
-        use decay <- RenderInputs::setting (snapshot, identity, "decay")
-        use damping <- RenderInputs::setting (snapshot, identity, "damping")
-        use amplitude <- RenderInputs::setting (snapshot, identity, "amplitude")
-        use inharmonicity <- RenderInputs::setting (snapshot, identity, "inharmonicity")
-        use stretch <- RenderInputs::setting (snapshot, identity, "stretch")
-        use interval <- RenderInputs::setting (snapshot, identity, "interval")
-        bank (interval, shaped (rate, frequency, count, tilt, parity, decay, damping, amplitude, inharmonicity, stretch))
+        use values <- Outcomes::carried (readSettings (snapshot, identity, ["frequency", "partials", "tilt", "parity", "decay", "damping", "amplitude", "inharmonicity", "stretch", "interval"]))
+        match values
+            [frequency, count, tilt, parity, decay, damping, amplitude, inharmonicity, stretch, interval] => bank (interval, shaped (rate, frequency, count, tilt, parity, decay, damping, amplitude, inharmonicity, stretch))
+            _ => Error(message = MissingResource(detail = "Incomplete additive controls."))
 
     (** Prepare the additive bank when the block uses a fixed control snapshot.
     # Examples

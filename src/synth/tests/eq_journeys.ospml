@@ -1,0 +1,193 @@
+import synth::Equalisers
+
+// [DAW-MIX-BUS-EQ] The parametric EQ against its analog prototypes. The bilinear transform prewarped at a band's
+// frequency maps the prototype's `jΩ`, `Ω = tan (πf / rate) / tan (πf0 / rate)`, exactly onto the digital response
+// at `f`, so the complex response (magnitude and phase) must equal the prototype's at every rate, shape,
+// frequency, gain, Q and slope. The filter itself is then held to that response on swept tones.
+eqPi = 3.141592653589793
+
+cx (re, im) = { re = re, im = im }
+
+cxMul (a, b) = cx (a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re)
+
+cxDiv (a, b) =
+    size = b.re * b.re + b.im * b.im
+    cx ((a.re * b.re + a.im * b.im) / size, (a.im * b.re - a.re * b.im) / size)
+
+cxSize a = sqrt (a.re * a.re + a.im * a.im)
+
+// `c2 s² + c1 s + c0` at `s = jΩ`.
+cxQuad (c2, c1, c0, w) = cx (c0 - c2 * w * w, c1 * w)
+
+// A second-order prototype `(n2 s² + n1 s + n0) / (d2 s² + d1 s + d0)` at `jΩ`.
+proto (n, d, w) = cxDiv (cxQuad (listGet n 0 ?: 0.0, listGet n 1 ?: 0.0, listGet n 2 ?: 0.0, w), cxQuad (listGet d 0 ?: 0.0, listGet d 1 ?: 0.0, listGet d 2 ?: 0.0, w))
+
+warped (rate, f0, f) = tan (eqPi * f / rate) / tan (eqPi * f0 / rate)
+
+// The Butterworth cascade of order `n` (a first-order section when odd), low-pass or high-pass.
+butterworth (n, high, w) =
+    pairs = foldList (toList (range (1, intDiv n 2 + 1)), cx (1.0, 0.0), \(h, k) => cxMul (h, second (high, 1.0 / (2.0 * sin ((2.0 * toFloat k - 1.0) * eqPi / (2.0 * toFloat n))), w)))
+    match n % 2 == 1
+        true => cxMul (pairs, first (high, w))
+        false => pairs
+
+first (high, w) = match high
+    true => proto ([0.0, 1.0, 0.0], [0.0, 1.0, 1.0], w)
+    false => proto ([0.0, 0.0, 1.0], [0.0, 1.0, 1.0], w)
+
+second (high, q, w) = match high
+    true => proto ([1.0, 0.0, 0.0], [1.0, 1.0 / q, 1.0], w)
+    false => proto ([0.0, 0.0, 1.0], [1.0, 1.0 / q, 1.0], w)
+
+passed (band, high, w) = match band.slope == 12
+    true => second (high, band.q, w)
+    false => butterworth (intDiv band.slope 6, high, w)
+
+// The analog prototype of `band` at `jΩ` (RBJ's cookbook prototypes, with `A = 10^(dB/40)`).
+analog (band, w) =
+    a = pow (10.0, band.gain / 40.0)
+    r = sqrt a / band.q
+    match band.shape
+        synth::Bell => proto ([1.0, a / band.q, 1.0], [1.0, 1.0 / (a * band.q), 1.0], w)
+        synth::LowShelf => cxMul (cx (a, 0.0), proto ([1.0, r, a], [a, r, 1.0], w))
+        synth::HighShelf => cxMul (cx (a, 0.0), proto ([a, r, 1.0], [1.0, r, a], w))
+        synth::Notch => proto ([1.0, 0.0, 1.0], [1.0, 1.0 / band.q, 1.0], w)
+        synth::BandPass => proto ([0.0, 1.0 / band.q, 0.0], [1.0, 1.0 / band.q, 1.0], w)
+        synth::Tilt => proto ([0.0, a, 1.0], [0.0, 1.0, a], w)
+        synth::HighPass => passed (band, true, w)
+        synth::LowPass => passed (band, false, w)
+
+eqBand (shape, f0, gain, q, slope) = synth::EqBand(shape = shape, frequency = f0, gain = gain, q = q, slope = slope)
+
+eqClose (got, want, tolerance) = expect (cxSize (cx (got.re - want.re, got.im - want.im)) <= tolerance * (1.0 + cxSize want), true)
+
+eqProbes rate = [10.0, 20.0, 100.0, 440.0, 1000.0, 2500.0, 8000.0, 15000.0, 0.4 * rate, 0.49 * rate]
+
+// Every probe of one band's digital response equals its prototype's within 1e-6 (about 1e-5 dB and 1e-6 rad).
+eqMatches (rate, band) = forEachList (eqProbes rate, \f => succeeds (Equalisers::response (rate, [band], f), \h => eqClose (h, analog (band, warped (rate, band.frequency, f)), 0.000001)))
+
+eqRates = [44100.0, 48000.0, 96000.0]
+
+eqCentres rate = [30.0, 250.0, 1000.0, 6000.0, 0.45 * rate]
+
+eqShaped () = [synth::Bell, synth::LowShelf, synth::HighShelf, synth::Notch, synth::BandPass, synth::Tilt]
+
+eqPrototypeJourney () = forEachList (eqRates, \rate => forEachList (eqCentres rate, \f0 => forEachList ([0.1, 0.707, 4.0, 40.0], \q =>
+    forEachList (eqShaped (), \shape => forEachList ([-24.0, -9.5, 0.0, 3.0, 24.0], \gain => eqMatches (rate, eqBand (shape, f0, gain, q, 12))))
+    forEachList ([synth::HighPass, synth::LowPass], \shape => forEachList ([6, 12, 18, 24, 30, 36, 42, 48], \slope => eqMatches (rate, eqBand (shape, f0, 0.0, q, slope)))))))
+
+eqDecibels h = decibels (cxSize h)
+
+eqAt (rate, band, f, check) = succeeds (Equalisers::response (rate, [band], f), check)
+
+// The landmarks each shape promises, in dB at its centre and at Nyquist.
+eqMarks (f0, nyquist, gain) = [
+{ shape = synth::Bell, at = f0, level = gain }, { shape = synth::Bell, at = nyquist, level = 0.0 },
+{ shape = synth::LowShelf, at = f0, level = gain / 2.0 }, { shape = synth::LowShelf, at = nyquist, level = 0.0 },
+{ shape = synth::HighShelf, at = f0, level = gain / 2.0 }, { shape = synth::HighShelf, at = nyquist, level = gain },
+{ shape = synth::Tilt, at = f0, level = 0.0 }, { shape = synth::Tilt, at = nyquist, level = gain / 2.0 },
+{ shape = synth::BandPass, at = f0, level = 0.0 }]
+
+eqLandmarks (rate, f0, gain, q) =
+    forEachList (eqMarks (f0, rate / 2.0, gain), \m => eqAt (rate, eqBand (m.shape, f0, gain, q, 12), m.at, \h => near (eqDecibels h, m.level, 0.000001)))
+    eqAt (rate, eqBand (synth::Notch, f0, gain, q, 12), f0, \h => expect (cxSize h < 0.000001, true))
+    eqAt (rate, eqBand (synth::LowPass, f0, gain, q, 12), f0, \h => near (cxSize h, q, 0.000001 * q))
+    forEachList ([6, 18, 24, 30, 36, 42, 48], \slope => forEachList ([synth::LowPass, synth::HighPass], \shape => eqAt (rate, eqBand (shape, f0, gain, q, slope), f0, \h => near (eqDecibels h, -3.010299956639812, 0.000001))))
+
+eqLandmarkJourney () = forEachList (eqRates, \rate => forEachList ([50.0, 700.0, 5000.0, 0.3 * rate], \f0 => forEachList ([-24.0, -6.0, 1.5, 12.0, 24.0], \gain => forEachList ([0.3, 0.707, 2.0, 12.0], \q => eqLandmarks (rate, f0, gain, q)))))
+
+// Six tones on the 10 Hz grid, so 4800 frames hold whole cycles of each and the projections are exact.
+eqTones = [100.0, 470.0, 1000.0, 3330.0, 9990.0, 18000.0]
+
+eqSettle = 19200
+
+eqWindow = 4800
+
+eqInput i = foldList (eqTones, 0.0, \(sum, f) => sum + 0.1 * sin (2.0 * eqPi * f * toFloat i / rate))
+
+eqSignal () = mapList (toList (range (0, eqSettle + eqWindow)), eqInput)
+
+// The measured complex gain at `f`: the output projected on the tone's sine and cosine over the last window.
+eqMeasured (out, f) =
+    step = \(sum, i) => { re = sum.re + (listGet out i ?: 0.0) * sin (2.0 * eqPi * f * toFloat i / rate), im = sum.im + (listGet out i ?: 0.0) * cos (2.0 * eqPi * f * toFloat i / rate) }
+    sum = foldList (toList (range (eqSettle, eqSettle + eqWindow)), cx (0.0, 0.0), step)
+    cx (sum.re * 2.0 / (0.1 * toFloat eqWindow), sum.im * 2.0 / (0.1 * toFloat eqWindow))
+
+// Each tone leaves the filter at the response's magnitude and phase within 0.1% (0.0087 dB), and the second
+// channel, the first at half level, comes out at exactly half.
+eqFiltered (bands, signal) = succeeds (Equalisers::filtered ([signal, mapList (signal, \x => 0.5 * x)], rate, bands), \out =>
+    left = listGet out 0 ?: []
+    right = listGet out 1 ?: []
+    expect (length out, 2)
+    expect (length left, length signal)
+    forEachList (toList (range (0, length left)), \i => near (listGet right i ?: 9.0, 0.5 * (listGet left i ?: 0.0), 0.000000000001))
+    forEachList (eqTones, \f => succeeds (Equalisers::response (rate, bands, f), \want => eqClose (eqMeasured (left, f), want, 0.001))))
+
+eqSwept () = [
+[eqBand (synth::Bell, 1000.0, 12.0, 2.0, 12)], [eqBand (synth::Bell, 470.0, -24.0, 8.0, 12)], [eqBand (synth::LowShelf, 300.0, 9.0, 0.707, 12)],
+[eqBand (synth::HighShelf, 4000.0, -12.0, 1.0, 12)], [eqBand (synth::Notch, 3330.0, 0.0, 4.0, 12)], [eqBand (synth::BandPass, 1000.0, 0.0, 1.5, 12)],
+[eqBand (synth::Tilt, 1200.0, 6.0, 1.0, 12)], [eqBand (synth::HighPass, 800.0, 0.0, 0.707, 6)], [eqBand (synth::HighPass, 800.0, 0.0, 3.0, 12)],
+[eqBand (synth::HighPass, 500.0, 0.0, 1.0, 48)], [eqBand (synth::LowPass, 2000.0, 0.0, 1.0, 18)], [eqBand (synth::LowPass, 6000.0, 0.0, 1.0, 36)],
+[eqBand (synth::LowPass, 1000.0, 0.0, 0.5, 12)],
+[eqBand (synth::HighPass, 60.0, 0.0, 0.707, 24), eqBand (synth::LowShelf, 200.0, 4.0, 0.707, 12), eqBand (synth::Bell, 1000.0, -6.0, 2.0, 12), eqBand (synth::Bell, 3330.0, 9.0, 4.0, 12), eqBand (synth::HighShelf, 8000.0, 3.0, 0.707, 12), eqBand (synth::Notch, 9990.0, 0.0, 10.0, 12), eqBand (synth::Tilt, 1500.0, -3.0, 1.0, 12), eqBand (synth::LowPass, 16000.0, 0.0, 1.0, 30)]]
+
+eqSweptJourney () =
+    signal = eqSignal ()
+    forEachList (eqSwept (), \bands => eqFiltered (bands, signal))
+
+// A chain's response is the product of its bands' responses.
+eqChained (bands, f) = succeeds (Equalisers::response (rate, bands, f), \whole =>
+    parts = foldList (bands, cx (1.0, 0.0), \(h, band) => cxMul (h, Equalisers::response (rate, [band], f) ?: cx (0.0, 0.0)))
+    eqClose (whole, parts, 0.000000001))
+
+// At 0 dB a bell, shelf or tilt is the identity: every sample comes back within 1e-9, at any frequency and Q.
+eqFlat () =
+    signal = mapList (toList (range (0, 2400)), eqInput)
+    forEachList ([synth::Bell, synth::LowShelf, synth::HighShelf, synth::Tilt], \shape => forEachList ([10.0, 90.0, 1000.0, 12000.0, 23500.0], \f0 => forEachList ([0.1, 1.0, 40.0], \q =>
+        succeeds (Equalisers::filtered ([signal], rate, [eqBand (shape, f0, 0.0, q, 12)]), \out => forEachList (toList (range (0, length signal)), \i => near (listGet (listGet out 0 ?: []) i ?: 9.0, listGet signal i ?: 0.0, 0.000000001))))))
+    succeeds (Equalisers::filtered ([signal, [], [1.0]], rate, []), \out => expect (out, [signal, [], [1.0]]))
+
+// Every section of every band at the extremes keeps its poles inside the unit circle, and its impulse response
+// stays finite and bounded.
+eqStable (r, band) = succeeds (Equalisers::sections (r, [band]), \all =>
+    forEachList (all, \s => expect (abs s.a2 < 1.0 && abs s.a1 < 1.0 + s.a2, true))
+    succeeds (Equalisers::filtered ([listConcat [1.0] (mapList (toList (range (0, 4799)), \_ => 0.0))], r, [band]), \out => forEachList (listGet out 0 ?: [], \y => expect (y == y && abs y < 10000.0, true))))
+
+eqExtreme (r, f0, q, gain) =
+    forEachList (eqShaped (), \shape => eqStable (r, eqBand (shape, f0, gain, q, 12)))
+    forEachList ([6, 12, 18, 48], \slope => forEachList ([synth::HighPass, synth::LowPass], \shape => eqStable (r, eqBand (shape, f0, gain, q, slope))))
+
+eqExtremes () = forEachList ([8000.0, 44100.0, 192000.0, 384000.0], \r => forEachList ([10.0, 0.49 * r], \f0 => forEachList ([0.1, 40.0], \q => forEachList ([-24.0, 24.0], \gain => eqExtreme (r, f0, q, gain)))))
+
+eqCounts () =
+    forEachList ([[6, 1], [12, 1], [18, 2], [24, 2], [30, 3], [36, 3], [42, 4], [48, 4]], \pair => forEachList ([synth::HighPass, synth::LowPass], \shape =>
+        succeeds (Equalisers::sections (rate, [eqBand (shape, 1000.0, 0.0, 1.0, listGet pair 0 ?: 0)]), \all => expect (length all, listGet pair 1 ?: -1))))
+    forEachList (eqShaped (), \shape => succeeds (Equalisers::sections (rate, [eqBand (shape, 1000.0, 3.0, 1.0, 12)]), \all => expect (length all, 1)))
+    eight = mapList (toList (range (0, 8)), \i => eqBand (synth::Bell, 100.0 * toFloat (i + 1), 1.0, 1.0, 12))
+    succeeds (Equalisers::sections (rate, eight), \all => expect (length all, 8))
+    forEachList ([20.0, 1000.0, 17000.0], \f => eqChained (eight, f))
+
+eqWhy = "An EQ needs a rate of 8 to 384 kHz and at most 8 bands, each at 10 Hz to 0.49 of the rate, a gain of -24 to 24 dB, a Q of 0.1 to 40 and a slope of 6 to 48 dB/oct in steps of 6."
+
+eqRefused (r, bands) =
+    refusedWith (Equalisers::sections (r, bands), eqWhy)
+    refusedWith (Equalisers::response (r, bands, 1000.0), eqWhy)
+    refusedWith (Equalisers::filtered ([[0.5, -0.5]], r, bands), eqWhy)
+
+eqRefusals () =
+    good = eqBand (synth::Bell, 1000.0, 3.0, 1.0, 12)
+    eqRefused (7999.0, [good])
+    eqRefused (384001.0, [good])
+    eqRefused (rate, mapList (toList (range (0, 9)), \_ => good))
+    forEachList ([eqBand (synth::Bell, 9.9, 0.0, 1.0, 12), eqBand (synth::Bell, 23521.0, 0.0, 1.0, 12), eqBand (synth::LowShelf, 1000.0, -24.1, 1.0, 12), eqBand (synth::HighShelf, 1000.0, 24.1, 1.0, 12), eqBand (synth::Notch, 1000.0, 0.0, 0.09, 12), eqBand (synth::BandPass, 1000.0, 0.0, 40.1, 12), eqBand (synth::HighPass, 1000.0, 0.0, 1.0, 0), eqBand (synth::LowPass, 1000.0, 0.0, 1.0, 5), eqBand (synth::LowPass, 1000.0, 0.0, 1.0, 54), eqBand (synth::HighPass, 1000.0, 0.0, 1.0, 13)], \bad =>
+        eqRefused (rate, [bad])
+        eqRefused (rate, [good, bad, good]))
+
+eqJourney () =
+    eqPrototypeJourney ()
+    eqLandmarkJourney ()
+    eqSweptJourney ()
+    eqFlat ()
+    eqExtremes ()
+    eqCounts ()
+    eqRefusals ()

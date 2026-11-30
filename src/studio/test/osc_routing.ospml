@@ -1,0 +1,122 @@
+// [DAW-OSC-MODULE] [DAW-OSC-CHECK] OSC messages routed to OSC in modules: every method at its edges, each refusal
+// with its reason, prefixes nested and shared, bundles opened in order and a damaged datagram refused whole.
+
+oscMessage (address, arguments) = osc::OscMessage(address = address, arguments = arguments)
+
+noteMessage (address, pitch, velocity) = oscMessage (address, [osc::OscInt(whole = pitch), osc::OscFloat(real = velocity)])
+
+controlMessage (address, value) = oscMessage (address, [osc::OscFloat(real = value)])
+
+playerOne = "/orchestra/1"
+
+oscSilence = "/osc/silence"
+
+// Each module listening, by the prefix it was given.
+oscListening () = [daw::OscReceiver(receiver = 1, prefix = "/osc"), daw::OscReceiver(receiver = 2, prefix = playerOne), daw::OscReceiver(receiver = 3, prefix = "/orchestra/2"), daw::OscReceiver(receiver = 4, prefix = "/osc"), daw::OscReceiver(receiver = 5, prefix = "/orchestra/1/drums")]
+
+oscPlayedAs (outcome, want) = match outcome
+    Success event => expect (structuralEquals (event, want), true)
+    Error why => expect (why, "played")
+
+oscRefusedAs (outcome, want) = match outcome
+    Success _ => expect ("played", want)
+    Error why => expect (why, want)
+
+oscReachedFrom (listening, message, receivers) = match daw::OscRoutes::delivered (listening, message)
+    Error why => expect (why, "delivered")
+    Success deliveries => expect (structuralEquals (mapList (deliveries, \held => held.receiver), receivers), true)
+
+oscReachedBy (message, receivers) = oscReachedFrom (oscListening (), message, receivers)
+
+oscPitches = [0, 1, 36, 41, 60, 64, 69, 100, 126, 127]
+
+oscVelocities = [0.0, 0.000001, 0.25, 0.5, 0.75, 0.999999, 1.0]
+
+controlValues = [0.0, 0.0001, 0.125, 0.5, 0.875, 1.0]
+
+oscNoteTakes = "An OSC note takes a pitch (i) and a velocity (f)."
+
+// Every pitch at every velocity, every control at every value and silence, each under every prefix a module has.
+oscPlayedJourney () = forEachList (["/osc", playerOne, "/orchestra/2", "/orchestra/1/drums", "/a", "/a/b/c/d"], \prefix =>
+    forEachList (oscPitches, \pitch => forEachList (oscVelocities, \velocity =>
+        oscPlayedAs (daw::OscRoutes::played (prefix, noteMessage ("${prefix}/note", pitch, velocity)), daw::OscPlayedNote(pitch = pitch, velocity = velocity))))
+    forEachList (toList (range (1, 9)), \outlet => forEachList (controlValues, \value =>
+        oscPlayedAs (daw::OscRoutes::played (prefix, controlMessage ("${prefix}/control/${outlet}", value)), daw::OscPlayedControl(outlet = outlet, value = value))))
+    oscPlayedAs (daw::OscRoutes::played (prefix, oscMessage ("${prefix}/silence", [])), daw::OscPlayedSilence))
+
+// [DAW-OSC-CHECK] Out of range, mistyped, missing and extra arguments, unknown methods and controls: each refused with its reason.
+oscRefusalJourney () =
+    forEachList ([-1, 128, 255, 1000, -2147483648, 2147483647], \pitch => refusedAt (noteMessage ("/osc/note", pitch, 0.5), "An OSC pitch is 0 to 127."))
+    forEachList ([-0.000001, -1.0, 1.000001, 2.0, 127.0], \velocity => refusedAt (noteMessage ("/osc/note", 60, velocity), "An OSC velocity is 0 to 1."))
+    forEachList ([-0.000001, -1.0, 1.000001, 10.0], \value => refusedAt (controlMessage ("/osc/control/3", value), "An OSC control value is 0 to 1."))
+    forEachList (["0", "9", "10", "01", "a", "", "1/2", "-1", "88"], \outlet => refusedAt (controlMessage ("/osc/control/${outlet}", 0.5), "An OSC control is numbered 1 to 8."))
+    forEachList (["/osc/notes", "/osc/Note", "/osc/play", "/osc/control", "/osc/silence/now", "/osc/note/1", "/osc/"], \address => refusedAt (oscMessage (address, []), "An OSC in module answers note, control/1 to control/8 and silence."))
+    forEachList (["/os/note", "/oscx/note", "/osc", "/OSC/note", "/orchestra/note", "/orchestra/3/note", "/"], \address => oscRefusedAs (daw::OscRoutes::delivered (oscListening (), oscMessage (address, [])), "No OSC in module or project address answers ${address}."))
+    forEachList (argumentRefusals (), \row => forEachList (row.lists, \arguments => refusedAt (oscMessage (row.address, arguments), row.why)))
+
+// Each method given the wrong number or types of arguments, with the reason each is refused.
+argumentRefusals () = [{ address = "/osc/note", why = oscNoteTakes, lists = [[], [osc::OscInt(whole = 60)], [osc::OscInt(whole = 60), osc::OscFloat(real = 0.5), osc::OscFloat(real = 0.5)]] }, { address = "/osc/note", why = "An OSC pitch is an int (i).", lists = [[osc::OscFloat(real = 60.0), osc::OscFloat(real = 0.5)], [osc::OscText(text = "60"), osc::OscFloat(real = 0.5)], [osc::OscBlob(bytes = [60]), osc::OscFloat(real = 0.5)]] }, { address = "/osc/note", why = floatTakes, lists = [[osc::OscInt(whole = 60), osc::OscInt(whole = 1)], [osc::OscInt(whole = 60), osc::OscText(text = "1")]] }, { address = "/osc/control/1", why = "An OSC control takes one value (f).", lists = [[], [osc::OscFloat(real = 0.5), osc::OscFloat(real = 0.5)]] }, { address = "/osc/control/1", why = floatTakes, lists = [[osc::OscInt(whole = 1)]] }, { address = oscSilence, why = "OSC silence takes no arguments.", lists = [[osc::OscInt(whole = 0)], [osc::OscFloat(real = 0.0)], [osc::OscText(text = "")]] }]
+
+floatTakes = "An OSC velocity or value is a float (f)."
+
+refusedAt (message, why) = oscRefusedAs (daw::OscRoutes::played ("/osc", message), why)
+
+// Two modules on one prefix both hear it; a nested prefix takes its own messages and leaves the rest to its parent.
+oscDeliveryJourney () =
+    forEachList ([oscMessage (oscSilence, []), noteMessage ("/osc/note", 60, 0.5), controlMessage ("/osc/control/8", 1.0)], \message => oscReachedBy (message, [1, 4]))
+    oscReachedBy (oscMessage (oscSilence, []), [1, 4])
+    oscReachedBy (oscMessage ("/orchestra/1/silence", []), [2])
+    oscReachedBy (oscMessage ("/orchestra/2/silence", []), [3])
+    oscReachedBy (oscMessage ("/orchestra/1/drums/silence", []), [5])
+    oscReachedBy (noteMessage ("/orchestra/1/drums/note", 36, 1.0), [5])
+    oscReachedBy (controlMessage ("/orchestra/1/control/1", 0.25), [2])
+    forEachList (rotations (), \order => oscReachedFrom (order, oscMessage ("/orchestra/1/drums/silence", []), [5]))
+    forEachList (["/osc", playerOne, "/orchestra/12", "/a/b", "/x_y", "/~"], \text => expect (daw::OscRoutes::prefix text, true))
+    forEachList (["", "/", "osc", "/osc/", "/a b", "/a*", "/a?", "/[a]", "/{a}", "/a,b", "/a#", "/é"], \text => expect (daw::OscRoutes::prefix text, false))
+
+// The listening modules in every rotation: who hears a message never depends on the order they were added.
+rotations () = mapList (toList (range (0, length (oscListening ()))), \turn => listConcat (synth::Sequences::drop (oscListening (), turn)) (synth::Sequences::take (oscListening (), turn)))
+
+// Datagrams are written by `@osprey/osc`, whose own journeys hold its bytes to the OSC 1.0 specification.
+datagram packet = match osc::Osc::encode packet
+    Error why =>
+        expect (why, "written")
+        []
+    Success bytes => bytes
+
+single message = osc::OscSingle(message = message)
+
+bundleOf elements = osc::OscBundle(seconds = 0, fraction = 1, elements = elements)
+
+silencePacket () = single (oscMessage (oscSilence, []))
+
+notePacket () = single (noteMessage ("/orchestra/2/note", 64, 0.5))
+
+strayPacket () = single (oscMessage ("/nobody", []))
+
+routedAs (packet, want) = match daw::OscRoutes::received (oscListening (), datagram packet)
+    Error why => expect (why, "received")
+    Success routed => expect (structuralEquals (routed, want), true)
+
+silencedOsc () = daw::OscRouted(deliveries = [daw::OscDelivery(receiver = 1, played = daw::OscPlayedSilence), daw::OscDelivery(receiver = 4, played = daw::OscPlayedSilence)])
+
+struckThree () = daw::OscRouted(deliveries = [daw::OscDelivery(receiver = 3, played = daw::OscPlayedNote(pitch = 64, velocity = 0.5))])
+
+unanswered () = daw::OscRefused(reason = "No OSC in module or project address answers /nobody.")
+
+// A datagram `@osprey/osc` refuses is refused whole, with its reason.
+datagramRefused bytes = match daw::OscRoutes::received (oscListening (), bytes)
+    Success _ => expect ("routed", "refused")
+    Error why => expect (length why > 0, true)
+
+// A datagram's messages in written order, bundles nested and opened in place; a refused message refuses only itself.
+oscDatagramJourney () =
+    routedAs (silencePacket (), [silencedOsc ()])
+    routedAs (notePacket (), [struckThree ()])
+    routedAs (bundleOf [silencePacket (), notePacket (), strayPacket (), silencePacket ()], [silencedOsc (), struckThree (), unanswered (), silencedOsc ()])
+    routedAs (bundleOf [bundleOf [notePacket ()], silencePacket (), bundleOf [bundleOf [strayPacket (), notePacket ()]]], [struckThree (), silencedOsc (), unanswered (), struckThree ()])
+    routedAs (bundleOf [], [])
+    noteBytes = datagram (notePacket ())
+    expect (length noteBytes, 32)
+    forEachList (toList (range (0, length noteBytes)), \count => datagramRefused (synth::Sequences::take (noteBytes, count)))
+    forEachList ([[1, 2, 3], [47, 111, 115, 99], [0, 0, 0, 0, 0, 0, 0, 0], [35, 98, 117, 110, 100, 108, 101, 0]], datagramRefused)
