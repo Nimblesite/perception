@@ -11,6 +11,7 @@ durationSpreadKey = "durationSpread"
 positionSpreadKey = "positionSpread"
 variationSeedKey = "variationSeed"
 unitFour = [1.0, 1.0, 1.0, 1.0]
+retainedFour = [0.25, 0.5, 0.75, 1.0]
 invalidGrainVariationSeed = "Invalid grain variation seed."
 swingFour = [0.5, -0.5, 0.25, -0.25]
 invalidGrainSchedulerState = "Invalid grain scheduler state or block size."
@@ -159,7 +160,7 @@ captureJourney writer =
     use first <- succeeds (GrainCapture::write (writer, [0.0, 0.25]))
     use second <- succeeds (GrainCapture::write (first, [0.5, 0.75, 1.0]))
     use frozen <- succeeds (GrainCapture::freeze second)
-    expect (structuralEquals (frozen.samples, [0.25, 0.5, 0.75, 1.0]) && frozen.written == 5, true)
+    expect (structuralEquals (frozen.samples, retainedFour) && frozen.written == 5, true)
     refusedWith (GrainCapture::write (frozen, [0.0]), "Resume capture before writing.")
     succeeds (GrainCapture::resource (frozen, "captured", 60.0), \resource =>
         expect (resource.sampleRate == 24000 && resource.sourceChannels == 1, true)
@@ -167,7 +168,7 @@ captureJourney writer =
     succeeds (GrainCapture::thaw frozen, \resumed =>
         succeeds (GrainCapture::write (resumed, [-1.0, 0.0, 0.25, 0.5, 0.75]), \next =>
             expect (next.written == 10 && structuralEquals (next.samples, [0.0, 0.25, 0.5, 0.75]), true)
-            sameStructure (frozen.samples, [0.25, 0.5, 0.75, 1.0])))
+            sameStructure (frozen.samples, retainedFour)))
 
 sourceJourneys () =
     succeeds (GrainCapture::prepare (4, 24000), captureJourney)
@@ -303,6 +304,8 @@ grainValidationJourney () =
 grainEventOrderJourney () =
     controls = leftAsr (1.0, 5, 0.5)
     succeeds (Grains::prepare ([0.25, -0.25, 0.5, -0.5], 2), \pool =>
+        // `count` identical events at frame 0: 2,048 fills the block's event capacity and 2,049 exceeds it.
+        crowded = \count => Grains::scheduled (pool, 4, mapList (grainQuiet count, \_ => synth::GrainEvent(position = 0, controls = controls)))
         events = [synth::GrainEvent(position = 2, controls = controls(pan = -1.0)), synth::GrainEvent(position = 2, controls = controls(start = 1.0, pan = 1.0))]
         succeeds (Grains::scheduled (pool, 4, events), \rendered =>
             // Nothing sounds before the event sample, and the new grain's first frame is the zero endpoint.
@@ -314,38 +317,43 @@ grainEventOrderJourney () =
         // The half-open block window: events before the block or at its end belong elsewhere.
         forEachList ([[synth::GrainEvent(position = -1, controls = controls)], [synth::GrainEvent(position = 4, controls = controls)], [synth::GrainEvent(position = 2, controls = controls), synth::GrainEvent(position = 1, controls = controls)]],
         \events => refusedWith (Grains::scheduled (pool, 4, events), "Grain events must be ordered and belong to this block's half-open sample interval."))
-        refusedWith (Grains::scheduled (pool, 4, mapList (grainQuiet 2049, \_ => synth::GrainEvent(position = 0, controls = controls))), "Invalid grain block size, clock or event capacity.")
-        succeeds (Grains::scheduled (pool, 4, mapList (grainQuiet 2048, \_ => synth::GrainEvent(position = 0, controls = controls))), \many =>
-            expect (length many.left, 4)))
+        refusedWith (crowded 2049, "Invalid grain block size, clock or event capacity.")
+        succeeds (crowded 2048, \many => expect (length many.left, 4)))
 
 // One transposition row per resource: the requested note at the graph's 48 kHz rate.
 playbackWants (resources, rows) = forEachList (resources, \resource => forEachList (rows, \held => succeeds (SampleResources::playbackRate (resource, held.note, 48000.0), \speed => near (speed, held.want, 0.000000000001))))
+
+// A 48 kHz capture of `frames`, frozen and handed to `check`: the resource the graph consumes.
+frozenCapture (frames, check) = succeeds (GrainCapture::prepare (length frames, 48000), \writer => succeeds (GrainCapture::write (writer, frames), \held => succeeds (GrainCapture::freeze held, check)))
+
+// A 44.1 kHz stereo float32 WAV from four 32-bit sample words.
+floatWave words = wavFloat (2, 44100, wavJoin (mapList (words, wavWord32)))
 
 // [SYNTH-SAMPLES-IMPORT] The pure preparation API preserves rate, channels and interleaved PCM and tunes by root.
 // The little-endian RIFF bytes come from the shared builders in wave_journeys.
 grainImportJourney () =
     // The mono grain consumer uses equal half weights: (1.0 + -1.0)/2 = 0 and (0.5 + 0.25)/2 = 0.375.
-    stereo = wavFile (3, 2, 44100, 32, wavJoin [wavWord32 1065353216, wavWord32 3212836864, wavWord32 1056964608, wavWord32 1048576000])
+    stereo = floatWave [1065353216, 3212836864, 1056964608, 1048576000]
     succeeds (SampleResources::decodeWave ("stereo", 69.0, stereo), \resource =>
         exactRows ([{ got = resource.sampleRate, want = 44100 }, { got = resource.sourceChannels, want = 2 }, { got = (synth::Resources::sample resource).frames, want = 2 }])
         expect (resource.rootFrequency, 440.0)
         sameSamples (resource.samples, [1.0, -1.0, 0.5, 0.25])
-        reversed = wavFile (3, 2, 44100, 32, wavJoin [wavWord32 3212836864, wavWord32 1065353216, wavWord32 1048576000, wavWord32 1056964608])
+        reversed = floatWave [3212836864, 1065353216, 1048576000, 1056964608]
         succeeds (SampleResources::decodeWave ("stereo", 69.0, reversed), \other =>
             expect ((synth::Resources::sample other).hash != (synth::Resources::sample resource).hash, true))
         succeeds (GrainGraph::prepare (grainTestNode (resource, 4, 7)), \cloud => sameSamples (cloud.pool.source, [0.0, 0.375])))
     // 24-bit PCM at its original rate, still mono, tuned from MIDI 60.
-    succeeds (SampleResources::decodeWave ("mono24", 60.0, wavFile (1, 1, 96000, 24, [0, 0, 64, 0, 0, 192])), \resource =>
+    succeeds (SampleResources::decodeWave ("mono24", 60.0, wavPcm (1, 96000, 24, [0, 0, 64, 0, 0, 192])), \resource =>
         exactRows ([{ got = resource.sampleRate, want = 96000 }, { got = resource.sourceChannels, want = 1 }])
         sameSamples (resource.samples, [0.5, -0.5])
         near (resource.rootFrequency, 261.6255653005986, 0.000000001))
     // Unknown chunks are skipped within checked lengths and padding.
-    skipped = wavPack [wavMonoFmt (), wavChunk ("LIST", [7, 8, 9]), wavChunk ("data", [0, 64, 0, 128])]
-    succeeds (SampleResources::decodeWave ("skipped", 69.0, skipped), \resource => sameSamples (resource.samples, [0.5, -1.0]))
+    skipped = wavPack [wavMonoFmt (), wavChunk ("LIST", [7, 8, 9]), wavMonoData ()]
+    decodesAs (SampleResources::decodeWave ("skipped", 69.0, skipped), [0.5, -1.0])
     // Duplicate data chunks, truncated bodies and single-frame files are explicit errors.
-    refusedWith (SampleResources::decodeWave ("dupe", 69.0, wavPack [wavMonoFmt (), wavChunk ("data", [0, 64, 0, 128]), wavChunk ("data", [0, 64])]), "Duplicate WAV data chunk.")
+    refusedWith (SampleResources::decodeWave ("dupe", 69.0, wavPack [wavMonoFmt (), wavMonoData (), wavChunk ("data", [0, 64])]), "Duplicate WAV data chunk.")
     refusedWith (SampleResources::decodeWave ("cut", 69.0, wavPack [wavMonoFmt (), wavJoin [wavText "data", wavWord32 100]]), "Truncated WAV chunk body or padding.")
-    refusedWith (SampleResources::decodeWave ("one", 69.0, wavFile (1, 1, 48000, 16, [0, 64])), "WAV requires 2–1048576 complete sample frames.")
+    refusedWith (SampleResources::decodeWave ("one", 69.0, wavPcm (1, 48000, 16, [0, 64])), "WAV requires 2–1048576 complete sample frames.")
     // Transposition uses the rate ratio times the pitch ratio, never the file length.
     shortWave = synth::WaveSamples(sampleRate = 48000, channels = 1, frames = 4, samples = swingFour)
     longWave = synth::WaveSamples(sampleRate = 48000, channels = 1, frames = 64, samples = grainQuiet 64)
@@ -355,7 +363,7 @@ grainImportJourney () =
     // [SYNTH-ADVANCED-GRANULAR] Pitch spans -24..+24 semitones; a 96 kHz source doubles the read increment.
     succeeds (SampleResources::fromWave ("high", 60.0, shortWave(sampleRate = 96000)), \high =>
         playbackWants ([high], [{ note = 36.0, want = 0.5 }, { note = 84.0, want = 8.0 }, { note = 96.0, want = 16.0 }])
-        refusedAs (SampleResources::playbackRate (high, 97.0, 48000.0), "capacity", "The requested sample transposition exceeds the grain rate limit."))
+        transpositionRefused (high, 97.0))
 
 // [SYNTH-SAMPLES-IMPORT] The granular node takes the resource; its default rate compensates the source rate.
 grainDescriptorJourney () =
@@ -381,8 +389,7 @@ grainDescriptorJourney () =
 grainCaptureBoundsJourney () =
     forEachList ([{ capacity = 1, rate = 24000 }, { capacity = 1048577, rate = 24000 }, { capacity = 4, rate = 7999 }, { capacity = 4, rate = 192001 }], \c =>
         refusedWith (GrainCapture::prepare (c.capacity, c.rate), "Capture requires 2–1048576 mono frames at 8–192 kHz."))
-    succeeds (GrainCapture::prepare (2, 8000), \smallest => expect (smallest.capacity, 2))
-    succeeds (GrainCapture::prepare (1048576, 192000), \largest => expect (largest.sampleRate, 192000))
+    forEachList ([{ capacity = 2, rate = 8000 }, { capacity = 1048576, rate = 192000 }], \c => succeeds (GrainCapture::prepare (c.capacity, c.rate), \writer => exactRows ([{ got = writer.capacity, want = c.capacity }, { got = writer.sampleRate, want = c.rate }])))
     succeeds (GrainCapture::prepare (3, 48000), \writer =>
         refusedWith (GrainCapture::write (writer, grainQuiet 2049), invalidCaptureStateBlock)
         // Forged capture state is refused rather than silently repaired.
@@ -437,12 +444,10 @@ registerGrainJourneys () =
         kit = resourceOf ("kit", 48000, 2, 440.0, [0.5, -0.5])
         forEachList ([kit(name = ""), kit(sampleRate = 7999), kit(sampleRate = 192001), kit(sourceChannels = 3), kit(rootFrequency = 0.5), kit(rootFrequency = 20000.5)], \bad =>
             expect (SampleResources::metadata bad, false))
-        refusedWith (SampleResources::prepare (kit(samples = [0.5, 1.5])), grainBadSource ())
-        refusedWith (SampleResources::prepare (kit(sampleRate = 192001)), "Invalid sample resource name, sample rate, source channels or root frequency.")
+        prepareRefused (kit(samples = [0.5, 1.5]), grainBadSource ())
+        prepareRefused (kit(sampleRate = 192001), "Invalid sample resource name, sample rate, source channels or root frequency.")
         // A frozen capture becomes the same tuned mono resource the graph consumes.
-        use writer <- succeeds (GrainCapture::prepare (2, 48000))
-        use held <- succeeds (GrainCapture::write (writer, [0.25, -0.25]))
-        use frozen <- succeeds (GrainCapture::freeze held)
+        use frozen <- frozenCapture ([0.25, -0.25])
         use resource <- succeeds (GrainCapture::resource (frozen, "capture", 69.0))
         expect (SampleResources::metadata resource, true)
         expect (resource.rootFrequency, 440.0)

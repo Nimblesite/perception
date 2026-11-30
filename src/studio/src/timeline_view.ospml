@@ -60,20 +60,23 @@ module TimelineView
     (** The header's hit areas: the page tabs, then Play and Stop ([DAW-HEADER]). *)
     export headerAreas editor = Header::songAreas editor
 
-    (** The page's place among the header tabs. *)
-    export pageIndex page = match page
-        PatchPage => 0
-        TimelinePage => 1
-        MixPage => 2
+    (** The page's place in the order Track patch, Timeline, Bus routing: the scene cache and the cards key on it. *)
+    export pageIndex page = ui::Lists::position ([PatchPage, TimelinePage, MixPage], \shown => shown == page)
 
     track editor = listGet editor.song.tracks editor.track
 
+    // `value`, never under `floor`: one bar of beats, a roll's thirteen pitch rows.
+    least (floor, value) = ui::Pick::either (value < floor, floor, value)
+
     songBeats song =
         duration = daw::Arrangements::beats song
-        ui::Pick::either (duration < 4.0, 4.0, duration)
+        least (4.0, duration)
 
     (** The song's length in beats, never under one bar. *)
     export beats editor = songBeats editor.song
+
+    // The track count as the lanes' geometry takes it.
+    trackCount editor = toFloat (length editor.song.tracks)
 
     spanFor (editor, duration) = TimelineGeometry::laneSpan (duration, editor.laneZoom)
 
@@ -122,7 +125,7 @@ module TimelineView
         false => editor(laneTop = top, laneTraces = traces (editor.song, editor.laneZoom, editor.laneStart, top), revision = satAdd editor.revision 1)
 
     (** The first lane to show so track `index` is in view, moving the lanes no further than that needs. *)
-    export keeping (editor, index) = floatToInt (TimelineGeometry::keptTop (toFloat editor.laneTop, toFloat index, toFloat pageSize, toFloat (length editor.song.tracks))) ?: 0
+    export keeping (editor, index) = whole (TimelineGeometry::keptTop (toFloat editor.laneTop, toFloat index, toFloat pageSize, trackCount editor))
 
     // [DAW-LAYOUT-FILL] More tracks than lanes: the lanes scroll, one row at a time.
     scrolls editor = length editor.song.tracks > pageSize
@@ -133,7 +136,7 @@ module TimelineView
         ui::Lists::flatten (mapList (voice.notes, \note => segment (top, height, origin, span, low, high, note)))
 
     // A note outside the beats span draws nothing; one that crosses an edge is cut there.
-    segment (top, height, origin, span, low, high, note: daw::Note) =
+    segment (top, height, origin, span, low, high, note) =
         left = TimelineGeometry::laneX (note.start, origin, span)
         right = TimelineGeometry::laneX (note.start + note.length, origin, span)
         near = TimelineGeometry::laneEdge left
@@ -149,10 +152,7 @@ module TimelineView
         height = rowHeight
         span = TimelineGeometry::laneSpan (songBeats song, zoom)
         origin = TimelineGeometry::laneFirst (start, span, songBeats song)
-        mapList (toList (range (0, length song.tracks)), \i =>
-            match listGet song.tracks i
-                Error _ => []
-                Success voice => noteTrace (voice, TimelineGeometry::rowY (toFloat (satSub i top), height), height, origin, span))
+        Sequences::mapIndexed (song.tracks, \(i, voice) => noteTrace (voice, TimelineGeometry::rowY (toFloat (satSub i top), height), height, origin, span))
 
     traceShape (steps, colour) = Scenes::path (steps, ui::Line(width = 1.7, dashes = [], bevel = false), ui::Solid(tint = Scenes::hex (shiftRight colour 8, 1.0)), 4)
 
@@ -227,21 +227,21 @@ module TimelineView
                 Success voice => listConcat all (lane (editor, index, voice)))
         ui::Lists::flatten [heading, ruler (editor, duration, window.origin, window.span), rows, markers (editor, window.origin, window.span)]
 
-    scroll editor = match scrolls editor
-        false => []
-        true =>
-            count = toFloat (length editor.song.tracks)
-            [box (1119.0, 221.0, 5.0, 217.0, panelInk (), 6), box (1119.0, TimelineGeometry::thumbTop (toFloat editor.laneTop, count), 5.0, TimelineGeometry::thumbHeight (toFloat pageSize, count), dim (), 7)]
+    scroll editor = ui::Pick::either (scrolls editor, [], [box (1119.0, 221.0, 5.0, 217.0, panelInk (), 6), box (1119.0, TimelineGeometry::thumbTop (toFloat editor.laneTop, trackCount editor), 5.0, TimelineGeometry::thumbHeight (toFloat pageSize, trackCount editor), dim (), 7)])
+
+    overLanes (x, y, bottom) = y >= 193.0 && y < bottom && x >= 198.0 && x <= 1098.0
+
+    holds (x, window, beat) = TimelineGeometry::grabs (x, TimelineGeometry::laneX (beat, window.origin, window.span))
 
     // [DAW-TRANSPORT-RANGE] A press on a marker's handle or anywhere down its line takes hold of that marker alone:
     // the start and the end move independently.
-    grabbed (editor, x, y) = match y >= 193.0 && y < 438.0 && x >= 198.0 && x <= 1098.0
+    grabbed (editor, x, y) = match overLanes (x, y, 438.0)
         false => Error(message = "No marker here.")
         true =>
             window = laneWindow (editor, beats editor)
-            match TimelineGeometry::grabs (x, TimelineGeometry::laneX (DawSession::rangeStart editor, window.origin, window.span))
+            match holds (x, window, DawSession::rangeStart editor)
                 true => Success(value = MoveStart(bar = editor.playStart))
-                false => match TimelineGeometry::grabs (x, TimelineGeometry::laneX (DawSession::rangeEnd editor, window.origin, window.span))
+                false => match holds (x, window, DawSession::rangeEnd editor)
                     true => Success(value = MoveEnd(bar = endAt (editor, x)))
                     false => Error(message = "No marker here.")
 
@@ -252,7 +252,7 @@ module TimelineView
     (** Every lane's hit area: a press on a marker takes hold of it; elsewhere a tap picks the track at that bar,
         and its name opens the patch. *)
     export laneAt (editor, x, y) = match x >= 1113.0 && x < 1132.0 && y >= 221.0 && y < 438.0 && scrolls editor
-        true => Success(value = ScrollLanes(top = floatToInt (TimelineGeometry::scrollTop (y, toFloat pageSize, toFloat (length editor.song.tracks))) ?: 0))
+        true => Success(value = ScrollLanes(top = whole (TimelineGeometry::scrollTop (y, toFloat pageSize, trackCount editor))))
         false => marked (editor, x, y)
 
     lanePick (editor, x, y) =
@@ -271,7 +271,7 @@ module TimelineView
     // The bar under `x`, kept inside the song so Play always has music under it.
     barAt (editor, x) =
         duration = beats editor
-        floatToInt (TimelineGeometry::playableBar (beatAt (editor, x, duration), duration, DawSession::measure editor.song)) ?: 0
+        whole (TimelineGeometry::playableBar (beatAt (editor, x, duration), duration, DawSession::measure editor.song))
 
     (** [DAW-TRANSPORT-RANGE] The end marker's bar line under `x`: the nearest one, after the start marker. *)
     export endAt (editor, x) = floatToInt (TimelineGeometry::endBar (beatAt (editor, x, beats editor), toFloat editor.playStart, DawSession::measure editor.song)) ?: 0
@@ -282,9 +282,7 @@ module TimelineView
         floatToInt (TimelineGeometry::startBar (beatAt (editor, x, duration), toFloat editor.playEnd, duration, DawSession::measure editor.song)) ?: 0
 
     // [DAW-TRANSPORT-PLAYHEAD] A press on the ruler away from the markers moves the start marker to that bar and keeps the track.
-    rulerAt (editor, x, y) = match y >= 193.0 && y < 221.0 && x >= 198.0 && x <= 1098.0
-        true => Success(value = MoveStart(bar = barAt (editor, x)))
-        false => Error(message = "No lane here.")
+    rulerAt (editor, x, y) = ui::Pick::either (overLanes (x, y, 221.0), Success(value = MoveStart(bar = barAt (editor, x))), Error(message = "No lane here."))
 
     (** Accessibility regions for the arrangement track rows. *)
     export laneAccess editor = mapList (visible editor, \index => area ("Track ${satAdd index 1}", 0.0, TimelineGeometry::rowY (toFloat (satSub index editor.laneTop), rowHeight), 1132.0, rowHeight, index == editor.track))
@@ -295,6 +293,8 @@ module TimelineView
         false => floatToInt (TimelineGeometry::rollPage (editor.playBeat, toFloat editor.rollBar, DawSession::measure editor.song)) ?: editor.rollBar
 
     rollStart editor = TimelineGeometry::barStart (toFloat (shownBar editor), DawSession::measure editor.song)
+
+    beatX (editor, beat) = TimelineGeometry::rollX (beat, rollStart editor, DawSession::measure editor.song)
 
     // What the lanes follow and zoom about: the beat being heard, or the start marker.
     cursor editor = ui::Pick::either (editor.playBeat < 0.0, DawSession::rangeStart editor, editor.playBeat)
@@ -307,22 +307,25 @@ module TimelineView
 
     highest notes = foldList (notes, 0, \(high, note: daw::Note) => ui::Pick::either (note.pitch > high, note.pitch, high))
 
-    // `start` and `length` name fields of several records, so the note's type is stated.
-    rollNote (editor, first, high, rows, chosen, note: daw::Note) =
-        left = TimelineGeometry::rollX (note.start, first, DawSession::measure editor.song)
-        width = TimelineGeometry::rollWidth (note.start, note.length, first, DawSession::measure editor.song)
+    // A note's place in the roll, in pixels: its left and right edges, and its pitch row's top and height.
+    noteBox (editor, high, rows, note) =
+        left = beatX (editor, note.start)
         top = TimelineGeometry::pitchY (toFloat note.pitch, toFloat high, toFloat rows)
-        height = TimelineGeometry::pitchHeight (toFloat rows)
+        { left = left, right = beatX (editor, note.start + note.length), top = top, height = TimelineGeometry::pitchHeight (toFloat rows) }
+
+    rollNote (editor, high, rows, chosen, note) =
+        at = noteBox (editor, high, rows, note)
+        width = at.right - at.left
         colour = match chosen
             true => Scenes::rgb (255, 211, 158)
             false => ui::Pick::either (note.velocity >= 0.7, accent (), Scenes::rgb (191, 125, 82))
-        shape = box (left, top + 1.0, width, ui::Pick::either (height > 3.0, height - 2.0, 1.0), colour, 7)
+        shape = box (at.left, at.top + 1.0, width, ui::Pick::either (at.height > 3.0, at.height - 2.0, 1.0), colour, 7)
         stem = TimelineGeometry::velocityHeight note.velocity
         stemColour = ui::Pick::either (chosen, Scenes::rgb (255, 219, 122), accent ())
-        markers = [shape, box (left, 894.0 - stem, 2.5, stem, stemColour, 7), Scenes::disc (left + 1.0, 894.0 - stem, 2.8, stemColour, 8)]
-        size = TimelineGeometry::noteLabelSize height
+        markers = [shape, box (at.left, 894.0 - stem, 2.5, stem, stemColour, 7), Scenes::disc (at.left + 1.0, 894.0 - stem, 2.8, stemColour, 8)]
+        size = TimelineGeometry::noteLabelSize at.height
         match width >= 28.0 && size >= 7.0
-            true => listAppend markers (label (noteName note.pitch, left + 4.0, TimelineGeometry::noteLabelY (top, height, size), size, Scenes::rgb (40, 20, 10), 0, 8))
+            true => listAppend markers (label (noteName note.pitch, at.left + 4.0, TimelineGeometry::noteLabelY (at.top, at.height, size), size, Scenes::rgb (40, 20, 10), 0, 8))
             false => markers
 
     blackKey pitch = match pitch % 12
@@ -350,16 +353,19 @@ module TimelineView
 
     pianoKeys (high, rows) = foldList (toList (range (0, rows)), [], \(all, row) => listConcat all (keyRow (high, rows, row)))
 
-    beatLines editor = mapList (toList (range (0, satAdd (satMul editor.song.meterTop 8) 1)), \step =>
-        x = TimelineGeometry::rollX (rollStart editor + toFloat step * DawSession::unit editor.song / 4.0, rollStart editor, DawSession::measure editor.song)
-        box (x, 542.0, ui::Pick::either (step % (satMul editor.song.meterTop 4) == 0, 2.0, 1.0), 260.0, ui::Pick::either (step % 4 == 0, Scenes::rgb (59, 50, 82), Scenes::rgb (34, 29, 52)), 5))
+    // The roll's sixteenth steps, each at its x.
+    sixteenths editor = toList (range (0, satAdd (satMul editor.song.meterTop 8) 1))
 
-    bars editor = mapList (toList (range (0, satMul editor.song.meterTop 2)), \beat => label ("${satAdd (satAdd (shownBar editor) (intDiv beat editor.song.meterTop)) 1}.${satAdd (beat % editor.song.meterTop) 1}", TimelineGeometry::rollX (rollStart editor + toFloat beat * DawSession::unit editor.song, rollStart editor, DawSession::measure editor.song) + 4.0, 520.0, 11.0, dim (), 0, 5))
+    sixteenthX (editor, step) = beatX (editor, rollStart editor + toFloat step * DawSession::unit editor.song / 4.0)
+
+    beatLines editor = mapList (sixteenths editor, \step => box (sixteenthX (editor, step), 542.0, ui::Pick::either (step % (satMul editor.song.meterTop 4) == 0, 2.0, 1.0), 260.0, ui::Pick::either (step % 4 == 0, Scenes::rgb (59, 50, 82), Scenes::rgb (34, 29, 52)), 5))
+
+    bars editor = mapList (toList (range (0, satMul editor.song.meterTop 2)), \beat => label ("${satAdd (satAdd (shownBar editor) (intDiv beat editor.song.meterTop)) 1}.${satAdd (beat % editor.song.meterTop) 1}", beatX (editor, rollStart editor + toFloat beat * DawSession::unit editor.song) + 4.0, 520.0, 11.0, dim (), 0, 5))
 
     // [DAW-TRANSPORT-FOLLOW] The beat sounding now, down the piano roll.
     rollSounding editor = match editor.playBeat < 0.0
         true => []
-        false => [box (TimelineGeometry::rollX (editor.playBeat, rollStart editor, DawSession::measure editor.song), 542.0, 2.0, 352.0, Scenes::rgb (120, 232, 150), 8)]
+        false => [box (beatX (editor, editor.playBeat), 542.0, 2.0, 352.0, Scenes::rgb (120, 232, 150), 8)]
 
     pitchTop notes = match notes
         [] => 72
@@ -369,7 +375,7 @@ module TimelineView
         [] => 13
         _ =>
             span = satAdd (satSub high (lowest notes)) 2
-            ui::Pick::either (span < 13, 13, span)
+            least (13, span)
 
     captured (editor, voice) = match editor.rollDrag
         RollIdle => voice
@@ -389,12 +395,10 @@ module TimelineView
         Success note => match playing (editor, note)
             false => []
             true =>
-                x = TimelineGeometry::rollX (note.start, rollStart editor, DawSession::measure editor.song)
+                x = beatX (editor, note.start)
                 [box (x, 538.0, 1.0, 357.0, accent (), 6), Scenes::path ([ui::Polygon(corners = [x - 4.0, 535.0, x + 4.0, 535.0, x, 542.0], closed = true)], ui::Fill, ui::Solid(tint = Scenes::hex (16745538, 1.0)), 7)]
 
-    velocityGrid editor = mapList (toList (range (0, satAdd (satMul editor.song.meterTop 8) 1)), \tick =>
-        x = TimelineGeometry::rollX (rollStart editor + toFloat tick * DawSession::unit editor.song / 4.0, rollStart editor, DawSession::measure editor.song)
-        box (x, 850.0, 1.0, 45.0, ui::Pick::either (tick % 4 == 0, Scenes::rgb (44, 38, 60), Scenes::rgb (29, 25, 43)), 4))
+    velocityGrid editor = mapList (sixteenths editor, \tick => box (sixteenthX (editor, tick), 850.0, 1.0, 45.0, ui::Pick::either (tick % 4 == 0, Scenes::rgb (44, 38, 60), Scenes::rgb (29, 25, 43)), 4))
 
     // The roll's pitch grid over the notes in view: their top pitch and row count.
     pitched bounds =
@@ -407,11 +411,9 @@ module TimelineView
             bounds = shown (editor, original)
             grid = pitched bounds
             voice = captured (editor, original)
-            notes = match editor.rollDrag
-                RollIdle => bounds
-                RollHeld _ => shown (editor, voice)
+            notes = shown (editor, voice)
             heading = [box (0.0, 437.0, 1132.0, 18.0, panelInk (), 3), box (0.0, 511.0, 1132.0, 30.0, panelInk (), 3), label ("PITCH", 16.0, 520.0, 10.0, dim (), 0, 5), label ("VELOCITY", 8.0, 815.0, 10.0, dim (), 0, 5), label ("0–1", 28.0, 870.0, 10.0, dim (), 0, 5), box (0.0, 803.0, 1132.0, 1.0, Scenes::rgb (50, 42, 70), 4), box (76.0, 894.0, 1034.0, 1.0, dim (), 4), label ("Piano roll", 24.0, 477.0, 18.0, ink (), 0, 3), label ("${voice.name}    ${length notes} of ${length voice.notes} notes", 130.0, 481.0, 14.0, accent (), 0, 3)]
-            listConcat (ui::Lists::flatten [heading, pianoKeys (grid.high, grid.rows), beatLines editor, bars editor, selectedCursor (editor, voice), velocityGrid editor, rollSounding editor]) (foldList (notes, [], \(all, note) => listConcat all (rollNote (editor, rollStart editor, grid.high, grid.rows, selected (editor, voice, note), note))))
+            listConcat (ui::Lists::flatten [heading, pianoKeys (grid.high, grid.rows), beatLines editor, bars editor, selectedCursor (editor, voice), velocityGrid editor, rollSounding editor]) (foldList (notes, [], \(all, note) => listConcat all (rollNote (editor, grid.high, grid.rows, selected (editor, voice, note), note))))
 
     (** The empty dry destination in a project is the direct Master input. *)
     export destination voice = ui::Pick::either (voice.bus == "", "Master", voice.bus)
@@ -446,12 +448,10 @@ module TimelineView
         Error _ => []
         Success note => listConcat (listConcat (listConcat (section ("SELECTED NOTE", 665.0)) [label (noteName note.pitch, 1154.0, 717.0, 26.0, ink (), 0, 9), label ("MIDI ${note.pitch}", 1416.0, 727.0, 12.0, dim (), 2, 9)]) (fact ("Start (beats)", hundredths note.start, 770.0))) (listConcat (fact ("Length (beats)", hundredths note.length, 807.0)) (listConcat (fact ("Velocity", percent note.velocity, 844.0)) [box (1154.0, 872.0, 262.0, 5.0, dim (), 9), box (1154.0, 872.0, TimelineGeometry::meter (note.velocity, 1.0, 262.0), 5.0, accent (), 10)]))
 
-    hitNote (editor, first, high, rows, x, y, note: daw::Note) =
-        left = TimelineGeometry::rollX (note.start, first, DawSession::measure editor.song)
-        right = TimelineGeometry::rollX (note.start + note.length, first, DawSession::measure editor.song)
-        top = TimelineGeometry::pitchY (toFloat note.pitch, toFloat high, toFloat rows)
-        inside = y >= top && y < top + TimelineGeometry::pitchHeight (toFloat rows) && x >= left && x <= right
-        right > left && (inside || y >= 815.0 && y <= 900.0 && x >= left - 3.0 && x <= left + 4.0)
+    hitNote (editor, high, rows, x, y, note) =
+        at = noteBox (editor, high, rows, note)
+        inside = y >= at.top && y < at.top + at.height && x >= at.left && x <= at.right
+        at.right > at.left && (inside || y >= 815.0 && y <= 900.0 && x >= at.left - 3.0 && x <= at.left + 4.0)
 
     (** Hit-test notes and velocity stems against the same clipped positions used to draw them. *)
     export rollAt (editor, x, y) = match x >= 1154.0 && x <= 1416.0 && y >= 856.0 && y <= 891.0 && editor.selectedNote >= 0
@@ -459,7 +459,7 @@ module TimelineView
         false => match track editor
             Success voice =>
                 grid = pitched (shown (editor, voice))
-                index = ui::Lists::position (voice.notes, \note => hitNote (editor, rollStart editor, grid.high, grid.rows, x, y, note))
+                index = ui::Lists::position (voice.notes, \note => hitNote (editor, grid.high, grid.rows, x, y, note))
                 Success(value = SelectNote(index = index))
             Error _ => Error(message = "Select a track first.")
 

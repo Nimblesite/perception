@@ -3,9 +3,12 @@ namespace synth
 
 (** Stable component positions and pointer capture for the modular canvas. *)
 module EditorLayout
+    // The column of a cable's end: `depth` when its component has no column yet.
+    depthOf depths depth id = mapGet depths (toString id) ?: depth
+
     // A row is crossed at `depth` when a card already placed in it feeds a card beyond `depth`: that cable runs through.
     crossed (plan, depths, held, depth, row) = ui::Lists::any (plan.graph.cables, \c =>
-        (mapGet held.rowOf (toString c.source) ?: -1) == row && (mapGet depths (toString c.source) ?: depth) < depth && (mapGet depths (toString c.destination) ?: depth) > depth)
+        (mapGet held.rowOf (toString c.source) ?: -1) == row && depthOf depths depth c.source < depth && depthOf depths depth c.destination > depth)
 
     taken (plan, depths, held, saved, x, depth, row) = crossed (plan, depths, held, depth, row) || mapContains held.used "${depth}:${row}" || ui::Lists::any (saved, \p => CanvasGeometry::collides (x, CanvasGeometry::gridY (toFloat row), p.layoutX, p.layoutY))
 
@@ -14,7 +17,7 @@ module EditorLayout
         false => row
 
     // A card fed over more than one column starts in its source's row, kept clear, so that cable runs straight.
-    sourceRow (depths, held, depth, id, row, c) = match c.destination == id && (mapGet depths (toString c.source) ?: depth) < depth - 1
+    sourceRow (depths, held, depth, id, row, c) = match c.destination == id && depthOf depths depth c.source < depth - 1
         true => mapGet held.rowOf (toString c.source) ?: row
         false => row
 
@@ -40,17 +43,20 @@ module EditorLayout
         depths = columns (plan, Graphs::inputSources plan.graph.cables)
         (foldList (plan.order, { rowOf = Map(), used = Map(), placed = [] }, \(held, id) => place (plan, depths, saved, held, id))).placed
 
-    stored (editor, identity) = match ui::Lists::find (editor.positions, \p => p.layoutNode == identity)
+    placed (positions, identity) = ui::Lists::find (positions, \p => p.layoutNode == identity)
+
+    stored (editor, identity) = match placed (editor.positions, identity)
         Success at => at
-        Error _ => ui::Lists::find (editor.flowPositions, \p => p.layoutNode == identity) ?: daw::NodePosition(layoutNode = identity, layoutX = CanvasGeometry::gridX (toFloat (identity % 3)), layoutY = CanvasGeometry::gridY (toFloat (intDiv identity 3)))
+        Error _ => placed (editor.flowPositions, identity) ?: daw::NodePosition(layoutNode = identity, layoutX = CanvasGeometry::gridX (toFloat (identity % 3)), layoutY = CanvasGeometry::gridY (toFloat (intDiv identity 3)))
 
     (** Painting, socket hit testing and accessibility share the same viewport coordinates. *)
-    export position (editor, identity) =
-        at = stored (editor, identity)
-        at(layoutX = CanvasGeometry::offset (at.layoutX, editor.panX), layoutY = CanvasGeometry::offset (at.layoutY, editor.panY))
+    export position (editor, identity) = repanned (stored (editor, identity), editor, CanvasGeometry::offset)
 
     (** Convert a placed canvas card back to project coordinates before saving. *)
-    export world (editor, at: daw::NodePosition) = at(layoutX = CanvasGeometry::shifted (at.layoutX, editor.panX), layoutY = CanvasGeometry::shifted (at.layoutY, editor.panY))
+    export world (editor, at: daw::NodePosition) = repanned (at, editor, CanvasGeometry::shifted)
+
+    // A position with each axis carried through the pan by `move`.
+    repanned (at, editor, move) = at(layoutX = move (at.layoutX, editor.panX), layoutY = move (at.layoutY, editor.panY))
 
     (** Capture the viewport extent once when a background drag begins. *)
     export background (editor, x, y) = match editor.selectedCable >= 0
@@ -58,7 +64,7 @@ module EditorLayout
         false =>
             far = foldList (editor.graph.nodes, { x = 0.0, y = 0.0 }, \(edge, n) =>
                 at = stored (editor, n.identity)
-                { x = ui::Pick::either (at.layoutX > edge.x, at.layoutX, edge.x), y = ui::Pick::either (at.layoutY > edge.y, at.layoutY, edge.y) })
+                { x = TableMath::larger (at.layoutX, edge.x), y = TableMath::larger (at.layoutY, edge.y) })
             editor(panning = PanHeld(lastX = far.x, lastY = far.y), grabX = x, grabY = y)
 
     (** Keep the graph reachable while panning without changing a single stored card. *)
@@ -119,7 +125,7 @@ module StudioArt
         ui::Templated value => contains value "{{${name}"
         _ => false
 
-    belongs (mark, name) = refers (mark.markX, name) || refers (mark.markY, name) || length (filterList (mark.markPoints, \point => refers (point, name))) > 0
+    belongs (mark, name) = refers (mark.markX, name) || refers (mark.markY, name) || ui::Lists::any (mark.markPoints, \point => refers (point, name))
 
     owns (mark, name) = belongs (mark, name) && length (filterList (["source", "process", "control", "output", "monitor"], \other => other != name && belongs (mark, other))) == 0
 
@@ -127,12 +133,12 @@ module StudioArt
         Error _ => otherwise
         Success p => p.initial
 
-    rateName hz = match hz
-        0.5 => "1/1"
-        1.0 => "1/2"
-        4.0 => "1/8"
-        8.0 => "1/16"
-        _ => "1/4"
+    // The skin's LFO rate menu: each name and the hertz it plays at; "1/4" and 2 Hz are the defaults.
+    rates () = [{ name = "1/1", hz = 0.5 }, { name = "1/2", hz = 1.0 }, { name = "1/4", hz = 2.0 }, { name = "1/8", hz = 4.0 }, { name = "1/16", hz = 8.0 }]
+
+    rateName hz = match ui::Lists::find (rates (), \rate => rate.hz == hz)
+        Error _ => "1/4"
+        Success rate => rate.name
 
     fact (name, value) = ui::Machines::fact (name, ui::Values::number value)
 
@@ -266,32 +272,26 @@ module StudioArt
         "custom" => []
         _ => filterList (ui::Canvases::semantics (prepared (editor, n)), \a => !inspectorArea a && supports (n, a))
 
-    sliderAt (editor, n, px, py) = length (filterList (CardArts::controls (editor, n), \a => EditorView::covers (a, px, py))) > 0
+    sliderAt (editor, n, px, py) = ui::Lists::any (CardArts::controls (editor, n), \a => EditorView::covers (a, px, py))
 
-    numberChange (editor, n, before, after, input, key, convert) = match ui::Machines::number (before, input) == ui::Machines::number (after, input)
-        true => editor
-        false => EditorState::typed (editor, EditParameter(identity = n.identity, key = key), "${convert (ui::Machines::number (after, input))}")
+    // An unchanged control leaves the editor as it is; a changed one writes its value through the checked graph.
+    numberChange (editor, n, before, after, input, key, convert) = ui::Pick::either (ui::Machines::number (before, input) == ui::Machines::number (after, input), editor, setTo (editor, n, key, convert (ui::Machines::number (after, input))))
+
+    setTo (editor, n, key, value) = EditorState::typed (editor, EditParameter(identity = n.identity, key = key), "${value}")
 
     enabledChange (editor, n, before, after) =
         input = "${role n.processor}On"
-        match ui::Machines::flag (before, input) == ui::Machines::flag (after, input)
-            true => editor
-            false => EditorState::configured (editor, n.identity, "enabled", "Enabled", 1.0, ui::Pick::either (ui::Machines::flag (after, input), 1.0, 0.0))
+        ui::Pick::either (ui::Machines::flag (before, input) == ui::Machines::flag (after, input), editor, EditorState::configured (editor, n.identity, "enabled", "Enabled", 1.0, ui::Pick::either (ui::Machines::flag (after, input), 1.0, 0.0)))
 
-    waveChange (editor, n, before, after) = match ui::Machines::text (before, "wave") == ui::Machines::text (after, "wave")
-        true => editor
-        false => EditorState::configured (editor, n.identity, "waveform", "Waveform", 3.0, toFloat (ui::Lists::position (["Sine", "Triangle", "Saw", "Square"], \wave => wave == ui::Machines::text (after, "wave"))))
+    waveChange (editor, n, before, after) = ui::Pick::either (sameText (before, after, "wave"), editor, EditorState::configured (editor, n.identity, "waveform", "Waveform", 3.0, toFloat (ui::Lists::position (["Sine", "Triangle", "Saw", "Square"], \wave => wave == ui::Machines::text (after, "wave")))))
 
-    rateValue name = match name
-        "1/1" => 0.5
-        "1/2" => 1.0
-        "1/8" => 4.0
-        "1/16" => 8.0
-        _ => 2.0
+    sameText (before, after, input) = ui::Machines::text (before, input) == ui::Machines::text (after, input)
 
-    rateChange (editor, n, before, after) = match ui::Machines::text (before, "rate") == ui::Machines::text (after, "rate")
-        true => editor
-        false => EditorState::typed (editor, EditParameter(identity = n.identity, key = "frequency"), "${rateValue (ui::Machines::text (after, "rate"))}")
+    rateValue name = match ui::Lists::find (rates (), \rate => rate.name == name)
+        Error _ => 2.0
+        Success rate => rate.hz
+
+    rateChange (editor, n, before, after) = ui::Pick::either (sameText (before, after, "rate"), editor, setTo (editor, n, "frequency", rateValue (ui::Machines::text (after, "rate"))))
 
     slide (editor, n, machine, px, py, down) =
         moved = ui::Canvases::pointer (machine, px, py, down)
@@ -329,15 +329,14 @@ module StudioArt
 (** [STUDIO-ROUTING-CABLES] One curve supplies painting, hit testing and accessible actions. *)
 module CableCanvas
     endpoints (editor, cable) =
-        source = EditorLayout::position (editor, cable.source)
+        source = sourceAt (editor, EditorLayout::position (editor, cable.source), cable.outlet, monitorCable (editor, cable))
         target = EditorLayout::position (editor, cable.destination)
-        CableCurve(sx = sourceX (editor, source, cable.outlet, monitorCable (editor, cable)), sy = sourceY (editor, source, cable.outlet, monitorCable (editor, cable)), dx = EditorView::portX (editor, target, false, cable.inlet), dy = EditorView::portY (editor, target, false, cable.inlet))
+        CableCurve(sx = source.x, sy = source.y, dx = EditorView::portX (editor, target, false, cable.inlet), dy = EditorView::portY (editor, target, false, cable.inlet))
 
     monitorCable (editor, cable) = EditorView::runs (editor, cable.source, Filter) && EditorView::runs (editor, cable.destination, Sink)
 
-    sourceX (editor, at, outlet, monitor) = ui::Pick::either (monitor, at.layoutX, EditorView::portX (editor, at, true, outlet))
-
-    sourceY (editor, at, outlet, monitor) = ui::Pick::either (monitor, at.layoutY + 89.0, EditorView::portY (editor, at, true, outlet))
+    // Where a cable leaves its source: the card's centre for the monitor alias, else its output socket.
+    sourceAt (editor, at, outlet, monitor) = CablePoint(x = ui::Pick::either (monitor, at.layoutX, EditorView::portX (editor, at, true, outlet)), y = ui::Pick::either (monitor, at.layoutY + 89.0, EditorView::portY (editor, at, true, outlet)))
 
     (** The cyan monitor socket is an alias of the Filter's real audio output. *)
     export monitorAt (editor, n, px, py) =
@@ -365,13 +364,14 @@ module CableCanvas
     preview editor = match editor.wireDragging
         false => []
         true =>
-            source = EditorLayout::position (editor, editor.source)
+            source = sourceAt (editor, EditorLayout::position (editor, editor.source), editor.outlet, editor.wireMonitor)
             kind = ui::Pick::either (editor.wireMonitor, Events, rate (editor, editor.source, editor.outlet))
-            [curve (sourceX (editor, source, editor.outlet, editor.wireMonitor), sourceY (editor, source, editor.outlet, editor.wireMonitor), editor.wireX, editor.wireY, EditorView::ink kind, 3.0, kind == Control, 30000)]
+            [curve (source.x, source.y, editor.wireX, editor.wireY, EditorView::ink kind, 3.0, kind == Control, 30000)]
 
-    midpoint (editor, cable) =
-        at = endpoints (editor, cable)
-        CablePoint(x = CanvasGeometry::cableX (at.sx, at.dx, 24.0), y = CanvasGeometry::cableY (at.sy, at.dy, 24.0))
+    // The cable curve's point `step` samples along it.
+    sampled (at, step) = CablePoint(x = CanvasGeometry::cableX (at.sx, at.dx, toFloat step), y = CanvasGeometry::cableY (at.sy, at.dy, toFloat step))
+
+    midpoint (editor, cable) = sampled (endpoints (editor, cable), 24)
 
     deletion editor = match listGet editor.graph.cables editor.selectedCable
         Error _ => []
@@ -400,7 +400,10 @@ module CableCanvas
 
     hit (editor, cable, px, py) =
         at = endpoints (editor, cable)
-        ui::Lists::any (toList (range (0, 48)), \i => CanvasGeometry::nearSegment (px, py, CanvasGeometry::cableX (at.sx, at.dx, toFloat i), CanvasGeometry::cableY (at.sy, at.dy, toFloat i), CanvasGeometry::cableX (at.sx, at.dx, toFloat (satAdd i 1)), CanvasGeometry::cableY (at.sy, at.dy, toFloat (satAdd i 1))))
+        ui::Lists::any (toList (range (0, 48)), \i =>
+            from = sampled (at, i)
+            to = sampled (at, satAdd i 1)
+            CanvasGeometry::nearSegment (px, py, from.x, from.y, to.x, to.y))
 
     (** Only exposed cable curves receive selection; cards retain their controls. *)
     export selected (editor, px, py) =
@@ -424,13 +427,16 @@ module CableCanvas
         armed = EditorState::tapped (editor, Source(identity = identity, outlet = outlet))
         armed(wireDragging = true, wireMonitor = monitor, wireX = px, wireY = py, selectedCable = -1)
 
-    sameOutput (editor, n, px, py) = match EditorView::hitPort (editor, EditorLayout::position (editor, n.identity), n.outputs, true, px, py)
+    // Whether a socket of `n` is under the pointer: an output when `source`, else an input.
+    socket (editor, n, ports, source, px, py) = EditorView::hitPort (editor, EditorLayout::position (editor, n.identity), ports, source, px, py)
+
+    sameOutput (editor, n, px, py) = match socket (editor, n, n.outputs, true, px, py)
         Error _ => false
         Success outlet => outlet == editor.outlet
 
     dropped (editor, px, py) = match Graphs::node (editor.graph, EditorView::targetAt (editor, px, py))
         Invalid _ => editor(source = -1, message = "Connection cancelled. Drop on an input socket.")
-        Valid n => match EditorView::hitPort (editor, EditorLayout::position (editor, n.identity), n.inputs, false, px, py)
+        Valid n => match socket (editor, n, n.inputs, false, px, py)
             Success inlet => EditorState::tapped (editor, Connect(identity = n.identity, inlet = inlet))
             Error _ => match n.identity == editor.source && (monitorAt (editor, n, px, py) || sameOutput (editor, n, px, py))
                 true => editor
