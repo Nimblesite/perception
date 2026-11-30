@@ -4,6 +4,16 @@ Perception Studio is the daw. It is one app: it plays and renders a project, edi
 
 Requirements: [Perception Studio](../../specs/studio/studio.md), [patch editor and instrument builder](../../specs/studio/patch-editor.md), [VST3 hosting](../../specs/synth/vst-hosting.md) and the [scope](../../specs/studio/studio.md#scope-daw-scope). Designs: [timeline](../../designs/studio-timeline/README.md) and [device](../../designs/studio-device/README.md). Checks: `make test`, `make -C src/toolchain/targets/macos/tests daw-playback-rate`, `daw-profile`, `daw-events-headless`, `daw-video`; `make -C src/toolchain/targets/tests synth`, `synth-vst`.
 
+## Modulator modules [DAW-MODULATORS]
+
+The patch palette has one modulator: an LFO with a single sine and a frequency, wired only into Modulated gain. `synth::Envelopes` (ADSR) exists as DSP but is no module, and the voice gate is hard-coded in `arrange_math`. A modular DAW without envelopes and real LFOs cannot patch a sound; these come straight after real-time play. The spec section owed with them is [DAW-MODULATORS] in `docs/specs/synth/graph.md`.
+
+- [ ] **ADSR envelope module**: an `Envelope` processor in `graph.td` over `synth::Envelopes`, gated per voice by the note on its MIDI input (with retrigger and legato), attack, decay, sustain and release dials plus curve, velocity depth, and a control output; it replaces the hard-coded voice gate in `arrange_math` and is in the editor's Modulators group, card art and the skin's labels. Journey: every stage's level and timing at many settings and rates, release from every stage, and refusals.
+- [ ] **A real LFO**: sine, triangle, saw up and down, square with pulse width, sample and hold, and smoothed random; rate in hertz or tempo-synced note values (dotted and triplet), phase, retrigger on note or free-running, fade-in, unipolar or bipolar, depth. Journey: each shape's values against its closed form at many rates, phases and tempos, and sync drift zero over a whole song.
+- [ ] **Any parameter is a modulation target**: a control cable into any automatable dial (not only Modulated gain) adds the modulator's value times a per-cable depth to the dial, clamped to its range, both in the block loop and in the render; the editor draws the modulation ring on the dial. Journey: every module's every automatable parameter driven by an LFO and an envelope, with the clamped result checked sample for sample.
+- [ ] **More modulators**: an envelope follower, a step sequencer (1–64 steps, glide, tempo-synced), a multi-segment envelope with loop points, and macro knobs as sources, each with its own journey.
+- [ ] Polyphonic modulation: each voice runs its own envelope and LFO phase; the voice journey shows two overlapping notes with independent envelopes.
+
 ## Real-time play [DAW-TRANSPORT-LIVE]
 
 - [ ] **Keep Elise Unbound supplied through the first 16 beats**: `make -C src/toolchain/targets/macos/tests daw-playback-rate DAW_RATE_SONG=src/studio/tracks/elise-unbound.json DAW_RATE_BEATS=16` reports zero deadline misses and at least 1.5× on ARC and GC (today 0.71× and 0.22×; 909 of 1,538 main-thread samples sit under `SpectralKernels::streamed`) [DAW-TRANSPORT-LIVE-SPEED].
