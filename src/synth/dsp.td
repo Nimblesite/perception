@@ -6,6 +6,7 @@ type OscillatorSample { sample: Float next: OscillatorState }
 type EnvelopeConfig { sampleRate: Float attack: Float decay: Float sustain: Float release: Float }
 union EnvelopeStage { Idle {} Attack {} Decay {} Sustain {} Release {} }
 type EnvelopeState { stage: EnvelopeStage level: Float releaseStep: Float }
+type CompressorConfig { sampleRate: Float threshold: Float ratio: Float knee: Float attack: Float release: Float window: Float makeup: Float }
 type FilterConfig { sampleRate: Float cutoff: Float resonance: Float }
 type FilterCoefficients { a1: Float a2: Float a3: Float k: Float }
 union FilterSchedule { LiveFilter {} FixedFilter { coefficients: FilterCoefficients } }

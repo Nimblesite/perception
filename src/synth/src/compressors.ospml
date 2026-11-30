@@ -1,0 +1,49 @@
+// [SYNTH-DYNAMICS-COMPRESSOR] [DAW-DYNAMICS] Feed-forward compressor over a whole buffer of any channel count, every
+// channel linked.
+namespace synth
+
+(** Each channel's RMS detector runs over `window` seconds; the loudest channel's level drives one soft-knee
+    reduction (dB) for every channel, so the image holds. The reduction is smoothed by a decoupled attack and
+    release in the log domain, then make-up restores `makeup` (0–1) of what a 0 dB signal lost. Formulas:
+    dynamics_math.ospml. *)
+module Compressors
+    // One frame: every channel's mean square moves on, and the loudest asks for its reduction.
+    step (prior, channels, index, c, coefficients) =
+        squares = mapList (toList (range (0, length channels)), \k => DynamicsMath::meanSquare (listGet prior.squares k ?: 0.0, listGet (listGet channels k ?: []) index ?: 0.0, coefficients.window))
+        level = foldList (squares, -180.0, \(loudest, square) => DynamicsMath::linked (loudest, DynamicsMath::rmsLevel square))
+        reduction = DynamicsMath::smoothed (prior.reduction, DynamicsMath::reduction (level, c.threshold, c.ratio, c.knee), coefficients.attack, coefficients.release)
+        { squares = squares, reduction = reduction, gains = listPrepend prior.gains (DynamicsMath::linear (reduction + coefficients.makeup)) }
+
+    run (channels, c) =
+        coefficients = { window = DynamicsMath::coefficient (c.window, c.sampleRate), attack = DynamicsMath::coefficient (c.attack, c.sampleRate), release = DynamicsMath::coefficient (c.release, c.sampleRate), makeup = DynamicsMath::makeup (c.threshold, c.ratio, c.knee, c.makeup) }
+        start = { squares = mapList (channels, \_ => 0.0), reduction = 0.0, gains = [] }
+        last = foldList (toList (range (0, Channels::frames channels)), start, \(prior, index) => step (prior, channels, index, c, coefficients))
+        listReverse last.gains
+
+    valid (channels, c) = Channels::aligned channels && c.sampleRate >= 8000.0 && c.sampleRate <= 384000.0 && c.threshold >= -96.0 && c.threshold <= 0.0 && c.ratio >= 1.0 && c.ratio <= 100.0 && c.knee >= 0.0 && c.knee <= 48.0 && c.attack >= 0.0 && c.attack <= 1.0 && c.release >= 0.001 && c.release <= 5.0 && c.window >= 0.0001 && c.window <= 1.0 && c.makeup >= 0.0 && c.makeup <= 1.0
+
+    (** One linked linear gain per frame for `channels` (one list of samples per channel, any count): threshold
+        −96–0 dB, ratio 1–100, knee 0–48 dB, attack 0–1 s, release 1 ms–5 s, RMS window 0.1 ms–1 s, make-up 0–1.
+    # Examples
+    ```osprey
+    settings = CompressorConfig(sampleRate = 48000.0, threshold = -20.0, ratio = 4.0, knee = 0.0, attack = 0.0, release = 0.1, window = 0.0001, makeup = 0.0)
+    print "${Compressors::gains ([[0.001], [0.001]], settings)} ${Compressors::gains ([[1.0], []], settings)}"
+    ```
+    ```output
+    Success([1.0]) Error(InvalidConfiguration { detail: "A compressor needs at least one channel, every channel the same length, a rate of 8 to 384 kHz, a threshold of -96 to 0 dB, a ratio of 1 to 100, a knee of 0 to 48 dB, an attack of 0 to 1 s, a release of 1 ms to 5 s, an RMS window of 0.1 ms to 1 s and make-up of 0 to 1." })
+    ```
+    *)
+    export gains (channels, c: CompressorConfig) = match valid (channels, c)
+        false => Error(message = InvalidConfiguration(detail = "A compressor needs at least one channel, every channel the same length, a rate of 8 to 384 kHz, a threshold of -96 to 0 dB, a ratio of 1 to 100, a knee of 0 to 48 dB, an attack of 0 to 1 s, a release of 1 ms to 5 s, an RMS window of 0.1 ms to 1 s and make-up of 0 to 1."))
+        true => Success(value = run (channels, c))
+
+    (** One side through the gains, `mix` 0 dry to 1 fully compressed (parallel compression).
+    # Examples
+    ```osprey
+    print "${Compressors::applied ([0.5, -0.5], [0.5, 1.0], 1.0)} ${Compressors::applied ([0.5], [0.5], 0.0)}"
+    ```
+    ```output
+    [0.25, -0.5] [0.5]
+    ```
+    *)
+    export applied (side, gains, mix) = mapList (toList (range (0, length side)), \index => DynamicsMath::blended (listGet side index ?: 0.0, (listGet side index ?: 0.0) * (listGet gains index ?: 1.0), mix))

@@ -1,0 +1,78 @@
+import synth::Compressors
+import synth::DynamicsMath
+
+// [DAW-DYNAMICS] The compressor at any channel count. A held sine settles on the static curve within 0.01 dB at
+// every threshold, ratio, knee and level; one linked gain serves every channel, so order, silence, repeats and
+// mono layout leave it alone and a louder channel only lowers it; ratio 1 and silence pass at unity; mix 0 is the
+// dry signal bit for bit; bad settings are refused.
+pressFrames = 24000
+
+pressTone (amplitude, frequency) = mapList (toList (range (0, pressFrames)), \i => sineAt (amplitude, frequency, i))
+
+pressConfig (threshold, ratio, knee, makeup) = synth::CompressorConfig(sampleRate = rate, threshold = threshold, ratio = ratio, knee = knee, attack = 0.01, release = 0.05, window = 0.05, makeup = makeup)
+
+pressGains (channels, c, check) = successOr (Compressors::gains (channels, c), check)
+
+// The settled gain of a sine of `amplitude` sits on the curve at its RMS level, plus make-up.
+pressSettled (amplitude, frequency, c) =
+    level = DynamicsMath::decibels (amplitude * 0.7071067811865476)
+    wanted = DynamicsMath::reduction (level, c.threshold, c.ratio, c.knee) + DynamicsMath::makeup (c.threshold, c.ratio, c.knee, c.makeup)
+    pressGains ([pressTone (amplitude, frequency)], c, \gains => near (DynamicsMath::decibels (listGet gains (pressFrames - 1) ?: 0.0), wanted, 0.01))
+
+pressCurves () = [
+pressConfig (-20.0, 4.0, 0.0, 0.0), pressConfig (-20.0, 4.0, 6.0, 0.0), pressConfig (-30.0, 2.0, 12.0, 1.0), pressConfig (-10.0, 10.0, 3.0, 0.5),
+pressConfig (-40.0, 1.5, 0.0, 1.0), pressConfig (0.0, 100.0, 48.0, 0.0), pressConfig (-6.0, 20.0, 0.0, 0.25)]
+
+pressCurveJourney () = forEachList (pressCurves (), \c => forEachList ([0.01, 0.1, 0.3, 0.7, 1.0], \amplitude => forEachList ([500.0, 997.0, 3001.0], \frequency => pressSettled (amplitude, frequency, c))))
+
+pressSame (channels, other, c) = pressGains (channels, c, \gains => pressGains (other, c, \again => expect (again, gains)))
+
+pressNoHigher (fewer, more) = forEachList (toList (range (0, length fewer)), \i => expect ((listGet more i ?: 9.0) <= (listGet fewer i ?: 0.0), true))
+
+pressBounded (gains, c) =
+    top = DynamicsMath::linear (DynamicsMath::makeup (c.threshold, c.ratio, c.knee, c.makeup))
+    expect (length gains, pressFrames)
+    forEachList (gains, \g => expect (g > 0.0 && g <= top * 1.000000001, true))
+
+pressLinked c =
+    channels = [pressTone (0.2, 997.0), pressTone (0.9, 220.0), pressTone (0.05, 3001.0)]
+    silent = pressTone (0.0, 1.0)
+    pressGains (channels, c, \gains => pressBounded (gains, c))
+    pressSame (channels, listReverse channels, c)
+    pressSame (channels, listAppend channels silent, c)
+    pressSame (channels, listPrepend channels (pressTone (0.9, 220.0)), c)
+    pressSame ([pressTone (0.5, 440.0)], [pressTone (0.5, 440.0), pressTone (0.5, 440.0)], c)
+    pressGains ([pressTone (0.2, 997.0)], c, \fewer => pressGains (channels, c, \more => pressNoHigher (fewer, more)))
+
+pressUnity () =
+    loud = [pressTone (1.0, 997.0), pressTone (0.5, 50.0)]
+    pressGains (loud, pressConfig (-40.0, 1.0, 6.0, 0.0), \gains => forEachList (gains, \g => near (g, 1.0, 0.000000000001)))
+    pressGains ([pressTone (0.0, 1.0), pressTone (0.0, 1.0)], pressConfig (-96.0, 100.0, 0.0, 0.0), \gains => forEachList (gains, \g => expect (g, 1.0)))
+    pressGains (loud, pressConfig (-30.0, 8.0, 0.0, 0.0), \gains => forEachList (loud, \side => expect (Compressors::applied (side, gains, 0.0), side)))
+    pressGains (loud, pressConfig (-30.0, 8.0, 0.0, 0.0), \gains => forEachList (loud, \side => forEachList (Compressors::applied (side, gains, 1.0), \x => expect (abs x <= 1.0, true))))
+
+pressWhy = "A compressor needs at least one channel, every channel the same length, a rate of 8 to 384 kHz, a threshold of -96 to 0 dB, a ratio of 1 to 100, a knee of 0 to 48 dB, an attack of 0 to 1 s, a release of 1 ms to 5 s, an RMS window of 0.1 ms to 1 s and make-up of 0 to 1."
+
+pressBad () = [
+synth::CompressorConfig(sampleRate = 7999.0, threshold = -20.0, ratio = 4.0, knee = 0.0, attack = 0.01, release = 0.05, window = 0.05, makeup = 0.0),
+synth::CompressorConfig(sampleRate = 384001.0, threshold = -20.0, ratio = 4.0, knee = 0.0, attack = 0.01, release = 0.05, window = 0.05, makeup = 0.0),
+pressConfig (-96.5, 4.0, 0.0, 0.0), pressConfig (0.5, 4.0, 0.0, 0.0), pressConfig (-20.0, 0.99, 0.0, 0.0), pressConfig (-20.0, 100.5, 0.0, 0.0),
+pressConfig (-20.0, 4.0, -0.1, 0.0), pressConfig (-20.0, 4.0, 48.5, 0.0), pressConfig (-20.0, 4.0, 0.0, -0.1), pressConfig (-20.0, 4.0, 0.0, 1.1),
+synth::CompressorConfig(sampleRate = rate, threshold = -20.0, ratio = 4.0, knee = 0.0, attack = -0.001, release = 0.05, window = 0.05, makeup = 0.0),
+synth::CompressorConfig(sampleRate = rate, threshold = -20.0, ratio = 4.0, knee = 0.0, attack = 1.5, release = 0.05, window = 0.05, makeup = 0.0),
+synth::CompressorConfig(sampleRate = rate, threshold = -20.0, ratio = 4.0, knee = 0.0, attack = 0.01, release = 0.0005, window = 0.05, makeup = 0.0),
+synth::CompressorConfig(sampleRate = rate, threshold = -20.0, ratio = 4.0, knee = 0.0, attack = 0.01, release = 6.0, window = 0.05, makeup = 0.0),
+synth::CompressorConfig(sampleRate = rate, threshold = -20.0, ratio = 4.0, knee = 0.0, attack = 0.01, release = 0.05, window = 0.00005, makeup = 0.0),
+synth::CompressorConfig(sampleRate = rate, threshold = -20.0, ratio = 4.0, knee = 0.0, attack = 0.01, release = 0.05, window = 1.5, makeup = 0.0)]
+
+pressRefusals () =
+    one = [0.5, -0.5]
+    forEachList (pressBad (), \c => refusedWith (Compressors::gains ([one, one], c), pressWhy))
+    forEachList ([[], [one, [0.5]], [[0.5], one], [one, [], one]], \channels => refusedWith (Compressors::gains (channels, pressConfig (-20.0, 4.0, 0.0, 0.0)), pressWhy))
+    succeeds (Compressors::gains ([[], []], pressConfig (-20.0, 4.0, 0.0, 0.0)), \gains => expect (length gains, 0))
+
+compressChannelsJourney () =
+    pressCurveJourney ()
+    forEachList ([pressConfig (-30.0, 4.0, 6.0, 0.0), pressConfig (-12.0, 2.0, 0.0, 1.0), pressConfig (-50.0, 20.0, 24.0, 0.5)], \c => pressLinked c)
+    pressUnity ()
+    pressRefusals ()
