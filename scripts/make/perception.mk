@@ -8,12 +8,14 @@ DAW_MAKE = $(MAKE) -f scripts/make/perception.mk
 	daw-icon daw-events-headless daw-playback-rate daw-profile daw-video perception-website
 
 ## canary: Perception's major end-to-end checks, which ospreylang runs on every CI build
-##         [REPO-SPLIT-CANARY]: the synth package journeys, Perception Studio's host-free journeys, the offline song renderer
+##         [REPO-SPLIT-CANARY]: the OSC package's doctests and journeys, the synth package journeys, Perception Studio's host-free journeys, the offline song renderer
 ##         compiled under ARC, and on macOS the daw replaying smoke.jsonl in the GPUI host.
 ##         PERCEPTION_COVERAGE=<file> writes the journeys' line coverage there for scripts/coverage.mjs.
 PERCEPTION_COVERAGE ?=
 canary: $(if $(filter Darwin,$(UNAME_S)),_runtime_macos_arc)
 	$(if $(PERCEPTION_COVERAGE),mkdir -p $(dir $(PERCEPTION_COVERAGE)))
+	$(BIN) src/osc --doctests
+	$(BIN) test src/osc/tests$(if $(PERCEPTION_COVERAGE), --coverage-json $(basename $(PERCEPTION_COVERAGE))-osc.json)
 	$(BIN) test src/synth/tests$(if $(PERCEPTION_COVERAGE), --coverage-json $(basename $(PERCEPTION_COVERAGE))-synth.json)
 	$(BIN) test src/studio/test$(if $(PERCEPTION_COVERAGE), --coverage-json $(PERCEPTION_COVERAGE))
 	mkdir -p target/daw
@@ -24,15 +26,15 @@ canary: $(if $(filter Darwin,$(UNAME_S)),_runtime_macos_arc)
 ##                  warning, one unformatted file or one target sharing an ospreylang target's name (this file
 ##                  includes ospreylang's Makefile, where make only warns and silently swaps the recipe) fails the
 ##                  build [CI-LINT]. scripts/lint.sh checks everything else.
-HUNT_DRIVERS := src/synth/hunt/wave:24 src/synth/hunt/worker:16 src/studio/hunt/project:3 src/studio/hunt/plugin:8
-LINT_PROJECTS := src/synth src/synth/tests src/studio src/studio/render src/studio/test $(foreach driver,$(HUNT_DRIVERS),$(firstword $(subst :, ,$(driver))))
+HUNT_DRIVERS := src/synth/hunt/wave:24 src/synth/hunt/worker:16 src/studio/hunt/project:3 src/studio/hunt/plugin:8 src/osc/hunt/packet:16
+LINT_PROJECTS := src/osc src/osc/tests src/synth src/synth/tests src/studio src/studio/render src/studio/test $(foreach driver,$(HUNT_DRIVERS),$(firstword $(subst :, ,$(driver))))
 perception-lint:
 	@! $(DAW_MAKE) -n -q compiler 2>&1 >/dev/null | grep "warning: overriding" || { echo "a Perception target shares an ospreylang target's name: rename it [CI-LINT]"; false; }
 	$(foreach project,$(LINT_PROJECTS),nice $(BIN) --check --warnings-as-errors $(project) &&) true
 	$(BIN) fmt --check src/synth src/studio
 
 ## perception-hunt: [CI-HUNT] KLEE symbolic execution (`osprey hunt`) of every driver in HUNT_DRIVERS (<project>:<symbolic
-##                  input bytes>): untrusted WAV files, VST3 worker replies, song projects and plug-in documents. A
+##                  input bytes>): untrusted WAV files, VST3 worker replies, song projects, plug-in documents and OSC packets. A
 ##                  finding of any verdict, or a driver that completes no path, fails; reports land in
 ##                  target/hunt/<driver>. HUNT_TIME is each driver's budget in seconds, its compile included.
 ##                  Needs KLEE (brew install klee).

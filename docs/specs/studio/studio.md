@@ -263,7 +263,30 @@ The daw answers Open Sound Control over UDP, so a control surface, a lighting de
 - **Addresses ([DAW-OSC-ADDRESS]).** `/transport/start`, `/transport/stop`, `/transport/position <beats>`, `/track/<n>/gain`, `/track/<n>/pan`, `/track/<n>/send`, `/track/<n>/patch/<node>/<setting>` and `/track/<n>/note <pitch> <velocity>`. They are generated from the project model, so every stored value has an address.
 - **Checked ([DAW-OSC-CHECK]).** A message is an edit like any other: the same ranges apply ([DAW-PROJECT-EDIT]), and a refused one is answered with its reason.
 - **Feedback ([DAW-OSC-FEEDBACK]).** The daw sends the playhead, meters and changed values to subscribed peers.
-- **Bound to the machine ([DAW-OSC-SAFETY]).** The port listens on localhost unless the user opens it to the network; a packet is parsed with bounds checks and can never run code or name a file.
+- **Bound to the machine ([DAW-OSC-SAFETY]).** The port (UDP 9000 unless the user changes it) listens on localhost unless the user opens it to the network; a packet is parsed with bounds checks and can never run code or name a file.
+- **Packets ([DAW-OSC-PACKET]).** The package `@osprey/osc` (`src/osc`, model in `osc.td`) reads and writes OSC 1.0 messages and bundles as typed values. A packet is one datagram of 4 to 65,507 bytes in whole four-byte words; text is printable ASCII of at most 1,024 bytes; a message carries at most 1,024 arguments of type `i`, `f`, `s` or `b`; a float is finite; bundles hold at most 1,024 elements and nest at most eight deep. An address names one method: OSC's pattern characters are refused, never matched. Every other packet is refused with its reason. A packet the reader accepts has one spelling, so writing it again gives the same bytes. `osprey hunt` runs on the reader ([CI-HUNT](../ci/ci.md#hunt-ci-hunt)).
+
+### The OSC module [DAW-OSC-MODULE]
+
+**OSC in** is a patch module: OSC played into it drives the synths patched after it, the way a MIDI note module does. It is how [Pocket Orchestra](../orchestra/pocket-orchestra.md#osc-controller-for-perception-orchestra-osc), a phone surface such as TouchOSC or a script plays a Perception patch.
+
+```mermaid
+flowchart LR
+    Sender[Pocket Orchestra, TouchOSC or a script] -->|OSC 1.0 over UDP| Port[Studio's OSC port]
+    Port -->|"@osprey/osc: checked packets"| Router[Address router]
+    Router -->|project addresses| Edits[Checked project edits]
+    Router -->|"module prefix: sample-positioned events"| Module[OSC in module]
+    Module -->|Events/Notes| Synth[Oscillators and instruments]
+    Module -->|eight control outlets| Targets[Any control inlet]
+```
+
+- **Ports.** No inlets. One `Events/Notes` outlet and eight control outlets, each 0 to 1 and smoothed over 20 ms ([STUDIO-INSTRUMENT-SMOOTH]); a control outlet holds its last value and starts at 0.
+- **Prefix.** One text setting, the address prefix, `/osc` by default and saved with the patch. Two modules may share a prefix, and each receives the message.
+- **Messages.** `<prefix>/note <pitch: i> <velocity: f>` starts the note at a velocity above 0 and ends it at 0; `<prefix>/control/<1 to 8> <value: f>` sets that outlet; `<prefix>/silence` ends every note the module holds. A message in a bundle is handled as it arrives: time tags are not scheduled yet.
+- **Checked.** A pitch outside 0 to 127, a velocity or value outside 0 to 1, a control number outside 1 to 8, a missing or extra argument and an argument of the wrong type are refused with the reason ([DAW-OSC-CHECK]); nothing is clamped. An address under no module's prefix and no project address is refused as unknown.
+- **Timing.** A message enters the block being made at its arrival frame, like a MIDI event ([STUDIO-ROUTING-MIDI]); two messages in one frame keep their arrival order.
+- **Ownership.** The module holds the notes it started: `silence`, removing the module, stopping the transport or closing the port ends them, so a lost sender never leaves a note sounding.
+- **No network in the library.** `@osprey/synth` declares the module and takes typed events with frame offsets; the socket, the packet reader and the router live in Studio behind an effect, so the journeys play OSC into a patch with no network.
 
 ## Performance [DAW-PERF]
 

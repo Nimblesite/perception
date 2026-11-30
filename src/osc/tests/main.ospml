@@ -1,0 +1,230 @@
+// [DAW-OSC] [DAW-OSC-SAFETY] OSC 1.0 packets: the specification's own examples, every argument type at its edges,
+// every truncation and every single-byte change of a loaded packet, bundles to the nesting limit and each refusal.
+
+unexpected () = expect (false, true)
+
+same (actual, wanted) = expect (structuralEquals (actual, wanted), true)
+
+succeeds (outcome, check) = match outcome
+    Success held => check held
+    Error why => expect (why, "a packet")
+
+refusedWith (outcome, why) = match outcome
+    Error actual => expect (actual, why)
+    Success _ => unexpected ()
+
+unreadable (bytes, why) = refusedWith (osc::Osc::decode bytes, why)
+
+unwritable (packet, why) = refusedWith (osc::Osc::encode packet, why)
+
+// The oracle's own byte builders, written apart from the encoder under test.
+upTo count = toList (range (0, count))
+
+codes text = mapList (upTo (length text), \at => byteAt text at ?: 0)
+
+zeroes count = mapList (upTo count, \_ => 0)
+
+padded text = listConcat (codes text) (zeroes (satSub 4 (bitAnd (length text) 3)))
+
+be32 value = [bitAnd (shiftRight value 24) 255, bitAnd (shiftRight value 16) 255, bitAnd (shiftRight value 8) 255, bitAnd value 255]
+
+digit code = match code < 58
+    true => satSub code 48
+    false => satSub code 87
+
+nibble (text, at) = digit (byteAt text at ?: 48)
+
+// Packets written as hexadecimal text, two digits a byte.
+hex text = mapList (toList (range (0, shiftRight (length text) 1)), \at => satAdd (shiftLeft (nibble (text, shiftLeft at 1)) 4) (nibble (text, satAdd (shiftLeft at 1) 1)))
+
+// The address /a, its type tags and the arguments' bytes.
+tagged (tags, parts) = joined (listConcat [padded "/a", padded tags] parts)
+
+joined parts = foldList (parts, [], \(all, part) => listConcat all part)
+
+message (address, arguments) = osc::OscSingle(message = osc::OscMessage(address = address, arguments = arguments))
+
+i whole = osc::OscInt(whole = whole)
+
+f real = osc::OscFloat(real = real)
+
+s text = osc::OscText(text = text)
+
+b bytes = osc::OscBlob(bytes = bytes)
+
+// A packet survives the wire: it encodes to whole words, reads back as itself and writes the same bytes again.
+survives held = succeeds (osc::Osc::encode held, \bytes =>
+    expect (bitAnd (length bytes) 3, 0)
+    expect (length bytes >= 4 && length bytes <= 65507, true)
+    succeeds (osc::Osc::decode bytes, \read =>
+        same (read, held)
+        succeeds (osc::Osc::encode read, \again => same (again, bytes))))
+
+frequency = [47, 111, 115, 99, 105, 108, 108, 97, 116, 111, 114, 47, 52, 47, 102, 114, 101, 113, 117, 101, 110, 99, 121, 0, 44, 102, 0, 0, 67, 220, 0, 0]
+
+foo = [47, 102, 111, 111, 0, 0, 0, 0, 44, 105, 105, 115, 102, 102, 0, 0, 0, 0, 3, 232, 255, 255, 255, 255, 104, 101, 108, 108, 111, 0, 0, 0, 63, 157, 243, 182, 64, 181, 178, 45]
+
+// The two example messages printed in the OSC 1.0 specification, byte for byte in both directions.
+specificationJourney () =
+    succeeds (osc::Osc::decode frequency, \read => same (read, message ("/oscillator/4/frequency", [f 440.0])))
+    succeeds (osc::Osc::encode (message ("/oscillator/4/frequency", [f 440.0])), \bytes => same (bytes, frequency))
+    succeeds (osc::Osc::decode foo, \read => same (read, message ("/foo", [i 1000, i (-1), s "hello", f 1.2339999675750732, f 5.677999973297119])))
+    succeeds (osc::Osc::encode (message ("/foo", [i 1000, i (-1), s "hello", f 1.234, f 5.678])), \bytes => same (bytes, foo))
+    expect (length frequency, 32)
+    expect (length foo, 40)
+
+addresses = ["/", "/a", "/ab", "/abc", "/abcd", "/track/1/gain", "/transport/position", "/track/12/patch/3/cutoff", "/track/64/instrument/Filter-Sweep_2", "/~!$%&'()+-.:;<=>@^_`|"]
+
+integers = [0, 1, -1, 7, 255, 256, 1000, 65535, 65536, 16777216, 2147483647, -2147483648, -2147483647, -65536]
+
+// Every value here is exactly a 32-bit float, so it reads back as itself.
+reals = [0.0, 1.0, -1.0, 0.5, -0.5, 0.25, 440.0, -440.0, 0.000030517578125, 16777216.0, -16777216.0, 340282346638528860000000000000000000000.0, -340282346638528860000000000000000000000.0]
+
+texts = ["", "a", "ab", "abc", "abcd", "abcde", "abcdefg", "abcdefgh", "hello world", " ", "~", "/not/an/address", ",iisff", "#bundle", "100% {loud} [now]?*"]
+
+quad = [1, 2, 3, 4]
+
+blobs = [[], [0], [255], [0, 0], [1, 2, 3], quad, [255, 254, 253, 252, 251], [0, 0, 0, 0, 0, 0, 0, 0], [47, 97, 0, 0, 44, 0, 0, 0, 9]]
+
+// [DAW-OSC] Every address with every value of every type alone, then each type beside each other in both orders.
+valueJourney () =
+    forEachList (addresses, \address =>
+        survives (message (address, []))
+        forEachList (joined [mapList (integers, i), mapList (reals, f), mapList (texts, s), mapList (blobs, b)], \argument => survives (message (address, [argument]))))
+    forEachList (integers, \whole => forEachList (texts, \text =>
+        survives (message ("/mixed", [i whole, s text]))
+        survives (message ("/mixed", [s text, i whole]))))
+    forEachList (reals, \real => forEachList (blobs, \bytes =>
+        survives (message ("/mixed", [f real, b bytes]))
+        survives (message ("/mixed", [b bytes, f real, b bytes, i 3, s "end"]))))
+    forEachList (texts, \text => forEachList (blobs, \bytes => survives (message ("/mixed", [s text, b bytes, s text]))))
+
+// The bytes the oracle builds for each type are the bytes the encoder writes.
+layoutJourney () =
+    forEachList (integers, \whole => succeeds (osc::Osc::encode (message ("/n", [i whole])), \bytes =>
+        same (bytes, joined [padded "/n", padded ",i", be32 (bitAnd whole 4294967295)])))
+    forEachList (texts, \text => succeeds (osc::Osc::encode (message ("/t", [s text])), \bytes =>
+        same (bytes, joined [padded "/t", padded ",s", padded text])
+        expect (length bytes, satAdd 8 (shiftLeft (satAdd (shiftRight (length text) 2) 1) 2))))
+    forEachList (blobs, \bytes => succeeds (osc::Osc::encode (message ("/b", [b bytes])), \written =>
+        same (written, joined [padded "/b", padded ",b", be32 (length bytes), bytes, zeroes (bitAnd (satSub 4 (bitAnd (length bytes) 3)) 3)])))
+    forEachList ([{ real = 1.0, bits = 1065353216 }, { real = -2.0, bits = 3221225472 }, { real = 0.0, bits = 0 }, { real = 0.15625, bits = 1042284544 }], \c =>
+        succeeds (osc::Osc::encode (message ("/f", [f c.real])), \bytes => same (bytes, joined [padded "/f", padded ",f", be32 c.bits])))
+
+loaded () = message ("/track/3/patch/12/cutoff", [i 1000, f 440.0, s "hello", b [1, 2, 3, 4, 5], i (-1), s "", f (-0.5), b []])
+
+prefix (bytes, count) = mapList (upTo count, \at => listGet bytes at ?: 0)
+
+swapped (bytes, index, value, at) = match at == index
+    true => value
+    false => listGet bytes at ?: 0
+
+changed (bytes, index, value) = mapList (upTo (length bytes), \at => swapped (bytes, index, value, at))
+
+accepted bytes = match osc::Osc::decode bytes
+    Error _ => false
+    Success _ => true
+
+// A packet the reader accepts is the only spelling of its value: writing it again gives the same bytes.
+canonical bytes = match osc::Osc::decode bytes
+    Error why => expect (length why > 0, true)
+    Success read => succeeds (osc::Osc::encode read, \again => same (again, bytes))
+
+// [DAW-OSC-SAFETY] Cut the loaded message at every length and change every byte to each of nine values: each result
+// is refused with a reason or is a well-formed packet, and no prefix is ever accepted.
+damageJourney () = succeeds (osc::Osc::encode (loaded ()), \bytes =>
+    expect (length bytes, 84)
+    forEachList (upTo (length bytes), \count => expect (accepted (prefix (bytes, count)), false))
+    forEachList (upTo (length bytes), \index => forEachList ([0, 1, 31, 35, 44, 47, 105, 127, 255], \value => canonical (changed (bytes, index, value))))
+    forEachList ([-1, 256, 1000, -2147483648], \value => forEachList ([0, 5, 27, 28, 40, 83], \index => unreadable (changed (bytes, index, value), "An OSC packet holds bytes 0 to 255.")))
+    forEachList (toList (range (1, 9)), \extra => expect (accepted (listConcat bytes (zeroes extra)), false)))
+
+sizeWhy = "An OSC packet is 4 to 65507 bytes, a multiple of four."
+kindWhy = "An OSC packet is a message or a bundle."
+addressWhy = "An OSC address starts with / and names one method."
+textEndWhy = "OSC text ends with a zero byte within 1024 bytes."
+tagsEndWhy = "OSC text ends with a zero byte within 1025 bytes."
+paddingWhy = "OSC text is padded with zero bytes to four."
+asciiWhy = "OSC text is printable ASCII."
+tagsWhy = "An OSC message has a type tag string of at most 1024 arguments."
+typeWhy = "OSC arguments are of type i, f, s or b."
+endWhy = "An OSC message ends with its last argument."
+truncatedWhy = "Truncated OSC packet."
+floatWhy = "An OSC float is finite."
+blobWhy = "An OSC blob fits its packet and is padded with zero bytes to four."
+
+// [DAW-OSC-SAFETY] Each malformed packet is refused with the reason for it.
+refusalJourney () =
+    forEachList ([{ why = kindWhy, packets = ["00000000", "2c690000", "61000000", "01020304", "ffffffff", "2462756e"] }, { why = textEndWhy, packets = ["2f616263", "2f61626364656667"] }, { why = paddingWhy, packets = ["2f6100012c000000", "2f0000092c000000", "2f6100002c000700", "2f6100002c000001"] }, { why = asciiWhy, packets = ["2f0100002c000000", "2f1f00002c000000", "2f7f00002c000000", "2f8000002c000000", "2fff00002c000000", "2fc3a9002c000000"] }, { why = tagsWhy, packets = ["2f610000", "2f616200", "2f61000069000000", "2f61000000000000", "2f6100002f620000"] }, { why = sizeWhy, packets = ["", "2f", "2f61", "2f6100", "2f6100002c", "2f6100002c0000"] }], \row => forEachList (row.packets, \packet => unreadable (hex packet, row.why)))
+    forEachList ([zeroes 65508, zeroes 65509], \bytes => unreadable (bytes, sizeWhy))
+    unreadable (padded "/track/1/gain", tagsWhy)
+    forEachList (["/a b", "/a#", "/a*", "/a,b", "/a?", "/[ab]", "/a]", "/{a,b}", "/a}", "a", "", "abc/", "track/1"], \address => unwritable (message (address, []), encodeAddressWhy))
+    forEachList (["/a b", "/a#", "/a*", "/a,b", "/a?", "/[ab]", "/a]", "/{a,b}", "/a}"], \address => unreadable (joined [padded address, padded ","], addressWhy))
+    forEachList (["T", "F", "N", "I", "h", "d", "t", "c", "r", "m", "S", "[", "]", "x", "0"], \tag =>
+        unreadable (joined [padded "/a", padded ",${tag}"], typeWhy)
+        unreadable (joined [padded "/a", padded ",i${tag}", be32 1], typeWhy))
+    forEachList ([tagged (",", [be32 0]), tagged (",i", [be32 0, be32 0]), tagged (",s", [padded "x", padded "y"])], \bytes => unreadable (bytes, endWhy))
+    forEachList ([tagged (",i", []), tagged (",ii", [be32 1]), tagged (",f", []), tagged (",b", [])], \bytes => unreadable (bytes, truncatedWhy))
+    forEachList ([2139095040, 4286578688, 2143289344, 4290772992, 2139095041, 2147483647], \bits => unreadable (tagged (",f", [be32 bits]), floatWhy))
+    forEachList ([tagged (",b", [be32 1]), tagged (",b", [be32 5, quad]), tagged (",b", [be32 1, [9, 9, 0, 0]]), tagged (",b", [be32 4294967295, quad]), tagged (",b", [be32 2147483648])], \bytes => unreadable (bytes, blobWhy))
+    unreadable (tagged (",s", [[120, 121, 122, 119]]), textEndWhy)
+
+encodeAddressWhy = "An OSC address starts with / and names one method, with at most 1024 arguments."
+
+// The value at a limit survives the wire; the one past it is refused with the reason.
+edge (build, inside, outside, why) =
+    survives (build inside)
+    unwritable (build outside, why)
+
+lettersOf (letter, count) = join (mapList (upTo count, \_ => letter)) ""
+
+// [DAW-OSC-SAFETY] Each limit holds at its edge and refuses one past it, in both directions.
+limitJourney () =
+    forEachList ([1, 2, 3, 4, 1021, 1022, 1023], \count => survives (message ("/${lettersOf ("a", count)}", [s (lettersOf ("z", count))])))
+    edge (\count => message ("/long", [s (lettersOf ("z", count))]), 1024, 1025, "OSC text is at most 1024 bytes.")
+    unwritable (message ("/${lettersOf ("a", 1024)}", []), "OSC text is at most 1024 bytes.")
+    unreadable (joined [padded "/long", padded ",s", padded (lettersOf ("z", 1025))], textEndWhy)
+    edge (\count => message ("/many", mapList (upTo count, i)), 1024, 1025, encodeAddressWhy)
+    unreadable (joined [padded "/many", padded ",${lettersOf ("i", 1025)}", zeroes 4100], tagsEndWhy)
+    edge (\count => message ("/big", [b (zeroes count)]), 65488, 65492, sizeWhy)
+    forEachList ([2147483648, -2147483649, 4294967296], \whole => unwritable (message ("/n", [i whole]), "An OSC int is 32 bits."))
+    forEachList ([[256], [-1], [0, 1, 2, 1000], [0, -128]], \bytes => unwritable (message ("/b", [b bytes]), "An OSC packet holds bytes 0 to 255."))
+    forEachList (["é", "tab\there", "line\nbreak", "naïve"], \text => unwritable (message ("/t", [s text]), asciiWhy))
+
+bundled (seconds, fraction, elements) = osc::OscBundle(seconds = seconds, fraction = fraction, elements = elements)
+
+nested depth = foldList (upTo depth, message ("/leaf", [i depth]), \(inner, level) => bundled (level, depth, [inner]))
+
+shapeWhy = "An OSC bundle has a 64-bit time tag and at most 1024 elements, at most eight deep."
+bundleWhy = "An OSC bundle starts with #bundle and a time tag, at most eight deep."
+elementWhy = "An OSC bundle element is a whole packet inside its bundle."
+header = [35, 98, 117, 110, 100, 108, 101, 0]
+
+// [DAW-OSC] Bundles: empty, flat, mixed and nested to the limit of eight, their time tags at the edges, and each way a
+// bundle is malformed.
+bundleJourney () =
+    forEachList ([{ seconds = 0, fraction = 0 }, { seconds = 0, fraction = 1 }, { seconds = 1, fraction = 0 }, { seconds = 3913056000, fraction = 2147483648 }, { seconds = 4294967295, fraction = 4294967295 }], \tag =>
+        survives (bundled (tag.seconds, tag.fraction, []))
+        survives (bundled (tag.seconds, tag.fraction, [loaded ()]))
+        survives (bundled (tag.seconds, tag.fraction, [loaded (), message ("/a", []), bundled (1, 2, [message ("/b", [s "in"])]), loaded ()]))
+        succeeds (osc::Osc::encode (bundled (tag.seconds, tag.fraction, [message ("/a", [])])), \bytes =>
+            same (bytes, joined [header, be32 tag.seconds, be32 tag.fraction, be32 8, padded "/a", padded ","])))
+    forEachList (upTo 9, \depth => survives (nested depth))
+    unwritable (nested 9, shapeWhy)
+    forEachList ([{ seconds = -1, fraction = 0 }, { seconds = 0, fraction = -1 }, { seconds = 4294967296, fraction = 0 }, { seconds = 0, fraction = 4294967296 }], \tag =>
+        unwritable (bundled (tag.seconds, tag.fraction, []), shapeWhy))
+    edge (\count => bundled (1, 1, mapList (upTo count, \_ => message ("/a", []))), 1024, 1025, shapeWhy)
+    unreadable (joined [header, be32 1, be32 1, joined (mapList (upTo 1025, \_ => joined [be32 8, padded "/a", padded ","]))], "An OSC bundle holds at most 1024 elements.")
+    deep = foldList (upTo 9, tagged (",", []), \(inner, _) => joined [header, be32 0, be32 0, be32 (length inner), inner])
+    unreadable (deep, bundleWhy)
+    forEachList (["2362756e646c6500", "2362756e646c650000000000", "2362756e646c65010000000000000000", "2342756e646c65000000000000000000", "23000000"], \packet => unreadable (hex packet, bundleWhy))
+    forEachList ([0, 1, 2, 3, 5, 6, 7, 12, 16, 4294967292], \size => unreadable (joined [header, be32 0, be32 0, be32 size, padded "/a", padded ","], elementWhy))
+    forEachList ([{ body = joined [padded "a", padded ","], why = kindWhy }, { body = tagged (",", [[0, 0]]), why = sizeWhy }, { body = tagged (",", [[0, 0, 0, 0]]), why = elementWhy }], \c => unreadable (joined [header, be32 0, be32 0, be32 8, c.body], c.why))
+    succeeds (osc::Osc::encode (bundled (5, 6, [loaded (), nested 3, message ("/z", [b [9]])])), \bytes =>
+        forEachList (upTo (length bytes), \count => canonical (prefix (bytes, count)))
+        // A bundle cut exactly between two elements is a shorter bundle; every other cut is refused.
+        expect (length (filterList (upTo (length bytes), \count => accepted (prefix (bytes, count)))), 3)
+        forEachList ([16, 104], \count => expect (accepted (prefix (bytes, count)), true))
+        forEachList (upTo (length bytes), \index => forEachList ([0, 35, 47, 255], \value => canonical (changed (bytes, index, value)))))
+
+forEachList ([{ name = "the OSC 1.0 specification's example messages read and write byte for byte", journey = specificationJourney }, { name = "every address carries every int, float, string and blob at its edges and reads back as written", journey = valueJourney }, { name = "ints, strings, blobs and floats are laid out big-endian and padded to four bytes", journey = layoutJourney }, { name = "a loaded message cut at any length or changed at any byte is refused or well formed", journey = damageJourney }, { name = "each malformed message is refused with its reason", journey = refusalJourney }, { name = "text, argument, packet and value limits hold at their edges", journey = limitJourney }, { name = "bundles nest to eight, keep their time tags and refuse malformed elements", journey = bundleJourney }], \c => test (c.name, c.journey))

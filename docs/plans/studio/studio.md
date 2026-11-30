@@ -132,7 +132,9 @@ Spec: [DAW-COMMANDS], [DAW-KEYS], [DAW-ACCESS], [DAW-STORE] in [Perception](../.
 
 ## OSC [DAW-OSC]
 
-- [ ] OSC 1.0 packet reader and writer in Osprey with bounds checks, as a package with tests.
+- [x] OSC 1.0 packet reader and writer in Osprey with bounds checks, as a package with tests: `@osprey/osc` in `src/osc`, its model generated from `osc.td`; seven journeys read and write the specification's examples byte for byte, carry every type at its edges, cut and change a loaded packet at every byte and hold each limit; the hunt driver `src/osc/hunt/packet` runs in CI [DAW-OSC-PACKET] [CI-HUNT].
+- [ ] **The OSC in module**: declared in `@osprey/synth` (an `Events/Notes` outlet and eight smoothed control outlets, a prefix setting), in the module browser and saved with the patch; typed OSC events enter a block at their frame; journey: notes and controls played into a patch are heard in Master at their frames, each out-of-range message is refused with its reason, `silence` and removing the module end the held notes [DAW-OSC-MODULE].
+- [ ] The address router: a checked packet goes to the project addresses or to every module whose prefix it is under; an unknown address is refused [DAW-OSC-MODULE] [DAW-OSC-CHECK].
 - [ ] UDP listener on localhost behind an effect.
 - [ ] Addresses generated from daw.td; messages go through the same checked edits.
 - [ ] Feedback of playhead, meters and changed values.
