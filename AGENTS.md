@@ -1,14 +1,16 @@
 # AGENTS.md 🎛️
 
-**Perception:** the transparent modular DAW in Osprey: Perception Studio (DAW + modular patch editor), song renderer, FerroUI host, Perception Modular (isolated VST3 worker), website. 🌐 <https://nimblesite.github.io/perception/>
+**Perception:** the transparent modular DAW in Osprey: Perception Studio (DAW + modular patch editor), song renderer, FerroUI host, Perception Modular (isolated VST3 worker), website. 🌐 <https://perceptionsynth.studio/>
 
-- 🎼🚫 Music is hand-written. ❌ generate notes, patterns, arrangements or projects with a script, loop or generator
+- 🎼🚫 **Music is hand-written.** ❌ generate notes, patterns, arrangements or project files with a script, loop or generator; every note of a song in `src/studio/tracks/` is composed and written by hand
 - 🎚️ `@osprey/synth` lives here (`src/synth`); `@osprey/signal_flow` stays in ospreylang
 - 🧪 `make ci` = compiler, canary, website. `make test` = the canary: Studio's host-free journeys, ARC song renderer, macOS GPUI smoke
 - 🖥️ Apps run headless or windowed, screenshot vs committed goldens. Windows = WinUI, sandboxed (MSIX AppContainer)
 - 📜 Logging = an effect via the standard Osprey package. ❌ logs in the repo root
 
 ## 🐦 Osprey
+- 🚫 C++ banned: new code is Osprey only. ❌ write or grow C/C++ (the legacy VST3 worker included)
+- ⏱️ Live playback must get faster (device cadence, queue latency) [DAW-TRANSPORT-LIVE-LATENCY], but not now: deferred. ❌ tune it unasked
 - 🛠️ Compiler: use what's installed. 1️⃣ the VS Code extension's bundled one (`~/.vscode/extensions/nimblesite.osprey-<version>-<platform>/bin/<platform>/osprey`), 2️⃣ `brew install nimblesite/tap/osprey` (macOS/Linux) or `scoop install osprey` (Windows, [bucket](https://github.com/Nimblesite/scoop-bucket)). ❌ build ospreylang just to run a program. [Install](https://www.ospreylang.dev/docs/installation/)
 - 📖 Learn it: [docs](https://www.ospreylang.dev/docs/) · [first app](https://www.ospreylang.dev/docs/my-first-app/) · [types](https://www.ospreylang.dev/docs/types/) · [functions](https://www.ospreylang.dev/docs/functions/) · [operators](https://www.ospreylang.dev/docs/operators/) · [keywords](https://www.ospreylang.dev/docs/keywords/) · [stdlib](https://www.ospreylang.dev/docs/stdlib/)
 - ⚡ Effects = how Osprey does I/O and testing: [effects](https://www.ospreylang.dev/docs/effects/)
@@ -27,6 +29,7 @@
 - 1️⃣ Memory safety + security first. 0️⃣ tolerance. Attack first
 - 🛑 Osprey never panics, aborts or exits: every failure is `Result` or a handled effect. ❌ fake zero/empty values
 - 🟥 Red = fail: every tracked program compiles
+- 🧹 Run `make lint` routinely: every project checked with `--warnings-as-errors`. ⚠️ Any warning fails CI [CI-LINT]. Fix it; ❌ silence it (`--no-warnings`, `[lints]` downgrades)
 
 ## 🧪 Tests
 - ✅ E2E use-case tests: many inputs, many interactions, many assertions. Unit tests only when isolation is needed
