@@ -1,8 +1,8 @@
 # AGENTS.md 🎛️
 
-**Perception:** the transparent modular DAW in Osprey: Perception Studio (DAW + modular patch editor), song renderer, FerroUI host, Perception Modular (isolated VST3 worker), website. 🌐 <https://nimblesite.github.io/perception/>
+**Perception:** the transparent modular DAW in Osprey: Perception Studio (DAW + modular patch editor), song renderer, FerroUI host, Perception Modular (isolated VST3 worker), website. 🌐 <https://perceptionsynth.studio/>
 
-- 🎼🚫 Music is hand-written. ❌ generate notes, patterns, arrangements or projects with a script, loop or generator
+- 🎼🚫 **Music is hand-written.** ❌ generate notes, patterns, arrangements or project files with a script, loop or generator; every note of a song in `src/studio/tracks/` is composed and written by hand
 - 🎚️ `@osprey/synth` lives here (`src/synth`); `@osprey/signal_flow` stays in ospreylang
 - 🧪 `make ci` = compiler, canary, website. `make test` = the canary: Studio's host-free journeys, ARC song renderer, macOS GPUI smoke
 - 🖥️ Apps run headless or windowed, screenshot vs committed goldens. Windows = WinUI, sandboxed (MSIX AppContainer)

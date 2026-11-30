@@ -2,7 +2,7 @@
 
 Perception is the transparent modular digital audio workstation written in Osprey: Perception Studio (the DAW and modular synth patch editor), its song renderer, the FerroUI desktop host, Perception Modular (the isolated VST3 worker) and the website. It moved out of [ospreylang](https://github.com/Nimblesite/osprey) in the [repository split](https://github.com/Nimblesite/osprey/blob/main/docs/plans/repo-split.md).
 
-Website: <https://nimblesite.github.io/perception/>
+Website: <https://perceptionsynth.studio/>
 
 📚 Specs: [index](docs/specs/README.md). 🎨 Designs: [Timeline](docs/designs/studio-timeline/README.md) and [device](docs/designs/studio-device/README.md). 🗺️ Plans: [daw](docs/plans/studio/studio.md) and [Perception Studio](docs/plans/studio/studio.md). 💬 [Messaging](docs/messaging/perception%20messaging.md). `@osprey/signal_flow` stays in ospreylang as a standard package.
 
