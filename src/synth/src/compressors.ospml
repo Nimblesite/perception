@@ -3,8 +3,8 @@
 namespace synth
 
 (** Each channel's level blends its peak and its RMS over `window` seconds; the loudest channel's level drives one
-    soft-knee reduction (dB) for every channel, so the image holds. A fast and a slow decoupled detector (ten times
-    the attack and release) smooth the reduction in the log domain and the deeper wins, so a lone transient recovers
+    soft-knee reduction (dB) for every channel, so the image holds. A fast detector (attack and release) and a slow
+    one (falling at the release time, rising at ten times it) smooth the reduction in the log domain and the deeper wins, so a lone transient recovers
     fast and dense material does not pump; make-up restores `makeup` (0–1) of what a 0 dB signal lost. The buffer
     analysed is the key: pass a sidechain to key the gains from it. Formulas:
     dynamics_math.ospml. *)
@@ -26,7 +26,7 @@ module Compressors
         slow = DynamicsMath::smoothed (prior.slow, target, t.slowAttack, t.slowRelease)
         { squares = squares, fast = fast, slow = slow, gains = listPrepend prior.gains (DynamicsMath::linear (DynamicsMath::programmed (fast, slow) + t.makeup)) }
 
-    times c = { window = DynamicsMath::coefficient (c.window, c.sampleRate), attack = DynamicsMath::coefficient (c.attack, c.sampleRate), release = DynamicsMath::coefficient (c.release, c.sampleRate), slowAttack = DynamicsMath::coefficient (c.attack * slowness, c.sampleRate), slowRelease = DynamicsMath::coefficient (c.release * slowness, c.sampleRate), makeup = DynamicsMath::makeup (c.threshold, c.ratio, c.knee, c.makeup) }
+    times c = { window = DynamicsMath::coefficient (c.window, c.sampleRate), attack = DynamicsMath::coefficient (c.attack, c.sampleRate), release = DynamicsMath::coefficient (c.release, c.sampleRate), slowAttack = DynamicsMath::coefficient (c.release, c.sampleRate), slowRelease = DynamicsMath::coefficient (c.release * slowness, c.sampleRate), makeup = DynamicsMath::makeup (c.threshold, c.ratio, c.knee, c.makeup) }
 
     run (channels, c) =
         t = times c
@@ -49,15 +49,18 @@ module Compressors
     *)
     export gains (channels, c: CompressorConfig) = match valid (channels, c)
         false => Error(message = InvalidConfiguration(detail = "A compressor needs at least one channel, every channel the same length, a rate of 8 to 384 kHz, a threshold of -96 to 0 dB, a ratio of 1 to 100, a knee of 0 to 48 dB, an attack of 0 to 1 s, a release of 1 ms to 5 s, an RMS window of 0.1 ms to 1 s, a detector of 0 (peak) to 1 (RMS) and make-up of 0 to 1."))
-        true => Success(value = run (channels, c))
+        true => Channels::finite (channels, \() => Success(value = run (channels, c)))
 
-    (** One side through the gains, `mix` 0 dry to 1 fully compressed (parallel compression).
+    (** One side through the gains, `mix` 0 dry to 1 fully compressed (parallel compression); refused unless there is
+        one gain per sample and the mix is 0 to 1.
     # Examples
     ```osprey
-    print "${Compressors::applied ([0.5, -0.5], [0.5, 1.0], 1.0)} ${Compressors::applied ([0.5], [0.5], 0.0)}"
+    print "${Compressors::applied ([0.5, -0.5], [0.5, 1.0], 1.0)} ${Compressors::applied ([0.5], [0.5], 0.0)} ${Compressors::applied ([0.5], [0.5], 2.0)}"
     ```
     ```output
-    [0.25, -0.5] [0.5]
+    Success([0.25, -0.5]) Success([0.5]) Error(IncompatibleLayout { detail: "A compressor applies one gain per sample at a mix of 0 to 1." })
     ```
     *)
-    export applied (side, gains, mix) = mapList (toList (range (0, length side)), \index => DynamicsMath::blended (listGet side index ?: 0.0, (listGet side index ?: 0.0) * (listGet gains index ?: 1.0), mix))
+    export applied (side, gains, mix) = match length side == length gains && mix >= 0.0 && mix <= 1.0
+        false => Error(message = IncompatibleLayout(detail = "A compressor applies one gain per sample at a mix of 0 to 1."))
+        true => Success(value = mapList (toList (range (0, length side)), \index => DynamicsMath::blended (listGet side index ?: 0.0, (listGet side index ?: 0.0) * (listGet gains index ?: 1.0), mix)))

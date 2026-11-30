@@ -103,7 +103,8 @@ Spec: [DAW-COMMANDS], [DAW-KEYS], [DAW-ACCESS], [DAW-STORE] in [Perception](../.
 
 ## Dynamics, buses and EQ [DAW-DYNAMICS] [DAW-MIX-BUS] [DAW-MIX-BUS-EQ]
 
-- [x] `Compressor` and `Limiter` components in `@osprey/synth`, any channel count, linked (`synth::Compressors`, `synth::Limiters`: peak/RMS detector, program-dependent release); tests: sine against the curve within 0.01 dB, inter-sample peaks under the ceiling [DAW-DYNAMICS].
+- [x] Compressor and limiter gain laws in `@osprey/synth` over whole buffers, any channel count, linked (`synth::Compressors`, `synth::Limiters`: peak/RMS detector, program-dependent release, 16× true peak, non-finite refused); tests: sine against the curve within 0.01 dB, inter-sample peaks under the ceiling [DAW-DYNAMICS].
+- [ ] `Compressor` and `Limiter` graph components (Kinds, Components, Descriptors) that stream: detector, release and oversampler state carried across blocks, so block splits render the same samples as one buffer [DAW-DYNAMICS].
 - [ ] Compressor sidechain high-pass, from the EQ's biquads [DAW-DYNAMICS-COMPRESSOR].
 - [ ] Gain reduction and true-peak meters on the Mix page; bus strips with EQ and compressor controls [DAW-DYNAMICS] [DAW-MIX-BUS].
 - [ ] Multiband compressor and limiter: Linkwitz–Riley crossovers (3–5 bands) that sum flat, per-band dynamics, modules the user adds to a patch, a bus or Master with no built-in Master chain, settings in daw.td, native Osprey formulas and Lean proofs, flat-sum and per-band tests [DAW-DYNAMICS-MULTIBAND].
