@@ -130,3 +130,67 @@ module Equalisers
     ```
     *)
     export filtered (channels, rate, bands) = Channels::finite (channels, \() => checked (rate, bands, \all => mapList (channels, \side => through (side, all))))
+
+    // A band part way from `one` to `other`: frequency and Q move geometrically, gain linearly in dB.
+    between (one: EqBand, other: EqBand, t) = one(frequency = one.frequency * pow (floatDiv (other.frequency, one.frequency), t), gain = one.gain + (other.gain - one.gain) * t, q = one.q * pow (floatDiv (other.q, one.q), t))
+
+    // Every section at `t` of the way; a band `to` lacks stays where it started (`alike` rules that out).
+    designed (rate, from, to, t) =
+        done = foldList (from, { k = 0, all = [] }, \(acc, one) => { k = acc.k + 1, all = listConcat acc.all (shapedAt (rate, between (one, listGet to acc.k ?: one, t))) })
+        done.all
+
+    shapedAt (rate, band) = shaped (EqMath::omega (band.frequency, rate), band)
+
+    // One sample through every section, each with its own two state words.
+    silent = { first = 0.0, second = 0.0 }
+
+    stepAll (runs, all, x) =
+        done = foldList (all, { k = 0, x = x, runs = [] }, \(acc, s) => advance (acc, s, listGet runs acc.k ?: silent))
+        { x = done.x, runs = done.runs }
+
+    advance (acc, s, run) =
+        y = EqMath::output (s, acc.x, run.first)
+        { k = acc.k + 1, x = y, runs = listAppend acc.runs { first = EqMath::firstState (s, acc.x, y, run.second), second = EqMath::secondState (s, acc.x, y) } }
+
+    glidedSide (side, rate, from, to) =
+        last = TableMath::larger (1.0, toFloat (length side - 1))
+        start = { runs = mapList (designed (rate, from, from, 0.0), \_ => silent), out = [] }
+        done = foldList (toList (range (0, length side)), start, \(acc, i) =>
+            next = stepAll (acc.runs, designed (rate, from, to, floatDiv (toFloat i, last)), listGet side i ?: 0.0)
+            { runs = next.runs, out = listPrepend acc.out next.x })
+        listReverse done.out
+
+    alike (from, to) = length from == length to && foldList (toList (range (0, length from)), true, \(ok, k) => ok && same (listGet from k, listGet to k))
+
+    same (one, other) = match one
+        Error _ => false
+        Success a => match other
+            Error _ => false
+            Success b => a.shape == b.shape && a.slope == b.slope
+
+    glideWhy = "A glide needs two valid EQs with the same bands in the same order: the same shapes and slopes."
+
+    (** Every channel through bands that move smoothly from `from` to `to` across the buffer: every section is
+        redesigned at every sample (frequency and Q geometric, gain linear in dB) and keeps its state, so automation
+        neither zippers nor blows up.
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    low = EqBand(shape = Bell, frequency = 1000.0, gain = 0.0, q = 1.0, slope = 12)
+    high = EqBand(shape = Bell, frequency = 2000.0, gain = 0.0, q = 2.0, slope = 12)
+    print "${arithmetic (\() => Equalisers::glided ([[1.0, 0.5]], 48000.0, [low], [high]))}"
+    ```
+    ```output
+    Success([[1.0, 0.5]])
+    ```
+    *)
+    export glided (channels, rate, from, to) = Channels::finite (channels, \() => glidedAll (channels, rate, from, to))
+
+    glidedAll (channels, rate, from, to) = match valid (rate, from) && valid (rate, to)
+        false => Error(message = InvalidConfiguration(detail = why))
+        true => match alike (from, to)
+            false => Error(message = InvalidConfiguration(detail = glideWhy))
+            true => Success(value = mapList (channels, \side => glidedSide (side, rate, from, to)))

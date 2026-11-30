@@ -9,6 +9,8 @@ type EnvelopeState { stage: EnvelopeStage level: Float releaseStep: Float }
 type CompressorConfig { sampleRate: Float threshold: Float ratio: Float knee: Float attack: Float release: Float window: Float detector: Float makeup: Float }
 union EqShape { Bell {} LowShelf {} HighShelf {} Notch {} BandPass {} Tilt {} HighPass {} LowPass {} }
 type EqBand { shape: EqShape frequency: Float gain: Float q: Float slope: Int }
+union EqPlacement { BothSides {} LeftSide {} RightSide {} MidSide {} SideOnly {} }
+type PlacedBand { band: EqBand placement: EqPlacement }
 type Biquad { b0: Float b1: Float b2: Float a1: Float a2: Float }
 type FilterConfig { sampleRate: Float cutoff: Float resonance: Float }
 type FilterCoefficients { a1: Float a2: Float a3: Float k: Float }
