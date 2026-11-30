@@ -260,7 +260,7 @@ A connected MIDI keyboard is a live MIDI input to the selected track. Its notes 
 
 The daw answers Open Sound Control over UDP, so a control surface, a lighting desk or a script can drive it.
 
-- **Addresses ([DAW-OSC-ADDRESS]).** `/transport/start`, `/transport/stop`, `/transport/position <beats>`, `/track/<n>/gain`, `/track/<n>/pan`, `/track/<n>/send`, `/track/<n>/patch/<node>/<setting>` and `/track/<n>/note <pitch> <velocity>`. They are generated from the project model, so every stored value has an address.
+- **Addresses ([DAW-OSC-ADDRESS]).** `/transport/start`, `/transport/stop`, `/transport/position <beats>`, `/track/<n>/gain`, `/track/<n>/pan`, `/track/<n>/send/<id>` (that send's level, 0 to 1), `/bus/<name>/gain`, `/track/<n>/patch/<node>/<setting>` and `/track/<n>/note <pitch> <velocity>`. They are generated from the project model, so every stored value has an address.
 - **Checked ([DAW-OSC-CHECK]).** A message is an edit like any other: the same ranges apply ([DAW-PROJECT-EDIT]), and a refused one is answered with its reason.
 - **Feedback ([DAW-OSC-FEEDBACK]).** The daw sends the playhead, meters and changed values to subscribed peers.
 - **Bound to the machine ([DAW-OSC-SAFETY]).** The port (UDP 9000 unless the user changes it) listens on localhost unless the user opens it to the network; a packet is parsed with bounds checks and can never run code or name a file.

@@ -120,6 +120,61 @@ module OscRoutes
         Error why => OscRefused(reason = why)
         Success deliveries => OscRouted(deliveries = deliveries)
 
+    // A project address's one value: exactly one float.
+    value (arguments, what) = synth::Outcomes::carried (argument (arguments, 0, 1, "An OSC ${what} takes one value (f)."), real)
+
+    // Tracks are numbered from 1 in plain decimal: no sign, no leading zero.
+    numbered (song, text) = match parseInt text
+        Success number => match "${number}" == text && number >= 1 && number <= length song.tracks
+            true => Success(value = satSub number 1)
+            false => refused "There is no track ${text}."
+        Error _ => refused "There is no track ${text}."
+
+    sendLevel (song, index, track, identity, level) = match ui::Lists::any (track.sends, \held => "${held.sendId}" == identity)
+        false => refused "Track ${satAdd index 1} has no send ${identity}."
+        true => Projects::replaced (song, index, track(sends = mapList (track.sends, \held => ui::Pick::either ("${held.sendId}" == identity, held(level = level), held))))
+
+    sent (song, index, track, identity, arguments) = synth::Outcomes::carried (value (arguments, "send level"), \level =>
+        synth::Outcomes::carried (Projects::limited (level, 0.0, 1.0, "A send level is 0 to 1."), \_ => sendLevel (song, index, track, identity, level)))
+
+    sends = "send/"
+
+    trackSetting (song, index, track, setting, message) = match setting
+        "gain" => synth::Outcomes::carried (value (message.arguments, "gain"), \gain => Projects::mixed (song, index, gain, track.pan))
+        "pan" => synth::Outcomes::carried (value (message.arguments, "pan"), \pan => Projects::mixed (song, index, track.gain, pan))
+        other => match startsWith other sends && contains (drop other (length sends)) "/" == false
+            true => sent (song, index, track, drop other (length sends), message.arguments)
+            false => unknown message.address
+
+    // `/track/<n>/<setting>`: the track's number, then what the setting after it changes.
+    trackEdit (song, rest, message) = match split rest "/" ?: []
+        [] => unknown message.address
+        [_] => unknown message.address
+        [number, ..._] => synth::Outcomes::carried (numbered (song, number), \index =>
+            synth::Outcomes::carried (Projects::required (song.tracks, index, "There is no track ${number}."), \track =>
+                trackSetting (song, index, track, drop rest (satAdd (length number) 1), message)))
+
+    busEdit (song, rest, message) = match endsWith rest "/gain" && length rest > 5
+        true => synth::Outcomes::carried (value (message.arguments, "bus gain"), \gain => Projects::busGain (song, take rest (satSub (length rest) 5), gain))
+        false => unknown message.address
+
+    (** [DAW-OSC-ADDRESS] `song` with one project address's edit made: `/track/<n>/gain`, `/track/<n>/pan`,
+        `/track/<n>/send/<id>` and `/bus/<name>/gain`, each taking one float. Tracks count from 1. The edit is the
+        project's own checked edit, so its ranges and reasons are the ones the window gives; nothing is clamped.
+    # Examples
+    ```osprey
+    print "${OscRoutes::edited (Arrangement(title = "", tempo = 120.0, meterTop = 4, meterBottom = 4, sampleRate = 48000, buses = [], tracks = []), osc::OscMessage(address = "/track/1/gain", arguments = [osc::OscFloat(real = 0.5)]))}"
+    ```
+    ```output
+    Error(There is no track 1.)
+    ```
+    *)
+    export edited (song, message) = match startsWith message.address "/track/"
+        true => trackEdit (song, drop message.address 7, message)
+        false => match startsWith message.address "/bus/"
+            true => busEdit (song, drop message.address 5, message)
+            false => unknown message.address
+
     (** One datagram routed: the outcome of each message it carries, in order. A packet `@osprey/osc` refuses is
         refused whole with that reason.
     # Examples
