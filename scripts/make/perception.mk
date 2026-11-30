@@ -4,7 +4,7 @@
 include Makefile
 DAW_MAKE = $(MAKE) -f scripts/make/perception.mk
 
-.PHONY: compiler synth-proofs perception-ci perception-lint canary perception-test synth synth-headless synth-vst daw-models daw-gpui studio daw-render daw-play \
+.PHONY: compiler synth-proofs perception-ci perception-lint perception-hunt canary perception-test synth synth-headless synth-vst daw-models daw-gpui studio daw-render daw-play \
 	daw-icon daw-events-headless daw-playback-rate daw-profile daw-video perception-website
 
 ## canary: Perception's major end-to-end checks, which ospreylang runs on every CI build
@@ -24,11 +24,28 @@ canary: $(if $(filter Darwin,$(UNAME_S)),_runtime_macos_arc)
 ##                  warning, one unformatted file or one target sharing an ospreylang target's name (this file
 ##                  includes ospreylang's Makefile, where make only warns and silently swaps the recipe) fails the
 ##                  build [CI-LINT]. scripts/lint.sh checks everything else.
-LINT_PROJECTS := src/synth src/synth/tests src/studio src/studio/render src/studio/test
+HUNT_DRIVERS := src/synth/hunt/wave:24 src/synth/hunt/worker:16 src/studio/hunt/project:3 src/studio/hunt/plugin:8
+LINT_PROJECTS := src/synth src/synth/tests src/studio src/studio/render src/studio/test $(foreach driver,$(HUNT_DRIVERS),$(firstword $(subst :, ,$(driver))))
 perception-lint:
 	@! $(DAW_MAKE) -n -q compiler 2>&1 >/dev/null | grep "warning: overriding" || { echo "a Perception target shares an ospreylang target's name: rename it [CI-LINT]"; false; }
 	$(foreach project,$(LINT_PROJECTS),nice $(BIN) --check --warnings-as-errors $(project) &&) true
 	$(BIN) fmt --check src/synth src/studio
+
+## perception-hunt: [CI-HUNT] KLEE symbolic execution (`osprey hunt`) of every driver in HUNT_DRIVERS (<project>:<symbolic
+##                  input bytes>): untrusted WAV files, VST3 worker replies, song projects and plug-in documents. A
+##                  finding of any verdict, or a driver that completes no path, fails; reports land in
+##                  target/hunt/<driver>. HUNT_TIME is each driver's budget in seconds, its compile included.
+##                  Needs KLEE (brew install klee).
+HUNT_TIME ?= 180
+perception-hunt: _runtime_klee
+	@test -n "$(KLEE_PREFIX)" || { echo "perception-hunt: KLEE is not installed (brew install klee) [CI-HUNT]"; false; }
+	@mkdir -p target/hunt
+	@set -e; for driver in $(HUNT_DRIVERS); do project=$${driver%:*}; \
+	  report=$$(nice $(BIN) hunt $$project --max-time $(HUNT_TIME) --input-bytes $${driver#*:} --quiet --out target/hunt/$$(echo $$project | tr / -) 2>&1) || { echo "$$report"; echo "perception-hunt: $$project failed [CI-HUNT]"; exit 1; }; \
+	  echo "$$report"; \
+	  echo "$$report" | grep -q '^findings: none$$' || { echo "perception-hunt: $$project has findings [CI-HUNT]"; exit 1; }; \
+	  ! echo "$$report" | grep -q '(0 complete)' || { echo "perception-hunt: $$project completed no path; raise HUNT_TIME [CI-HUNT]"; exit 1; }; \
+	done
 
 ## compiler: The C runtime archives and the release osprey binary this product builds with.
 compiler: _runtime
