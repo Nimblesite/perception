@@ -22,7 +22,7 @@ canary: $(if $(filter Darwin,$(UNAME_S)),_runtime_macos_arc)
 	$(BIN) build src/studio/render --memory=arc --quiet -o target/daw/daw
 	$(if $(filter Darwin,$(UNAME_S)),OSPREY_BIN="$(CURDIR)/$(BIN)" bash src/studio/run.sh --smoke)
 
-## perception-lint: Every Perception project checked with warnings as errors, and every Osprey source formatted: one
+## perception-lint: Every Perception project checked with warnings as errors (one check per core at once), and every Osprey source formatted: one
 ##                  warning, one unformatted file or one target sharing an ospreylang target's name (this file
 ##                  includes ospreylang's Makefile, where make only warns and silently swaps the recipe) fails the
 ##                  build [CI-LINT]. scripts/lint.sh checks everything else.
@@ -30,8 +30,8 @@ HUNT_DRIVERS := src/synth/hunt/wave:24 src/synth/hunt/worker:16 src/studio/hunt/
 LINT_PROJECTS := src/osc src/osc/tests src/synth src/synth/tests src/studio src/studio/render src/studio/test $(foreach driver,$(HUNT_DRIVERS),$(firstword $(subst :, ,$(driver))))
 perception-lint:
 	@! $(DAW_MAKE) -n -q compiler 2>&1 >/dev/null | grep "warning: overriding" || { echo "a Perception target shares an ospreylang target's name: rename it [CI-LINT]"; false; }
-	$(foreach project,$(LINT_PROJECTS),nice $(BIN) --check --warnings-as-errors $(project) &&) true
-	$(BIN) fmt --check src/synth src/studio
+	printf '%s\n' $(LINT_PROJECTS) | xargs -P $$(getconf _NPROCESSORS_ONLN) -I{} nice $(BIN) --check --warnings-as-errors {}
+	$(BIN) fmt --check src/osc src/synth src/studio
 
 ## perception-hunt: [CI-HUNT] KLEE symbolic execution (`osprey hunt`) of every driver in HUNT_DRIVERS (<project>:<symbolic
 ##                  input bytes>): untrusted WAV files, VST3 worker replies, song projects, plug-in documents and OSC packets. A
