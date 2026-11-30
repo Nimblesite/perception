@@ -1,10 +1,11 @@
-// [SYNTH-DYNAMICS-LIMITER] Brick-wall lookahead limiter over a whole stereo buffer, both sides linked.
+// [SYNTH-DYNAMICS-LIMITER] [DAW-DYNAMICS] Brick-wall lookahead limiter over a whole buffer of any channel count, every
+// channel linked.
 namespace synth
 
-(** Each frame needs the gain that brings its louder side to `ceiling`. The lowest need across the next `lookahead`
+(** Each frame needs the gain that brings its loudest channel to `ceiling`. The lowest need across the next `lookahead`
     frames is held (a running block minimum, linear in the length), taken at once downward and released upward,
     then averaged over the lookahead, so the gain reaches each peak's need exactly as the peak arrives and never
-    overshoots. Peaks are true peaks: each side is also read four times oversampled (ITU-R BS.1770-4), so a
+    overshoots. Peaks are true peaks: each channel is also read four times oversampled (ITU-R BS.1770-4), so a
     peak between samples counts. A last clamp keeps every sample inside the ceiling. Formulas: dynamics_math.ospml. *)
 module Limiters
     phases = 4
@@ -20,9 +21,14 @@ module Limiters
     // The true peak of one side around frame `index`: the sample and every oversampled phase.
     around (rows, side, index, peak) = foldList (rows, DynamicsMath::truePeak (peak, listGet side index ?: 0.0), \(high, row) => DynamicsMath::truePeak (high, between (side, row, index)))
 
-    needs (left, right, ceiling) =
+    // The loudest true peak across every channel at frame `index`: one gain serves them all, so the image holds.
+    loudest (rows, channels, index) = foldList (channels, 0.0, \(peak, side) => around (rows, side, index, peak))
+
+    frames channels = length (listGet channels 0 ?: [])
+
+    needs (channels, ceiling) =
         rows = prototype ()
-        mapList (toList (range (0, length left)), \index => DynamicsMath::required (around (rows, right, index, around (rows, left, index, 0.0)), ceiling))
+        mapList (toList (range (0, frames channels)), \index => DynamicsMath::required (loudest (rows, channels, index), ceiling))
 
     // The newest gain is the lower of `value` and the one before it, unless `restart` opens a new block.
     carried (gains, restart, value) = match restart
@@ -65,29 +71,32 @@ module Limiters
 
     averaged (curve, block, count) = listReverse (foldList (toList (range (0, count)), [], \(gains, index) => smooth (curve, block, gains, index)))
 
-    shaped (left, right, ceiling, block, release) =
-        curve = released (held (needs (left, right, ceiling), block), release)
-        averaged (curve, block, length left)
+    shaped (channels, ceiling, block, release) =
+        curve = released (held (needs (channels, ceiling), block), release)
+        averaged (curve, block, frames channels)
 
-    valid (left, right, rate, ceiling, milliseconds, release) = length left == length right && rate >= 8000.0 && rate <= 384000.0 && ceiling > 0.0 && ceiling <= 1.0 && milliseconds >= 0.1 && milliseconds <= 20.0 && release >= 0.001 && release <= 2.0
+    // At least one channel, and every channel the same length as the first.
+    aligned channels = length channels >= 1 && foldList (channels, true, \(same, side) => same && length side == frames channels)
 
-    (** One linked gain per frame for `left` and `right` at `rate`: `ceiling` 0–1 linear, lookahead 0.1–20 ms,
-        release 1 ms–2 s.
+    valid (channels, rate, ceiling, milliseconds, release) = aligned channels && rate >= 8000.0 && rate <= 384000.0 && ceiling > 0.0 && ceiling <= 1.0 && milliseconds >= 0.1 && milliseconds <= 20.0 && release >= 0.001 && release <= 2.0
+
+    (** One linked gain per frame for `channels` (one list of samples per channel, any count) at `rate`: `ceiling`
+        0–1 linear, lookahead 0.1–20 ms, release 1 ms–2 s.
     # Examples
     ```osprey
     arithmetic = handler Arith
         overflow _ _ _ wrapped => wrapped
         divideByZero _ _ => 0.0
         remainderByZero _ => 0
-    print "${arithmetic (\() => Limiters::gains ([1.0], [2.0], 48000.0, 1.0, 5.0, 0.1))} ${arithmetic (\() => Limiters::gains ([1.0], [], 48000.0, 1.0, 5.0, 0.1))}"
+    print "${arithmetic (\() => Limiters::gains ([[1.0], [2.0], [0.5]], 48000.0, 1.0, 5.0, 0.1))} ${arithmetic (\() => Limiters::gains ([[1.0], []], 48000.0, 1.0, 5.0, 0.1))}"
     ```
     ```output
-    Success([0.5]) Error(InvalidConfiguration { detail: "A limiter needs equal sides, a rate of 8 to 384 kHz, a ceiling above 0 up to 1, a lookahead of 0.1 to 20 ms and a release of 1 ms to 2 s." })
+    Success([0.5]) Error(InvalidConfiguration { detail: "A limiter needs at least one channel, every channel the same length, a rate of 8 to 384 kHz, a ceiling above 0 up to 1, a lookahead of 0.1 to 20 ms and a release of 1 ms to 2 s." })
     ```
     *)
-    export gains (left, right, rate, ceiling, milliseconds, release) = match valid (left, right, rate, ceiling, milliseconds, release)
-        false => Error(message = InvalidConfiguration(detail = "A limiter needs equal sides, a rate of 8 to 384 kHz, a ceiling above 0 up to 1, a lookahead of 0.1 to 20 ms and a release of 1 ms to 2 s."))
-        true => Outcomes::whole ((DynamicsMath::lookahead (milliseconds, rate)), \block => Success(value = shaped (left, right, ceiling, block, DynamicsMath::coefficient (release, rate))))
+    export gains (channels, rate, ceiling, milliseconds, release) = match valid (channels, rate, ceiling, milliseconds, release)
+        false => Error(message = InvalidConfiguration(detail = "A limiter needs at least one channel, every channel the same length, a rate of 8 to 384 kHz, a ceiling above 0 up to 1, a lookahead of 0.1 to 20 ms and a release of 1 ms to 2 s."))
+        true => Outcomes::whole ((DynamicsMath::lookahead (milliseconds, rate)), \block => Success(value = shaped (channels, ceiling, block, DynamicsMath::coefficient (release, rate))))
 
     (** One side through the gains, clamped to `ceiling`.
     # Examples
