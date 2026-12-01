@@ -47,8 +47,10 @@ module GraphClips
         Valid n => match bank.kernelMemory
             GrainMemory cloud => GrainGraph::compatible (n, cloud, position)
             MidiMemory voice => MidiOscillators::connected (graph, n) && MidiOscillators::valid (n, voice)
+            EnvelopeMemory gate => n.processor == Adsr && EnvelopeModules::valid gate
             ChannelMemory states => match n.processor
                 Granular _ _ _ => false
+                Adsr => false
                 Oscillator => !MidiOscillators::connected (graph, n) && length states == 1 && length (filterList (states, \saved => saved.identity == n.identity)) == 1
                 _ => match ClipLayouts::channels n
                     Error _ => false
@@ -125,6 +127,16 @@ module GraphClips
             Success rendered =>
                 next = stored (held, n, MidiMemory(voice = rendered.heldKernel))
                 emitted (plan, clips, next, frames, n, 1, rendered.kernelSamples, [], remaining)
+
+    gateMemory memory = match memory
+        EnvelopeMemory gate => Success(value = gate)
+        _ => Error(message = IncompatibleLayout(detail = "The envelope has incompatible DSP memory."))
+
+    // [DAW-MODULATORS] An envelope keeps its stage, level and held note between blocks.
+    envelope (plan, clips, held, frames, n, remaining) =
+        use gate <- Outcomes::carried (resumeState (held, n.identity, gateMemory, \() => Success(value = EnvelopeModules::initial ()), "A continuing envelope lost its state.", "An envelope has duplicate DSP memory."))
+        use rendered <- Outcomes::carried (EnvelopeModules::block (plan.graph, held.graphRate, clips, n, gate, frames))
+        emitted (plan, clips, stored (held, n, EnvelopeMemory(gate = rendered.heldKernel)), frames, n, 1, rendered.kernelSamples, [], remaining)
 
     // [SYNTH-ADVANCED-CORE-PORTS] Explicit stereo-to-mono adapter: the documented (left + right) / 2 downmix.
     downmixed (graph, clips, n) = match ClipInputs::routed (graph, clips, n.identity, 0)
@@ -205,6 +217,7 @@ module GraphClips
             true => midi (plan, clips, held, frames, n, remaining)
             false => processed (plan, clips, held, frames, n, 1, remaining)
         Granular _ _ _ => granular (plan, clips, held, frames, n, remaining)
+        Adsr => envelope (plan, clips, held, frames, n, remaining)
         External _ _ => Outcomes::carried (hostRequest (plan.graph, clips, n, held, frames), \request => Success(value = BlockWaiting(request = request, pending = GraphPending(pendingGraph = plan.graph, pendingState = held, pendingClips = clips, pendingFrames = frames, pendingNode = n.identity))))
         MidiNotes | FormulaNotes _ => Outcomes::carried (MidiClips::timeline (n, held.graphPosition, frames), \notes => emitted (plan, clips, held, frames, n, 0, [], notes, remaining))
         _ => Outcomes::carried (ClipLayouts::channels n, \count => routed (plan, clips, held, frames, n, count, remaining))

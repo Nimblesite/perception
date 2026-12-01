@@ -55,6 +55,8 @@ The current graph clip path renders modulation at sample resolution. This establ
 
 The palette's modulators are an ADSR envelope gated per voice by its MIDI input (attack, decay, sustain, release, curve, velocity depth, retrigger or legato), an LFO (sine, triangle, saw up and down, square with pulse width, sample and hold, smoothed random; hertz or tempo-synced rate, phase, note retrigger or free-running, fade-in, unipolar or bipolar), an envelope follower, a step sequencer, a multi-segment envelope and macro knobs. A control cable into any automatable parameter adds the source times the cable's depth to the dial's value, clamped to its range; each voice runs its own modulator state. Plan: [Modulator modules](../../plans/studio/studio.md).
 
+The envelope (`synth.envelope`, `EnvelopeModules::component`) has one notes inlet and one control outlet. Its attack, decay and release are 0 to 10 s, and its sustain and velocity depth are 0 to 1. A note-on with velocity above zero takes the envelope from the level it is at back into attack, and that note becomes the held one. Only the held note's note-off, or a zero-velocity note-on, releases it. Each frame applies that frame's notes, then advances the curve one sample. The outlet is the level times `1 - depth + depth × velocity`. A block refuses forged state, out-of-range or unordered notes, more than 1,024 notes, settings outside the curve's ranges and an unconnected inlet, each with its reason.
+
 ## Verification and delivery [SYNTH-VERIFY]
 
 - [x] Extract reusable synthesis from Perception without introducing a UI dependency into the package.

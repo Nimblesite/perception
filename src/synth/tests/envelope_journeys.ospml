@@ -1,0 +1,192 @@
+import synth::Components
+import synth::EnvelopeModules
+import synth::GraphClips
+import synth::Sequences
+
+// [DAW-MODULATORS] The ADSR envelope module: every stage's level and timing against its closed form at three
+// rates, a note-off from attack, decay and sustain, legato and release retriggers, velocity depth, any block
+// partition, and each refusal with its reason.
+adsrRates = [44100.0, 48000.0, 96000.0]
+
+// Stage times whose lengths in samples are never whole at these rates, so no boundary sits on a rounding edge.
+adsrShapes = [{ a = 0.0021, d = 0.0043, s = 0.5, r = 0.0031 }, { a = 0.0, d = 0.0013, s = 0.0, r = 0.0027 }, { a = 0.0013, d = 0.0, s = 0.25, r = 0.0 }, { a = 0.0, d = 0.0, s = 1.0, r = 0.0021 }, { a = 0.0027, d = 0.0021, s = 1.0, r = 0.0013 }]
+
+adsrDepths = [0.0, 0.5, 1.0]
+
+adsrUnit (shape, depth) = adsrSet (EnvelopeModules::component (3, shape.a, shape.d, shape.s, shape.r), "velocity", depth)
+
+adsrValue (p, key, value) = match p.key == key
+    true => p(initial = value)
+    false => p
+
+adsrSet (n, key, value) = n(parameters = mapList (n.parameters, \p => adsrValue (p, key, value)))
+
+// The voice under test: a note into the envelope, which opens a sine's modulated gain into the output.
+adsrPatch (unit, gate) =
+    nodes = [Components::midiNote (1, 60.0, 0.8, toFloat gate), Components::sine (2, 440.0), unit, Components::modulatedGain (4, 1, 1.0), Components::output 5]
+    built (nodes, [Components::route (1, 0, 3, 0), Components::route (3, 0, 4, 1), Components::route (2, 0, 4, 0), Components::route (4, 0, 5, 0)])
+
+adsrWhole x = floatToInt (floor x) ?: 0
+
+adsrCeiling x = match toFloat (adsrWhole x) == x
+    true => adsrWhole x
+    false => satAdd (adsrWhole x) 1
+
+// The last attack sample, which sits at full level.
+adsrPeak (shape, at) = match adsrCeiling (shape.a * at) > 1
+    true => satSub (adsrCeiling (shape.a * at)) 1
+    false => 0
+
+adsrRising (shape, at, k) = match k < adsrPeak (shape, at)
+    true => toFloat (satAdd k 1) / (shape.a * at)
+    false => adsrFalling (shape, at, toFloat (satSub k (adsrPeak (shape, at))))
+
+adsrFalling (shape, at, j) = match j == 0.0
+    true => 1.0
+    false => match j < shape.d * at
+        true => 1.0 - j * (1.0 - shape.s) / (shape.d * at)
+        false => shape.s
+
+// The closed-form held curve, then a linear fall from the level the note-off found to zero over the release.
+adsrLevel (shape, at, gate, k) = match k < gate
+    true => adsrRising (shape, at, k)
+    false => adsrReleased (shape, at, adsrRising (shape, at, satSub gate 1), toFloat (satAdd (satSub k gate) 1))
+
+adsrReleased (shape, at, found, m) = match m < shape.r * at
+    true => found * (1.0 - m / (shape.r * at))
+    false => 0.0
+
+// Every frame of `samples` against `want` at its index.
+adsrEach (samples, want) = forEachList (Sequences::mapIndexed (samples, \(k, x) => { k = k, x = x }), \row => near (row.x, want row.k, 0.000000001))
+
+adsrWeight (depth, velocity) = 1.0 - depth + depth * velocity
+
+adsrHeard (clips, node, check) = successOr (synth::ClipInputs::completed (clips, node), check)
+
+adsrClips (ready, check) = match ready
+    synth::ClipWaiting _ _ _ => unexpected ()
+    synth::ClipReady clips => check clips
+
+adsrReady (action, check) = successOr (action, \ready => adsrClips (ready, check))
+
+// Each frame of the envelope's outlet, and the sine it opens at the output.
+adsrTraced (shape, depth, at, gate, frames) = adsrReady (GraphClips::advance (adsrPatch (adsrUnit (shape, depth), gate), at, [], frames), \clips =>
+    weight = adsrWeight (depth, 0.8)
+    adsrHeard (clips, 3, \curve =>
+        expect (length curve.clipSamples, frames)
+        adsrEach (curve.clipSamples, \k => adsrLevel (shape, at, gate, k) * weight))
+    adsrHeard (clips, 5, \heard =>
+        expect (length heard.clipSamples, frames)
+        adsrEach (heard.clipSamples, \k => adsrLevel (shape, at, gate, k) * weight * sin (6.283185307179586 * 440.0 * toFloat k / at))))
+
+// A note-off in the attack, in the decay and in the sustain, each followed through its whole release.
+adsrGates (shape, at) =
+    peak = adsrPeak (shape, at)
+    held = satAdd peak (adsrCeiling (shape.d * at))
+    filterList ([satAdd (intDiv peak 2) 1, satAdd peak (satAdd (intDiv (adsrCeiling (shape.d * at)) 2) 1), satAdd held 40], \gate => gate >= 1)
+
+adsrStageJourney () = forEachList (adsrShapes, \shape => forEachList (adsrRates, \at => forEachList (adsrDepths, \depth =>
+    forEachList (adsrGates (shape, at), \gate => adsrTraced (shape, depth, at, gate, satAdd gate (satAdd (adsrCeiling (shape.r * at)) 24))))))
+
+adsrNote (kind, offset, identity, velocity) = synth::HostNote(kind = kind, offset = offset, pitch = 60, channel = 0, identity = identity, velocity = velocity)
+
+adsrFirst () = listGet adsrShapes 0 ?: { a = 0.0, d = 0.0, s = 0.0, r = 0.0 }
+
+adsrInlet () = built ([Components::midiNote (1, 60.0, 0.8, 16.0), adsrUnit (adsrFirst (), 1.0)], [Components::route (1, 0, 3, 0)])
+
+adsrBlock (notes, frames, gate) = EnvelopeModules::block (adsrInlet (), 48000.0, [synth::NodeClip(clipNode = 1, clipChannels = 0, clipSamples = [], clipNotes = notes)], adsrUnit (adsrFirst (), 1.0), gate, frames)
+
+adsrLegatoVelocity k = match k < 50
+    true => 0.8
+    false => 0.6
+
+// A second note while the first is held carries on from the level it found; the first note's note-off is ignored.
+adsrLegatoJourney () = successOr (adsrBlock ([adsrNote (1, 0, 1, 0.8), adsrNote (1, 50, 2, 0.6), adsrNote (2, 300, 1, 0.0), adsrNote (2, 400, 2, 0.0)], 600, EnvelopeModules::initial ()), \rendered =>
+    shape = adsrFirst ()
+    expect (length rendered.kernelSamples, 600)
+    adsrEach (rendered.kernelSamples, \k => adsrLevel (shape, 48000.0, 400, k) * adsrLegatoVelocity k)
+    expect (rendered.heldKernel.envelope.stage == synth::Idle && rendered.heldKernel.noteIdentity == 2 && rendered.heldKernel.velocity == 0.6, true))
+
+// A note struck during the release rises from the level it found, back to full and down to sustain.
+adsrReleaseRetrigger () = successOr (adsrBlock ([adsrNote (1, 0, 1, 1.0), adsrNote (2, 300, 1, 0.0), adsrNote (1, 360, 2, 1.0)], 1200, EnvelopeModules::initial ()), \rendered =>
+    shape = adsrFirst ()
+    found = adsrLevel (shape, 48000.0, 300, 359)
+    expect (found > 0.0 && found < 0.5, true)
+    adsrEach (Sequences::take (rendered.kernelSamples, 360), \k => adsrLevel (shape, 48000.0, 300, k))
+    near (listGet rendered.kernelSamples 360 ?: 9.0, found + 1.0 / (shape.a * 48000.0), 0.000000001)
+    rise = adsrCeiling ((1.0 - found) * shape.a * 48000.0)
+    adsrEach (Sequences::take (Sequences::drop (rendered.kernelSamples, 360), satSub rise 1), \i => found + toFloat (satAdd i 1) / (shape.a * 48000.0))
+    expect (listGet rendered.kernelSamples (satAdd 359 rise) ?: 0.0, 1.0)
+    expect (length (filterList (rendered.kernelSamples, \x => x == 1.0)), 2)
+    expect (listGet rendered.kernelSamples 1199 ?: 9.0, shape.s)
+    expect (rendered.heldKernel.envelope.stage == synth::Sustain && rendered.heldKernel.noteIdentity == 2, true))
+
+// A note-on at zero velocity releases the held note, as a note-off would.
+adsrSilentOn () = successOr (adsrBlock ([adsrNote (1, 0, 1, 1.0), adsrNote (1, 500, 1, 0.0)], 700, EnvelopeModules::initial ()), \rendered =>
+    expect (length rendered.kernelSamples, 700)
+    adsrEach (rendered.kernelSamples, \k => adsrLevel (adsrFirst (), 48000.0, 500, k))
+    expect (rendered.heldKernel.envelope.stage, synth::Idle))
+
+// Any partition of the song plays the same envelope and the same audio, and leaves the same voice behind.
+adsrPartitionJourney () = forEachList ([[1200], [600, 600], [1, 7, 64, 128, 1000], [333, 1, 1, 865]], \sizes =>
+    graphRun (adsrPatch (adsrUnit (adsrFirst (), 0.5), 500), 5, sizes, \held audio => adsrPartitioned (held, audio)))
+
+adsrPartitioned (held, audio) =
+    expect (length audio, 1200)
+    adsrEach (audio, \k => adsrLevel (adsrFirst (), 48000.0, 500, k) * 0.9 * sin (6.283185307179586 * 440.0 * toFloat k / 48000.0))
+    match filterList (held.graphKernels, \bank => bank.kernelNode == 3)
+        [bank] => adsrLeft bank.kernelMemory
+        _ => unexpected ()
+
+adsrLeft memory = match memory
+    synth::EnvelopeMemory gate => expect (gate.envelope.stage == synth::Idle && gate.envelope.level == 0.0 && gate.velocity == 0.8, true)
+    _ => unexpected ()
+
+adsrSetting (key, value) = adsrSet (adsrUnit (adsrFirst (), 1.0), key, value)
+
+adsrBadState = "Invalid envelope state or frame capacity."
+
+adsrBadNotes = "Invalid or unordered envelope note events."
+
+adsrBadCurve = "Invalid envelope rate, duration or sustain."
+
+adsrAt (unit, at, notes, gate, frames) = EnvelopeModules::block (adsrInlet (), at, [synth::NodeClip(clipNode = 1, clipChannels = 0, clipSamples = [], clipNotes = notes)], unit, gate, frames)
+
+// A voice forged with one field out of range.
+adsrForged (pitch, channel, identity, velocity, level, step) = synth::EnvelopeVoice(envelope = synth::EnvelopeState(stage = synth::Release, level = level, releaseStep = step), pitch = pitch, channel = channel, noteIdentity = identity, velocity = velocity)
+
+adsrStripped () =
+    n = adsrUnit (adsrFirst (), 1.0)
+    n(parameters = [])
+
+adsrRefusals () = [
+{ outcome = adsrBlock ([], 0, EnvelopeModules::initial ()), why = adsrBadState },
+{ outcome = adsrBlock ([], 32769, EnvelopeModules::initial ()), why = adsrBadState },
+{ outcome = adsrBlock ([], 16, adsrForged (128, 0, 0, 0.0, 0.0, 0.0)), why = adsrBadState },
+{ outcome = adsrBlock ([], 16, adsrForged (0, 0, 0, 1.5, 0.0, 0.0)), why = adsrBadState },
+{ outcome = adsrBlock ([], 16, adsrForged (0, 16, 0, 0.0, 0.0, 0.0)), why = adsrBadState },
+{ outcome = adsrBlock ([], 16, adsrForged (0, 0, -1, 0.0, 0.0, 0.0)), why = adsrBadState },
+{ outcome = adsrBlock ([], 16, adsrForged (0, 0, 0, 0.0, 1.5, 0.0)), why = adsrBadState },
+{ outcome = adsrBlock ([], 16, adsrForged (0, 0, 0, 0.0, 0.5, -0.1)), why = adsrBadState },
+{ outcome = adsrAt (Components::gain (3, 1.0), 48000.0, [], EnvelopeModules::initial (), 16), why = adsrBadState },
+{ outcome = adsrBlock ([adsrNote (1, 9, 1, 1.0), adsrNote (2, 3, 1, 0.0)], 16, EnvelopeModules::initial ()), why = adsrBadNotes },
+{ outcome = adsrBlock ([adsrNote (1, 16, 1, 1.0)], 16, EnvelopeModules::initial ()), why = adsrBadNotes },
+{ outcome = adsrBlock ([adsrNote (3, 0, 1, 1.0)], 16, EnvelopeModules::initial ()), why = adsrBadNotes },
+{ outcome = adsrBlock ([adsrNote (1, 0, 1, 1.5)], 16, EnvelopeModules::initial ()), why = adsrBadNotes },
+{ outcome = adsrBlock (mapList (toList (range (0, 1025)), \_ => adsrNote (1, 0, 1, 1.0)), 16, EnvelopeModules::initial ()), why = adsrBadNotes },
+{ outcome = adsrAt (adsrSetting ("sustain", 1.5), 48000.0, [], EnvelopeModules::initial (), 16), why = adsrBadCurve },
+{ outcome = adsrAt (adsrSetting ("attack", -0.001), 48000.0, [], EnvelopeModules::initial (), 16), why = adsrBadCurve },
+{ outcome = adsrAt (adsrSetting ("release", 3600.5), 48000.0, [], EnvelopeModules::initial (), 16), why = adsrBadCurve },
+{ outcome = adsrAt (adsrUnit (adsrFirst (), 1.0), 7999.0, [], EnvelopeModules::initial (), 16), why = adsrBadCurve },
+{ outcome = adsrAt (adsrSetting ("velocity", 1.5), 48000.0, [], EnvelopeModules::initial (), 16), why = "Velocity depth must be between zero and one." },
+{ outcome = adsrAt (adsrStripped (), 48000.0, [], EnvelopeModules::initial (), 16), why = "The envelope is missing a required parameter." },
+{ outcome = EnvelopeModules::block (built ([adsrUnit (adsrFirst (), 1.0)], []), 48000.0, [], adsrUnit (adsrFirst (), 1.0), EnvelopeModules::initial (), 16), why = "Every graph input needs exactly one connected source." }
+]
+
+adsrJourney () =
+    adsrStageJourney ()
+    adsrLegatoJourney ()
+    adsrReleaseRetrigger ()
+    adsrSilentOn ()
+    adsrPartitionJourney ()
+    forEachList (adsrRefusals (), \refusal => refusedWith (refusal.outcome, refusal.why))
