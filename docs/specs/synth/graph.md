@@ -57,6 +57,8 @@ The palette's modulators are an ADSR envelope gated per voice by its MIDI input 
 
 The envelope (`synth.envelope`, `EnvelopeModules::component`) has one notes inlet and one control outlet. Its attack, decay and release are 0 to 10 s, and its sustain and velocity depth are 0 to 1. A note-on with velocity above zero takes the envelope from the level it is at back into attack, and that note becomes the held one. Only the held note's note-off, or a zero-velocity note-on, releases it. Each frame applies that frame's notes, then advances the curve one sample. The outlet is the level times `1 - depth + depth × velocity`. A block refuses forged state, out-of-range or unordered notes, more than 1,024 notes, settings outside the curve's ranges and an unconnected inlet, each with its reason.
 
+The LFO (`synth.lfo`) has a rate of 0 to 20 Hz, a shape selector, a phase offset (0 to 1 cycle), a square width (0.01 to 0.99) and a depth (0 to 1). The shapes are 0 sine, 1 triangle, 2 ramp up, 3 ramp down, 4 square, 5 sample and hold and 6 smoothed random. The random shapes draw one seeded Park–Miller value per whole cycle: sample and hold keeps it for the cycle, and smoothed random glides linearly to the next cycle's value. The outlet is `1 - depth + depth × shape` at the running phase plus the offset. The kernel keeps its phase and its whole cycles run, so any block partition plays the same values. A shape selector that is not a whole number from 0 to 6, or a setting outside its range, is refused with its reason.
+
 ## Verification and delivery [SYNTH-VERIFY]
 
 - [x] Extract reusable synthesis from Perception without introducing a UI dependency into the package.

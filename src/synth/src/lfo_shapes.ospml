@@ -1,0 +1,83 @@
+// [DAW-MODULATORS] The LFO's shapes as closed forms of its position: whole cycles run plus the phase in the cycle.
+namespace synth
+
+(** Seven unipolar shapes of a cycle number and the phase within it. The random shapes draw one seeded Park–Miller value per whole
+    cycle, so a position alone fixes the value and any block partition plays the same curve. *)
+module LfoShapes
+    (** The shapes in selector order: 0 sine, 1 triangle, 2 ramp up, 3 ramp down, 4 square, 5 sample and hold, 6 smoothed random.
+    # Examples
+    ```osprey
+    print "${length (LfoShapes::shapes ())}"
+    ```
+    ```output
+    7
+    ```
+    *)
+    export shapes () = [LfoSine, LfoTriangle, LfoRampUp, LfoRampDown, LfoSquare, LfoHold, LfoDrift]
+
+    (** The value from 0 to 1 that cycle `cycle` draws.
+    # Examples
+    ```osprey
+    print "${LfoShapes::drawn 0.0 == LfoShapes::drawn 0.0} ${LfoShapes::drawn 0.0 == LfoShapes::drawn 1.0}"
+    ```
+    ```output
+    true false
+    ```
+    *)
+    export drawn cycle = GrainMath::uniform (0.0, 1.0, GrainMath::nextSeed (GrainMath::nextSeed (GrainMath::streamSeed (1.0, cycle))))
+
+    (** The shape's value `within` (0 to 1) cycle number `cycle`, with a square's high part `width` of each cycle.
+    # Examples
+    ```osprey
+    print "${LfoShapes::shaped (LfoSine, 0.5, 0.0, 0.25)} ${LfoShapes::shaped (LfoTriangle, 0.5, 2.0, 0.25)} ${LfoShapes::shaped (LfoRampDown, 0.5, 0.0, 0.75)} ${LfoShapes::shaped (LfoSquare, 0.3, 0.0, 0.25)}"
+    ```
+    ```output
+    1.0 0.5 0.25 1.0
+    ```
+    *)
+    export shaped (shape, width, cycle, within) = match shape
+        LfoSine => Waves::unipolar (Waves::sine within)
+        LfoTriangle => 1.0 - abs (2.0 * within - 1.0)
+        LfoRampUp => within
+        LfoRampDown => 1.0 - within
+        LfoSquare => high (within < width)
+        LfoHold => drawn cycle
+        LfoDrift => drawn cycle + (drawn (cycle + 1.0) - drawn cycle) * within
+
+    high on = match on
+        true => 1.0
+        false => 0.0
+
+    // A running LFO keeps its phase in `phase` and its whole cycles run in `integratorOne`.
+    advanced (held, step) =
+        next = Waves::wrap (held.phase + step)
+        held(phase = next, integratorOne = held.integratorOne + high (next < held.phase))
+
+    (** One sample: `1 - depth + depth × shape` at the running position plus the phase offset, then the phase advances.
+    # Examples
+    ```osprey
+    snapshot = Parameters::initial (Graph(nodes = [Components::lfo (1, 2.0)], cables = []))
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    frame = SampleFrame(states = [RenderInputs::initialState (Components::lfo (1, 2.0))], values = [])
+    print "${arithmetic (\() => Outcomes::carried (LfoShapes::step (48000.0, snapshot, frame, RenderInputs::initialState (Components::lfo (1, 2.0))), \next => RenderInputs::sample (next, 1)))}"
+    ```
+    ```output
+    Success(0.5)
+    ```
+    *)
+    export step (rate, snapshot, frame, held) =
+        use frequency <- RenderInputs::bound (snapshot, held, "frequency")
+        use selector <- RenderInputs::bound (snapshot, held, "shape")
+        use offset <- RenderInputs::bound (snapshot, held, "phase")
+        use width <- RenderInputs::bound (snapshot, held, "width")
+        use depth <- RenderInputs::bound (snapshot, held, "depth")
+        use shape <- Outcomes::carried (Outcomes::chosen (selector, shapes (), "Unknown LFO shape."))
+        match frequency >= 0.0 && frequency < rate * 0.5 && offset >= 0.0 && offset <= 1.0 && width >= 0.01 && width <= 0.99 && depth >= 0.0 && depth <= 1.0
+            false => Error(message = InvalidConfiguration(detail = "Invalid LFO rate, phase, width or depth."))
+            true =>
+                moved = held.phase + offset
+                value = shaped (shape, width, held.integratorOne + floor moved, Waves::wrap moved)
+                Success(value = RenderInputs::emitted (frame, advanced (held, frequency / rate), 1.0 - depth + depth * value))

@@ -6,6 +6,7 @@ type OscillatorSample { sample: Float next: OscillatorState }
 type EnvelopeConfig { sampleRate: Float attack: Float decay: Float sustain: Float release: Float }
 union EnvelopeStage { Idle {} Attack {} Decay {} Sustain {} Release {} }
 type EnvelopeState { stage: EnvelopeStage level: Float releaseStep: Float }
+union LfoShape { LfoSine {} LfoTriangle {} LfoRampUp {} LfoRampDown {} LfoSquare {} LfoHold {} LfoDrift {} }
 type EnvelopeVoice { envelope: EnvelopeState pitch: Int channel: Int noteIdentity: Int velocity: Float }
 type CompressorConfig { sampleRate: Float threshold: Float ratio: Float knee: Float attack: Float release: Float window: Float detector: Float makeup: Float }
 union EqShape { Bell {} LowShelf {} HighShelf {} Notch {} BandPass {} Tilt {} HighPass {} LowPass {} }
