@@ -8,20 +8,21 @@ module EnvelopeModules
 
     share (key, label, value) = Parameter(key = key, label = label, unit = Normalised, minimum = 0.0, maximum = 1.0, initial = value, automatable = true)
 
-    (** An envelope gated by the notes on its inlet: attack, decay and release in seconds, sustain and velocity depth from 0 to 1.
+    (** An envelope gated by the notes on its inlet: attack, decay and release in seconds, sustain and velocity depth from 0 to 1,
+        and a curve from -1 (fast, logarithmic) through 0 (linear) to 1 (slow, exponential).
     # Examples
     ```osprey
     n = EnvelopeModules::component (1, 0.01, 0.2, 0.5, 0.3)
     print "${n.processor} ${mapList (n.inputs, \p => p.rate)} ${mapList (n.outputs, \p => p.rate)} ${mapList (n.parameters, \p => p.initial)}"
     ```
     ```output
-    Adsr [Events] [Control] [0.01, 0.2, 0.5, 0.3, 1.0]
+    Adsr [Events] [Control] [0.01, 0.2, 0.5, 0.3, 1.0, 0.0]
     ```
     *)
     export component (identity, attack, decay, sustain, release) =
         notes = Port(name = "notes", rate = Events, channels = 1, unit = Notes)
         level = Port(name = "control", rate = Control, channels = 1, unit = Normalised)
-        Node(identity = identity, processor = Adsr, inputs = [notes], outputs = [level], parameters = [stage ("attack", "Attack", attack), stage ("decay", "Decay", decay), share ("sustain", "Sustain", sustain), stage ("release", "Release", release), share ("velocity", "Velocity depth", 1.0)])
+        Node(identity = identity, processor = Adsr, inputs = [notes], outputs = [level], parameters = [stage ("attack", "Attack", attack), stage ("decay", "Decay", decay), share ("sustain", "Sustain", sustain), stage ("release", "Release", release), share ("velocity", "Velocity depth", 1.0), Parameter(key = "curve", label = "Curve", unit = Ratio, minimum = -1.0, maximum = 1.0, initial = 0.0, automatable = true)])
 
     (** No note held and a silent curve.
     # Examples
@@ -76,6 +77,13 @@ module EnvelopeModules
 
     depth n = Outcomes::carried (setting (n, "velocity"), bounded)
 
+    // The curve raises the level to a power from 1/4 to 4; at 0 the level passes unchanged.
+    steep bend = match bend >= -1.0 && bend <= 1.0
+        true => Success(value = pow (4.0, bend))
+        false => Error(message = InvalidConfiguration(detail = "The envelope curve must be between -1 and 1."))
+
+    shaping n = Outcomes::carried (depth n, \amount => Outcomes::carried (setting (n, "curve"), \bend => Outcomes::carried (steep bend, \power => Success(value = { amount = amount, power = power }))))
+
     owned (gate, note) = note.pitch == gate.pitch && note.channel == gate.channel && note.identity == gate.noteIdentity
 
     event (config, gate, note) = match note.kind == 1 && note.velocity > 0.0
@@ -86,13 +94,13 @@ module EnvelopeModules
 
     weight (amount, velocity) = 1.0 - amount + amount * velocity
 
-    sampled (config, amount, notes, held, index) =
+    sampled (config, shape, notes, held, index) =
         gate = foldList (filterList (notes, \note => note.offset == index), held.heldKernel, \(g, note) => event (config, g, note))
         next = gate(envelope = Envelopes::next (config, gate.envelope))
-        held(heldKernel = next, kernelSamples = listPrepend held.kernelSamples (next.envelope.level * weight (amount, next.velocity)))
+        held(heldKernel = next, kernelSamples = listPrepend held.kernelSamples (pow (next.envelope.level, shape.power) * weight (shape.amount, next.velocity)))
 
-    curve (config, amount, notes, gate, frames) =
-        rendered = foldList (toList (range (0, frames)), ClipKernel(heldKernel = gate, kernelSamples = []), \(held, index) => sampled (config, amount, notes, held, index))
+    curve (config, shape, notes, gate, frames) =
+        rendered = foldList (toList (range (0, frames)), ClipKernel(heldKernel = gate, kernelSamples = []), \(held, index) => sampled (config, shape, notes, held, index))
         Success(value = rendered(kernelSamples = listReverse rendered.kernelSamples))
 
     ordered (notes, previous) = match notes
@@ -120,7 +128,7 @@ module EnvelopeModules
         true =>
             use clip <- Outcomes::carried (ClipInputs::routed (graph, clips, n.identity, 0))
             use config <- Outcomes::carried (configured (n, rate))
-            use amount <- Outcomes::carried (depth n)
+            use shape <- Outcomes::carried (shaping n)
             match checkedNotes (clip.clipNotes, frames)
                 false => Error(message = InvalidConfiguration(detail = "Invalid or unordered envelope note events."))
-                true => curve (config, amount, clip.clipNotes, gate, frames)
+                true => curve (config, shape, clip.clipNotes, gate, frames)
