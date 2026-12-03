@@ -51,27 +51,17 @@ adsrReleased (shape, at, found, m) = match m < shape.r * at
     false => 0.0
 
 // Every frame of `samples` against `want` at its index.
-adsrEach (samples, want) = forEachList (Sequences::mapIndexed (samples, \(k, x) => { k = k, x = x }), \row => near (row.x, want row.k, 0.000000001))
-
 adsrWeight (depth, velocity) = 1.0 - depth + depth * velocity
 
-adsrHeard (clips, node, check) = successOr (synth::ClipInputs::completed (clips, node), check)
-
-adsrClips (ready, check) = match ready
-    synth::ClipWaiting _ _ _ => unexpected ()
-    synth::ClipReady clips => check clips
-
-adsrReady (action, check) = successOr (action, \ready => adsrClips (ready, check))
-
 // Each frame of the envelope's outlet, and the sine it opens at the output.
-adsrTraced (shape, depth, at, gate, frames) = adsrReady (GraphClips::advance (adsrPatch (adsrUnit (shape, depth), gate), at, [], frames), \clips =>
+adsrTraced (shape, depth, at, gate, frames) = actionClips (GraphClips::advance (adsrPatch (adsrUnit (shape, depth), gate), at, [], frames), \clips =>
     weight = adsrWeight (depth, 0.8)
-    adsrHeard (clips, 3, \curve =>
+    outletOf (clips, 3, \curve =>
         expect (length curve.clipSamples, frames)
-        adsrEach (curve.clipSamples, \k => adsrLevel (shape, at, gate, k) * weight))
-    adsrHeard (clips, 5, \heard =>
+        eachNear (curve.clipSamples, \k => adsrLevel (shape, at, gate, k) * weight))
+    outletOf (clips, 5, \heard =>
         expect (length heard.clipSamples, frames)
-        adsrEach (heard.clipSamples, \k => adsrLevel (shape, at, gate, k) * weight * sin (6.283185307179586 * 440.0 * toFloat k / at))))
+        eachNear (heard.clipSamples, \k => adsrLevel (shape, at, gate, k) * weight * sin (6.283185307179586 * 440.0 * toFloat k / at))))
 
 // A note-off in the attack, in the decay and in the sustain, each followed through its whole release.
 adsrGates (shape, at) =
@@ -88,7 +78,7 @@ adsrFirst () = listGet adsrShapes 0 ?: { a = 0.0, d = 0.0, s = 0.0, r = 0.0 }
 
 adsrInlet () = built ([Components::midiNote (1, 60.0, 0.8, 16.0), adsrUnit (adsrFirst (), 1.0)], [Components::route (1, 0, 3, 0)])
 
-adsrBlock (notes, frames, gate) = EnvelopeModules::block (adsrInlet (), 48000.0, [synth::NodeClip(clipNode = 1, clipChannels = 0, clipSamples = [], clipNotes = notes)], adsrUnit (adsrFirst (), 1.0), gate, frames)
+adsrBlock (notes, frames, gate) = adsrAt (adsrUnit (adsrFirst (), 1.0), 48000.0, notes, gate, frames)
 
 adsrLegatoVelocity k = match k < 50
     true => 0.8
@@ -98,7 +88,7 @@ adsrLegatoVelocity k = match k < 50
 adsrLegatoJourney () = successOr (adsrBlock ([adsrNote (1, 0, 1, 0.8), adsrNote (1, 50, 2, 0.6), adsrNote (2, 300, 1, 0.0), adsrNote (2, 400, 2, 0.0)], 600, EnvelopeModules::initial ()), \rendered =>
     shape = adsrFirst ()
     expect (length rendered.kernelSamples, 600)
-    adsrEach (rendered.kernelSamples, \k => adsrLevel (shape, 48000.0, 400, k) * adsrLegatoVelocity k)
+    eachNear (rendered.kernelSamples, \k => adsrLevel (shape, 48000.0, 400, k) * adsrLegatoVelocity k)
     expect (rendered.heldKernel.envelope.stage == synth::Idle && rendered.heldKernel.noteIdentity == 2 && rendered.heldKernel.velocity == 0.6, true))
 
 // A note struck during the release rises from the level it found, back to full and down to sustain.
@@ -106,10 +96,10 @@ adsrReleaseRetrigger () = successOr (adsrBlock ([adsrNote (1, 0, 1, 1.0), adsrNo
     shape = adsrFirst ()
     found = adsrLevel (shape, 48000.0, 300, 359)
     expect (found > 0.0 && found < 0.5, true)
-    adsrEach (Sequences::take (rendered.kernelSamples, 360), \k => adsrLevel (shape, 48000.0, 300, k))
+    eachNear (Sequences::take (rendered.kernelSamples, 360), \k => adsrLevel (shape, 48000.0, 300, k))
     near (listGet rendered.kernelSamples 360 ?: 9.0, found + 1.0 / (shape.a * 48000.0), 0.000000001)
     rise = adsrCeiling ((1.0 - found) * shape.a * 48000.0)
-    adsrEach (Sequences::take (Sequences::drop (rendered.kernelSamples, 360), satSub rise 1), \i => found + toFloat (satAdd i 1) / (shape.a * 48000.0))
+    eachNear (Sequences::take (Sequences::drop (rendered.kernelSamples, 360), satSub rise 1), \i => found + toFloat (satAdd i 1) / (shape.a * 48000.0))
     expect (listGet rendered.kernelSamples (satAdd 359 rise) ?: 0.0, 1.0)
     expect (length (filterList (rendered.kernelSamples, \x => x == 1.0)), 2)
     expect (listGet rendered.kernelSamples 1199 ?: 9.0, shape.s)
@@ -118,7 +108,7 @@ adsrReleaseRetrigger () = successOr (adsrBlock ([adsrNote (1, 0, 1, 1.0), adsrNo
 // A note-on at zero velocity releases the held note, as a note-off would.
 adsrSilentOn () = successOr (adsrBlock ([adsrNote (1, 0, 1, 1.0), adsrNote (1, 500, 1, 0.0)], 700, EnvelopeModules::initial ()), \rendered =>
     expect (length rendered.kernelSamples, 700)
-    adsrEach (rendered.kernelSamples, \k => adsrLevel (adsrFirst (), 48000.0, 500, k))
+    eachNear (rendered.kernelSamples, \k => adsrLevel (adsrFirst (), 48000.0, 500, k))
     expect (rendered.heldKernel.envelope.stage, synth::Idle))
 
 // Any partition of the song plays the same envelope and the same audio, and leaves the same voice behind.
@@ -127,7 +117,7 @@ adsrPartitionJourney () = forEachList ([[1200], [600, 600], [1, 7, 64, 128, 1000
 
 adsrPartitioned (held, audio) =
     expect (length audio, 1200)
-    adsrEach (audio, \k => adsrLevel (adsrFirst (), 48000.0, 500, k) * 0.9 * sin (6.283185307179586 * 440.0 * toFloat k / 48000.0))
+    eachNear (audio, \k => adsrLevel (adsrFirst (), 48000.0, 500, k) * 0.9 * sin (6.283185307179586 * 440.0 * toFloat k / 48000.0))
     match filterList (held.graphKernels, \bank => bank.kernelNode == 3)
         [bank] => adsrLeft bank.kernelMemory
         _ => unexpected ()
@@ -144,7 +134,7 @@ adsrBadNotes = "Invalid or unordered envelope note events."
 
 adsrBadCurve = "Invalid envelope rate, duration or sustain."
 
-adsrAt (unit, at, notes, gate, frames) = EnvelopeModules::block (adsrInlet (), at, [synth::NodeClip(clipNode = 1, clipChannels = 0, clipSamples = [], clipNotes = notes)], unit, gate, frames)
+adsrAt (unit, at, notes, gate, frames) = EnvelopeModules::block (adsrInlet (), at, [eventClip notes], unit, gate, frames)
 
 // A voice forged with one field out of range.
 adsrForged (pitch, channel, identity, velocity, level, step) = synth::EnvelopeVoice(envelope = synth::EnvelopeState(stage = synth::Release, level = level, releaseStep = step), pitch = pitch, channel = channel, noteIdentity = identity, velocity = velocity)

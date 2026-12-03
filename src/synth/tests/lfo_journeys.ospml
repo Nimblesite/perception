@@ -29,19 +29,14 @@ lfoHigh on = match on
     true => 1.0
     false => 0.0
 
-lfoEach (samples, want) = forEachList (Sequences::mapIndexed (samples, \(k, x) => { k = k, x = x }), \row => near (row.x, want row.k, 0.000000001))
-
-lfoClips (ready, check) = match ready
-    synth::ClipWaiting _ _ _ => unexpected ()
-    synth::ClipReady clips => check clips
-
-lfoCurve (frequency, at, setting, frames, check) = successOr (GraphClips::advance (lfoPatch (lfoUnit (frequency, setting)), at, [], frames), \ready => lfoClips (ready, \clips =>
-    successOr (synth::ClipInputs::completed (clips, 1), \curve =>
+// The LFO `unit` run `frames` from silence at `at`: its outlet's samples, `frames` long, handed to `check`.
+lfoCurve (unit, at, frames, check) = actionClips (GraphClips::advance (lfoPatch unit, at, [], frames), \clips =>
+    outletOf (clips, 1, \curve =>
         expect (length curve.clipSamples, frames)
-        check curve.clipSamples)))
+        check curve.clipSamples))
 
-lfoTraced (frequency, at, setting, frames) = lfoCurve (frequency, at, setting, frames, \samples =>
-    lfoEach (samples, \k => lfoAt (frequency, at, setting, k))
+lfoTraced (frequency, at, setting, frames) = lfoCurve (lfoUnit (frequency, setting), at, frames, \samples =>
+    eachNear (samples, \k => lfoAt (frequency, at, setting, k))
     forEachList (samples, \x => expect (x >= 0.0 && x <= 1.0, true)))
 
 lfoSetting (shape, phase, width, depth) = { shape = shape, phase = phase, width = width, depth = depth }
@@ -54,7 +49,7 @@ lfoShapeJourney () = forEachList ([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0], \shape =>
 // A square's width sets its high share of a cycle at three widths and two rates.
 lfoWidthJourney () = forEachList ([0.1, 0.37, 0.9], \width => forEachList ([44100.0, 48000.0], \at =>
     lfoTraced (19.9, at, lfoSetting (4.0, 0.0, width, 1.0), 4800)
-    lfoCurve (10.0, at, lfoSetting (4.0, 0.0, width, 1.0), floatToInt (at / 10.0) ?: 0, \samples => near (foldList (samples, 0.0, \(sum, x) => sum + x) / toFloat (length samples), width, 0.001))))
+    lfoCurve (lfoUnit (10.0, lfoSetting (4.0, 0.0, width, 1.0)), at, floatToInt (at / 10.0) ?: 0, \samples => near (foldList (samples, 0.0, \(sum, x) => sum + x) / toFloat (length samples), width, 0.001))))
 
 // The default LFO is the sine it replaced, sample for sample: the unipolar sine of the accumulated phase.
 lfoOldSine (frequency, at, frames) =
@@ -62,18 +57,17 @@ lfoOldSine (frequency, at, frames) =
     mapList (Sequences::take (listReverse phases, frames), \p => synth::Waves::unipolar (synth::Waves::sine p))
 
 lfoDefaultJourney () = forEachList ([{ f = 2.0, at = 48000.0 }, { f = 0.3, at = 44100.0 }, { f = 19.9, at = 96000.0 }], \row =>
-    successOr (GraphClips::advance (lfoPatch (Components::lfo (1, row.f)), row.at, [], 9600), \ready => lfoClips (ready, \clips =>
-        successOr (synth::ClipInputs::completed (clips, 1), \curve => expect (curve.clipSamples, lfoOldSine (row.f, row.at, 9600))))))
+    lfoCurve (Components::lfo (1, row.f), row.at, 9600, \samples => expect (samples, lfoOldSine (row.f, row.at, 9600))))
 
 // Sample and hold keeps one value through each cycle and draws a new one at the next: at 19.9 Hz over 9,600 frames that is
 // 4 runs of 2,412 or 2,413 frames (the last cut short), each its cycle's draw. Smoothed random never jumps further than
 // one cycle's glide allows in a frame.
 lfoRandomJourney () =
-    lfoCurve (19.9, 48000.0, lfoSetting (5.0, 0.0, 0.5, 1.0), 9600, \samples =>
+    lfoCurve (lfoUnit (19.9, lfoSetting (5.0, 0.0, 0.5, 1.0)), 48000.0, 9600, \samples =>
         runs = lfoRuns samples
         expect (mapList (runs, \run => run.value), mapList ([0.0, 1.0, 2.0, 3.0], LfoShapes::drawn))
         forEachList (Sequences::take (runs, 3), \run => expect (run.count == 2412 || run.count == 2413, true)))
-    lfoCurve (19.9, 48000.0, lfoSetting (6.0, 0.0, 0.5, 1.0), 9600, \samples =>
+    lfoCurve (lfoUnit (19.9, lfoSetting (6.0, 0.0, 0.5, 1.0)), 48000.0, 9600, \samples =>
         near (listGet samples 0 ?: 9.0, LfoShapes::drawn 0.0, 0.0)
         forEachList (Sequences::mapIndexed (Sequences::drop (samples, 1), \(k, x) => abs (x - (listGet samples k ?: 9.0))), \jump => expect (jump <= 19.9 / 48000.0 + 0.000000001, true)))
     forEachList (toList (range (0, 64)), \cycle => expect (LfoShapes::drawn (toFloat cycle) >= 0.0 && LfoShapes::drawn (toFloat cycle) <= 1.0, true))
@@ -93,7 +87,7 @@ lfoPartitionJourney () = forEachList ([[4800], [1, 2399, 2400], [7, 64, 333, 439
     graphRun (lfoPatch (lfoUnit (19.9, lfoSetting (6.0, 0.25, 0.5, 0.75))), 4, sizes, \held audio =>
         expect (length audio, 4800)
         lfoRan (held, 1.0, 4800.0 * 19.9 / 48000.0 - 1.0)
-        lfoEach (audio, \k => lfoAt (19.9, 48000.0, lfoSetting (6.0, 0.25, 0.5, 0.75), k) * sin (6.283185307179586 * 440.0 * toFloat k / 48000.0))))
+        eachNear (audio, \k => lfoAt (19.9, 48000.0, lfoSetting (6.0, 0.25, 0.5, 0.75), k) * sin (6.283185307179586 * 440.0 * toFloat k / 48000.0))))
 
 // After the run the LFO has finished `cycles` whole cycles and sits `phase` into the next.
 lfoRan (held, cycles, phase) = match filterList (held.graphKernels, \bank => bank.kernelNode == 1)
@@ -109,7 +103,7 @@ lfoKept (memory, cycles, phase) = match memory
     _ => unexpected ()
 
 lfoStep unit =
-    snapshot = Parameters::initial (synth::Graph(nodes = [unit], cables = []))
+    snapshot = Parameters::initial (synth::Graph(modulations = [], nodes = [unit], cables = []))
     fresh = synth::RenderInputs::initialState unit
     LfoShapes::step (48000.0, snapshot, synth::SampleFrame(states = [fresh], values = []), fresh)
 
