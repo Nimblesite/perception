@@ -1,0 +1,47 @@
+// [DAW-MODULATORS] An LFO in a track's patch keeps the song's time: a synced one runs at the song's tempo, and a
+// free-running one continues the song's cycle on a note that starts mid-song, where a retriggered one starts afresh.
+
+// A sine at the note's pitch through a gain of 0.5 that an LFO with `settings` moves by half.
+timedPatch settings =
+    nodes = [piece (1, "sine", [pitched "frequency"]), piece (2, "gain", [fixed ("gain", 0.5)]), piece (3, "lfo", settings), piece (4, "output", [])]
+    moved = daw::PatchModulation(source = 3, outlet = 0, destination = 2, key = "gain", depth = 0.5)
+    daw::PatchInstrument(routing = daw::Routing(modulations = [moved], nodes = nodes, cables = [cabled (1, 0, 2, 0), cabled (2, 0, 4, 0)], attack = 0.005, release = 0.05))
+
+// A note heard where it sits in a song at `tempo`, from its first frame to the end of its span.
+heardInSong (note, instrument, tempo) = synth::Outcomes::carried (daw::NoteRenders::checkedSpan (note, tempo, 48000.0, instrument), \span =>
+    lead = floatToInt (note.start * 60.0 / tempo * 48000.0) ?: 0
+    voice = freshTrack ("note", instrument)
+    song = timeline [voice]
+    synth::Outcomes::carried (trackPart (song(tempo = tempo), voice(notes = [note]), satAdd lead span.total), \whole =>
+        Success(value = ui::Lists::slice (whole, lead, satAdd lead span.total))))
+
+// Two timings: an eighth note synced to the song, and 6 Hz.
+songTimings () = [{ settings = [fixed ("sync", 1.0), fixed ("division", 9.0)], synced = true }, { settings = [fixed ("frequency", 6.0)], synced = false }]
+
+cyclesPerSecond (timing, tempo) = match timing.synced
+    true => tempo / 60.0 / 0.5
+    false => 6.0
+
+wrapped x = x - floor x
+
+// The LFO's second crest and trough after the note starts, and the gain each sets.
+expectedLevels (timing, tempo, origin) =
+    pace = cyclesPerSecond (timing, tempo)
+    first = wrapped (origin * pace)
+    [{ at = floatToInt ((wrapped (0.25 - first) + 1.0) / pace * 48000.0) ?: 0, gain = 1.0 }, { at = floatToInt ((wrapped (0.75 - first) + 1.0) / pace * 48000.0) ?: 0, gain = 0.5 }]
+
+// Retriggered, the note's LFO starts on the note; free-running, it is `start` beats into the song's cycle.
+originOf (retrigger, start, tempo) = match retrigger == 1.0
+    true => 0.0
+    false => start * 60.0 / tempo
+
+songTimed (note, tempo, plain) = forEachList (songTimings (), \timing => forEachList ([0.0, 1.0], \retrigger =>
+    succeeds (heardInSong (note, timedPatch (listAppend timing.settings (fixed ("retrigger", retrigger))), tempo), \moved =>
+        expect (length moved, length plain)
+        expect (finite moved, true)
+        forEachList (expectedLevels (timing, tempo, originOf (retrigger, note.start, tempo)), \level => expect (abs (tremoloRatio (moved, plain, level.at) - level.gain) < 0.02, true)))))
+
+// Notes at three places in songs at two tempos, each against the same note with the LFO held at full.
+songTimingJourney () = forEachList ([96.0, 150.0], \tempo => forEachList ([0.0, 0.25, 0.75], \start =>
+    note = struck (60, start, 1.25, 0.8)
+    succeeds (heardInSong (note, timedPatch [fixed ("depth", 0.0)], tempo), \plain => songTimed (note, tempo, plain))))
