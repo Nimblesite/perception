@@ -200,11 +200,18 @@ module PatchVoices
     (** Partition a note into bounded DSP blocks. *)
     export counts (total, limit) = listAppend (mapList (toList (range (0, intDiv total limit)), \_ => limit)) (total % limit)
 
-    graphed (nodes, cables) = match synth::Patches::built (nodes, cables)
+    // [DAW-MODULATORS] Each modulation is checked as it joins the built graph.
+    modulated (outcome, m) = match outcome
+        synth::Invalid fault => synth::Invalid(fault = fault)
+        synth::Valid graph => synth::Graphs::modulate (graph, m)
+
+    modulation m = synth::Modulation(source = m.source, outlet = m.outlet, destination = m.destination, key = m.key, depth = m.depth)
+
+    graphed (nodes, cables, modulations) = match foldList (modulations, synth::Patches::built (nodes, cables), modulated)
         synth::Invalid fault => Error(message = "The routing is not a valid graph: ${fault}.")
         synth::Valid graph => ok graph
 
-    assembled (note, routing, make) = chained (foldList (routing.nodes, ok [], \(outcome, item) => nodeAdded (note, outcome, item, make)), \nodes => graphed (nodes, cabled routing))
+    assembled (note, routing, make) = chained (foldList (routing.nodes, ok [], \(outcome, item) => nodeAdded (note, outcome, item, make)), \nodes => graphed (nodes, cabled routing, mapList (routing.modulations, modulation)))
 
     (** The routing as one graph, with its settings resolved for this note. *)
     export patched (note, routing) = assembled (note, routing, made)
@@ -238,11 +245,14 @@ module PatchVoices
     (** Keep exactly the ancestors of the main output and the active send roots. *)
     export audible (graph, taps) =
         roots = listConcat (mapList (filterList (graph.nodes, \n => n.processor == synth::Sink), \n => n.identity)) taps
-        ids = synth::Graphs::inputAncestors (graph.cables, roots)
+        ids = synth::Graphs::inputAncestors (listConcat graph.cables (mapList (graph.modulations, linked)), roots)
         cables = filterList (graph.cables, \c => mapContains ids (toString c.source) && mapContains ids (toString c.destination))
         match length cables == 0
             true => Error(message = "The routing has nothing wired to its output.")
-            false => graphed (filterList (graph.nodes, \n => mapContains ids (toString n.identity)), cables)
+            false => graphed (filterList (graph.nodes, \n => mapContains ids (toString n.identity)), cables, filterList (graph.modulations, \m => mapContains ids (toString m.destination)))
+
+    // [DAW-MODULATORS] A modulator is heard through the dial it moves.
+    linked m = synth::Cable(source = m.source, outlet = m.outlet, destination = m.destination, inlet = -1)
 
     // A mono audio input the renderer needs wired, with no cable in it.
     unplugged (graph : synth::Graph, n, index) = match listGet n.inputs index
@@ -263,7 +273,7 @@ module PatchVoices
         quiet = satAdd (foldList (graph.nodes, 0, above)) 1
         match foldList (graph.nodes, [], \(cables, n) => listConcat cables (grounds (graph, quiet, n)))
             [] => ok graph
-            silent => graphed (listAppend graph.nodes (synth::Components::sine (quiet, 0.0)), listConcat graph.cables silent)
+            silent => graphed (listAppend graph.nodes (synth::Components::sine (quiet, 0.0)), listConcat graph.cables silent, graph.modulations)
 
     (** A routing whose gate can play: attack and release are 0.001–10 s. *)
     export enveloped routing = match routing.attack >= 0.001 && routing.attack <= 10.0 && routing.release >= 0.001 && routing.release <= 10.0
