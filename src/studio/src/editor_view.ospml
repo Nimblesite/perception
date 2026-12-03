@@ -167,10 +167,7 @@ module EditorView
     // What `draw` makes of the socket's centre.
     socketed (editor, index, output, port, draw) = draw (portX (editor, index, output, port), portY (editor, index, output, port))
 
-    portShapes (editor, index, ports, output) = foldList (indices ports, [], \(all, port) =>
-        match listGet ports port
-            Error _ => all
-            Success p => listConcat all (socketed (editor, index, output, port, \(px, py) => [Scenes::disc (px, py, 9.0, ink p.rate, 6), Scenes::disc (px, py, 6.0, Scenes::rgb (16, 13, 33), 7)])))
+    portShapes (editor, index, ports, output) = indexed (ports, [], \(p, port) => socketed (editor, index, output, port, \(px, py) => [Scenes::disc (px, py, 9.0, ink p.rate, 6), Scenes::disc (px, py, 6.0, Scenes::rgb (16, 13, 33), 7)]))
 
     (** A named canvas hit area shared with native accessibility. *)
     export accessible (label, left, top, width, height, selected) = ui::Accessible(accessRole = ui::Pressable, accessLabel = label, accessLeft = left, accessTop = top, accessWidth = width, accessHeight = height, accessValue = 0.0, accessMin = 0.0, accessMax = 0.0, accessMovable = false, accessSelected = selected)
@@ -215,11 +212,14 @@ module EditorView
         Success _ => true
         Error _ => false
 
+    // The module's socket under the pointer: an output, else an input, with the side it is on.
     ordinaryPort (editor, n, px, py) =
         index = EditorLayout::position (editor, n.identity)
         match hitPort (editor, index, n.outputs, true, px, py)
-            Success port => Success(value = port)
-            Error _ => hitPort (editor, index, n.inputs, false, px, py)
+            Success port => Success(value = { output = true, port = port })
+            Error _ => match hitPort (editor, index, n.inputs, false, px, py)
+                Success port => Success(value = { output = false, port = port })
+                Error _ => Error(message = "No socket here.")
 
     (** The module whose socket is under the pointer, else the module whose card is: a socket is a hand-sized
         target and is never lost to a card that overlaps it [STUDIO-ROUTING-CABLES]. *)
@@ -233,13 +233,13 @@ module EditorView
 
     ordinaryNode (editor, n, px, py) =
         index = EditorLayout::position (editor, n.identity)
-        match hitPort (editor, index, n.outputs, true, px, py)
-            Success port => CableCanvas::begin (editor, n.identity, port, px, py, false)
-            Error _ => match hitPort (editor, index, n.inputs, false, px, py)
-                Success port => EditorState::tapped (editor, Connect(identity = n.identity, inlet = port))
-                Error _ => match inside (px, py, x index, y index, 120.0, 78.0)
-                    true => EditorLayout::begin (editor, n.identity, px, py)
-                    false => editor
+        match ordinaryPort (editor, n, px, py)
+            Success socket => match socket.output
+                true => CableCanvas::begin (editor, n.identity, socket.port, px, py, false)
+                false => EditorState::tapped (editor, Connect(identity = n.identity, inlet = socket.port))
+            Error _ => match inside (px, py, x index, y index, 120.0, 78.0)
+                true => EditorLayout::begin (editor, n.identity, px, py)
+                false => editor
 
     kindRows () = indices EditorState::kinds
 
@@ -266,19 +266,16 @@ module EditorView
                 Error _ => released
             false => dropped (released, kind, px, py)
 
-    clicked (editor, kind) =
+    clicked (editor, kind) = whenAdded (editor, kind, placeAdded)
+
+    // The editor after adding `kind`, placed by `placed` only when a component was really added.
+    whenAdded (editor, kind, placed) =
         added = EditorState::tapped (editor, Add(kind = kind))
-        match added.nextIdentity > editor.nextIdentity
-            false => added
-            true => placeAdded added
+        ui::Pick::either (added.nextIdentity > editor.nextIdentity, placed added, added)
 
     dropped (editor, kind, px, py) = match px >= 205.0 && CanvasGeometry::valid (px, py)
         false => editor
-        true =>
-            added = EditorState::tapped (editor, Add(kind = kind))
-            match added.nextIdentity > editor.nextIdentity
-                false => added
-                true => EditorLayout::drag (added(dragging = added.selected, paletteShown = false, grabX = 0.0, grabY = 0.0), px, py, false)
+        true => whenAdded (editor, kind, \added => EditorLayout::drag (added(dragging = added.selected, paletteShown = false, grabX = 0.0, grabY = 0.0), px, py, false))
 
     (** Palette drops, card dragging and cable edits all change the same patch. *)
     export pointed (editor, px, py, down) = match editor.wireDragging
@@ -324,17 +321,18 @@ module EditorView
         details = listConcat (cardTitle (editor, n, at)) (listConcat (portShapes (editor, at, n.inputs, false)) (portShapes (editor, at, n.outputs, true)))
         listConcat artwork (mapList (details, \item => Header::placedShape (item, 0.0, 0.0, layer)))
 
-    (** A module's card, drawn from the skin: the costly part `CardArts` keeps. *)
-    export nodeArtwork (editor, n, at) = match n.processor
-        SamplePlayer resource => listConcat (moduleCard (editor, n, at)) (grainTrace (resource, at))
-        Granular resource _ _ => listConcat (moduleCard (editor, n, at)) (grainTrace (resource, at))
-        Oscillator => StudioArt::card (editor, n)
-        Lfo => StudioArt::card (editor, n)
-        Filter => StudioArt::card (editor, n)
-        Amplifier => StudioArt::card (editor, n)
-        ModulatedGain => StudioArt::card (editor, n)
-        Sink => StudioArt::card (editor, n)
-        _ => moduleCard (editor, n, at)
+    (** A module's card, drawn from the skin, with the sample's trace under it. *)
+    export nodeArtwork (editor, n, at) = listConcat (card (editor, n, at)) (waveform (n, at))
+
+    // The skinned card of a processor the original skin draws, else the shared module card.
+    card (editor, n, at) = match StudioArt::role n.processor
+        "custom" => moduleCard (editor, n, at)
+        _ => StudioArt::card (editor, n)
+
+    waveform (n, at) = match n.processor
+        SamplePlayer resource => grainTrace (resource, at)
+        Granular resource _ _ => grainTrace (resource, at)
+        _ => []
 
     moduleCard (editor, n, at) =
         border = ui::Pick::either (editor.selected == n.identity, 16745538, 6246296)
@@ -345,8 +343,7 @@ module EditorView
             _ => match listGet n.parameters 0
                 Error _ => ""
                 Success p => Dials::summary p
-        returnShapes = [panel (x at - 146.0, y at - 87.0, 292.0, 174.0, border, 2), rounded (x at - 144.0, y at - 85.0, 288.0, 170.0, 10.0, ui::Fill, paint, 3), text (componentName (editor, n), x at - 124.0, y at - 67.0, 18.0, 238, 5), panel (x at - 124.0, y at - 27.0, 248.0, 64.0, 986652, 4), text (caption, x at - 108.0, y at - 3.0, 14.0, 190, 5)]
-        returnShapes
+        [panel (x at - 146.0, y at - 87.0, 292.0, 174.0, border, 2), rounded (x at - 144.0, y at - 85.0, 288.0, 170.0, 10.0, ui::Fill, paint, 3), text (componentName (editor, n), x at - 124.0, y at - 67.0, 18.0, 238, 5), panel (x at - 124.0, y at - 27.0, 248.0, 64.0, 986652, 4), text (caption, x at - 108.0, y at - 3.0, 14.0, 190, 5)]
 
     // [STUDIO-PATCH-LAYOUT-SAMPLE-LABEL] Keep the filename inside the waveform panel, truncated to fit clear of the output socket.
     grainTrace (resource, at) = [Scenes::strip (foldList (toList (range (0, 48)), [], \(points, index) =>
@@ -418,10 +415,7 @@ module EditorView
 
     patchCanvas editor =
         ordered = nodeOrder editor
-        nodes = foldList (toList (range (0, length ordered)), [], \(all, i) =>
-            match listGet ordered i
-                Error _ => all
-                Success n => listConcat all (shape (editor, n, satMul (satAdd i 1) 100)))
+        nodes = indexed (ordered, [], \(n, i) => shape (editor, n, satMul (satAdd i 1) 100))
         library = match editor.paletteShown || editor.paletteDrag != ""
             true => mapList (palette (), \primitive => Header::placedShape (primitive, 0.0, 0.0, satMul (satAdd (length ordered) 1) 100))
             false => []
