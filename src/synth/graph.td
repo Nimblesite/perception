@@ -10,7 +10,8 @@ type SampleResource { name: String sampleRate: Int sourceChannels: Int rootFrequ
 union Processor { SamplePlayer { resource: SampleResource } Granular { resource: SampleResource capacity: Int seed: Int } Exciter { seed: Int } Resonator {} Modal {} Waveguide { capacity: Int } FractionalDelay { capacity: Int } LossFilter {} Allpass {} TableOscillator { table: Wavetable } Additive {} Spectral { size: Int hop: Int } Shaper {} Reverb {} Shifter {} PhaseOperator {} Bowed { capacity: Int } Smoother {} StrikeComb { capacity: Int } Downmix {} Lfo {} Adsr {} ModulatedGain {} MidiNotes {} FormulaNotes { formula: String } Stereo {} Panner {} Split {} Join {} Route { channelMap: List<Int> } Oscillator {} Filter {} Amplifier {} Mixer {} Sink {} Delay { samples: Int } External { identifier: String latency: Int } }
 type Node { identity: Int processor: Processor inputs: List<Port> outputs: List<Port> parameters: List<Parameter> }
 type Cable { source: Int outlet: Int destination: Int inlet: Int }
-type Graph { nodes: List<Node> cables: List<Cable> }
+type Modulation { source: Int outlet: Int destination: Int key: String depth: Float }
+type Graph { nodes: List<Node> cables: List<Cable> modulations: List<Modulation> }
 type Prepared { graph: Graph order: List<Int> feedback: List<Cable> }
 type RankedNode { component: Node ordinal: Int }
 type RouteIndex<Inlets, Fanout, Counts> { occupiedInlets: Inlets destinations: Fanout dependencies: Counts delayedInputs: List<Cable> }

@@ -37,7 +37,7 @@ module Graphs
     { nodes: [], cables: [] }
     ```
     *)
-    export empty = Graph(nodes = [], cables = [])
+    export empty = Graph(modulations = [], nodes = [], cables = [])
 
     (** The parameter of node `n` keyed `key`, or the out-of-range error when it has none.
     # Examples
@@ -89,7 +89,7 @@ module Graphs
     (** Locate one component by stable identity.
     # Examples
     ```osprey
-    graph = Graph(nodes = [Components::gain (2, 1.0)], cables = [])
+    graph = Graph(modulations = [], nodes = [Components::gain (2, 1.0)], cables = [])
     print "${Graphs::node (graph, 1)} ${Graphs::node (Graphs::empty, 1)}"
     ```
     ```output
@@ -167,7 +167,7 @@ module Graphs
         overflow _ _ _ wrapped => wrapped
         divideByZero _ _ => 0.0
         remainderByZero _ => 0
-    print "${arithmetic (\() => Graphs::add (Graphs::empty, Components::gain (2, 1.0)))} ${arithmetic (\() => Graphs::add (Graph(nodes = [Components::gain (2, 1.0)], cables = []), Components::gain (2, 1.0)))}"
+    print "${arithmetic (\() => Graphs::add (Graphs::empty, Components::gain (2, 1.0)))} ${arithmetic (\() => Graphs::add (Graph(modulations = [], nodes = [Components::gain (2, 1.0)], cables = []), Components::gain (2, 1.0)))}"
     ```
     ```output
     Valid { value: { nodes: [{ identity: 2, processor: Amplifier, inputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], outputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], parameters: [{ key: "gain", label: "Gain", unit: Amplitude, minimum: 0.0, maximum: 8.0, initial: 1.0, automatable: true }] }], cables: [] } } Invalid { fault: DuplicateNode }
@@ -202,7 +202,7 @@ module Graphs
     (** Connect compatible typed ports, requiring explicit mixing for multiple sources.
     # Examples
     ```osprey
-    chain = Graph(nodes = [Components::sine (1, 440.0), Components::gain (2, 1.0)], cables = [])
+    chain = Graph(modulations = [], nodes = [Components::sine (1, 440.0), Components::gain (2, 1.0)], cables = [])
     print "${Graphs::connect (chain, Cable(source = 1, outlet = 0, destination = 2, inlet = 0))} ${Graphs::connect (chain, Cable(source = 1, outlet = 0, destination = 2, inlet = 1))} ${Graphs::connect (chain, Cable(source = 3, outlet = 0, destination = 2, inlet = 0))}"
     ```
     ```output
@@ -236,10 +236,24 @@ module Graphs
                 next = routes(occupiedInlets = mapSet routes.occupiedInlets key true)
                 match delayed destination.component.processor
                     true => Valid(value = next(delayedInputs = listPrepend next.delayedInputs cable))
-                    false =>
-                        downstream = mapGet routes.destinations (toString source.ordinal) ?: []
-                        count = mapGet routes.dependencies (toString destination.ordinal) ?: 0
-                        Valid(value = next(destinations = mapSet routes.destinations (toString source.ordinal) (listPrepend downstream destination.ordinal), dependencies = mapSet routes.dependencies (toString destination.ordinal) (satAdd count 1)))
+                    false => Valid(value = depended (next, source, destination))
+
+    // `destination` waits for `source` in the schedule.
+    depended (routes, source, destination) =
+        downstream = mapGet routes.destinations (toString source.ordinal) ?: []
+        count = mapGet routes.dependencies (toString destination.ordinal) ?: 0
+        routes(destinations = mapSet routes.destinations (toString source.ordinal) (listPrepend downstream destination.ordinal), dependencies = mapSet routes.dependencies (toString destination.ordinal) (satAdd count 1))
+
+    // [DAW-MODULATORS] A modulated component waits for its modulator, so a loop through modulation is a cycle.
+    indexModulation (nodes, outcome, m) = match outcome
+        Invalid fault => Invalid(fault = fault)
+        Valid routes => match mapGet nodes (toString m.source)
+            Error _ => Invalid(fault = MissingNode)
+            Success source => match mapGet nodes (toString m.destination)
+                Error _ => Invalid(fault = MissingNode)
+                Success destination => match Modulations::checked (source.component, destination.component, m)
+                    Invalid fault => Invalid(fault = fault)
+                    Valid _ => Valid(value = depended (routes, source, destination))
 
     indexCable (nodes, outcome, cable) = match outcome
         Invalid fault => Invalid(fault = fault)
@@ -297,7 +311,10 @@ module Graphs
         Invalid fault => Invalid(fault = fault)
         Valid nodes =>
             emptyRoutes = RouteIndex(occupiedInlets = Map(), destinations = Map(), dependencies = Map(), delayedInputs = [])
-            foldList (graph.cables, Valid(value = emptyRoutes), \(outcome, cable) => indexCable (nodes, outcome, cable))
+            cabled = foldList (graph.cables, Valid(value = emptyRoutes), \(outcome, cable) => indexCable (nodes, outcome, cable))
+            match Modulations::distinct graph.modulations
+                false => Invalid(fault = OccupiedInput)
+                true => foldList (graph.modulations, cabled, \(outcome, m) => indexModulation (nodes, outcome, m))
 
     (** Validate every component and endpoint in a bulk graph edit before publication.
     # Examples
@@ -306,7 +323,7 @@ module Graphs
         overflow _ _ _ wrapped => wrapped
         divideByZero _ _ => 0.0
         remainderByZero _ => 0
-    print "${arithmetic (\() => Graphs::checked (Graph(nodes = [Components::gain (-1, 1.0)], cables = [])))} ${arithmetic (\() => Graphs::checked (Graph(nodes = [Components::gain (2, 1.0)], cables = [])))}"
+    print "${arithmetic (\() => Graphs::checked (Graph(modulations = [], nodes = [Components::gain (-1, 1.0)], cables = [])))} ${arithmetic (\() => Graphs::checked (Graph(modulations = [], nodes = [Components::gain (2, 1.0)], cables = [])))}"
     ```
     ```output
     Invalid { fault: InvalidNode } Valid { value: { nodes: [{ identity: 2, processor: Amplifier, inputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], outputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], parameters: [{ key: "gain", label: "Gain", unit: Amplitude, minimum: 0.0, maximum: 8.0, initial: 1.0, automatable: true }] }], cables: [] } }
@@ -319,8 +336,8 @@ module Graphs
     (** Revalidate stored records and schedule typed routes by their endpoints.
     # Examples
     ```osprey
-    cycle = Graph(nodes = [Components::gain (2, 1.0), Components::gain (3, 1.0)], cables = [Cable(source = 2, outlet = 0, destination = 3, inlet = 0), Cable(source = 3, outlet = 0, destination = 2, inlet = 0)])
-    chain = Graph(nodes = [Components::gain (2, 1.0), Components::gain (3, 1.0)], cables = [Cable(source = 2, outlet = 0, destination = 3, inlet = 0)])
+    cycle = Graph(modulations = [], nodes = [Components::gain (2, 1.0), Components::gain (3, 1.0)], cables = [Cable(source = 2, outlet = 0, destination = 3, inlet = 0), Cable(source = 3, outlet = 0, destination = 2, inlet = 0)])
+    chain = Graph(modulations = [], nodes = [Components::gain (2, 1.0), Components::gain (3, 1.0)], cables = [Cable(source = 2, outlet = 0, destination = 3, inlet = 0)])
     arithmetic = handler Arith
         overflow _ _ _ wrapped => wrapped
         divideByZero _ _ => 0.0
@@ -335,6 +352,31 @@ module Graphs
         Invalid fault => Invalid(fault = fault)
         Valid routes => schedule (graph, routes, ReadyQueue(readyNodes = roots (routes, length graph.nodes), remainingInputs = routes.dependencies), [])
 
+    (** [DAW-MODULATORS] Add a modulation: a control outlet moving an automatable parameter by `depth` times its value.
+        A repeated outlet and parameter, a missing endpoint, a non-control outlet, an undeclared or non-automatable
+        parameter, a non-finite depth and a loop through modulation are refused, and the graph is unchanged.
+    # Examples
+    ```osprey
+    graph = Graph(modulations = [], nodes = [Components::lfo (1, 2.0), Components::gain (2, 1.0)], cables = [])
+    m = Modulation(source = 1, outlet = 0, destination = 2, key = "gain", depth = 0.5)
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => match Graphs::modulate (graph, m)
+        Valid next => "${length next.modulations}"
+        Invalid fault => "${fault}")} ${arithmetic (\() => match Graphs::modulate (graph, m(destination = 1, key = "frequency"))
+        Valid next => "${length next.modulations}"
+        Invalid fault => "${fault}")}"
+    ```
+    ```output
+    1 Cycle
+    ```
+    *)
+    export modulate (graph, m) = match Modulations::repeated (graph.modulations, m)
+        true => Invalid(fault = OccupiedInput)
+        false => edited (graph(modulations = listAppend graph.modulations m))
+
     // [STUDIO-ROUTING-DELIVERY] Publish only a completely validated replacement.
     edited graph = match prepare graph
         Invalid fault => Invalid(fault = fault)
@@ -343,7 +385,7 @@ module Graphs
     (** Remove a component and all incident routes; unknown identities are errors.
     # Examples
     ```osprey
-    graph = Graph(nodes = [Components::gain (2, 1.0)], cables = [])
+    graph = Graph(modulations = [], nodes = [Components::gain (2, 1.0)], cables = [])
     arithmetic = handler Arith
         overflow _ _ _ wrapped => wrapped
         divideByZero _ _ => 0.0
@@ -362,7 +404,7 @@ module Graphs
     # Examples
     ```osprey
     cable = Cable(source = 1, outlet = 0, destination = 2, inlet = 0)
-    wired = Graph(nodes = [Components::sine (1, 440.0), Components::gain (2, 1.0)], cables = [cable])
+    wired = Graph(modulations = [], nodes = [Components::sine (1, 440.0), Components::gain (2, 1.0)], cables = [cable])
     arithmetic = handler Arith
         overflow _ _ _ wrapped => wrapped
         divideByZero _ _ => 0.0
@@ -380,7 +422,7 @@ module Graphs
     (** Replace an inlet's route atomically, validating ports and cycles before publication.
     # Examples
     ```osprey
-    chain = Graph(nodes = [Components::sine (1, 440.0), Components::gain (2, 1.0)], cables = [])
+    chain = Graph(modulations = [], nodes = [Components::sine (1, 440.0), Components::gain (2, 1.0)], cables = [])
     arithmetic = handler Arith
         overflow _ _ _ wrapped => wrapped
         divideByZero _ _ => 0.0

@@ -1,0 +1,69 @@
+import synth::Components
+import synth::Graphs
+
+// [DAW-MODULATORS] [STUDIO-ROUTING-MODULATION] Any automatable parameter is a modulation target: the modulator's
+// value times the modulation's depth is added to the dial, clamped to its range, on every sample, in both the
+// reference block renderer and the clip executor. Refused: a missing source or target, a source without a control
+// outlet, an undeclared or non-automatable parameter, a non-finite depth and a loop through modulation.
+
+modulation (source, destination, key, depth) = synth::Modulation(source = source, outlet = 0, destination = destination, key = key, depth = depth)
+
+withModulation (graph, m) = match Graphs::modulate (graph, m)
+    synth::Valid next => next
+    synth::Invalid _ =>
+        expect ("refused", "accepted")
+        graph
+
+refusedModulation (graph, m, fault) = match Graphs::modulate (graph, m)
+    synth::Valid _ => expect ("accepted", "refused")
+    synth::Invalid why => expect (why, fault)
+
+clamped (value, low, high) = match value < low
+    true => low
+    false => match value > high
+        true => high
+        false => value
+
+// A 440 Hz sine through a gain of `level` whose gain an LFO at `f` Hz moves by `depth`.
+tremolo (f, depth, level) = withModulation (built ([Components::sine (1, 440.0), Components::gain (2, level), Components::output 3, Components::lfo (4, f)], chainRoute ()), modulation (4, 2, "gain", depth))
+
+tremoloExpected (f, depth, level, frames) =
+    lfo = lfoOldSine (f, rate, frames)
+    mapList (toList (range (0, frames)), \i => sineAt (clamped (level + depth * (listGet lfo i ?: 0.0), 0.0, 8.0), 440.0, i))
+
+// The reference renderer in two unequal blocks and the clip executor give the same clamped tremolo.
+tremoloRenders row =
+    graph = tremolo (row.f, row.depth, row.level)
+    kit = running graph
+    first = renderBlock (kit.plan, kit.parameters, kit.start, 24)
+    second = renderBlock (kit.plan, kit.parameters, first, 40)
+    expected = tremoloExpected (row.f, row.depth, row.level, 64)
+    sameSamples (listConcat first.samples second.samples, expected)
+    sameSamples (clipSamples (clipOf graph), expected)
+
+tremoloRows = [{ f = 2.0, depth = 0.5, level = 1.0 }, { f = 19.0, depth = -0.75, level = 0.5 }, { f = 7.5, depth = 12.0, level = 1.0 }, { f = 0.3, depth = -9.0, level = 0.25 }, { f = 11.0, depth = 0.0, level = 2.0 }]
+
+// Every automatable parameter of every module accepts an LFO and an envelope as modulators.
+everyTarget unit = forEachList (filterList (unit.parameters, \p => p.automatable), \p =>
+    graph = built ([unit, Components::lfo (90, 1.0), synth::EnvelopeModules::component (91, 0.01, 0.1, 0.5, 0.2)], [])
+    both = withModulation (withModulation (graph, modulation (90, unit.identity, p.key, 0.5)), modulation (91, unit.identity, p.key, -0.25))
+    expect (length both.modulations, 2))
+
+// Each module that needs no sample or table resource, with identity 1.
+everyModule () = [Components::sine (1, 440.0), Components::lowpass (1, 1000.0, 0.7), Components::modulatedLowpass (1, 1000.0, 0.7), Components::gain (1, 1.0), Components::mix (1, 2, 0.5, 0.5), Components::panner (1, 2, 0.0), Components::midiNote (1, 60.0, 0.8, 4800.0), Components::lfo (1, 2.0), Components::modulatedGain (1, 1, 1.0), Components::exciter (1, 7), Components::resonator (1, 440.0), Components::waveguide (1, 220.0, 512), Components::fractionalDelay (1, 10.0, 64), Components::lossFilter (1, 0.9, 0.5), Components::allpass (1, 0.5), Components::additive (1, 220.0), Components::shaper (1, 0.0, 1.0), Components::reverb (1, 0.5), Components::shifter (1, 0.0), Components::phaseOperator (1, 440.0, 0.0), Components::bowed (1, 220.0, 512), Components::smoother (1, 0.01), Components::strikeComb (1, 220.0, 512), synth::EnvelopeModules::component (1, 0.01, 0.1, 0.5, 0.2)]
+
+refusals () =
+    graph = tremolo (2.0, 0.5, 1.0)
+    refusedModulation (graph, modulation (9, 2, "gain", 0.5), synth::MissingNode)
+    refusedModulation (graph, modulation (4, 9, "gain", 0.5), synth::MissingNode)
+    refusedModulation (graph, modulation (1, 2, "gain", 0.5), synth::InvalidPort)
+    refusedModulation (graph, modulation (4, 2, "cutoff", 0.5), synth::MissingParameter)
+    refusedModulation (graph, modulation (4, 1, "frequency", 10000000.0), synth::InvalidParameter)
+    refusedModulation (graph, synth::Modulation(source = 4, outlet = 1, destination = 2, key = "gain", depth = 0.5), synth::InvalidPort)
+    refusedModulation (graph, modulation (4, 4, "frequency", 0.5), synth::Cycle)
+    refusedModulation (graph, modulation (4, 2, "gain", 0.5), synth::OccupiedInput)
+
+registerModulationJourney () = test ("any automatable parameter is a modulation target: clamped tremolo in both renderers, every module's every dial, and refused modulations [DAW-MODULATORS]", \() => arithmetic (\() =>
+    forEachList (tremoloRows, tremoloRenders)
+    forEachList (everyModule (), everyTarget)
+    refusals ()))

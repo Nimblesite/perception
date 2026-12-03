@@ -131,22 +131,24 @@ module RenderKernels
     (** Resolve optional parameter declarations once for the scheduled node.
     # Examples
     ```osprey
-    snapshot = Parameters::initial (Graph(nodes = [Components::gain (1, 1.0)], cables = []))
+    snapshot = Parameters::initial (Graph(modulations = [], nodes = [Components::gain (1, 1.0)], cables = []))
     arithmetic = handler Arith
         overflow _ _ _ wrapped => wrapped
         divideByZero _ _ => 0.0
         remainderByZero _ => 0
     states : List<KernelState>
     states = []
-    print "${arithmetic (\() => RenderKernels::schedule (Prepared(graph = Graph(nodes = [Components::gain (1, 1.0)], cables = []), order = [1], feedback = []), 2, 48000.0, snapshot, true, states))} ${arithmetic (\() => RenderKernels::schedule (Prepared(graph = Graph(nodes = [Components::gain (1, 1.0)], cables = []), order = [1], feedback = []), 1, 48000.0, snapshot, true, states))}"
+    print "${arithmetic (\() => RenderKernels::schedule (Prepared(graph = Graph(modulations = [], nodes = [Components::gain (1, 1.0)], cables = []), order = [1], feedback = []), 2, 48000.0, snapshot, true, states))} ${arithmetic (\() => RenderKernels::schedule (Prepared(graph = Graph(modulations = [], nodes = [Components::gain (1, 1.0)], cables = []), order = [1], feedback = []), 1, 48000.0, snapshot, true, states))}"
     ```
     ```output
     Invalid { fault: MissingNode } Valid { value: <handle> }
     ```
     *)
-    export schedule (plan, identity, rate, snapshot, fixed, states) = match Graphs::node (plan.graph, identity)
+    export schedule (plan, identity, rate, snapshot, requested, states) = match Graphs::node (plan.graph, identity)
         Invalid why => Invalid(fault = why)
         Valid n =>
+            // [DAW-MODULATORS] A modulated component reads its parameters afresh on every sample.
+            fixed = requested && !(Modulations::targeted (plan.graph, identity))
             controls = match fixed
                 true => snapshot(parameters = filterList (snapshot.parameters, \p => p.node == identity))
                 false => snapshot
@@ -161,12 +163,12 @@ module RenderKernels
     (** Render one scheduled component or return its explicit fault.
     # Examples
     ```osprey
-    snapshot = Parameters::initial (Graph(nodes = [Components::gain (1, 1.0)], cables = []))
+    snapshot = Parameters::initial (Graph(modulations = [], nodes = [Components::gain (1, 1.0)], cables = []))
     arithmetic = handler Arith
         overflow _ _ _ wrapped => wrapped
         divideByZero _ _ => 0.0
         remainderByZero _ => 0
-    print "${arithmetic (\() => RenderKernels::step (Prepared(graph = Graph(nodes = [Components::gain (1, 1.0)], cables = []), order = [1], feedback = []), 48000.0, snapshot, SampleFrame(states = [KernelState(identity = 1, phase = 0.0, integratorOne = 0.0, integratorTwo = 0.0, delay = [], memory = KernelIdle)], values = []), 1))} ${arithmetic (\() => RenderKernels::step (Prepared(graph = Graph(nodes = [Components::gain (1, 1.0)], cables = []), order = [1], feedback = []), 48000.0, snapshot, SampleFrame(states = [KernelState(identity = 1, phase = 0.0, integratorOne = 0.0, integratorTwo = 0.0, delay = [], memory = KernelIdle)], values = []), 2))}"
+    print "${arithmetic (\() => RenderKernels::step (Prepared(graph = Graph(modulations = [], nodes = [Components::gain (1, 1.0)], cables = []), order = [1], feedback = []), 48000.0, snapshot, SampleFrame(states = [KernelState(identity = 1, phase = 0.0, integratorOne = 0.0, integratorTwo = 0.0, delay = [], memory = KernelIdle)], values = []), 1))} ${arithmetic (\() => RenderKernels::step (Prepared(graph = Graph(modulations = [], nodes = [Components::gain (1, 1.0)], cables = []), order = [1], feedback = []), 48000.0, snapshot, SampleFrame(states = [KernelState(identity = 1, phase = 0.0, integratorOne = 0.0, integratorTwo = 0.0, delay = [], memory = KernelIdle)], values = []), 2))}"
     ```
     ```output
     Error(MissingResource { detail: "An audio input is not connected." }) Error(MissingResource { detail: "Render schedule names an absent component." })
@@ -177,12 +179,12 @@ module RenderKernels
     (** Run a scheduled component resolved for this block.
     # Examples
     ```osprey
-    snapshot = Parameters::initial (Graph(nodes = [Components::gain (1, 1.0)], cables = []))
+    snapshot = Parameters::initial (Graph(modulations = [], nodes = [Components::gain (1, 1.0)], cables = []))
     arithmetic = handler Arith
         overflow _ _ _ wrapped => wrapped
         divideByZero _ _ => 0.0
         remainderByZero _ => 0
-    plan = Prepared(graph = Graph(nodes = [Components::gain (1, 1.0)], cables = []), order = [1], feedback = [])
+    plan = Prepared(graph = Graph(modulations = [], nodes = [Components::gain (1, 1.0)], cables = []), order = [1], feedback = [])
     frame = SampleFrame(states = [KernelState(identity = 1, phase = 0.0, integratorOne = 0.0, integratorTwo = 0.0, delay = [], memory = KernelIdle)], values = [])
     print "${arithmetic (\() => RenderKernels::resolved (plan, 48000.0, snapshot, frame, RenderKernels::schedule (plan, 9, 48000.0, snapshot, true, frame.states)))} ${arithmetic (\() => RenderKernels::resolved (plan, 48000.0, snapshot, frame, RenderKernels::schedule (plan, 1, 48000.0, snapshot, true, frame.states)))}"
     ```
@@ -193,18 +195,21 @@ module RenderKernels
     export resolved (plan, rate, current, frame, component) = match component
         Invalid _ => Error(message = MissingResource(detail = "Render schedule names an absent component."))
         Valid scheduled =>
-            snapshot = match scheduled.fixed
+            base = match scheduled.fixed
                 true => scheduled.controls
                 false => current
-            match listGet frame.states scheduled.slot
-                Error _ => Error(message = Outcomes::indexOutOfBounds)
-                Success held => match scheduled.switchable
-                    false => selected (plan, rate, snapshot, frame, held, scheduled)
-                    true => Outcomes::carried (RenderInputs::parameter (snapshot, held.identity, "enabled"), \enabled =>
-                        match enabled
-                            1.0 => selected (plan, rate, snapshot, frame, held, scheduled)
-                            0.0 => bypassed (plan, frame, held, scheduled.node)
-                            _ => Error(message = InvalidConfiguration(detail = "Enabled must be zero or one.")))
+            Outcomes::carried (Modulations::applied (plan.graph, base, frame, scheduled.node), \snapshot => kept (plan, rate, snapshot, frame, scheduled))
+
+    // Render `scheduled` from its kept state, bypassed when its switch is off.
+    kept (plan, rate, snapshot, frame, scheduled) = match listGet frame.states scheduled.slot
+        Error _ => Error(message = Outcomes::indexOutOfBounds)
+        Success held => match scheduled.switchable
+            false => selected (plan, rate, snapshot, frame, held, scheduled)
+            true => Outcomes::carried (RenderInputs::parameter (snapshot, held.identity, "enabled"), \enabled =>
+                match enabled
+                    1.0 => selected (plan, rate, snapshot, frame, held, scheduled)
+                    0.0 => bypassed (plan, frame, held, scheduled.node)
+                    _ => Error(message = InvalidConfiguration(detail = "Enabled must be zero or one.")))
 
     waveform (snapshot, scheduled) = match scheduled.selectableWave
         false => Success(value = Sine)

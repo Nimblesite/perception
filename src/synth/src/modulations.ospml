@@ -1,0 +1,115 @@
+// [DAW-MODULATORS] [STUDIO-ROUTING-MODULATION] Any automatable parameter is a modulation target: a modulator's control
+// value times the modulation's depth is added to the dial, clamped to the dial's range, on every sample.
+namespace synth
+
+(** Checked modulations and the parameter values they move. *)
+module Modulations
+    finite value = value == value && abs value <= 1000000.0
+
+    // The automatable parameter `key` of `destination`, a finite depth, or the fault that refuses it.
+    target (destination, m) = match Seek::first (destination.parameters, \p => p.key == m.key)
+        Error _ => Invalid(fault = MissingParameter)
+        Success p => match p.automatable && finite m.depth
+            true => Valid(value = m)
+            false => Invalid(fault = InvalidParameter)
+
+    (** Accept `m` when it leaves a control outlet of `source` for an automatable parameter of `destination` with a
+        finite depth.
+    # Examples
+    ```osprey
+    m = Modulation(source = 1, outlet = 0, destination = 2, key = "gain", depth = 0.5)
+    print "${Modulations::checked (Components::lfo (1, 2.0), Components::gain (2, 1.0), m)} ${Modulations::checked (Components::sine (1, 440.0), Components::gain (2, 1.0), m)} ${Modulations::checked (Components::lfo (1, 2.0), Components::gain (2, 1.0), m(key = "cutoff"))}"
+    ```
+    ```output
+    Valid { value: { source: 1, outlet: 0, destination: 2, key: "gain", depth: 0.5 } } Invalid { fault: InvalidPort } Invalid { fault: MissingParameter }
+    ```
+    *)
+    export checked (source, destination, m) = match listGet source.outputs m.outlet
+        Error _ => Invalid(fault = InvalidPort)
+        Success outlet => match (outlet.rate == Control)
+            false => Invalid(fault = InvalidPort)
+            true => target (destination, m)
+
+    same (one, other) = one.source == other.source && one.outlet == other.outlet && one.destination == other.destination && one.key == other.key
+
+    (** Whether `m` repeats a modulation already in `modulations`: the same outlet into the same parameter.
+    # Examples
+    ```osprey
+    m = Modulation(source = 1, outlet = 0, destination = 2, key = "gain", depth = 0.5)
+    print "${Modulations::repeated ([m(depth = 0.1)], m)} ${Modulations::repeated ([m(key = "pan")], m)}"
+    ```
+    ```output
+    true false
+    ```
+    *)
+    export repeated (modulations, m) = length (filterList (modulations, \other => same (other, m))) != 0
+
+    (** Whether no two of `modulations` join the same outlet to the same parameter.
+    # Examples
+    ```osprey
+    m = Modulation(source = 1, outlet = 0, destination = 2, key = "gain", depth = 0.5)
+    print "${Modulations::distinct [m, m(key = "pan")]} ${Modulations::distinct [m, m(depth = 0.1)]}"
+    ```
+    ```output
+    true false
+    ```
+    *)
+    export distinct modulations = match modulations
+        [] => true
+        [first, ...rest] => !(repeated (rest, first)) && distinct rest
+
+    clamped (value, low, high) = match value < low
+        true => low
+        false => match value > high
+            true => high
+            false => value
+
+    // The source's value on this frame, which the schedule renders before any parameter it moves.
+    sourced (frame, m) = match Seek::first (frame.values, \v => v.identity == m.source)
+        Error _ => Error(message = MissingResource(detail = "A modulation source has no value on this sample."))
+        Success v => Success(value = m.depth * v.value)
+
+    offset (frame, into) = foldList (into, Success(value = 0.0), \(sum, m) => Outcomes::carried (sum, \total => Outcomes::carried (sourced (frame, m), \moved => Success(value = total + moved))))
+
+    // `value` moved by every modulation of its parameter, clamped to the parameter's declared range.
+    moved (n, frame, into, value) = match Seek::first (n.parameters, \p => p.key == value.key)
+        Error _ => Success(value = value)
+        Success p => Outcomes::carried (offset (frame, filterList (into, \m => m.key == value.key)), \by => Success(value = value(value = clamped (value.value + by, p.minimum, p.maximum))))
+
+    // `value`, moved when it is one of `n`'s parameters.
+    movedOne (n, frame, into, value) = match value.node == n.identity
+        true => moved (n, frame, into, value)
+        false => Success(value = value)
+
+    movedAll (n, frame, into, values) = foldList (values, Success(value = []), \(done, value) => Outcomes::carried (done, \kept => Outcomes::carried (movedOne (n, frame, into, value), \next => Success(value = listAppend kept next))))
+
+    (** Whether any modulation moves a parameter of component `identity`.
+    # Examples
+    ```osprey
+    m = Modulation(source = 1, outlet = 0, destination = 2, key = "gain", depth = 0.5)
+    graph = Graph(modulations = [m], nodes = [Components::lfo (1, 2.0), Components::gain (2, 1.0)], cables = [])
+    print "${Modulations::targeted (graph, 2)} ${Modulations::targeted (graph, 1)}"
+    ```
+    ```output
+    true false
+    ```
+    *)
+    export targeted (graph, identity) = length (filterList (graph.modulations, \m => m.destination == identity)) != 0
+
+    (** `snapshot` with every modulation of component `n` added from the sources' values on `frame`, each parameter
+        clamped to its range. An unmodulated component keeps `snapshot` as it is.
+    # Examples
+    ```osprey
+    m = Modulation(source = 1, outlet = 0, destination = 2, key = "gain", depth = 4.0)
+    graph = Graph(modulations = [m], nodes = [Components::lfo (1, 2.0), Components::gain (2, 1.0)], cables = [])
+    snapshot = Parameters::initial graph
+    frame = SampleFrame(states = [], values = [NodeSample(identity = 1, value = 0.5)])
+    print "${Modulations::applied (graph, snapshot, frame, Components::gain (2, 1.0))} ${Modulations::applied (graph, snapshot, frame(values = [NodeSample(identity = 1, value = 3.0)]), Components::gain (2, 1.0))}"
+    ```
+    ```output
+    Success({ revision: 0, samplePosition: 0, parameters: [{ node: 1, key: "frequency", value: 2.0 }, { node: 1, key: "shape", value: 0.0 }, { node: 1, key: "phase", value: 0.0 }, { node: 1, key: "width", value: 0.5 }, { node: 1, key: "depth", value: 1.0 }, { node: 2, key: "gain", value: 3.0 }], components: [] }) Success({ revision: 0, samplePosition: 0, parameters: [{ node: 1, key: "frequency", value: 2.0 }, { node: 1, key: "shape", value: 0.0 }, { node: 1, key: "phase", value: 0.0 }, { node: 1, key: "width", value: 0.5 }, { node: 1, key: "depth", value: 1.0 }, { node: 2, key: "gain", value: 8.0 }], components: [] })
+    ```
+    *)
+    export applied (graph, snapshot, frame, n) = match filterList (graph.modulations, \m => m.destination == n.identity)
+        [] => Success(value = snapshot)
+        into => Outcomes::carried (movedAll (n, frame, into, snapshot.parameters), \values => Success(value = snapshot(parameters = values)))
