@@ -279,7 +279,7 @@ modulationJourney () =
             reads (listGet output.clipSamples index, \value => near (value, listGet expected index ?: 99.0)))
         moving = edited (editor, 2, "frequency", "20")
         succeeds (clipOutput moving.graph, \modulated => differs (modulated.clipSamples, output.clipSamples)))
-    errs (clipOutput ((tapped (editor, synth::Disconnect(identity = 3, inlet = 1))).graph))
+    errs (clipOutput ((unwired (editor, 3, 1)).graph))
     refuses (editor.graph, [deadClip (2, 8, -0.1)], 8)
 
 // [SYNTH-HOST-MODULATION] Graph cables become exact normalized native automation points.
@@ -299,7 +299,7 @@ projectPluginJourney editor =
 hostedModulationJourney graph =
     waiting (graph, 256, \identity => \block =>
         expect (identity, 0)
-        expect (structuralEquals ([length block.parameters, length block.samples], [2, 512]), true)
+        lengths (block.parameters, 2, block.samples, 512)
         reads (listGet block.parameters 0, \first =>
             expect (structuralEquals ([first.identity, first.offset], [100, 0]), true)
             expect (first.value, 0.5))
@@ -354,7 +354,7 @@ heldIs (driven, read, want) = expect (read (Drive::holding driven), want)
 sameHeld (one, other, read) = expect (read (Drive::holding one) == read (Drive::holding other), true)
 
 // The same part of two driven graphs, which must agree structurally.
-samePart (one, other, read) = expect (structuralEquals (read (Drive::holding one), read (Drive::holding other)), true)
+samePart (one, other, read) = alike (read (Drive::holding one), read (Drive::holding other))
 
 // The driven editor is on `page`.
 pageIs (d, page) = heldIs (d, \held => held.page, page)
@@ -420,12 +420,18 @@ countOf (counted, want) = expect (length counted, want)
 noteOn (identity, offset, velocity) = synth::HostNote(kind = 1, offset = offset, pitch = 60, channel = 0, identity = identity, velocity = velocity)
 
 // The source's notes of one window, which must be exactly `want`.
-windowed (source, start, span, want) = succeeds (synth::MidiClips::window (source, start, span), \notes => expect (structuralEquals (notes, want), true))
+windowed (source, start, span, want) = gives (synth::MidiClips::window (source, start, span), want)
+
+// Two structures, which must agree structurally or not, as `agree` says.
+sameShape (one, other, agree) = expect (structuralEquals (one, other), agree)
 
 // Two structures, which must differ, and two that must agree.
-differs (one, other) = expect (structuralEquals (one, other), false)
+differs (one, other) = sameShape (one, other, false)
 
-alike (one, other) = expect (structuralEquals (one, other), true)
+alike (one, other) = sameShape (one, other, true)
+
+// Left and right of two stereo mixes, each pair of sides checked by `check`.
+eachSide (one, other, check) = forEachList ([\mix => mix.left, \mix => mix.right], \side => check (side one, side other))
 
 // A malformed packet the host must refuse.
 refusedPacket bad = errs (synth::HostPackets::packet (1, bad))
@@ -522,7 +528,9 @@ playedNote (start, length) = daw::Note(pitch = 60, start = start, length = lengt
 playBlock (song, frames, check) = succeeds (daw::Playback::start song, \playing =>
     succeeds (daw::Playback::step (song, playing, frames), check))
 
-playedKick notes = daw::Track(name = "kick", instrument = daw::DrumInstrument(hit = daw::Hit(sweep = 2.0, noise = 0.3, colour = 0.5, decay = 0.05)), gain = 1.0, pan = -0.4, bus = "", sends = [], positions = [], notes = notes)
+playedKick notes =
+    kick = freshTrack ("kick", daw::DrumInstrument(hit = daw::Hit(sweep = 2.0, noise = 0.3, colour = 0.5, decay = 0.05)))
+    kick(pan = -0.4, notes = notes)
 
 playedBus ratio =
     bus = shaped (padsBus (ratio, "kick"))
@@ -754,27 +762,37 @@ headerPoints = [[1010.0, 33.0], [1128.0, 33.0], [1180.0, 33.0], [370.0, 32.0], [
 
 headerEdges = [[960.0, 20.0], [1070.0, 48.0], [320.0, 20.0], [700.0, 45.0]]
 
+// The header controls' centres and the corners between them.
+headerMarks () = listConcat headerPoints headerEdges
+
 // [DAW-PAGES-PATCH-WINDOW] The patch window is all canvas: no header control in its scene and no header hit anywhere
 // on it, while the same patch with its window closed has every one back.
 allCanvas d =
     held = Drive::holding d
     labels = mapList (sceneAccess (d, synth::PatchSurface), \a => a.accessLabel)
-    expect (length labels > 0, true)
+    filled labels
     forEachList (patchHeader, \label => expect (listContains labels label, false))
-    forEachList (listConcat headerPoints headerEdges, \at => expect (synth::EditorView::toolbarAt (held, listGet at 0 ?: 0.0, listGet at 1 ?: 0.0) ?: -1, -1))
+    marks = headerMarks ()
+    noneHit (held, marks)
     closed = held(patchTrack = -1, page = synth::PatchPage)
-    forEachList (listConcat headerPoints headerEdges, \at => expect ((synth::EditorView::toolbarAt (closed, listGet at 0 ?: 0.0, listGet at 1 ?: 0.0) ?: -1) >= 0, true))
+    forEachList (marks, \at => expect (hitAt (closed, at) >= 0, true))
     forEachList ([[1, 0], [2, 1], [7, 3], [40, 0]], \w => headerGone (held(patchWindowSerial = listGet w 0 ?: 1, patchTrack = listGet w 1 ?: 0)))
     headerHits closed
 
 // Every pixel on a 24 by 8 grid over the top 72 rows of a windowed patch misses the header.
 headerGrid () = foldList (toList (range (0, 64)), [], \(all, i) => listConcat all (mapList (toList (range (0, 10)), \j => [24.0 * toFloat i, 8.0 * toFloat j])))
 
-headerGone editor = forEachList (headerGrid (), \at => expect (synth::EditorView::toolbarAt (editor, listGet at 0 ?: 0.0, listGet at 1 ?: 0.0) ?: -1, -1))
+// The header control under the point `at`, or -1 where none is hit.
+hitAt (editor, at) = synth::EditorView::toolbarAt (editor, listGet at 0 ?: 0.0, listGet at 1 ?: 0.0) ?: -1
+
+// Every point in `points` misses the header.
+noneHit (editor, points) = forEachList (points, \at => expect (hitAt (editor, at), -1))
+
+headerGone editor = noneHit (editor, headerGrid ())
 
 // The same grid with the window closed lands on every header control, each a toolbar action.
 headerHits editor =
-    hits = filterList (mapList (headerGrid (), \at => synth::EditorView::toolbarAt (editor, listGet at 0 ?: 0.0, listGet at 1 ?: 0.0) ?: -1), \k => k >= 0)
+    hits = filterList (mapList (headerGrid (), \at => hitAt (editor, at)), \k => k >= 0)
     expect (length hits >= length patchHeader, true)
     forEachList (toList (range (0, length patchHeader)), \k => expect (listContains hits k, true))
 
@@ -828,7 +846,7 @@ chooseGain (d, wanted, identity, check) =
 panelShowsChosen d = chooseGain (d, synth::PatchSurface, 2, \chosen =>
     pageIs (chosen, synth::TimelinePage)
     song = sceneAccess (chosen, synth::Surface)
-    expect (length (filterList (song, \a => startsWith a.accessLabel "Track ")) > 0, true)
+    filled (filterList (song, \a => startsWith a.accessLabel "Track "))
     expect (mapList (filterList (song, \a => moduleProperty (a.accessLabel, 2) || startsWith a.accessLabel "Canvas "), \a => a.accessLabel), []))
 
 // [DAW-INSPECTOR] On the main window's Patch page a chosen module's properties are in the docked patch panel,
@@ -891,9 +909,6 @@ midiSourceJourney () = forEachList ([1200, 2400, 3600], \frame =>
         expect (loudest (framesOf (played.left, frame, frame + 900)) > 0.5, true)
         expect (loudest (framesOf (played.left, frame + 2400, 7200)), 0.0)))
 
-// The tracks named `name`.
-named (name, tracks) = filterList (tracks, \t => t.name == name)
-
 // [DAW-PATCH-HEARD] The shipped codex song's `sub` patch lost its Mixer→Gain cable: the song still plays, the
 // other tracks are heard and the sub adds nothing to Master; with the cable back the bass is heard.
 rewired t = match t.instrument
@@ -907,15 +922,14 @@ subCables t = match t.instrument
 codexPlayed (song, check) = playBlock (song, 4800, check)
 
 subHeard song =
-    sub = named ("sub", song.tracks)
+    sub = tracksWith (\t => t.name, "sub", song.tracks)
     expect (mapList (sub, subCables), [[[0, 2], [0, 1], [1, 2], [3, 4]]])
     without = song(tracks = filterList (song.tracks, \t => t.name != "sub"))
     fixed = song(tracks = mapList (song.tracks, \t => ui::Pick::either (t.name == "sub", rewired t, t)))
     codexPlayed (song, \edited => codexPlayed (without, \others => codexPlayed (fixed, \bass =>
         audible edited.left
         audible edited.right
-        expect (structuralEquals (edited.left, others.left) && structuralEquals (edited.right, others.right), true)
-        differs (bass.left, others.left)
-        differs (bass.right, others.right))))
+        eachSide (edited, others, alike)
+        eachSide (bass, others, differs))))
 
-codexSubJourney () = succeeds (readFile (signalflow::App::fromRepository "src/studio/tracks/codex-version.json"), \source => succeeds (daw::SongFiles::decode source, subHeard))
+codexSubJourney () = shipped ("codex-version.json", subHeard)

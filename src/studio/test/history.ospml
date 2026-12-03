@@ -38,18 +38,19 @@ graphHistoryJourney () =
 // [SYNTH-GRAPH-CHANNELS] A picker selection creates a real routing module on the canvas, with undoable ports.
 channelUtilitiesJourney () =
     opened = openedEditor ["--empty"]
-    forEachList (["split", "join", "route", "mixer", "panner"], \kind =>
+    // Each routing utility: what its first node's ports, processor or parameters must be.
+    utilities = [
+    { kind = "split", check = \n => expect (widths n.outputs, [1, 1]) }, { kind = "join", check = \n => expect (widths n.inputs, [1, 1]) },
+    { kind = "route", check = \n => expect (structuralEquals (n.processor, synth::Route(channelMap = [1, 0])), true) },
+    { kind = "panner", check = \n => expect (widths n.outputs, [2]) }, { kind = "mixer", check = \n => expect (mapList (n.parameters, \p => p.key), ["firstGain", "secondGain"]) }]
+    forEachList (utilities, \row =>
+        kind = row.kind
         expect (length (filterList (synth::EditorState::pickerKinds (), \offered => offered == kind)), 1)
         selected = component (opened, kind)
         graph = (Drive::holding selected).graph
         valid (synth::Graphs::node (graph, 0), \n =>
             expect (synth::Descriptors::title n.processor, synth::EditorState::title kind)
-            match kind
-                "split" => expect (widths n.outputs, [1, 1])
-                "join" => expect (widths n.inputs, [1, 1])
-                "route" => expect (structuralEquals (n.processor, synth::Route(channelMap = [1, 0])), true)
-                "panner" => expect (widths n.outputs, [2])
-                _ => expect (mapList (n.parameters, \p => p.key), ["firstGain", "secondGain"]))
+            row.check n)
         expect (structuralEquals ((Drive::holding (redo (undoneTo (selected, 0)))).graph, graph), true))
 
 // [DAW-KEYS] Every shipped keymap passes its own checks and gives every command keys; a keymap file may change
@@ -82,11 +83,14 @@ keymapJourney () =
     cancelled = synth::Keymaps::loaded (chosen, Success(value = ""))
     expect (cancelled.keymap.name, "Logic Style")
 
+// How far along from `from` toward `to` the `step`th of `steps` moves lies.
+toward (from, to, step, steps) = from + (to - from) * toFloat step / toFloat steps
+
 // One drag as a hand makes it: the pointer arrives, presses, moves in `steps` and lets go.
 dragged (driven, fromX, fromY, toX, toY, steps) =
     arrived = Drive::pointer (driven, fromX, fromY, false)
     pressed = Drive::pointer (arrived, fromX, fromY, true)
-    moved = foldList (toList (range (1, satAdd steps 1)), pressed, \(at, step) => Drive::pointer (at, fromX + (toX - fromX) * toFloat step / toFloat steps, fromY + (toY - fromY) * toFloat step / toFloat steps, true))
+    moved = foldList (toList (range (1, satAdd steps 1)), pressed, \(at, step) => Drive::pointer (at, toward (fromX, toX, step, steps), toward (fromY, toY, step, steps), true))
     Drive::pointer (moved, toX, toY, false)
 
 // [STUDIO-ROUTING-CABLES] Dragging from an output socket to an input socket wires them, from any point of either
@@ -464,10 +468,14 @@ connectionLefts driven =
 // A song from its tempo, rate and tracks; the beat frame is 60/tempo*rate rounded.
 arrangedSong (tempo, rate, tracks) = daw::Arrangement(title = "Bridge", tempo = tempo, meterTop = 4, meterBottom = 4, sampleRate = rate, buses = [], tracks = tracks)
 
-arrangedBell (name, decay, notes) = daw::Track(name = name, instrument = daw::BellInstrument(decay = decay, brightness = 0.5), gain = 1.0, pan = 0.0, bus = "", sends = [], positions = [], notes = notes)
+arrangedBell (name, decay, notes) =
+    bell = freshTrack (name, daw::BellInstrument(decay = decay, brightness = 0.5))
+    bell(notes = notes)
 
 // A pure drum body: no noise, no sweep, so each sample is velocity * ringing * -cos of the phase.
-arrangedDrum (name, gain, decay, notes) = daw::Track(name = name, instrument = daw::DrumInstrument(hit = daw::Hit(sweep = 0.0, noise = 0.0, colour = 0.0, decay = decay)), gain = gain, pan = 0.0, bus = "", sends = [], positions = [], notes = notes)
+arrangedDrum (name, gain, decay, notes) =
+    drum = freshTrack (name, daw::DrumInstrument(hit = daw::Hit(sweep = 0.0, noise = 0.0, colour = 0.0, decay = decay)))
+    drum(gain = gain, notes = notes)
 
 // Rendering the kick `track` of `song` for five frames is refused: "kick: `why`".
 kickRefused (song, track, why) = failsWith (trackPart (song, track, 5), "kick: ${why}")
@@ -588,7 +596,7 @@ arrangementsJourney () =
         succeeds (daw::Arrangements::frame (row.song, row.beat), \at => expect (at, row.want)))
     forEachList (notFinite (), \beat => failsWith (daw::Arrangements::frame (song120, beat), "A start beat is not finite."))
     // frames: the last note end plus two seconds, each guard at its boundary.
-    repeated = \count => song120(tracks = mapList (toList (range (0, count)), \_ => bell))
+    repeated = \count => song120(tracks = steady (bell, count))
     forEachList ([{ song = song120, want = 120000 }, { song = song20, want = 240000 }, { song = repeated 64, want = 120000 }, { song = oneBell (20.0, 48000, 198.5), want = 28680000 }, { song = oneBell (20.0, 48000, 199.0), want = 28752000 }], \row => succeeds (daw::Arrangements::frames row.song, \total => expect (total, row.want)))
     forEachList ([{ tempo = 400.0, rate = 48000, want = 103200 }, { tempo = 120.0, rate = 8000, want = 20000 }, { tempo = 120.0, rate = 192000, want = 480000 }], \row => lasts (row.tempo, row.rate, row.want))
     refusesSong = anArrangementNeedsA
@@ -697,13 +705,16 @@ shifted (semitones, period, half, near) = succeeds (sampledNote (middleC (), cha
     // A unit sine carries 4800 over the 9600 measured frames; the shifted note keeps more than half of it.
     expect (lagged (samples, 0) > 0.55 * 4800.0, true))
 
-heardFamily (name, instrument, pitch) = succeeds (sampledNote (middleC (), instrument), \samples => familyHeard (name, instrument, pitch, samples))
+// A family's note through `instrument`: middle C for a quarter second, plus its release.
+middleNote instrument = sampledNote (middleC (), instrument)
+
+heardFamily (name, instrument, pitch) = succeeds (middleNote instrument, \samples => familyHeard (name, instrument, pitch, samples))
 
 familyHeard (name, instrument, pitch, samples) =
     // A quarter-second note plus its 50 ms release.
     heardSamples (samples, 0.01)
     expect (loudest samples <= 4.0, true)
-    gives (sampledNote (middleC (), instrument), samples)
+    gives (middleNote instrument, samples)
     match pitch
         true => inTune samples
         false => expect (name != "", true)
