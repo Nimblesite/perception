@@ -48,10 +48,40 @@ module LfoShapes
         true => 1.0
         false => 0.0
 
-    // A running LFO keeps its phase in `phase` and its whole cycles run in `integratorOne`.
+    // A running LFO keeps its phase in `phase`, its whole cycles run in `integratorOne` and its samples run in `integratorTwo`.
     advanced (held, step) =
         next = Waves::wrap (held.phase + step)
-        held(phase = next, integratorOne = held.integratorOne + high (next < held.phase))
+        held(phase = next, integratorOne = held.integratorOne + high (next < held.phase), integratorTwo = held.integratorTwo + 1.0)
+
+    // [DAW-MODULATORS] Note values as whole beats over a divisor: whole to thirty-second, straight, dotted and triplet.
+    noteValues () = [[4.0, 1.0], [6.0, 1.0], [8.0, 3.0], [2.0, 1.0], [3.0, 1.0], [4.0, 3.0], [1.0, 1.0], [3.0, 2.0], [2.0, 3.0], [1.0, 2.0], [3.0, 4.0], [1.0, 3.0], [1.0, 4.0], [3.0, 8.0], [1.0, 6.0], [1.0, 8.0], [3.0, 16.0], [1.0, 12.0]]
+
+    // Cycles run by sample `k` of a voice `origin` seconds into the song. Synced cycles are a ratio of whole numbers,
+    // so a cycle that ends on a frame ends exactly however long the song runs.
+    cycles (rate, set, k) = match set.sync == 1.0
+        true => ((set.origin * rate + k) * set.tempo * (listGet set.note 1 ?: 1.0)) / (60.0 * rate * (listGet set.note 0 ?: 1.0))
+        false => (set.origin + k / rate) * set.frequency
+
+    // Depth grows from none to full over the fade; bipolar output swings that depth either side of zero.
+    output (rate, set, k, value) =
+        share = match set.fade > 0.0 && k / rate < set.fade
+            true => k / rate / set.fade
+            false => 1.0
+        reach = set.depth * share
+        match set.polarity == 1.0
+            true => reach * (2.0 * value - 1.0)
+            false => 1.0 - reach + reach * value
+
+    // The value at the held position: accumulated for a free Hertz LFO from the song's start, else whole cycles of the sample count.
+    positioned (rate, held, shape, set) = match set.sync == 1.0 || set.origin > 0.0
+        false =>
+            moved = held.phase + set.offset
+            { value = shaped (shape, set.width, held.integratorOne + floor moved, Waves::wrap moved), next = advanced (held, set.frequency / rate) }
+        true =>
+            moved = cycles (rate, set, held.integratorTwo) + set.offset
+            { value = shaped (shape, set.width, floor moved, Waves::wrap moved), next = held(integratorTwo = held.integratorTwo + 1.0) }
+
+    timing set = (set.sync == 0.0 || set.sync == 1.0) && (set.polarity == 0.0 || set.polarity == 1.0) && set.tempo >= 20.0 && set.tempo <= 400.0 && set.fade >= 0.0 && set.fade <= 10.0 && set.origin >= 0.0 && set.origin <= 86400.0
 
     (** One sample: `1 - depth + depth × shape` at the running position plus the phase offset, then the phase advances.
     # Examples
@@ -68,15 +98,16 @@ module LfoShapes
     Success(0.5)
     ```
     *)
-    export step (rate, snapshot, frame, held) = Outcomes::carried (Outcomes::every (["frequency", "shape", "phase", "width", "depth"], \key => RenderInputs::parameter (snapshot, held.identity, key)), \values => read (rate, frame, held, values))
+    export step (rate, snapshot, frame, held) = Outcomes::carried (Outcomes::every (["frequency", "shape", "phase", "width", "depth", "sync", "division", "tempo", "fade", "polarity", "origin"], \key => RenderInputs::parameter (snapshot, held.identity, key)), \values => read (rate, frame, held, values))
 
     read (rate, frame, held, values) = match values
-        [frequency, selector, offset, width, depth] => Outcomes::carried (Outcomes::chosen (selector, shapes (), "Unknown LFO shape."), \shape => swept (rate, frame, held, shape, { frequency = frequency, offset = offset, width = width, depth = depth }))
+        [frequency, selector, offset, width, depth, sync, division, tempo, fade, polarity, origin] => Outcomes::carried (Outcomes::chosen (selector, shapes (), "Unknown LFO shape."), \shape => Outcomes::carried (Outcomes::chosen (division, noteValues (), "Unknown LFO note value."), \note => swept (rate, frame, held, shape, { frequency = frequency, offset = offset, width = width, depth = depth, sync = sync, note = note, tempo = tempo, fade = fade, polarity = polarity, origin = origin })))
         _ => Error(message = MissingResource(detail = "Required render parameter is missing."))
 
     swept (rate, frame, held, shape, set) = match set.frequency >= 0.0 && set.frequency < rate * 0.5 && set.offset >= 0.0 && set.offset <= 1.0 && set.width >= 0.01 && set.width <= 0.99 && set.depth >= 0.0 && set.depth <= 1.0
         false => Error(message = InvalidConfiguration(detail = "Invalid LFO rate, phase, width or depth."))
-        true =>
-            moved = held.phase + set.offset
-            value = shaped (shape, set.width, held.integratorOne + floor moved, Waves::wrap moved)
-            Success(value = RenderInputs::emitted (frame, advanced (held, set.frequency / rate), 1.0 - set.depth + set.depth * value))
+        true => match timing set
+            false => Error(message = InvalidConfiguration(detail = "Invalid LFO timing."))
+            true =>
+                at = positioned (rate, held, shape, set)
+                Success(value = RenderInputs::emitted (frame, at.next, output (rate, set, held.integratorTwo, at.value)))
