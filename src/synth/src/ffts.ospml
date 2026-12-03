@@ -25,59 +25,76 @@ module Ffts
     { re: 0.5, im: -0.5 }
     ```
     *)
-    export rotated (value, angle) = Complex(re = SpectralMath::productRe (value.re, value.im, cos angle, sin angle), im = SpectralMath::productIm (value.re, value.im, cos angle, sin angle))
+    export rotated (value, angle) =
+        c = cos angle
+        s = sin angle
+        Complex(re = SpectralMath::productRe (value.re, value.im, c, s), im = SpectralMath::productIm (value.re, value.im, c, s))
 
-    added (e, t) = Complex(re = e.re + t.re, im = e.im + t.im)
-    subtracted (e, t) = Complex(re = e.re - t.re, im = e.im - t.im)
+    zero = Complex(re = 0.0, im = 0.0)
 
-    combined (evens, odds, index, size, sign) = match evens
-        [] => ComplexHalves(lower = [], upper = [])
-        [e, ...moreEvens] => match odds
-            [] => ComplexHalves(lower = [], upper = [])
-            [o, ...moreOdds] =>
-                t = rotated (o, SpectralMath::twiddle (sign, toFloat index, toFloat size))
-                rest = combined (moreEvens, moreOdds, satAdd index 1, size, sign)
-                ComplexHalves(lower = listPrepend rest.lower (added (e, t)), upper = listPrepend rest.upper (subtracted (e, t)))
+    // Fuse the first two radix-2 stages on unboxed scalar lists (SoA: zero Complex heap allocations).
+    quartetPair (aRe, aIm, bRe, bIm, eRe, eIm, oRe, oIm, c0, s0, c1, s1) =
+        loRe = aRe + eRe
+        loIm = aIm + eIm
+        hiRe = aRe - eRe
+        hiIm = aIm - eIm
+        boRe = bRe + oRe
+        boIm = bIm + oIm
+        bdRe = bRe - oRe
+        bdIm = bIm - oIm
+        sumRe = SpectralMath::productRe (boRe, boIm, c0, s0)
+        sumIm = SpectralMath::productIm (boRe, boIm, c0, s0)
+        difRe = SpectralMath::productRe (bdRe, bdIm, c1, s1)
+        difIm = SpectralMath::productIm (bdRe, bdIm, c1, s1)
+        { re = [loRe + sumRe, hiRe + difRe, loRe - sumRe, hiRe - difRe], im = [loIm + sumIm, hiIm + difIm, loIm - sumIm, hiIm - difIm] }
 
-    // Fuse the first two radix-2 stages before allocating a result list.
-    quartet (a, b, c, d, sign) =
-        zero = SpectralMath::twiddle (sign, 0.0, 2.0)
-        even = rotated (c, zero)
-        odd = rotated (d, zero)
-        lower = added (a, even)
-        upper = subtracted (a, even)
-        sum = rotated (added (b, odd), zero)
-        difference = rotated (subtracted (b, odd), SpectralMath::twiddle (sign, 1.0, 4.0))
-        [added (lower, sum), added (upper, difference), subtracted (lower, sum), subtracted (upper, difference)]
+    quartet (inRe, inIm, first, stride, c0, s0, c1, s1) =
+        i1 = satAdd first stride
+        i2 = satAdd i1 stride
+        i3 = satAdd i2 stride
+        cRe = listGet inRe i2 ?: 0.0
+        cIm = listGet inIm i2 ?: 0.0
+        dRe = listGet inRe i3 ?: 0.0
+        dIm = listGet inIm i3 ?: 0.0
+        quartetPair (listGet inRe first ?: 0.0, listGet inIm first ?: 0.0, listGet inRe i1 ?: 0.0, listGet inIm i1 ?: 0.0, SpectralMath::productRe (cRe, cIm, c0, s0), SpectralMath::productIm (cRe, cIm, c0, s0), SpectralMath::productRe (dRe, dIm, c0, s0), SpectralMath::productIm (dRe, dIm, c0, s0), c0, s0, c1, s1)
 
-    incomplete () = Error(message = InvalidConfiguration(detail = "FFT input frame is incomplete."))
+    mergeAxis (ev, t, half, i) = match i < half
+        true => (listGet ev i ?: 0.0) + (listGet t i ?: 0.0)
+        false =>
+            k = satSub i half
+            (listGet ev k ?: 0.0) - (listGet t k ?: 0.0)
 
-    four (values, first, stride, sign) =
-        second = satAdd first stride
-        third = satAdd second stride
-        match listGet values first
-            Error _ => incomplete ()
-            Success a => match listGet values second
-                Error _ => incomplete ()
-                Success b => match listGet values third
-                    Error _ => incomplete ()
-                    Success c => match listGet values (satAdd third stride)
-                        Error _ => incomplete ()
-                        Success d => Success(value = quartet (a, b, c, d, sign))
+    twiddleRe (odds, cosTab, sinTab, stride, k) =
+        tw = satMul k stride
+        SpectralMath::productRe (listGet odds.re k ?: 0.0, listGet odds.im k ?: 0.0, listGet cosTab tw ?: 1.0, listGet sinTab tw ?: 0.0)
 
-    // The recursive halves borrow alternating bins of the same input frame.
-    transform (values, first, stride, size, sign) = match size == 4
-        true => four (values, first, stride, sign)
+    twiddleIm (odds, cosTab, sinTab, stride, k) =
+        tw = satMul k stride
+        SpectralMath::productIm (listGet odds.re k ?: 0.0, listGet odds.im k ?: 0.0, listGet cosTab tw ?: 1.0, listGet sinTab tw ?: 0.0)
+
+    combine (evens, odds, cosTab, sinTab, stride, half, size) =
+        tRe = toList (map (range (0, half), \k => twiddleRe (odds, cosTab, sinTab, stride, k)))
+        tIm = toList (map (range (0, half), \k => twiddleIm (odds, cosTab, sinTab, stride, k)))
+        { re = toList (map (range (0, size), \i => mergeAxis (evens.re, tRe, half, i))), im = toList (map (range (0, size), \i => mergeAxis (evens.im, tIm, half, i))) }
+
+    // Recursive Cooley-Tukey over unboxed float lists with a precomputed twiddle table.
+    transform (inRe, inIm, cosTab, sinTab, c0, s0, c1, s1, first, stride, size) = match size == 4
+        true => quartet (inRe, inIm, first, stride, c0, s0, c1, s1)
         false =>
             half = intDiv size 2
             step = satAdd stride stride
-            match transform (values, first, step, half, sign)
-                Error why => Error(message = why)
-                Success evens => match transform (values, satAdd first stride, step, half, sign)
-                    Error why => Error(message = why)
-                    Success odds =>
-                        halves = combined (evens, odds, 0, size, sign)
-                        Success(value = listConcat halves.lower halves.upper)
+            evens = transform (inRe, inIm, cosTab, sinTab, c0, s0, c1, s1, first, step, half)
+            odds = transform (inRe, inIm, cosTab, sinTab, c0, s0, c1, s1, satAdd first stride, step, half)
+            combine (evens, odds, cosTab, sinTab, stride, half, size)
+
+    runTransform (inRe, inIm, size, sign) =
+        half = intDiv size 2
+        width = toFloat size
+        cosTab = toList (map (range (0, half), \k => cos (SpectralMath::twiddle (sign, toFloat k, width))))
+        sinTab = toList (map (range (0, half), \k => sin (SpectralMath::twiddle (sign, toFloat k, width))))
+        start = SpectralMath::twiddle (sign, 0.0, 2.0)
+        quarter = SpectralMath::twiddle (sign, 1.0, 4.0)
+        transform (inRe, inIm, cosTab, sinTab, cos start, sin start, cos quarter, sin quarter, 0, 1, size)
 
     (** Real frame to bins 0..size/2.
     # Examples
@@ -92,11 +109,21 @@ module Ffts
     Error(InvalidConfiguration { detail: "FFT size must be a power of two from 64 to 4096." })
     ```
     *)
-    export forward samples = match valid (length samples)
-        false => Error(message = InvalidConfiguration(detail = "FFT size must be a power of two from 64 to 4096."))
-        true => Outcomes::carried (transform (mapList (samples, \x => Complex(re = x, im = 0.0)), 0, 1, length samples, -1.0), \bins => Success(value = Sequences::take (bins, satAdd (intDiv (length samples) 2) 1)))
+    export forward samples =
+        n = length samples
+        match valid n
+            false => Error(message = InvalidConfiguration(detail = "FFT size must be a power of two from 64 to 4096."))
+            true =>
+                out = runTransform (samples, Sequences::zeros n, n, -1.0)
+                Success(value = toList (map (range (0, satAdd (intDiv n 2) 1), \k => Complex(re = listGet out.re k ?: 0.0, im = listGet out.im k ?: 0.0))))
 
-    conjugate value = Complex(re = value.re, im = 0.0 - value.im)
+    mirrorRe (bins, size, half, i) = match i <= half
+        true => (listGet bins i ?: zero).re
+        false => (listGet bins (satSub size i) ?: zero).re
+
+    mirrorIm (bins, size, half, i) = match i <= half
+        true => (listGet bins i ?: zero).im
+        false => 0.0 - (listGet bins (satSub size i) ?: zero).im
 
     (** Bins 0..size/2 back to a real frame, rebuilding the conjugate-symmetric upper half.
     # Examples
@@ -111,8 +138,13 @@ module Ffts
     Error(InvalidConfiguration { detail: "Inverse FFT needs size/2 + 1 bins of a supported size." })
     ```
     *)
-    export inverse (bins, size) = match valid size && length bins == satAdd (intDiv size 2) 1
-        false => Error(message = InvalidConfiguration(detail = "Inverse FFT needs size/2 + 1 bins of a supported size."))
-        true =>
-            mirrored = listReverse (mapList (Sequences::drop (Sequences::take (bins, intDiv size 2), 1), conjugate))
-            Outcomes::carried (transform (listConcat bins mirrored, 0, 1, size, 1.0), \values => Success(value = mapList (values, \value => value.re / toFloat size)))
+    export inverse (bins, size) =
+        half = intDiv size 2
+        match valid size && length bins == satAdd half 1
+            false => Error(message = InvalidConfiguration(detail = "Inverse FFT needs size/2 + 1 bins of a supported size."))
+            true =>
+                inRe = toList (map (range (0, size), \i => mirrorRe (bins, size, half, i)))
+                inIm = toList (map (range (0, size), \i => mirrorIm (bins, size, half, i)))
+                out = runTransform (inRe, inIm, size, 1.0)
+                scale = toFloat size
+                Success(value = mapList (out.re, \value => value / scale))
