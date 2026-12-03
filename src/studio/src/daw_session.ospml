@@ -67,8 +67,7 @@ module DawSession
             Success song => picked (editor(song = song, past = [], future = [], gesture = [], laneZoom = 1.0, laneStart = 0.0, laneTop = 0, laneTraces = TimelineView::traces (song, 1.0, 0.0, 0), overview = Header::overview song, songPath = path, track = 0, patchTrack = -1, rollBar = 0, page = TimelinePage), 0)
 
     stem path =
-        parts = split (replace path "\\" "/" ?: path) "/" ?: [path]
-        name = foldList (parts, path, \(_, part) => part)
+        name = daw::PatchVoices::fileName path
         replace name ".json" "" ?: name
 
     folder editor =
@@ -177,11 +176,7 @@ module DawSession
 
     (** Open a song project. With a renderer its notes start being made at once, so the first Play reads them
         instead of making them ([DAW-TRANSPORT-LIVE-SPEED]). A refused project changes nothing else. *)
-    export opening (editor, path) =
-        next = loaded (editor, path)
-        match next.songPath == path && next.renderer != ""
-            true => Runtime::step next
-            false => Runtime::step next
+    export opening (editor, path) = Runtime::step (loaded (editor, path))
 
     clock on = Requests::ask (clockTicket, ui::Animate(animated = on))
 
@@ -348,27 +343,22 @@ module DawSession
         _ => Runtime::step editor
 
     (** Publish a validated routing edit to the open project. *)
-    export savedTrack (editor, index, result) = match result
-        Error why => ui::Runtime::step (editor(message = why))
-        Success song => match committed (editor, song)
-            Success next => ui::Runtime::step (focused (next(outputEdit = OutputClosed, revision = satAdd next.revision 1), index))
-            Error why => ui::Runtime::step (editor(message = why))
+    export savedTrack (editor, index, result) = committedEdit (editor, result, \next => ui::Runtime::step (focused (next(outputEdit = OutputClosed, revision = satAdd next.revision 1), index)))
 
     (** Write the selected note's new velocity into its track in the same song file. *)
-    export velocity (editor, value) = match daw::Projects::velocity (editor.song, editor.track, editor.selectedNote, value)
-        Error why => ui::Runtime::step (editor(message = why))
-        Success song => match committed (editor, song)
-            Error why => ui::Runtime::step (editor(message = why))
-            Success next => ui::Runtime::step (next(message = "Saved note velocity ${TimelineView::percent value}."))
+    export velocity (editor, value) = committedEdit (editor, daw::Projects::velocity (editor.song, editor.track, editor.selectedNote, value), \next => ui::Runtime::step (next(message = "Saved note velocity ${TimelineView::percent value}.")))
 
     (** Commit a released note drag. The arrangement trace and overview follow pitch and time edits. *)
     export dragged (editor, motion: RollMotion, note: daw::Note) = match motion.stem
         true => velocity (editor, note.velocity)
-        false => match daw::Projects::editedNote (editor.song, editor.track, editor.selectedNote, \_ => note)
+        false => committedEdit (editor, daw::Projects::editedNote (editor.song, editor.track, editor.selectedNote, \_ => note), \next => ui::Runtime::step (next(laneTraces = TimelineView::traces (next.song, next.laneZoom, next.laneStart, next.laneTop), overview = Header::overview next.song, revision = satAdd next.revision 1)))
+
+    // Commit `result`'s song to the project and go on with the committed editor, or stay put and say why not.
+    committedEdit (editor, result, done) = match result
+        Error why => ui::Runtime::step (editor(message = why))
+        Success song => match committed (editor, song)
             Error why => ui::Runtime::step (editor(message = why))
-            Success song => match committed (editor, song)
-                Error why => ui::Runtime::step (editor(message = why))
-                Success next => ui::Runtime::step (next(laneTraces = TimelineView::traces (song, next.laneZoom, next.laneStart, next.laneTop), overview = Header::overview song, revision = satAdd next.revision 1))
+            Success next => done next
 
     draft editor = match editor.patchTrack >= 0 && editor.songPath != ""
         true => daw::PatchRecords::savedAt (editor.song, editor.patchTrack, editor.graph, editor.positions)
@@ -425,13 +415,9 @@ module DawSession
     (** Commit the file before advancing the history cursor. A failed save can be retried. *)
     export restored (previous, candidate) = match candidate.songPath == "" || previous.revision == candidate.revision
         true => Runtime::step candidate
-        false => match draft candidate
+        false => match synth::Outcomes::carried (draft candidate, \song => synth::Outcomes::carried (historyView (candidate, song), \ready => written (ready, song)))
             Error why => Runtime::step (previous(message = why))
-            Success song => match historyView (candidate, song)
-                Error why => Runtime::step (previous(message = why))
-                Success ready => match written (ready, song)
-                    Error why => Runtime::step (previous(message = why))
-                    Success saved => Runtime::step (saved(message = candidate.message))
+            Success saved => Runtime::step (saved(message = candidate.message))
 
     (** Save the current patch, timeline and mixer to the open project without switching views. *)
     export save editor = match editor.songPath == ""
