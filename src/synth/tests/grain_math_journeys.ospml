@@ -38,6 +38,11 @@ schedulerRan (timing, seed, size) = match GrainScheduler::prepare (0, timing, se
 // A clock's pending onset and seed, against their expected values.
 onsetIs (clock, nextOnset, seed) = expect (clock.nextOnset == nextOnset && clock.seed == seed, true)
 
+// A clock after its block: its position, pending onset and seed.
+clockIs (clock, position, nextOnset, seed) =
+    expect (clock.position, position)
+    onsetIs (clock, nextOnset, seed)
+
 // The onset clocks the scheduler journeys run: a wide exponential stream and a jittered periodic one.
 wideExponential = synth::ExponentialTiming(mean = 7.5, maximum = 40)
 
@@ -50,6 +55,18 @@ forgedClock (position, nextOnset, timing) = synth::GrainClock(position = positio
 
 // ASR window values and rendered samples checked row by row at the tolerances used below.
 windowRows (window, duration, tolerance, rows) = forEachList (rows, \c => near (GrainWindows::value (window, c.age, duration), c.want, tolerance))
+
+// The Hann window at frame `age` of `duration`.
+hann (age, duration) = GrainWindows::value (synth::HannWindow, age, duration)
+
+// `check` over every `[a, b]` row of `rows`.
+paired (rows, check) = forEachList (rows, \row =>
+    match row
+        [a, b] => check (a, b)
+        _ => expect (length row, 2))
+
+// ASR windows from `[attack, release]` rows are valid, or not, as `ok`.
+asrValid (rows, ok) = paired (rows, \(attack, release) => expect (GrainWindows::valid (synth::AsrWindow(attack = attack, release = release)), ok))
 
 // Each upward crossing in an external monophonic reference owns exactly one absolute sample.
 pitchMarkJourney () =
@@ -74,20 +91,25 @@ registerGrainMathJourneys () =
             forEachList ([3, 4, 5, 9, 11, 4800], \duration =>
                 forEachList ([0, duration - 1], \age => expect (GrainWindows::value (shape, age, duration), 0.0))))
         // The symmetric Hann hits unity at its centre and misses the peak on short discrete grains.
-        tightRows ([{ got = GrainWindows::value (synth::HannWindow, 5, 11), want = 1.0 }, { got = GrainWindows::value (synth::HannWindow, 2, 5), want = 1.0 }, { got = GrainWindows::value (synth::HannWindow, 1, 3), want = 1.0 }])
-        nearRows ([{ got = GrainWindows::value (synth::HannWindow, 1, 11), want = GrainWindows::value (synth::HannWindow, 9, 11), within = 0.000000000000001 }, { got = GrainWindows::value (synth::HannWindow, 1, 4), want = GrainWindows::value (synth::HannWindow, 2, 4), within = 0.000000000000001 }])
+        paired ([[5, 11], [2, 5], [1, 3]], \(age, duration) => near (hann (age, duration), 1.0, 0.000000000000001))
+        // Frames `age` and its mirror `duration - 1 - age` agree.
+        paired ([[1, 11], [1, 4]], \(age, duration) => near (hann (age, duration), hann (duration - 1 - age, duration), 0.000000000000001))
         forEachList ([1, 2], \age => near (GrainWindows::value (synth::HannWindow, age, 4), 0.75, 0.000000000000001))
         expect (GrainWindows::value (synth::HannWindow, 1, 4) < 1.0, true)
         // Attack/release fractions partition duration - 1 into linear ramps and an exact unity sustain.
         windowRows (synth::AsrWindow(attack = 0.5, release = 0.5), 11, 0.000000000000001, [{ age = 1, want = 0.2 }, { age = 2, want = 0.4 }, { age = 3, want = 0.6 }, { age = 4, want = 0.8 }, { age = 5, want = 1.0 }, { age = 6, want = 0.8 }, { age = 9, want = 0.2 }])
         windowRows (synth::AsrWindow(attack = 0.25, release = 0.25), 9, 0.000000000000001, [{ age = 1, want = 0.5 }, { age = 2, want = 1.0 }, { age = 6, want = 1.0 }, { age = 7, want = 0.5 }])
         windowRows (synth::AsrWindow(attack = 0.5, release = 0.5), 5, 0.000000000000001, [{ age = 1, want = 0.5 }, { age = 2, want = 1.0 }, { age = 3, want = 0.5 }])
-        forEachList ([{ shape = synth::AsrWindow(attack = 0.5, release = 0.5), ok = true }, { shape = synth::AsrWindow(attack = 0.25, release = 0.75), ok = true }, { shape = synth::AsrWindow(attack = 0.6, release = 0.5), ok = false }, { shape = synth::AsrWindow(attack = 0.0, release = 0.5), ok = false }, { shape = synth::AsrWindow(attack = 1.0, release = 0.0), ok = false }, { shape = synth::AsrWindow(attack = 0.5, release = 0.5000001), ok = false }, { shape = synth::AsrWindow(attack = 1.000001, release = 0.000001), ok = false }, { shape = synth::AsrWindow(attack = floatFromBits 9218868437227405312, release = 0.5), ok = false }, { shape = synth::HannWindow, ok = true }], \c => expect (GrainWindows::valid c.shape, c.ok))
+        // ASR fractions that sum to at most one are valid; a sum past one, a zero part or a non-finite part is not.
+        asrValid ([[0.5, 0.5], [0.25, 0.75]], true)
+        asrValid ([[0.6, 0.5], [0.0, 0.5], [1.0, 0.0], [0.5, 0.5000001], [1.000001, 0.000001], [floatFromBits 9218868437227405312, 0.5]], false)
+        expect (GrainWindows::valid synth::HannWindow, true)
         succeeds (GrainWindows::decode (1.0, 0.25, 0.25), \shape => sameStructure (shape, synth::AsrWindow(attack = 0.25, release = 0.25)))
         succeeds (GrainWindows::decode (0.0, 0.9, 0.9), \shape => sameStructure (shape, synth::HannWindow))
         forEachList ([{ attack = 0.75, release = 0.5 }, { attack = 0.0, release = 0.25 }, { attack = 0.25, release = floatFromBits 9218868437227405312 }],
         \c => refusedWith (GrainWindows::decode (1.0, c.attack, c.release), "Grain attack and release must be positive fractions whose sum is at most one."))
         forEachList ([2.0, 0.5, -1.0], \mode => refusedWith (GrainWindows::decode (mode, 0.25, 0.25), "Grain window must be 0 (Hann) or 1 (ASR)."))
+        // [SYNTH-ADVANCED-GRAINS-TIMING] Exponential mean in [1, 1048576] and integer maximum in [1, 1048576].
         // [SYNTH-ADVANCED-GRAINS-TIMING] Exponential mean in [1, 1048576] and integer maximum in [1, 1048576].
         forEachList ([{ timing = synth::ExponentialTiming(mean = 1.0, maximum = 1), ok = true }, { timing = synth::ExponentialTiming(mean = 0.5, maximum = 1), ok = false }, { timing = synth::ExponentialTiming(mean = 0.999, maximum = 9), ok = false }, { timing = synth::ExponentialTiming(mean = 1048576.0, maximum = 1048576), ok = true }, { timing = synth::ExponentialTiming(mean = 1048577.0, maximum = 9), ok = false }, { timing = synth::ExponentialTiming(mean = 1.0, maximum = 0), ok = false }, { timing = synth::ExponentialTiming(mean = 1.0, maximum = 1048577), ok = false }, { timing = synth::PeriodicTiming(period = 1, jitter = 0), ok = true }, { timing = synth::PeriodicTiming(period = 0, jitter = 0), ok = false }, { timing = synth::PeriodicTiming(period = 1048577, jitter = 0), ok = false }, { timing = synth::PeriodicTiming(period = 1048576, jitter = 1048575), ok = true }, { timing = synth::PeriodicTiming(period = 4, jitter = 4), ok = false }], \c => expect (GrainTimings::valid c.timing, c.ok))
         expect (GrainTimings::interval (synth::ExponentialTiming(mean = 10.0, maximum = 100), 1073741824), 7.0)
@@ -125,18 +147,19 @@ registerGrainMathJourneys () =
         // Uniform and discrete draws, including both endpoints of an inclusive discrete range.
         near3 (GrainMath::uniform, [[0.0, 1.0, 1.0, 0.0], [0.5, 0.5, 12345.0, 0.5]], 0.0)
         near3 (GrainMath::discrete, [[3.0, 3.0, 999.0, 3.0], [3.0, 5.0, 1.0, 3.0], [3.0, 5.0, 2147483646.0, 5.0]], 0.0)
-        // Absolute region cursors: wrap inside [first, limit), plain advance for one-shot.
-        exactRows ([{ got = GrainMath::regionCursor (2.0, 1.0, 1.0, 3.0, true), want = 1.0 }, { got = GrainMath::regionCursor (1.0, -1.0, 1.0, 4.0, true), want = 3.0 }, { got = GrainMath::regionCursor (2.0, 1.0, 0.0, 4.0, false), want = 3.0 }, { got = GrainMath::regionCursor (2.0, 0.0, 0.0, 4.0, true), want = 2.0 }])
+        // Absolute region cursors: wrap inside [first, limit), plain advance for one-shot. Rows are `[cursor, rate, first, limit, cursor]`.
+        near4 (\(cursor, rate, first, limit) => GrainMath::regionCursor (cursor, rate, first, limit, true), [[2.0, 1.0, 1.0, 3.0, 1.0], [1.0, -1.0, 1.0, 4.0, 3.0], [2.0, 0.0, 0.0, 4.0, 2.0]], 0.0)
+        expect (GrainMath::regionCursor (2.0, 1.0, 0.0, 4.0, false), 3.0)
         near (GrainMath::density (1.0, 8.0), 0.125, 0.0)))
     test ("onset clocks follow the seeded exponential stream and refuse exhausted or invalid clocks", \() => arithmetic (\() =>
         forEachList ([{ at = -1, seed = 1 }, { at = 0, seed = 0 }], \c => refusedWith (GrainScheduler::prepare (c.at, synth::PeriodicTiming(period = 4, jitter = 0), c.seed), "Invalid grain clock, interval, jitter or seed."))
         succeeds (schedulerRan (synth::ExponentialTiming(mean = 10.0, maximum = 100), 1, 64), \onsets =>
             sameStructure (onsets.positions, [0, 1, 2, 12, 35])
-            expect (onsets.next.position == 64 && onsets.next.nextOnset == 70 && onsets.next.seed == 2078669041, true))
+            clockIs (onsets.next, 64, 70, 2078669041))
         // The first onset is immediate, gaps never repeat a sample and the stream survives partitions.
         succeeds (schedulerRan (wideExponential, 99, 200), \whole =>
             sameStructure (whole.positions, [0, 1, 6, 12, 15, 29, 41, 72, 76, 77, 85, 101, 106, 114, 116, 123, 132, 144, 150, 167, 176, 180, 182, 183, 191, 194, 196, 199])
-            expect (whole.next.position == 200 && whole.next.nextOnset == 221 && whole.next.seed == 2020237872, true)
+            clockIs (whole.next, 200, 221, 2020237872)
             expect (length whole.positions, 28)
             expect (grainStrictlyRising whole.positions, true)
             succeeds (schedulerRan (wideExponential, 99, 64), \a =>

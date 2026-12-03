@@ -14,8 +14,6 @@ byteSteps = [0, 64, 0, 128]
 // [SYNTH-ADVANCED-GRAINS-IMPORT] Every refusal carries its own message; nothing fails silently.
 // [MATH-CODE] The generated WaveMath/Waves oracles are checked against hand-computed IEEE754 results.
 
-wavJoin parts = foldList (parts, [], \(joined, part) => listConcat (joined, part))
-
 wavCharacter (text, at) = match byteAt text at
     Error _ => 0
     Success byte => byte
@@ -24,9 +22,10 @@ wavText text = mapList (toList (range (0, length text)), \at => wavCharacter (te
 
 wavWord16 value = [bitAnd value 255, bitAnd (shiftRight value 8) 255]
 
-wavWord32 value = listConcat (wavWord16 value) [bitAnd (shiftRight value 16) 255, bitAnd (shiftRight value 24) 255]
+// A 32-bit word is its two 16-bit halves, low first.
+wavWord32 value = synth::Sequences::flattened [wavWord16 value, wavWord16 (shiftRight value 16)]
 
-wavHeader size = wavJoin [wavText "RIFF", wavWord32 size, wavText "WAVE"]
+wavHeader size = synth::Sequences::flattened [wavText "RIFF", wavWord32 size, wavText "WAVE"]
 
 // An odd chunk body is stored with its required pad byte.
 wavPadded body = match bitAnd (length body) 1
@@ -34,7 +33,7 @@ wavPadded body = match bitAnd (length body) 1
     _ => body
 
 // A chunk's tag and body size as little-endian RIFF bytes.
-wavChunkHeader (tag, body) = wavJoin [wavText tag, wavWord32 (length body)]
+wavChunkHeader (tag, body) = synth::Sequences::flattened [wavText tag, wavWord32 (length body)]
 
 // A stored RIFF chunk: header, body, and the pad byte odd bodies require.
 wavChunk (tag, body) = listConcat (wavChunkHeader (tag, body), wavPadded body)
@@ -42,13 +41,17 @@ wavChunk (tag, body) = listConcat (wavChunkHeader (tag, body), wavPadded body)
 // A chunk written without its pad byte, to corrupt the stream on purpose.
 wavUnpadded (tag, body) = listConcat (wavChunkHeader (tag, body), body)
 
-wavFormatBody (encoding, channels, rate, align, byteRate, bits) = wavJoin [wavWord16 encoding, wavWord16 channels, wavWord32 rate, wavWord32 byteRate, wavWord16 align, wavWord16 bits]
+// A format chunk body from its six fields as one row: `[encoding, channels, rate, align, byteRate, bits]`.
+wavFormatBody [encoding, channels, rate, align, byteRate, bits] = synth::Sequences::flattened [wavWord16 encoding, wavWord16 channels, wavWord32 rate, wavWord32 byteRate, wavWord16 align, wavWord16 bits]
+wavFormatBody row =
+    expect (length row, 6)
+    []
 
 wavPack chunks =
-    body = wavJoin chunks
+    body = synth::Sequences::flattened chunks
     listConcat (wavHeader (satAdd (length body) 4), body)
 
-wavFile (encoding, channels, rate, bits, data) = wavPack [wavChunk ("fmt ", wavFormatBody (encoding, channels, rate, satMul (shiftRight bits 3) channels, satMul rate (satMul (shiftRight bits 3) channels), bits)), wavChunk ("data", data)]
+wavFile (encoding, channels, rate, bits, data) = wavPack [wavChunk ("fmt ", wavFormatBody [encoding, channels, rate, satMul (shiftRight bits 3) channels, satMul rate (satMul (shiftRight bits 3) channels), bits]), wavChunk ("data", data)]
 
 // A little-endian PCM WAV at `bits` per sample; a float32 WAV.
 wavPcm (channels, rate, bits, data) = wavFile (1, channels, rate, bits, data)
@@ -86,11 +89,17 @@ near4 (f, rows, tolerance) = forEachList (rows, \row =>
         [a, b, c, d, want] => near (f (a, b, c, d), want, tolerance)
         _ => expect (length row, 5))
 
-wavStdBody () = wavFormatBody (1, 1, 48000, 2, 96000, 16)
+wavStdBody () = wavFormatBody [1, 1, 48000, 2, 96000, 16]
+
+// A one-frame PCM WAV: below the two-frame minimum.
+wavOneFrame () = wavPcm (1, 48000, 16, [0, 64])
 
 wavMonoFmt () = wavChunk ("fmt ", wavStdBody ())
 
 wavMonoData () = wavChunk ("data", byteSteps)
+
+// A data chunk whose declared body is cut short.
+wavCutBody () = wavPack [wavMonoFmt (), synth::Sequences::flattened [wavText "data", wavWord32 100]]
 
 // [SYNTH-ADVANCED-SPECTRAL-FORMANT] A vowel-like voice: harmonics of 156.25 Hz under one resonance at 1 kHz.
 formantRate = 16000.0
@@ -131,8 +140,10 @@ formantWindowed (samples, n) = (listGet samples n ?: 0.0) * (0.5 - 0.5 * cos (ta
 
 // Hann-windowed DFT magnitude over `frames` at `frequency`: `windowed n` is sample n times its window weight.
 dftMagnitude (frames, windowed, frequency, sampleRate) =
-    sums = foldList (frames, { re = 0.0, im = 0.0 }, \(sum, n) => { re = sum.re + windowed n * cos (tau * frequency * toFloat n / sampleRate), im = sum.im + windowed n * sin (tau * frequency * toFloat n / sampleRate) })
-    sqrt (sums.re * sums.re + sums.im * sums.im)
+    phase = \n => tau * frequency * toFloat n / sampleRate
+    re = summed (mapList (frames, \n => windowed n * cos (phase n)))
+    im = summed (mapList (frames, \n => windowed n * sin (phase n)))
+    sqrt (re * re + im * im)
 
 // Hann-windowed DFT magnitude of the final 1,024 samples at one frequency.
 formantLevel (samples, frequency) = dftMagnitude (toList (range (3072, 4096)), \n => formantWindowed (samples, n), frequency, formantRate)
@@ -148,8 +159,11 @@ shiftedSine (c) =
     config = spectralConfig (synth::SpectralPitch(ratio = ratio, formant = ratio))
     spectralFor (config(sampleRate = c.rate), { main = \n => sin (tau * 500.0 * toFloat n / c.rate), side = \_ => 0.0 }, 8192)
 
+// Every sample of `samples` from `first` with its successor: zero past the end.
+pairsFrom (samples, first) = mapList (toList (range (first, satSub (length samples) 1)), \n => { at = n, a = listGet samples n ?: 0.0, b = listGet samples (satAdd n 1) ?: 0.0 })
+
 // Upward zero crossings from frame 2,048 (past the 1,023-frame latency), each placed between frames by interpolation.
-crossings samples = foldList (toList (range (2048, satSub (length samples) 1)), [], \(found, n) => crossed (found, listGet samples n ?: 0.0, listGet samples (satAdd n 1) ?: 0.0, n))
+crossings samples = foldList (pairsFrom (samples, 2048), [], \(found, pair) => crossed (found, pair.a, pair.b, pair.at))
 
 crossed (found, a, b, n) = match a < 0.0 && b >= 0.0
     true => listAppend found (toFloat n + a / (a - b))
@@ -165,9 +179,8 @@ measured (times, rate) = match listGet times 0
 // The loudest sample of each 256-frame block from frame 2,048.
 blockPeaks samples = mapList (toList (range (8, intDiv (length samples) 256)), \block => loudestIn (samples, satMul block 256, satMul (satAdd block 1) 256))
 
-larger (a, b) = match a > b
-    true => a
-    false => b
+// The larger of two: the table kernels' own helper.
+larger (a, b) = synth::TableMath::larger (a, b)
 
 smaller (a, b) = match a < b
     true => a
@@ -291,7 +304,7 @@ wideLevel (samples, frequency) =
     dftMagnitude (toList (range (first, length samples)), windowed, frequency, morphRate) / 1024.0
 
 // `check` over every neighbouring pair of `values`.
-adjacent (values, check) = forEachList (toList (range (0, satSub (length values) 1)), \i => check (listGet values i ?: 0.0, listGet values (satAdd i 1) ?: 0.0))
+adjacent (values, check) = forEachList (pairsFrom (values, 0), \pair => check (pair.a, pair.b))
 
 // A held morph keeps every hop's level within 0.5 dB of its mean, from hop 8: past the 4,095-frame latency and one
 // full window.
@@ -358,7 +371,8 @@ phasedTableIdentity () =
     fundamental = mapList (indices, \i => synth::TableMath::harmonic (1.0, 1.0, 0.0, toFloat i / 64.0))
     full = mapList (indices, \i => (listGet fundamental i ?: 0.0) + synth::TableMath::harmonic (-0.25, 3.0, 0.125, toFloat i / 64.0))
     scale = 1.0 / peakFrom (1.0, full)
-    levels = [synth::TableLevel(harmonics = 3, samples = mapList (full, \v => v * scale)), synth::TableLevel(harmonics = 1, samples = mapList (fundamental, \v => v * scale))]
+    level = \(harmonics, samples) => synth::TableLevel(harmonics = harmonics, samples = mapList (samples, \v => v * scale))
+    levels = [level (3, full), level (1, fundamental)]
     reference = synth::Wavetable(size = 64, harmonics = 3, frames = [synth::TableFrame(levels = levels)])
     succeeds (synth::Wavetables::prepare (64, [synth::TableSpectrum(amplitudes = [1.0, 0.0, -0.25], phases = [0.0, 0.5, 0.125])]), \table => expect ((synth::Resources::table ("phased", table)).hash, (synth::Resources::table ("phased", reference)).hash))
 
@@ -401,17 +415,17 @@ registerWaveJourneys () =
         fmt = wavMonoFmt ()
         data = wavMonoData ()
         standard = wavStdBody ()
-        forEachList ([{ why = "WAV file size must be between 12 bytes and 8 MiB.", bad = [[], wavText "RIFF"] }, { why = "Expected a complete little-endian RIFF/WAVE file.", bad = [wavJoin [wavText "RIFX", wavWord32 4, wavText "WAVE"], wavJoin [wavText "RIFF", wavWord32 4, wavText "WAVX"], wavJoin [wavText "RIFF", wavWord32 99, wavText "WAVE"]] },
-        { why = "WAV input contains a value outside the byte range.", bad = [wavJoin [[999, 73, 70, 70], wavWord32 4, wavText "WAVE"], wavJoin [[-1, 73, 70, 70], wavWord32 4, wavText "WAVE"], listConcat (wavHeader 12) [999, 85, 78, 75, 4, 0, 0, 0]] },
-        { why = "Truncated WAV chunk header or too many chunks (limit 1024).", bad = [listConcat (wavHeader 10) [74, 85, 78, 75, 0, 0], wavPack (mapList (toList (range (0, 1025)), \_ => wavChunk ("LIST", [])))] }, { why = "Truncated WAV chunk body or padding.", bad = [wavPack [fmt, wavJoin [wavText "data", wavWord32 100]], wavPack [fmt, wavUnpadded ("LIST", [1, 2, 3])]] },
-        { why = "Duplicate or short WAV format chunk.", bad = [wavPack [fmt, fmt, data], wavPack [wavChunk ("fmt ", wavJoin [wavWord16 1, wavWord16 1, wavWord32 48000, wavWord32 96000, wavWord16 2, [16]]), data]] }, { why = "Duplicate WAV data chunk.", bad = [wavPack [fmt, data, data]] }, { why = "WAV requires one format chunk and one data chunk.", bad = [wavPack [fmt], wavPack [data]] },
+        forEachList ([{ why = "WAV file size must be between 12 bytes and 8 MiB.", bad = [[], wavText "RIFF"] }, { why = "Expected a complete little-endian RIFF/WAVE file.", bad = [synth::Sequences::flattened [wavText "RIFX", wavWord32 4, wavText "WAVE"], synth::Sequences::flattened [wavText "RIFF", wavWord32 4, wavText "WAVX"], synth::Sequences::flattened [wavText "RIFF", wavWord32 99, wavText "WAVE"]] },
+        { why = "WAV input contains a value outside the byte range.", bad = [synth::Sequences::flattened [[999, 73, 70, 70], wavWord32 4, wavText "WAVE"], synth::Sequences::flattened [[-1, 73, 70, 70], wavWord32 4, wavText "WAVE"], listConcat (wavHeader 12) [999, 85, 78, 75, 4, 0, 0, 0]] },
+        { why = "Truncated WAV chunk header or too many chunks (limit 1024).", bad = [listConcat (wavHeader 10) [74, 85, 78, 75, 0, 0], wavPack (mapList (toList (range (0, 1025)), \_ => wavChunk ("LIST", [])))] }, { why = "Truncated WAV chunk body or padding.", bad = [wavCutBody (), wavPack [fmt, wavUnpadded ("LIST", [1, 2, 3])]] },
+        { why = "Duplicate or short WAV format chunk.", bad = [wavPack [fmt, fmt, data], wavPack [wavChunk ("fmt ", synth::Sequences::flattened [wavWord16 1, wavWord16 1, wavWord32 48000, wavWord32 96000, wavWord16 2, [16]]), data]] }, { why = "Duplicate WAV data chunk.", bad = [wavPack [fmt, data, data]] }, { why = "WAV requires one format chunk and one data chunk.", bad = [wavPack [fmt], wavPack [data]] },
         { why = "Truncated WAV format extension.", bad = [wavPack [wavChunk ("fmt ", listAppend (standard, 0)), data]] },
-        { why = "Extended WAV formats are not supported by this importer.", bad = [wavPack [wavChunk ("fmt ", listConcat (standard, wavWord16 2)), data], wavPack [wavChunk ("fmt ", listConcat (standard, listAppend (wavWord16 0, 0))), data], wavPack [wavChunk ("fmt ", listConcat (standard, listAppend (wavWord16 2, 0))), data]] },
-        { why = "WAV requires 2–1048576 complete sample frames.", bad = [wavPcm (1, 48000, 16, [0, 64]), wavPcm (1, 48000, 16, [0, 64, 0, 128, 0])] },
+        { why = "Extended WAV formats are not supported by this importer.", bad = mapList ([wavWord16 2, listAppend (wavWord16 0, 0), listAppend (wavWord16 2, 0)], \extra => wavPack [wavChunk ("fmt ", listConcat (standard, extra)), data]) },
+        { why = "WAV requires 2–1048576 complete sample frames.", bad = [wavOneFrame (), wavPcm (1, 48000, 16, [0, 64, 0, 128, 0])] },
         { why = "WAV samples must be finite and within [-1, 1].", bad = [wavFloat (1, 48000, [0, 0, 128, 63, 0, 0, 0, 64]), wavFloat (1, 48000, [0, 0, 128, 63, 0, 0, 192, 127]), wavFloat (2, 48000, [0, 0, 128, 63, 0, 0, 0, 64, 0, 0, 128, 63, 0, 0, 0, 64])] }],
         \held => forEachList (held.bad, \bad => refusedWith (WaveImport::decode bad, held.why)))
         // Unsupported encodings and widths, three channels, rates outside 8–192 kHz, misaligned frames, wrong byte rate.
-        forEachList ([wavFormatBody (1, 1, 48000, 1, 48000, 12), wavFormatBody (2, 1, 48000, 2, 96000, 16), wavFormatBody (3, 1, 48000, 2, 96000, 16), wavFormatBody (1, 3, 48000, 6, 288000, 16), wavFormatBody (1, 1, 7999, 2, 15998, 16), wavFormatBody (1, 1, 192001, 2, 384002, 16), wavFormatBody (1, 1, 48000, 3, 96000, 16), wavFormatBody (1, 1, 48000, 2, 48000, 16)],
+        forEachList (mapList ([[1, 1, 48000, 1, 48000, 12], [2, 1, 48000, 2, 96000, 16], [3, 1, 48000, 2, 96000, 16], [1, 3, 48000, 6, 288000, 16], [1, 1, 7999, 2, 15998, 16], [1, 1, 192001, 2, 384002, 16], [1, 1, 48000, 3, 96000, 16], [1, 1, 48000, 2, 48000, 16]], wavFormatBody),
         \body => refusedWith (WaveImport::decode (wavPack [wavChunk ("fmt ", body), wavMonoData ()]), "WAV requires PCM 8/16/24/32 or float32, mono/stereo, 8–192 kHz and consistent frame/byte rates."))))
     test ("sample resources validate metadata, prepare grains and transpose by root pitch", \() => arithmetic (\() =>
         kit = resourceOf ("loop", 48000, 2, 261.6255653005986, swingFour)
@@ -437,7 +451,7 @@ registerWaveJourneys () =
         refusedAs (SampleResources::decodeWave ("loop", 60.0, wavText "RIFF"), "resource", "WAV file size must be between 12 bytes and 8 MiB.")
         succeeds (SampleResources::fromWave ("loop", 60.0, wave), \tuned =>
             forEachList ([{ note = 60.0, rate = 48000.0, want = 1.0 }, { note = 72.0, rate = 48000.0, want = 2.0 }, { note = 48.0, rate = 96000.0, want = 0.25 }, { note = 60.0, rate = 44100.0, want = 1.08843537414966 }],
-            \held => succeeds (SampleResources::playbackRate (tuned, held.note, held.rate), \speed => near (speed, held.want, 0.000000001)))
+            \held => speedNear (tuned, held.note, held.rate, held.want, 0.000000001))
             forEachList ([-1.0, 128.0], \note => refusedWith (SampleResources::playbackRate (tuned, note, 48000.0), invalidSamplePitchOr))
             forEachList ([7999.0, 384001.0], \rate => refusedWith (SampleResources::playbackRate (tuned, 60.0, rate), invalidSamplePitchOr))
             expect (SampleResources::metadata kit, true))
@@ -462,7 +476,9 @@ registerWaveJourneys () =
         near2 (Waves::triangle, [[0.5, 0.01, 0.9866666666666667]], 0.000000001)
         near3 (Waves::harmonic, [[0.25, 0.01, 3.0, -1.0], [0.125, 0.01, 2.0, 1.0]], 0.000000000001)
         near3 (Waves::harmonic, [[0.25, 0.2, 3.0, 0.0], [0.25, 0.25, 2.0, 0.0]], 0.0)
-        nearRows ([{ got = Waves::glass (0.25, 0.01, 0.0), want = 1.0, within = 0.000000000001 }, { got = Waves::glass (0.25, 0.01, 1.0), want = turn 0.25 * 0.7 + turn 0.75 * 0.3, within = 0.000000000001 }, { got = Waves::bass (0.25, 0.2, 1.0), want = turn 0.25 * 0.65, within = 0.000000000001 }, { got = Waves::bass (0.125, 0.01, 0.0), want = turn 0.125 * 0.65 + turn 0.25 * 0.1, within = 0.000000000001 }, { got = Waves::hollow (0.25, 0.2, 1.0), want = turn 0.25 * 0.6, within = 0.000000000001 }, { got = Waves::hollow (0.25, 0.01, 1.0), want = turn 0.25 * 0.6 + turn 0.75 * 0.25 + turn 1.25 * 0.15, within = 0.000000000001 }])
+        near3 (Waves::glass, [[0.25, 0.01, 0.0, 1.0], [0.25, 0.01, 1.0, turn 0.25 * 0.7 + turn 0.75 * 0.3]], 0.000000000001)
+        near3 (Waves::bass, [[0.25, 0.2, 1.0, turn 0.25 * 0.65], [0.125, 0.01, 0.0, turn 0.125 * 0.65 + turn 0.25 * 0.1]], 0.000000000001)
+        near3 (Waves::hollow, [[0.25, 0.2, 1.0, turn 0.25 * 0.6], [0.25, 0.01, 1.0, turn 0.25 * 0.6 + turn 0.75 * 0.25 + turn 1.25 * 0.15]], 0.000000000001)
         expect (Waves::modulated (0.0, 0.0), 0.0)
         near (Waves::modulated (0.25, 1.0), sin (tau * (0.25 + 0.35 * turn 0.5)), 0.000000000001)
         near3 (Waves::ring, [[0.5, 0.0, 0.0, 0.5], [0.5, 0.0, 1.0, 0.0]], 0.0)
@@ -483,8 +499,7 @@ registerWaveJourneys () =
         expect (moved.raised > moved.kept * 6.0, true)
         expect (kept.kept > moved.kept * 3.0 && moved.raised > kept.raised * 3.0, true)
         // Equal envelopes give a gain of exactly 1; silence is never amplified; gains stop at +24 dB.
-        forEachList ([{ w = 0.3, c = 0.3, want = 1.0 }, { w = 5.0, c = 0.0, want = 1.0 }, { w = 100.0, c = 1.0, want = 16.0 }, { w = 1.0, c = 4.0, want = 0.25 }, { w = 2.0, c = 0.5, want = 4.0 }],
-        \g => expect (SpectralMath::formantGain (g.w, g.c), g.want))
+        near2 (SpectralMath::formantGain, [[0.3, 0.3, 1.0], [5.0, 0.0, 1.0], [100.0, 1.0, 16.0], [1.0, 4.0, 0.25], [2.0, 0.5, 4.0]], 0.0)
         expect (SpectralMath::envelopeRadius (1024.0, 16000.0), 10.0)
         forEachList ([{ r = 1.5, f = 0.25, ok = true }, { r = 1.5, f = 4.0, ok = true }, { r = 0.5, f = 2.0, ok = true }, { r = 1.5, f = 0.2, ok = false }, { r = 1.5, f = 4.5, ok = false }, { r = 0.2, f = 1.0, ok = false }, { r = 1.0, f = 0.0, ok = false }],
         \c => expect (configured (formantConfig (c.r, c.f)), c.ok))
