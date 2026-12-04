@@ -8,8 +8,10 @@ Perception builds, tests and ships with **released** Osprey artifacts and nothin
 |---|---|---|
 | Osprey compiler and runtimes | brew `nimblesite/tap/osprey`, scoop, the VS Code extension, or `github.com/Nimblesite/osprey/releases/download/<tag>/osprey-<v>-<platform>.tar.gz` | `scripts/osprey-version`, plus a SHA-256 for each platform in `scripts/osprey-version.sha256`, checked before unpacking (`scripts/osprey-compiler.sh`) |
 | FerroUI host | The `osprey-native` launcher (brew `nimblesite/tap/osprey-native`, scoop) fetches `osprey-host-ferroui-<platform>.tar.gz` from osprey-native's release ([NATIVE-KIT]) | `scripts/osprey-native-version` and the launcher's SHA-256. The launcher checks the kit against `kits.json` |
-| `@osprey/signal_flow`, `uitest`, `graphics`, `json` | `packages-api.ospreylang.dev`, published by ospreylang | `osprey.toml` `[dependencies]` and `osprey.lock` digests |
-| `@osprey/native` | `packages-api.ospreylang.dev`, published by osprey-native | the same |
+| `@osprey/signal_flow`, `uitest`, `graphics`, `json` | **The standard package manager only**: `osprey-pkg` from `packages-api.ospreylang.dev`, published by ospreylang | `osprey.toml` `[dependencies]` and `osprey.lock` digests |
+| `@osprey/native` | **The standard package manager only**, published by osprey-native | the same |
+
+🚫 **Banned** ([REPO-SPLIT-DISTRIBUTION](../../specs/ci/osprey-distribution.md)): packages from the compiler tarball's bundled `registry/`, from osprey-native's `packages` kit, or copied from either repository. Hosts come only from brew and scoop (`osprey-native` and its kits), because they hold binaries other than Osprey files.
 
 **Compatibility gate.** CI fails, naming both versions, when `osprey --version` differs from the compiler version that the pinned launcher's `kits.json` records.
 
