@@ -7,7 +7,6 @@ import { join, resolve } from 'node:path';
 const [pluginFolder, scenario = 'dragonfly', mode = 'headless'] = process.argv.slice(2);
 assert(pluginFolder && ['dragonfly', 'tal', 'patch', 'latency'].includes(scenario), 'Pass the VST3 folder and dragonfly, tal, patch or latency');
 assert(['headless', 'window'].includes(mode), 'Choose headless or window');
-assert(process.env.FERROUI_HOST, 'FERROUI_HOST must name the released FerroUI host [DAW-HOST-FERROUI]');
 const paired = scenario === 'patch';
 const reverbName = 'Dragonfly Room Reverb';
 const reverbId = '2046504473616C633272666400000000';
@@ -160,7 +159,7 @@ if (scenario === 'latency') {
 function replay(name, actions) {
     const journey = join(run, name + '.json');
     writeFileSync(journey, JSON.stringify({ steps: actions }));
-    execFileSync(process.env.FERROUI_HOST, [
+    execFileSync(process.env.FERROUI_HOST ?? resolve('src/studio/ferroui.sh'), [
         '--self-test', journey, run, ...(mode === 'headless' ? ['--headless'] : []), '--defer-processes', '--live-processes',
         '--machine', 'src/osprey/packages/signal_flow/signal_flow.machine.json', '--empty', '--vst-worker', worker,
     ], { stdio: 'inherit', timeout: 120000, env: { ...process.env, HOME: profile, CAPTURE: run,

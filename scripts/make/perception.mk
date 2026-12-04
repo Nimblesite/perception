@@ -9,7 +9,7 @@ DAW_MAKE = $(MAKE) -f scripts/make/perception.mk
 
 ## canary: Perception's major end-to-end checks, which ospreylang runs on every CI build
 ##         [REPO-SPLIT-CANARY]: the OSC package's doctests and journeys, the synth package journeys, Perception Studio's host-free journeys, Light Orchestra's journeys, the offline song renderer
-##         compiled under ARC, and on macOS the daw replaying smoke.jsonl in the released FerroUI host (FERROUI_HOST) [DAW-HOST-FERROUI].
+##         compiled under ARC, and on macOS the daw replaying smoke.jsonl in osprey-native's released FerroUI host [DAW-HOST-FERROUI].
 ##         PERCEPTION_COVERAGE=<file> writes the journeys' line coverage there for scripts/coverage.mjs.
 PERCEPTION_COVERAGE ?=
 canary: $(if $(filter Darwin,$(UNAME_S)),_runtime_macos_arc)
@@ -107,8 +107,8 @@ synth-proofs: export SYNTHESIS_THEOREMS := $(SYNTHESIS_THEOREMS)
 synth-proofs: $(PROOF_BATCH_TARGETS)
 	bash scripts/proof/production-fft.sh
 
-# The released FerroUI host every app runs in (the osprey-native release) [DAW-HOST-FERROUI] [REPO-SPLIT].
-FERROUI_HOST ?=
+# The released FerroUI host every app runs in: osprey-native's FerroUI kit, through src/studio/ferroui.sh [DAW-HOST-FERROUI] [REPO-SPLIT].
+FERROUI_HOST ?= $(CURDIR)/src/studio/ferroui.sh
 export FERROUI_HOST
 
 # Perception Studio's editable graph, module insertion and bottom dock in the real native host.

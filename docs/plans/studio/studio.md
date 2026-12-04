@@ -53,8 +53,8 @@ The project is one graph of cables and a patch is a subgraph of it: tracks, buse
 
 ## The FerroUI host [NATIVE-FERROUI-RETARGET]
 
-- [x] GPUI is banned: every GPUI host, build and fallback is deleted, and every smoke test and host journey now runs on the released FerroUI host named by `FERROUI_HOST` [DAW-HOST-FERROUI].
-- [ ] Run the smoke test and host journeys green on the released FerroUI host. The host must take `--smoke --machine <m> --journey <jsonl>`, `--self-test`, `--bundle` and the `OSPREY_FERROUI_*` settings. Blocked on the osprey-native release [REPO-SPLIT].
+- [x] GPUI is banned: every GPUI host, build and fallback is deleted, and every smoke test and host journey now runs on osprey-native's released FerroUI kit through `src/studio/ferroui.sh` [DAW-HOST-FERROUI].
+- [ ] Run the smoke test and host journeys green on the released FerroUI kit: `brew install nimblesite/tap/osprey-native` (or `scoop install osprey-native`), then `src/studio/ferroui.sh` runs `osprey-native run --host ferroui` [NATIVE-KIT]. Hosts ship as kits on osprey-native's release, never as packages. Blocked on that release, and on the kit replaying an app's journey (`--smoke --machine <m> --journey <jsonl>`, `--self-test`, `--bundle`) [REPO-SPLIT].
 
 ## Window layout [DAW-LAYOUT-FILL]
 
