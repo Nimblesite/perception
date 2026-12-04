@@ -55,6 +55,8 @@ The project is one graph of cables and a patch is a subgraph of it: tracks, buse
 
 - [x] GPUI is banned: every GPUI host, build and fallback is deleted, and every smoke test and host journey now runs on osprey-native's released FerroUI kit through `src/studio/ferroui.sh` [DAW-HOST-FERROUI].
 - [ ] Run the smoke test and host journeys green on the released FerroUI kit: `brew install nimblesite/tap/osprey-native` (or `scoop install osprey-native`), then `src/studio/ferroui.sh` runs `osprey-native run --host ferroui` [NATIVE-KIT]. Hosts ship as kits on osprey-native's release, never as packages. Blocked on that release, and on the kit replaying an app's journey (`--smoke --machine <m> --journey <jsonl>`, `--self-test`, `--bundle`) [REPO-SPLIT].
+  - [ ] osprey-native v0.1.2 publishes the FerroUI kits (brew, scoop, release assets).
+  - [ ] osprey-native v0.2.0 adds, in this order: `--machine` and `--smoke --journey`; then `--self-test` with `--headless`, `--empty`, `--live-processes` and `--defer-processes`; then `--bundle`; then windowed self-tests with PNG shots. Contract: [ferroui-host.md](../../specs/studio/ferroui-host.md).
 
 ## Window layout [DAW-LAYOUT-FILL]
 
