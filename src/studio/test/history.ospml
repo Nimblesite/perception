@@ -40,9 +40,9 @@ channelUtilitiesJourney () =
     opened = openedEditor ["--empty"]
     // Each routing utility: what its first node's ports, processor or parameters must be.
     utilities = [
-    { kind = "split", check = \n => expect (widths n.outputs, [1, 1]) }, { kind = "join", check = \n => expect (widths n.inputs, [1, 1]) },
+    { kind = "split", check = \n => widthIs (n.outputs, [1, 1]) }, { kind = "join", check = \n => widthIs (n.inputs, [1, 1]) },
     { kind = "route", check = \n => alike (n.processor, synth::Route(channelMap = [1, 0])) },
-    { kind = "panner", check = \n => expect (widths n.outputs, [2]) }, { kind = "mixer", check = \n => expect (mapList (n.parameters, \p => p.key), ["firstGain", "secondGain"]) }]
+    { kind = "panner", check = \n => widthIs (n.outputs, [2]) }, { kind = "mixer", check = \n => expect (mapList (n.parameters, \p => p.key), ["firstGain", "secondGain"]) }]
     forEachList (utilities, \row =>
         kind = row.kind
         expect (length (filterList (synth::EditorState::pickerKinds (), \offered => offered == kind)), 1)
@@ -52,6 +52,9 @@ channelUtilitiesJourney () =
             expect (synth::Descriptors::title n.processor, synth::EditorState::title kind)
             row.check n)
         alike ((Drive::holding (redo (undoneTo (selected, 0)))).graph, graph))
+
+// Sockets carrying the channel counts `want`.
+widthIs (sockets, want) = expect (widths sockets, want)
 
 // [DAW-KEYS] Every shipped keymap passes its own checks and gives every command keys; a keymap file may change
 // some commands and leave the rest on their Perception Studio keys; an unknown command, a clash or a missing name is refused
@@ -115,11 +118,7 @@ wireDragJourney () =
 // [DAW-INSPECTOR] A module without skin art is edited where it is shown: choosing it docks the patch panel,
 // whose Controls scene turns every parameter as a dial, a press sets it as one undoable edit, and no caption
 // sends the user to another panel.
-grainPan d = match synth::Graphs::node ((Drive::holding d).graph, 0)
-    synth::Invalid _ => 0.0 - 9.0
-    synth::Valid n => match listGet (parameterLabelled (n, "Pan")) 0
-        Error _ => 0.0 - 9.0
-        Success p => p.initial
+grainPan d = initialOr ((Drive::holding d).graph, 0, \n => listGet (parameterLabelled (n, "Pan")) 0, 0.0 - 9.0)
 
 canvasInspectorJourney added =
     unlettered (added, "Edit in Patch controls")
@@ -309,14 +308,14 @@ movedOn (later, earlier, read) = expect (read (Drive::holding later) > read (Dri
 namesRefusalJourney () =
     failsWith (reopened (timeline [keysTrack (), keysTrack ()]), "Track names must be unique: \"keys\" names more than one track.")
 
-// One chosen file through the picker: the graph and history stay as they were and the node says why.
-refusedFile (driven, path, check) =
+// One chosen file through the picker: the graph and history stay as they were and the node's message passes `said`.
+refusedFile (driven, path, said) =
     asked = askedSample driven
     done = Drive::completed (asked, (Drive::holding asked).sampleTicket, true, path)
     held = Drive::holding done
     expect (held.sampleTicket, "")
     expect (startsWith held.message "Grain cloud ${held.selected}: ", true)
-    check held.message
+    expect (said held.message, true)
     sameGraph (done, driven)
     expect (length held.past, length (Drive::holding driven).past)
     done
@@ -328,10 +327,10 @@ sampleRefusals driven =
     _text = writeFile "${outputFolder ()}/text.wav" (join (mapList (toList (range (0, 16)), \_ => "not a wave file ")) "")
     // Each file chosen in turn, by name under the output folder, and what the node's message must then say.
     cases = [
-    { file = "absent-sample.wav", check = \message => expect (message != "", true) },
-    { file = "tiny.wav", check = \message => expect (endsWith message "Choose a WAV file between 12 bytes and 8 MiB.", true) },
-    { file = "text.wav", check = \message => expect (contains message "WAV", true) }]
-    foldList (cases, driven, \(held, row) => refusedFile (held, "${outputFolder ()}/${row.file}", row.check))
+    { file = "absent-sample.wav", said = \message => message != "" },
+    { file = "tiny.wav", said = \message => endsWith message "Choose a WAV file between 12 bytes and 8 MiB." },
+    { file = "text.wav", said = \message => contains message "WAV" }]
+    foldList (cases, driven, \(held, row) => refusedFile (held, "${outputFolder ()}/${row.file}", row.said))
 
 // A chooser failure is reported on the node. The built-in sample is an explicit edit.
 sampleFileJourney driven =
@@ -385,11 +384,14 @@ keyedRate (driven, note, want) =
         expect (initialOf (tuned.graph, tuned.selected, "regionEnd") > 1.0, true)
         near (initialOf (tuned.graph, tuned.selected, "rate"), want))
 
-initialOf (graph, identity, key) = match synth::Graphs::node (graph, identity)
-    synth::Invalid _ => -1.0
-    synth::Valid n => match synth::Graphs::parameterNamed (n, key)
-        Error _ => -1.0
+// The initial value of the parameter `find` names in node `identity` of `graph`, or `fallback` where there is none.
+initialOr (graph, identity, find, fallback) = match synth::Graphs::node (graph, identity)
+    synth::Invalid _ => fallback
+    synth::Valid n => match find n
+        Error _ => fallback
         Success p => p.initial
+
+initialOf (graph, identity, key) = initialOr (graph, identity, \n => synth::Graphs::parameterNamed (n, key), -1.0)
 
 // The parameters of `n` whose label is `label`.
 parameterLabelled (n, label) = filterList (n.parameters, \p => p.label == label)
@@ -519,6 +521,7 @@ arrangedAt (samples, index) = listGet samples index ?: 999.0
 
 arrangedReadings (samples, check, rows) = forEachList (rows, \row => check (arrangedAt (samples, row.frame), row.want))
 
+// A reading that must be exactly `want`.
 arrangedExact (got, want) = expect (got, want)
 
 arrangedBusFrames (buses, count) = forEachList ([buses.left, buses.right], \samples => expect (length samples, count))
@@ -664,7 +667,7 @@ arrangementsJourney () =
 // to the next and the last to the output, at middle C for a quarter of a second.
 chainNode (index, part) = daw::PatchNode(identity = index, component = part.component, size = part.size, seed = 1, asset = "", settings = part.settings)
 
-chainCable index = daw::PatchCable(source = index, outlet = 0, destination = satAdd index 1, inlet = 0)
+chainCable index = cabled (index, 0, satAdd index 1, 0)
 
 chainOf parts =
     nodes = mapList (toList (range (0, length parts)), \index => chainNode (index, listGet parts index ?: piece (0, "output", [])))
@@ -675,12 +678,12 @@ part (component, size, settings) =
     plain = piece (0, component, settings)
     plain(size = size, seed = 1)
 
-pitched key = daw::Setting(key = key, value = 1.0, follow = daw::Pitched)
+pitched key = setting (key, 1.0, daw::Pitched)
 
 // A `component` of `size` whose frequency follows the note.
 pitchedPart (component, size) = part (component, size, [pitched "frequency"])
 
-fixed (key, value) = daw::Setting(key = key, value = value, follow = daw::Constant)
+fixed (key, value) = setting (key, value, daw::Constant)
 
 middleC () = struck (60, 0.0, 0.5, 0.8)
 

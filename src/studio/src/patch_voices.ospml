@@ -42,9 +42,12 @@ module PatchVoices
 
     tableSize item = ui::Pick::either (item.size == 0, 1024, item.size)
 
+    // The item's wavetable oscillator at A3.
+    tabled (item, table) = synth::Components::wavetable (item.identity, table, 220.0)
+
     tableNode item =
         size = tableSize item
-        chained (option (item, "harmonics", 128), \count => chained (classic (size, count), \table => ok (synth::Components::wavetable (item.identity, table, 220.0))))
+        chained (option (item, "harmonics", 128), \count => chained (classic (size, count), \table => ok (tabled (item, table))))
 
     sources item = match item.component
         "exciter" => ok (synth::Components::exciter (item.identity, item.seed))
@@ -163,14 +166,19 @@ module PatchVoices
     (** The last part of a path: what Perception Studio shows for an imported sample. *)
     export fileName path = foldList (split (replace path "\\" "/" ?: path) "/" ?: [path], path, \(_, part) => part)
 
-    grained item = chained (sampled item.asset, \resource => ok (synth::Components::granular (item.identity, resource, room item.size, item.seed)))
+    // The item's grain cloud over `resource`, in its room and with its seed.
+    cloud (item, resource) = synth::Components::granular (item.identity, resource, room item.size, item.seed)
+
+    grained item = chained (sampled item.asset, \resource => ok (cloud (item, resource)))
 
     known (n, setting) = counted (n.parameters, \p => p.key == setting.key) == 1
 
     optionControl (n, setting) = match setting.key
-        "enabled" => synth::Components::withOption (n, setting.key, "Enabled", 1.0, setting.value)
-        "waveform" => synth::Components::withOption (n, setting.key, "Waveform", 3.0, setting.value)
+        "enabled" => controlled (n, setting, "Enabled", 1.0)
+        "waveform" => controlled (n, setting, "Waveform", 3.0)
         _ => n
+
+    controlled (n, setting, label, maximum) = synth::Components::withOption (n, setting.key, label, maximum, setting.value)
 
     placed (note, item, n) = tuned (note, foldList (item.settings, n, optionControl), filterList (item.settings, \s => constructorKey (item, s.key) == false))
 
@@ -219,19 +227,23 @@ module PatchVoices
 
     sameAsset (item, resource) = item.asset == resource.name || item.asset == "" && resource.name == builtinName
 
+    // `n` when the item still plays the previous node's resource; anything else is made anew.
+    kept (item, keeps, n) = match keeps
+        true => ok n
+        false => made item
+
+    // A retained table keeps its harmonics; another count is a new table.
+    reharmonised (item, table) = match item.component == "wavetable" && tableSize item == table.size
+        true => chained (option (item, "harmonics", 128), \count =>
+            match count == table.harmonics
+                true => ok (tabled (item, table))
+                false => made item)
+        false => made item
+
     reused (item, previous) = match previous.processor
-        synth::TableOscillator table => match item.component == "wavetable" && tableSize item == table.size
-            true => chained (option (item, "harmonics", 128), \count =>
-                match count == table.harmonics
-                    true => ok (synth::Components::wavetable (item.identity, table, 220.0))
-                    false => made item)
-            false => made item
-        synth::SamplePlayer resource => match item.component == "sample" && sameAsset (item, resource)
-            true => ok (synth::Components::samplePlayer (item.identity, resource))
-            false => made item
-        synth::Granular resource _ _ => match item.component == "grainCloud" && sameAsset (item, resource)
-            true => ok (synth::Components::granular (item.identity, resource, room item.size, item.seed))
-            false => made item
+        synth::TableOscillator table => reharmonised (item, table)
+        synth::SamplePlayer resource => kept (item, item.component == "sample" && sameAsset (item, resource), synth::Components::samplePlayer (item.identity, resource))
+        synth::Granular resource _ _ => kept (item, item.component == "grainCloud" && sameAsset (item, resource), cloud (item, resource))
         _ => made item
 
     restored (graph, item) = match synth::Graphs::node (graph, item.identity)
@@ -243,6 +255,9 @@ module PatchVoices
 
     // [DAW-PATCH-HEARD] Only what reaches the output plays: a module left unwired in Perception Studio stays in the
     // patch, silent, instead of refusing every note.
+    // The items whose `key` is among `ids`.
+    within (ids, items, key) = filterList (items, \item => mapContains ids (toString (key item)))
+
     (** Keep exactly the ancestors of the main output and the active send roots. *)
     export audible (graph, taps) =
         roots = listConcat (mapList (filterList (graph.nodes, \n => n.processor == synth::Sink), \n => n.identity)) taps
@@ -250,7 +265,7 @@ module PatchVoices
         cables = filterList (graph.cables, \c => mapContains ids (toString c.source) && mapContains ids (toString c.destination))
         match length cables == 0
             true => Error(message = "The routing has nothing wired to its output.")
-            false => graphed (filterList (graph.nodes, \n => mapContains ids (toString n.identity)), cables, filterList (graph.modulations, \m => mapContains ids (toString m.destination)))
+            false => graphed (within (ids, graph.nodes, \n => n.identity), cables, within (ids, graph.modulations, \m => m.destination))
 
     // [DAW-MODULATORS] A modulator is heard through the dial it moves.
     linked m = synth::Cable(source = m.source, outlet = m.outlet, destination = m.destination, inlet = -1)
@@ -276,7 +291,10 @@ module PatchVoices
             [] => ok graph
             silent => graphed (listAppend graph.nodes (synth::Components::sine (quiet, 0.0)), listConcat graph.cables silent, graph.modulations)
 
+    // A gate stage in seconds: 0.001 to 10.
+    stage value = value >= 0.001 && value <= 10.0
+
     (** A routing whose gate can play: attack and release are 0.001–10 s. *)
-    export enveloped routing = match routing.attack >= 0.001 && routing.attack <= 10.0 && routing.release >= 0.001 && routing.release <= 10.0
+    export enveloped routing = match stage routing.attack && stage routing.release
         false => Error(message = "A routing's attack and release must be 0.001 to 10 s.")
         true => ok routing
