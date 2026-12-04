@@ -29,8 +29,8 @@ Perception builds, tests and ships with **released** Osprey artifacts and nothin
 | Blocker | Owner | Unblocks |
 |---|---|---|
 | osprey-native v0.1.2 publishes the FerroUI kits. `release.yml` jobs `kits`, `kits-windows` and `publish` write the GitHub Release; `brew` and `scoop` push the formula and manifest, but need the `BREW_SCOOP_PAT` secret on Nimblesite/osprey-native, which isn't set (user action) | osprey-native | the FerroUI host |
-| `kits.json` records each kit's `osprey` version (v0.2.0) | osprey-native | the compatibility gate |
-| osprey-native v0.2.0 adds `--machine`, `--smoke --journey`, `--self-test`, `--headless`, `--empty`, `--live-processes`, `--defer-processes`, `--bundle` and windowed shots | osprey-native | the canary's macOS smoke test and every host journey |
+| osprey-native v0.2.0, committed for 2026-12-04 13:00 UTC: FerroUI `--machine` and `--smoke --journey <jsonl>` (exit 0 and a last line `smoke ok (N steps)`; otherwise non-zero and `smoke failed: step N: ...`), plus `kits.json` recording each kit's `osprey` version | osprey-native | the canary's macOS smoke test and the compatibility gate |
+| A later osprey-native release adds `--self-test`, `--headless`, `--empty`, `--live-processes`, `--defer-processes`, `--bundle` and windowed shots (date owed) | osprey-native | every host journey |
 | `@osprey/signal_flow`, `uitest`, `graphics` and `json` on packages-api | ospreylang | removing `scripts/osprey-packages.sh` |
 | `@osprey/native` approved on packages-api | osprey-native | the same |
 | A released Lean proof checker. `synth-proofs` today needs ospreylang's Lean tools lakefile, the `src/osprey/examples/proof/batch` checker and the `osprey-syntax` crate behind `synth_proof`; the released `osprey math` accepts only its own dialect | ospreylang | [SYNTH-DSP-PROOFS] without the workspace |
