@@ -17,6 +17,12 @@
 - **Rendering** dumps Master's output to the export file. It plays nothing ([DAW-RENDER-MASTER]).
 - No track, note, bus or stem is ever played, rendered or exported on its own.
 
+## 🚨 CRITICAL: FERROUI ONLY, FROM RELEASED OSPREY BINARIES [DAW-HOST-FERROUI] 🚨
+
+- **Perception Studio and Perception Modular run on the FerroUI host only.** GPUI is banned: no GPUI host, no GPUI build, no GPUI test, no GPUI fallback.
+- **The synth package (`src/synth`) knows nothing about any UI host.** It is UI-agnostic.
+- **Every Osprey binary is a released one** ([REPO-SPLIT]): the compiler and its runtimes from brew, scoop, the VS Code extension or the Osprey GitHub release, and FerroUI from the osprey-native release. Nothing is built from or copied out of the ospreylang or osprey-native sources.
+
 Status: in progress. The daw runs on the FerroUI host. It opens a project, shows the Timeline, Mix and patch pages, saves edits into the project file, and plays bars through the engine. The [delivery plan](../../plans/studio/studio.md) records what is verified.
 
 The daw is the [Perception](https://perceptionsynth.studio/) patch studio with a song around it. It opens a project, lets you edit each track's notes, mix and patch, plays it and saves it back to the same file.
