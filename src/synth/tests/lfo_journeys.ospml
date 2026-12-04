@@ -1,0 +1,133 @@
+import synth::Components
+import synth::GraphClips
+import synth::LfoShapes
+import synth::Parameters
+import synth::Sequences
+
+// [DAW-MODULATORS] The LFO: each of its seven shapes against its closed form at many rates, phases, widths and
+// depths, the default sine bit-exact with the LFO it replaced, the random shapes held or glided per cycle, any
+// block partition the same, and each refusal with its reason.
+lfoUnit (frequency, setting) = withSetting (withSetting (withSetting (withSetting (Components::lfo (1, frequency), "shape", setting.shape), "phase", setting.phase), "width", setting.width), "depth", setting.depth)
+
+// The LFO opening a sine's modulated gain into the output.
+lfoPatch unit = built ([unit, Components::sine (2, 440.0), Components::modulatedGain (3, 1, 1.0), Components::output 4], [Components::route (1, 0, 3, 1), Components::route (2, 0, 3, 0), Components::route (3, 0, 4, 0)])
+
+lfoWhole x = floor x
+
+// The closed form at frame `k`: the position in cycles is k × rate / sample rate plus the phase offset; the shape
+// selector indexes the seven forms.
+lfoAt (frequency, at, setting, k) =
+    position = toFloat k * frequency / at + setting.phase
+    1.0 - setting.depth + setting.depth * lfoForm (floatToInt setting.shape ?: 0, setting.width, lfoWhole position, position - lfoWhole position)
+
+lfoForm (index, width, cycle, within) =
+    held = LfoShapes::drawn cycle
+    forms = [0.5 + 0.5 * sin (6.283185307179586 * within), 1.0 - abs (1.0 - 2.0 * within), within, 1.0 - within, lfoHigh (within < width), held, held + within * (LfoShapes::drawn (cycle + 1.0) - held)]
+    listGet forms index ?: 9.0
+
+lfoHigh on = match on
+    true => 1.0
+    false => 0.0
+
+// The LFO `unit` run `frames` from silence at `at`: its outlet's samples, `frames` long, handed to `check`.
+lfoCurve (unit, at, frames, check) = actionClips (GraphClips::advance (lfoPatch unit, at, [], frames), \clips =>
+    outletOf (clips, 1, \curve =>
+        expect (length curve.clipSamples, frames)
+        check curve.clipSamples))
+
+lfoTraced (frequency, at, setting, frames) = lfoCurve (lfoUnit (frequency, setting), at, frames, \samples =>
+    eachNear (samples, \k => lfoAt (frequency, at, setting, k))
+    forEachList (samples, \x => expect (x >= 0.0 && x <= 1.0, true)))
+
+lfoSetting (shape, phase, width, depth) = { shape = shape, phase = phase, width = width, depth = depth }
+
+lfoShapeJourney () = forEachList ([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0], \shape =>
+    forEachList ([3.7, 19.9], \frequency => forEachList ([0.0, 0.25, 0.8], \phase => forEachList ([0.0, 0.5, 1.0], \depth =>
+        lfoTraced (frequency, 48000.0, lfoSetting (shape, phase, 0.5, depth), 2400))))
+    forEachList ([44100.0, 96000.0], \at => lfoTraced (19.9, at, lfoSetting (shape, 0.25, 0.5, 0.5), 2400)))
+
+// A square's width sets its high share of a cycle at three widths and two rates.
+lfoWidthJourney () = forEachList ([0.1, 0.37, 0.9], \width => forEachList ([44100.0, 48000.0], \at =>
+    lfoTraced (19.9, at, lfoSetting (4.0, 0.0, width, 1.0), 4800)
+    lfoCurve (lfoUnit (10.0, lfoSetting (4.0, 0.0, width, 1.0)), at, floatToInt (at / 10.0) ?: 0, \samples => near (foldList (samples, 0.0, \(sum, x) => sum + x) / toFloat (length samples), width, 0.001))))
+
+// The default LFO is the sine it replaced, sample for sample: the unipolar sine of the accumulated phase.
+lfoOldSine (frequency, at, frames) =
+    phases = foldList (toList (range (0, frames)), [0.0], \(seen, _) => listPrepend seen (synth::Waves::wrap ((listGet seen 0 ?: 0.0) + frequency / at)))
+    mapList (Sequences::take (listReverse phases, frames), \p => synth::Waves::unipolar (synth::Waves::sine p))
+
+lfoDefaultJourney () = forEachList ([{ f = 2.0, at = 48000.0 }, { f = 0.3, at = 44100.0 }, { f = 19.9, at = 96000.0 }], \row =>
+    lfoCurve (Components::lfo (1, row.f), row.at, 9600, \samples => expect (samples, lfoOldSine (row.f, row.at, 9600))))
+
+// Sample and hold keeps one value through each cycle and draws a new one at the next: at 19.9 Hz over 9,600 frames that is
+// 4 runs of 2,412 or 2,413 frames (the last cut short), each its cycle's draw. Smoothed random never jumps further than
+// one cycle's glide allows in a frame.
+lfoRandomJourney () =
+    lfoCurve (lfoUnit (19.9, lfoSetting (5.0, 0.0, 0.5, 1.0)), 48000.0, 9600, \samples =>
+        runs = lfoRuns samples
+        expect (mapList (runs, \run => run.value), mapList ([0.0, 1.0, 2.0, 3.0], LfoShapes::drawn))
+        forEachList (Sequences::take (runs, 3), \run => expect (run.count == 2412 || run.count == 2413, true)))
+    lfoCurve (lfoUnit (19.9, lfoSetting (6.0, 0.0, 0.5, 1.0)), 48000.0, 9600, \samples =>
+        near (listGet samples 0 ?: 9.0, LfoShapes::drawn 0.0, 0.0)
+        forEachList (Sequences::mapIndexed (Sequences::drop (samples, 1), \(k, x) => abs (x - (listGet samples k ?: 9.0))), \jump => expect (jump <= 19.9 / 48000.0 + 0.000000001, true)))
+    forEachList (toList (range (0, 64)), \cycle => expect (LfoShapes::drawn (toFloat cycle) >= 0.0 && LfoShapes::drawn (toFloat cycle) <= 1.0, true))
+    expect (length (filterList (toList (range (0, 63)), \cycle => LfoShapes::drawn (toFloat cycle) == LfoShapes::drawn (toFloat (satAdd cycle 1)))), 0)
+
+// Runs of equal neighbouring samples, each its value and length, in order.
+lfoRuns samples = listReverse (foldList (samples, [], \(runs, x) => lfoRun (runs, x)))
+
+lfoRun (runs, x) = match runs
+    [last, ...rest] => match last.value == x
+        true => listPrepend rest { value = x, count = satAdd last.count 1 }
+        false => listPrepend runs { value = x, count = 1 }
+    [] => [{ value = x, count = 1 }]
+
+// Any partition plays the same LFO and leaves the same cycles run.
+lfoPartitionJourney () = forEachList ([[4800], [1, 2399, 2400], [7, 64, 333, 4396], [2400, 2400]], \sizes =>
+    graphRun (lfoPatch (lfoUnit (19.9, lfoSetting (6.0, 0.25, 0.5, 0.75))), 4, sizes, \held audio =>
+        expect (length audio, 4800)
+        lfoRan (held, 1.0, 4800.0 * 19.9 / 48000.0 - 1.0)
+        eachNear (audio, \k => lfoAt (19.9, 48000.0, lfoSetting (6.0, 0.25, 0.5, 0.75), k) * sin (6.283185307179586 * 440.0 * toFloat k / 48000.0))))
+
+// After the run the LFO has finished `cycles` whole cycles and sits `phase` into the next.
+lfoRan (held, cycles, phase) = kernelOf (held, 1, \memory => lfoKept (memory, cycles, phase))
+
+lfoKept (memory, cycles, phase) = match memory
+    synth::ChannelMemory channels => match channels
+        [kept] =>
+            expect (kept.integratorOne, cycles)
+            near (kept.phase, phase, 0.000000001)
+        _ => unexpected ()
+    _ => unexpected ()
+
+lfoStep unit =
+    snapshot = Parameters::initial (synth::Graph(modulations = [], nodes = [unit], cables = []))
+    fresh = synth::RenderInputs::initialState unit
+    LfoShapes::step (48000.0, snapshot, synth::SampleFrame(states = [fresh], values = []), fresh)
+
+lfoBad = "Invalid LFO rate, phase, width or depth."
+
+lfoUnknown = "Unknown LFO shape."
+
+// Each setting and the values of it refused, all with the same reason.
+lfoRefusals () = [
+{ key = "shape", values = [7.0, 2.5, -1.0], why = lfoUnknown },
+{ key = "phase", values = [1.5, -0.1], why = lfoBad },
+{ key = "width", values = [0.0, 1.0], why = lfoBad },
+{ key = "depth", values = [1.01, -0.5], why = lfoBad },
+{ key = "frequency", values = [24000.0, -1.0], why = lfoBad }
+]
+
+lfoRefusalJourney () =
+    forEachList (lfoRefusals (), \row => forEachList (row.values, \value => refusedWith (lfoStep (withSetting (Components::lfo (1, 2.0), row.key, value)), row.why)))
+    whole = Components::lfo (1, 2.0)
+    stripped = withoutSetting (whole, "depth")
+    refusedWith (lfoStep stripped, "Required render parameter is missing.")
+
+lfoJourney () =
+    lfoShapeJourney ()
+    lfoWidthJourney ()
+    lfoDefaultJourney ()
+    lfoRandomJourney ()
+    lfoPartitionJourney ()
+    lfoRefusalJourney ()

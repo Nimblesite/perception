@@ -9,15 +9,16 @@ module PatchRecords
 
     // The routing name of each module a project can hold; the rest exist only inside Perception Studio.
     named (prior, n) = match n.processor
-        synth::Exciter seed => Success(value = PatchNode(identity = 0, component = "exciter", size = 0, seed = seed, asset = "", settings = []))
-        synth::SamplePlayer resource => Success(value = PatchNode(identity = 0, component = "sample", size = 0, seed = 0, asset = ui::Pick::either (resource.name == PatchVoices::builtinName, "", resource.name), settings = []))
-        synth::Granular resource capacity seed => Success(value = PatchNode(identity = 0, component = "grainCloud", size = capacity, seed = seed, asset = ui::Pick::either (resource.name == PatchVoices::builtinName, "", resource.name), settings = []))
+        synth::Exciter seed => Success(value = built (0, "exciter", 0, seed, ""))
+        synth::SamplePlayer resource => Success(value = built (0, "sample", 0, 0, sampled resource))
+        synth::Granular resource capacity seed => Success(value = built (0, "grainCloud", capacity, seed, sampled resource))
         synth::Oscillator => plain (ui::Pick::either (length n.inputs == 0, "sine", "midiOscillator"))
         synth::TableOscillator table => configured ("wavetable", table.size, "harmonics", table.harmonics)
         synth::Additive => plain "additive"
         synth::PhaseOperator => plain "operator"
         synth::Bowed capacity => sized ("bowed", capacity)
         synth::Lfo => plain "lfo"
+        synth::Adsr => plain "envelope"
         synth::Resonator => plain "resonator"
         synth::Modal => plain "modal"
         synth::Waveguide capacity => sized ("waveguide", capacity)
@@ -29,7 +30,7 @@ module PatchRecords
         _ => processing (prior, n)
 
     processing (prior, n) = match n.processor
-        synth::External identifier latency => synth::Outcomes::carried (synth::PluginDocuments::stored (n, identifier, latency), \descriptor => Success(value = PatchNode(identity = n.identity, component = "vst3", size = 0, seed = 0, asset = descriptor, settings = [])))
+        synth::External identifier latency => synth::Outcomes::carried (synth::PluginDocuments::stored (n, identifier, latency), \descriptor => Success(value = built (n.identity, "vst3", 0, 0, descriptor)))
         synth::Shaper => plain "shaper"
         synth::Shifter => plain "shifter"
         synth::Spectral size hop => spectral (prior, n, size, hop)
@@ -41,7 +42,7 @@ module PatchRecords
         synth::Panner => outputWidth ("panner", n)
         synth::Delay samples => sized ("delay", samples)
         synth::MidiNotes => plain "midiNote"
-        synth::FormulaNotes formula => Success(value = PatchNode(identity = 0, component = "formulaNotes", size = 0, seed = 0, asset = formula, settings = []))
+        synth::FormulaNotes formula => Success(value = built (0, "formulaNotes", 0, 0, formula))
         synth::Split => sized ("split", length n.outputs)
         synth::Join => sized ("join", length n.inputs)
         synth::Route entries => savedMap (n, entries)
@@ -69,7 +70,12 @@ module PatchRecords
 
     outputWidth (component, n) = synth::Outcomes::carried (PatchVoices::told (synth::ClipLayouts::channels n), \width => sized (component, width))
 
-    sized (component, size) = Success(value = PatchNode(identity = 0, component = component, size = size, seed = 0, asset = "", settings = []))
+    // A sample's name in the project: the built-in sample is the empty name.
+    sampled resource = ui::Pick::either (resource.name == PatchVoices::builtinName, "", resource.name)
+
+    built (identity, component, size, seed, asset) = PatchNode(identity = identity, component = component, size = size, seed = seed, asset = asset, settings = [])
+
+    sized (component, size) = Success(value = built (0, component, size, 0, ""))
 
     // A setting the routing had keeps its follow; its value comes back from the graph.
     kept (setting, value) = match setting.follow
@@ -101,7 +107,7 @@ module PatchRecords
         Success nodes => synth::Outcomes::carried (record (routing, n), \item => Success(value = listAppend nodes item))
 
     (** The routing `graph` stores, settings that followed the note in `routing` still following it. *)
-    export routed (routing, graph) = synth::Outcomes::carried (foldList (graph.nodes, Success(value = []), \(carry, n) => appended (carry, n, routing)), \nodes => Success(value = routing(nodes = nodes, cables = mapList (graph.cables, \c => PatchCable(source = c.source, outlet = c.outlet, destination = c.destination, inlet = c.inlet)))))
+    export routed (routing, graph) = synth::Outcomes::carried (foldList (graph.nodes, Success(value = []), \(carry, n) => appended (carry, n, routing)), \nodes => Success(value = routing(nodes = nodes, cables = mapList (graph.cables, \c => PatchCable(source = c.source, outlet = c.outlet, destination = c.destination, inlet = c.inlet)), modulations = mapList (graph.modulations, \m => PatchModulation(source = m.source, outlet = m.outlet, destination = m.destination, key = m.key, depth = m.depth)))))
 
     (** The track with `graph` as its patch; a built-in instrument whose patch is unchanged stays built in. *)
     export stored (track, graph) = match TrackPatches::patch track
@@ -112,14 +118,18 @@ module PatchRecords
 
     edited (track, graph) = synth::Outcomes::carried (routed (TrackPatches::routing track.instrument, graph), \routing => Success(value = track(instrument = PatchInstrument(routing = routing))))
 
+    // Track `index` of `song` with its patch replaced as `change` leaves it, or `missing` when there is none.
+    repatched (song, index, missing, change) = synth::Outcomes::carried (Projects::required (song.tracks, index, missing), \track =>
+        synth::Outcomes::carried (change track, \next => Projects::replaced (song, index, next)))
+
     (** Publish an edited patch without reloading the saved instrument or its samples on the UI thread. *)
-    export live (song, index, graph) = synth::Outcomes::carried (Projects::required (song.tracks, index, "The selected track is missing."), \track =>
-        synth::Outcomes::carried (edited (track, graph), \next => Projects::replaced (song, index, next)))
+    export live (song, index, graph) = repatched (song, index, "The selected track is missing.", \track => edited (track, graph))
 
     (** The arrangement with track `index` storing `graph`. *)
-    export saved (arrangement, index, graph) = synth::Outcomes::carried (Projects::required (arrangement.tracks, index, "The arrangement has no track ${satAdd index 1}."), \track =>
-        synth::Outcomes::carried (stored (track, graph), \next => Projects::replaced (arrangement, index, next)))
+    export saved (arrangement, index, graph) = repatched (arrangement, index, "The arrangement has no track ${satAdd index 1}.", \track => stored (track, graph))
 
     (** Keep the canvas coordinates with their track. Moving a module leaves an unchanged built-in instrument intact. *)
-    export savedAt (arrangement, index, graph, positions) = synth::Outcomes::carried (Projects::required (arrangement.tracks, index, "The selected track is missing."), \track =>
-        synth::Outcomes::carried (stored (track, graph), \next => Projects::replaced (arrangement, index, next(positions = filterList (positions, \at => ui::Lists::any (graph.nodes, \node => node.identity == at.layoutNode))))))
+    export savedAt (arrangement, index, graph, positions) = repatched (arrangement, index, "The selected track is missing.", \track => placed (track, graph, positions))
+
+    // The track with `graph` as its patch and only the positions of modules still in the graph.
+    placed (track, graph, positions) = synth::Outcomes::carried (stored (track, graph), \next => Success(value = next(positions = filterList (positions, \at => ui::Lists::any (graph.nodes, \node => node.identity == at.layoutNode)))))

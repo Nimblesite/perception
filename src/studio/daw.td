@@ -9,7 +9,8 @@ union Follow { Constant {} Pitched {} Struck {} }
 type Setting { key: String value: Float follow: Follow }
 type PatchNode { identity: Int component: String size: Int seed: Int asset: String settings: List<Setting> }
 type PatchCable { source: Int outlet: Int destination: Int inlet: Int }
-type Routing { nodes: List<PatchNode> cables: List<PatchCable> attack: Float release: Float }
+type PatchModulation { source: Int outlet: Int destination: Int key: String depth: Float }
+type Routing { nodes: List<PatchNode> cables: List<PatchCable> modulations: List<PatchModulation> attack: Float release: Float }
 union Instrument { PatchInstrument { routing: Routing } PluckInstrument { brightness: Float decay: Float } BowInstrument { pressure: Float brightness: Float vibrato: Float } BellInstrument { decay: Float brightness: Float } MalletInstrument { decay: Float brightness: Float } OperatorInstrument { tone: Tone } DrumInstrument { hit: Hit } }
 type Note { pitch: Int start: Float length: Float velocity: Float }
 type NodePosition { layoutNode: Int layoutX: Float layoutY: Float }

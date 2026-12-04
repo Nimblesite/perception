@@ -25,7 +25,7 @@ type GrainCloudBlock { left: List<Float> right: List<Float> next: GrainCloudStat
 type GrainCloudObservation { playback: GrainObservation timing: GrainTiming nextOnset: Int }
 type GrainNodeControls { playback: GrainControls timing: GrainTiming }
 type MidiVoice<K> { kernel: K pitch: Int channel: Int noteIdentity: Int velocity: Float active: Bool releaseRemaining: Int releaseLength: Int }
-union ProcessorMemory<K> { ChannelMemory { channels: List<K> } MidiMemory { voice: MidiVoice<K> } GrainMemory { cloud: GrainCloudState } }
+union ProcessorMemory<K> { ChannelMemory { channels: List<K> } MidiMemory { voice: MidiVoice<K> } GrainMemory { cloud: GrainCloudState } EnvelopeMemory { gate: EnvelopeVoice } }
 type GrainCaptureState { capacity: Int sampleRate: Int written: Int samples: List<Float> frozen: Bool }
 type PitchMarkClock { position: Int belowZero: Bool }
 type PitchMarkBlock { positions: List<Int> next: PitchMarkClock }

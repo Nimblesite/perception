@@ -65,8 +65,8 @@ module EditorView
             true => []
             false => [Ui::section ("Parameters", "", listConcat [dialRows (editor, n)] (listConcat (entry (editor, n)) (modulations n)))]
         sample = match n.processor
-            SamplePlayer resource => [Ui::section ("Sample", "", [Ui::caption (daw::PatchVoices::fileName resource.name), Ui::button ("Load WAV sample", "", LoadSample)])]
-            Granular resource _ _ => [Ui::section ("Sample", "", [Ui::caption ("${daw::PatchVoices::fileName resource.name} · ${resource.sampleRate} Hz · ${resource.sourceChannels} source channels · ${SampleResources::frames resource} frames · ${WaveMath::seconds (toFloat (SampleResources::frames resource), toFloat resource.sampleRate)} s"), Ui::button ("Load WAV sample", "", LoadSample), Ui::button ("Use built-in harmonic sample", "", BuiltinSample)])]
+            SamplePlayer resource => [Ui::section ("Sample", "", [Ui::caption resource.name, Ui::button ("Load WAV sample", "", LoadSample)])]
+            Granular resource _ _ => [Ui::section ("Sample", "", listConcat [Ui::caption ("${daw::PatchVoices::fileName resource.name} · ${resource.sampleRate} Hz · ${resource.sourceChannels} source channels · ${SampleResources::frames resource} frames · ${WaveMath::seconds (toFloat (SampleResources::frames resource), toFloat resource.sampleRate)} s")] (listConcat (ui::Pick::either (resource.name == daw::PatchVoices::fileName resource.name, [], [Ui::caption resource.name])) [Ui::button ("Load WAV sample", "", LoadSample), Ui::button ("Use built-in harmonic sample", "", BuiltinSample)]))]
             _ => []
         native = match n.processor
             External _ _ => match ui::Lists::find (editor.editorWindows, \w => w.windowNode == n.identity && w.windowTrack == editor.patchTrack && w.windowProject == editor.songPath)
@@ -89,15 +89,19 @@ module EditorView
             Error _ => Audio
             Success p => p.rate
 
-    halfWidth (editor, index) = match Graphs::node (editor.graph, index.layoutNode)
-        Invalid _ => 146.0
-        Valid n => match n.processor
+    // What `pick` gives the processor at `index`, or `missing` when no node is there.
+    byProcessor (editor, index, missing, pick) = match Graphs::node (editor.graph, index.layoutNode)
+        Invalid _ => missing
+        Valid n => pick n.processor
+
+    halfWidth (editor, index) = byProcessor (editor, index, 146.0, \processor =>
+        match processor
             Oscillator => 138.5
             Lfo => 123.0
             Sink => 141.0
             Amplifier => 141.0
             ModulatedGain => 141.0
-            _ => 146.0
+            _ => 146.0)
 
     (** Whether a graph node exists and runs the given processor. *)
     export runs (editor, identity, processor) = match Graphs::node (editor.graph, identity)
@@ -109,9 +113,7 @@ module EditorView
     sink (editor, index) = runs (editor, index.layoutNode, Sink)
 
     (** Horizontal position of a real graph socket. *)
-    export portX (editor, index, output, port) = match sink (editor, index)
-        true => x index - 2.0
-        false => ordinaryPortX (editor, index, output, port)
+    export portX (editor, index, output, port) = ui::Pick::either (sink (editor, index), x index - 2.0, ordinaryPortX (editor, index, output, port))
 
     ordinaryPortX (editor, index, output, port) = match (portRate (editor, index, output, port) == Control)
         true => controlX (editor, index, output, port)
@@ -133,9 +135,7 @@ module EditorView
                 CanvasGeometry::controlSocketX (centre, toFloat (ui::Lists::position (slots, \i => i == port)), toFloat (length slots))
 
     (** Vertical position of a real graph socket. *)
-    export portY (editor, index, output, port) = match sink (editor, index)
-        true => y index - 81.0
-        false => ordinaryPortY (editor, index, output, port)
+    export portY (editor, index, output, port) = ui::Pick::either (sink (editor, index), y index - 81.0, ordinaryPortY (editor, index, output, port))
 
     ordinaryPortY (editor, index, output, port) = match (portRate (editor, index, output, port) == Control)
         true => match output
@@ -143,12 +143,11 @@ module EditorView
             false => y index - ui::Pick::either (isFilter (editor, index), 87.0, 88.0)
         false => y index + audioOffset (editor, index) + toFloat port * 24.0
 
-    audioOffset (editor, index) = match Graphs::node (editor.graph, index.layoutNode)
-        Invalid _ => 0.0
-        Valid n => match n.processor
+    audioOffset (editor, index) = byProcessor (editor, index, 0.0, \processor =>
+        match processor
             Filter => 6.0
             Oscillator => -0.5
-            _ => 1.5
+            _ => 1.5)
 
     (** The index of every item of `items`, in order. *)
     export indices items = toList (range (0, length items))
@@ -165,10 +164,10 @@ module EditorView
         Events => Scenes::rgb (81, 225, 215)
         Audio => Scenes::rgb (255, 132, 66)
 
-    portShapes (editor, index, ports, output) = foldList (indices ports, [], \(all, port) =>
-        match listGet ports port
-            Error _ => all
-            Success p => listConcat all [Scenes::disc (portX (editor, index, output, port), portY (editor, index, output, port), 9.0, ink p.rate, 6), Scenes::disc (portX (editor, index, output, port), portY (editor, index, output, port), 6.0, Scenes::rgb (16, 13, 33), 7)])
+    // What `draw` makes of the socket's centre.
+    socketed (editor, index, output, port, draw) = draw (portX (editor, index, output, port), portY (editor, index, output, port))
+
+    portShapes (editor, index, ports, output) = indexed (ports, [], \(p, port) => socketed (editor, index, output, port, \(px, py) => [Scenes::disc (px, py, 9.0, ink p.rate, 6), Scenes::disc (px, py, 6.0, Scenes::rgb (16, 13, 33), 7)]))
 
     (** A named canvas hit area shared with native accessibility. *)
     export accessible (label, left, top, width, height, selected) = ui::Accessible(accessRole = ui::Pressable, accessLabel = label, accessLeft = left, accessTop = top, accessWidth = width, accessHeight = height, accessValue = 0.0, accessMin = 0.0, accessMax = 0.0, accessMovable = false, accessSelected = selected)
@@ -180,7 +179,7 @@ module EditorView
         true => "output"
         false => "input"
 
-    portAccess (editor, n, index, ports, output) = mapList (indices ports, \port => accessible ("Canvas ${portLabel output} ${n.identity}:${port}", portX (editor, index, output, port) - 14.0, portY (editor, index, output, port) - 14.0, 28.0, 28.0, false))
+    portAccess (editor, n, index, ports, output) = mapList (indices ports, \port => socketed (editor, index, output, port, \(px, py) => accessible ("Canvas ${portLabel output} ${n.identity}:${port}", px - 14.0, py - 14.0, 28.0, 28.0, false)))
 
     nodeAccess (editor, n) =
         index = EditorLayout::position (editor, n.identity)
@@ -193,7 +192,7 @@ module EditorView
     export covers (area, px, py) = px >= area.accessLeft && px <= area.accessLeft + area.accessWidth && py >= area.accessTop && py <= area.accessTop + area.accessHeight
 
     (** Resolve a pointer to a declared socket, never decorative artwork. *)
-    export hitPort (editor, index, ports, output, px, py) = listGet (filterList (indices ports, \port => inside (px, py, portX (editor, index, output, port), portY (editor, index, output, port), 14.0, 14.0))) 0
+    export hitPort (editor, index, ports, output, px, py) = listGet (filterList (indices ports, \port => socketed (editor, index, output, port, \(sx, sy) => inside (px, py, sx, sy, 14.0, 14.0)))) 0
 
     nodeOrder editor = listConcat (filterList (editor.graph.nodes, \n => n.identity != editor.selected)) (filterList (editor.graph.nodes, \n => n.identity == editor.selected))
 
@@ -213,11 +212,14 @@ module EditorView
         Success _ => true
         Error _ => false
 
+    // The module's socket under the pointer: an output, else an input, with the side it is on.
     ordinaryPort (editor, n, px, py) =
         index = EditorLayout::position (editor, n.identity)
         match hitPort (editor, index, n.outputs, true, px, py)
-            Success port => Success(value = port)
-            Error _ => hitPort (editor, index, n.inputs, false, px, py)
+            Success port => Success(value = { output = true, port = port })
+            Error _ => match hitPort (editor, index, n.inputs, false, px, py)
+                Success port => Success(value = { output = false, port = port })
+                Error _ => Error(message = "No socket here.")
 
     (** The module whose socket is under the pointer, else the module whose card is: a socket is a hand-sized
         target and is never lost to a card that overlaps it [STUDIO-ROUTING-CABLES]. *)
@@ -231,15 +233,17 @@ module EditorView
 
     ordinaryNode (editor, n, px, py) =
         index = EditorLayout::position (editor, n.identity)
-        match hitPort (editor, index, n.outputs, true, px, py)
-            Success port => CableCanvas::begin (editor, n.identity, port, px, py, false)
-            Error _ => match hitPort (editor, index, n.inputs, false, px, py)
-                Success port => EditorState::tapped (editor, Connect(identity = n.identity, inlet = port))
-                Error _ => match inside (px, py, x index, y index, 120.0, 78.0)
-                    true => EditorLayout::begin (editor, n.identity, px, py)
-                    false => editor
+        match ordinaryPort (editor, n, px, py)
+            Success socket => match socket.output
+                true => CableCanvas::begin (editor, n.identity, socket.port, px, py, false)
+                false => EditorState::tapped (editor, Connect(identity = n.identity, inlet = socket.port))
+            Error _ => match inside (px, py, x index, y index, 120.0, 78.0)
+                true => EditorLayout::begin (editor, n.identity, px, py)
+                false => editor
 
-    paletteHit py = listGet (filterList (toList (range (0, length EditorState::kinds)), \i => py >= CanvasGeometry::paletteY (toFloat i) - 18.0 && py <= CanvasGeometry::paletteY (toFloat i) + 18.0)) 0
+    kindRows () = indices EditorState::kinds
+
+    paletteHit py = listGet (filterList (kindRows (), \i => py >= CanvasGeometry::paletteY (toFloat i) - 18.0 && py <= CanvasGeometry::paletteY (toFloat i) + 18.0)) 0
 
     (** The open library owns its rectangle, including controls covered by its overlay. *)
     export paletteAt (editor, px, py) = editor.paletteShown && px >= 0.0 && px < 196.0 && py >= 66.0 && py < 774.0
@@ -262,19 +266,16 @@ module EditorView
                 Error _ => released
             false => dropped (released, kind, px, py)
 
-    clicked (editor, kind) =
+    clicked (editor, kind) = whenAdded (editor, kind, placeAdded)
+
+    // The editor after adding `kind`, placed by `placed` only when a component was really added.
+    whenAdded (editor, kind, placed) =
         added = EditorState::tapped (editor, Add(kind = kind))
-        match added.nextIdentity > editor.nextIdentity
-            false => added
-            true => placeAdded added
+        ui::Pick::either (added.nextIdentity > editor.nextIdentity, placed added, added)
 
     dropped (editor, kind, px, py) = match px >= 205.0 && CanvasGeometry::valid (px, py)
         false => editor
-        true =>
-            added = EditorState::tapped (editor, Add(kind = kind))
-            match added.nextIdentity > editor.nextIdentity
-                false => added
-                true => EditorLayout::drag (added(dragging = added.selected, paletteShown = false, grabX = 0.0, grabY = 0.0), px, py, false)
+        true => whenAdded (editor, kind, \added => EditorLayout::drag (added(dragging = added.selected, paletteShown = false, grabX = 0.0, grabY = 0.0), px, py, false))
 
     (** Palette drops, card dragging and cable edits all change the same patch. *)
     export pointed (editor, px, py, down) = match editor.wireDragging
@@ -301,7 +302,6 @@ module EditorView
                         Invalid _ => EditorLayout::background (CableCanvas::selected (editor, px, py), px, py)
                         Valid n => hitNode (editor, n, px, py)
 
-    // Perception Studio's rounded panel, shared by cards and palette rows.
     (** Perception Studio's rounded panel shared with contextual cable controls. *)
     export panel (left, top, width, height, colour, depth) = rounded (left, top, width, height, 10.0, ui::Fill, ui::Solid(tint = Scenes::hex (colour, 1.0)), depth)
 
@@ -320,46 +320,22 @@ module EditorView
         details = listConcat (cardTitle (editor, n, at)) (listConcat (portShapes (editor, at, n.inputs, false)) (portShapes (editor, at, n.outputs, true)))
         listConcat artwork (mapList (details, \item => Header::placedShape (item, 0.0, 0.0, layer)))
 
-    (** A module's card, drawn from the skin: the costly part `CardArts` keeps. *)
-    export nodeArtwork (editor, n, at) = match n.processor
-        SamplePlayer resource => listConcat (moduleCard (editor, n, at)) (grainTrace (resource, at))
-        Granular resource _ _ => listConcat (moduleCard (editor, n, at)) (grainTrace (resource, at))
-        Oscillator => StudioArt::card (editor, n)
-        Lfo => StudioArt::card (editor, n)
-        Filter => StudioArt::card (editor, n)
-        Amplifier => StudioArt::card (editor, n)
-        ModulatedGain => StudioArt::card (editor, n)
-        Sink => StudioArt::card (editor, n)
-        _ => moduleCard (editor, n, at)
+    (** A module's card, drawn from the skin, with its sample's or envelope's trace over it. *)
+    export nodeArtwork (editor, n, at) = listConcat (card (editor, n, at)) (CardTraces::trace (n, at))
 
-    moduleCard (editor, n, at) =
-        border = ui::Pick::either (editor.selected == n.identity, 16745538, 6246296)
-        paint = ui::Linear(angle = 90.0, from = Scenes::hex (2364225, 1.0), fromAt = 0.0, to = Scenes::hex (1117472, 1.0), toAt = 1.0, oklab = false)
-        caption = match n.processor
-            SamplePlayer _ => ""
-            Granular _ _ _ => ""
-            _ => match listGet n.parameters 0
-                Error _ => ""
-                Success p => Dials::summary p
-        returnShapes = [panel (x at - 146.0, y at - 87.0, 292.0, 174.0, border, 2), rounded (x at - 144.0, y at - 85.0, 288.0, 170.0, 10.0, ui::Fill, paint, 3), text (componentName (editor, n), x at - 124.0, y at - 67.0, 18.0, 238, 5), panel (x at - 124.0, y at - 27.0, 248.0, 64.0, 986652, 4), text (caption, x at - 108.0, y at - 3.0, 14.0, 190, 5)]
-        returnShapes
+    // The skinned card of a processor the original skin draws, else the shared module card.
+    card (editor, n, at) = match StudioArt::role n.processor
+        "custom" => CardTraces::moduleCard (editor, n, at)
+        _ => StudioArt::card (editor, n)
 
-    grainTrace (resource, at) = [Scenes::strip (foldList (toList (range (0, 48)), [], \(points, index) =>
-        match floatToInt (CanvasGeometry::grainIndex (toFloat index, toFloat (SampleResources::frames resource)))
-            Error _ => points
-            Success source => match SampleResources::monoAt (resource, source)
-                Error _ => points
-                Success value => listConcat points [CanvasGeometry::grainX (x at, toFloat index), CanvasGeometry::waveY (y at + 5.0, value)]), Scenes::rgb (80, 229, 216), 2.0, 6), text (resource.name, x at - 120.0, y at - 34.0, 11.0, 190, 7)]
-
-    midiLabel (editor, n, at) = match n.processor
+    // [DAW-PAGES-STRIP] Cards carry their own title inside; drop the small duplicate name above each card.
+    cardTitle (editor, n, at) = match n.processor
         Oscillator => [Scenes::lettering ("MIDI", portX (editor, at, false, 0) - 12.0, portY (editor, at, false, 0) - 7.0, 11.0, Scenes::rgb (210, 210, 255), 2, 500.0, 8)]
         _ => []
 
-    cardTitle (editor, n, at) = listConcat [text (componentName (editor, n), x at - 120.0, y at - 104.0, 11.0, 160, 8)] (midiLabel (editor, n, at))
+    palette () = listConcat [Scenes::rect (98.0, 420.0, 196.0, 708.0, 0.0, Scenes::rgb (19, 16, 36), 20), text ("MODULES", 18.0, 82.0, 15.0, 166, 22), text ("Click or drag to add", 18.0, 104.0, 12.0, 135, 22)] (foldList (kindRows (), [], \(all, i) => listConcat all [panel (12.0, CanvasGeometry::paletteY (toFloat i) - 17.0, 172.0, 35.0, 2563389, 21), text (EditorState::title (listGet EditorState::kinds i ?: ""), 22.0, CanvasGeometry::paletteY (toFloat i) - 8.0, 12.0, 224, 22)]))
 
-    palette () = listConcat [Scenes::rect (98.0, 420.0, 196.0, 708.0, 0.0, Scenes::rgb (19, 16, 36), 20), text ("MODULES", 18.0, 82.0, 15.0, 166, 22), text ("Click or drag to add", 18.0, 104.0, 12.0, 135, 22)] (foldList (toList (range (0, length EditorState::kinds)), [], \(all, i) => listConcat all [panel (12.0, CanvasGeometry::paletteY (toFloat i) - 17.0, 172.0, 35.0, 2563389, 21), text (EditorState::title (listGet EditorState::kinds i ?: ""), 22.0, CanvasGeometry::paletteY (toFloat i) - 8.0, 12.0, 224, 22)]))
-
-    paletteAccess () = mapList (toList (range (0, length EditorState::kinds)), \i => accessible ("Add ${EditorState::title (listGet EditorState::kinds i ?: "")}", 12.0, CanvasGeometry::paletteY (toFloat i) - 17.0, 172.0, 35.0, false))
+    paletteAccess () = mapList (kindRows (), \i => accessible ("Add ${EditorState::title (listGet EditorState::kinds i ?: "")}", 12.0, CanvasGeometry::paletteY (toFloat i) - 17.0, 172.0, 35.0, false))
 
     (** Where artwork pinned to the right edge sits once the region is wider than the skin. *)
     export rightX (editor, base) = CanvasGeometry::shifted (base, ui::Machines::number (editor.skin, "spareWidth"))
@@ -412,10 +388,7 @@ module EditorView
 
     patchCanvas editor =
         ordered = nodeOrder editor
-        nodes = foldList (toList (range (0, length ordered)), [], \(all, i) =>
-            match listGet ordered i
-                Error _ => all
-                Success n => listConcat all (shape (editor, n, satMul (satAdd i 1) 100)))
+        nodes = indexed (ordered, [], \(n, i) => shape (editor, n, satMul (satAdd i 1) 100))
         library = match editor.paletteShown || editor.paletteDrag != ""
             true => mapList (palette (), \primitive => Header::placedShape (primitive, 0.0, 0.0, satMul (satAdd (length ordered) 1) 100))
             false => []
@@ -449,9 +422,14 @@ module EditorView
         [
         Ui::section ("File", "", [command (editor, "Settings…", "settings", true, ShowSettings), command (editor, "Open Song…", "open", true, OpenTrack(index = -2)), command (editor, "Save", "save", true, SaveProject), command (editor, "Render Song", "render", song, RenderSong)]),
         Ui::section ("Edit", "", [command (editor, "Undo", "undo", length editor.past > 0, Undo), command (editor, "Redo", "redo", length editor.future > 0, Redo)]),
-        Ui::section ("View", "", [command (editor, "Timeline", "timeline", true, ShowPage(page = TimelinePage)), command (editor, "Track Patch", "patch", true, ShowPage(page = PatchPage)), command (editor, "Bus Routing", "routing", true, ShowPage(page = MixPage)), command (editor, "Modules", "modules", true, ShowModules), command (editor, "Patch Controls", "controls", true, ShowDetails), command (editor, "Zoom In", "zoomIn", song && editor.page == TimelinePage, ZoomLanes(factor = 1.25)), command (editor, "Zoom Out", "zoomOut", song && editor.page == TimelinePage, ZoomLanes(factor = 0.8)), command (editor, "Zoom to Fit", "zoomFit", song && editor.page == TimelinePage, ZoomLanes(factor = 0.0))]),
+        Ui::section ("View", "", [pageCommand (editor, "Timeline", "timeline", TimelinePage), pageCommand (editor, "Track Patch", "patch", PatchPage), pageCommand (editor, "Bus Routing", "routing", MixPage), command (editor, "Modules", "modules", true, ShowModules), command (editor, "Patch Controls", "controls", true, ShowDetails), zoomCommand (editor, song, "Zoom In", "zoomIn", 1.25), zoomCommand (editor, song, "Zoom Out", "zoomOut", 0.8), zoomCommand (editor, song, "Zoom to Fit", "zoomFit", 0.0)]),
         Ui::section ("Transport", "", [command (editor, "Return to Start", "start", song, MoveStart(bar = 0)), command (editor, "Play Song", "playSong", song && !playing, PlaySong), command (editor, "Stop Song", "stopSong", playing, StopSong), command (editor, "Loop", "loop", song && !playing, ToggleLoop), command (editor, "Previous Track", "previousTrack", song && editor.track > 0, PickTrack(index = satSub editor.track 1, bar = editor.rollBar)), command (editor, "Next Track", "nextTrack", song && editor.track < last, PickTrack(index = satAdd editor.track 1, bar = editor.rollBar)), command (editor, "Previous Bar", "previousBar", song && editor.rollBar > 0, PickTrack(index = editor.track, bar = satSub editor.rollBar 1)), command (editor, "Next Bar", "nextBar", song, PickTrack(index = editor.track, bar = satAdd editor.rollBar 1))]),
         Ui::section ("Shortcuts", "", listAppend (mapList (Keymaps::names, \name => keymapChoice (editor, name))) (Ui::button ("Load From File…", "", LoadKeymap)))]
+
+    pageCommand (editor, label, id, page) = command (editor, label, id, true, ShowPage(page = page))
+
+    // Zooming the lanes needs a song on the Timeline page.
+    zoomCommand (editor, song, label, id, factor) = command (editor, label, id, song && editor.page == TimelinePage, ZoomLanes(factor = factor))
 
     routeInspector (editor, content) =
         frame = ui::Frames::plain
@@ -471,13 +449,15 @@ module EditorView
     (** The stored editor after a step taken on its paneled view: the panel stays as stored unless the step itself opened or closed it. *)
     export unpaneled (before, after) = after(detailsShown = ui::Pick::either (after.detailsShown == (paneled before).detailsShown, before.detailsShown, after.detailsShown))
 
+    inspected (editor, form) = Ui::layer [workspace editor, routeInspector (editor, form)]
+
     content editor =
         match editor.outputEdit
             SongTiming bpm meter => Ui::layer [workspace editor, SongTimingEditor::form (editor, bpm, meter)]
             PluginSettings folder => Ui::layer [workspace editor, Ui::dialog ("Settings", Ui::column [Ui::field ("VST3 folder", folder, "Folder containing VST3 plug-ins", PluginPath), Ui::caption editor.message, Ui::row [Ui::button ("Cancel", "", CloseOutput), Ui::button ("Save settings", "", SaveSettings)]], CloseOutput)]
-            BrowsingSends offset => Ui::layer [workspace editor, routeInspector (editor, SendList::form (editor, offset))]
-            EditingSend draft => Ui::layer [workspace editor, routeInspector (editor, SendEditor::form (editor, draft))]
-            EditingBus name => Ui::layer [workspace editor, routeInspector (editor, BusOutputs::form (editor, name))]
+            BrowsingSends offset => inspected (editor, SendList::form (editor, offset))
+            EditingSend draft => inspected (editor, SendEditor::form (editor, draft))
+            EditingBus name => inspected (editor, BusOutputs::form (editor, name))
             NamingGroup proposed => Ui::layer [workspace editor, RoutingPicker::form (editor, proposed)]
             _ => Ui::contextMenu (workspace editor, listConcat (menus editor) (MixView::menus editor))
 

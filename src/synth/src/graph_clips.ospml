@@ -36,7 +36,7 @@ module GraphClips
         overflow _ _ _ wrapped => wrapped
         divideByZero _ _ => 0.0
         remainderByZero _ => 0
-    print "${arithmetic (\() => GraphClips::validBank (Graph(nodes = [Components::gain (1, 1.0)], cables = []), bank, 0))} ${arithmetic (\() => GraphClips::validBank (Graphs::empty, bank, 0))} ${arithmetic (\() => GraphClips::validBank (Graph(nodes = [Components::gain (1, 1.0)], cables = []), bank(kernelMemory = ChannelMemory(channels = [])), 0))}"
+    print "${arithmetic (\() => GraphClips::validBank (Graph(modulations = [], nodes = [Components::gain (1, 1.0)], cables = []), bank, 0))} ${arithmetic (\() => GraphClips::validBank (Graphs::empty, bank, 0))} ${arithmetic (\() => GraphClips::validBank (Graph(modulations = [], nodes = [Components::gain (1, 1.0)], cables = []), bank(kernelMemory = ChannelMemory(channels = [])), 0))}"
     ```
     ```output
     true false false
@@ -47,8 +47,10 @@ module GraphClips
         Valid n => match bank.kernelMemory
             GrainMemory cloud => GrainGraph::compatible (n, cloud, position)
             MidiMemory voice => MidiOscillators::connected (graph, n) && MidiOscillators::valid (n, voice)
+            EnvelopeMemory gate => n.processor == Adsr && EnvelopeModules::valid gate
             ChannelMemory states => match n.processor
                 Granular _ _ _ => false
+                Adsr => false
                 Oscillator => !MidiOscillators::connected (graph, n) && length states == 1 && length (filterList (states, \saved => saved.identity == n.identity)) == 1
                 _ => match ClipLayouts::channels n
                     Error _ => false
@@ -65,7 +67,7 @@ module GraphClips
 
     stored (held, n, memory) = held(graphKernels = listAppend (filterList (held.graphKernels, \old => old.kernelNode != n.identity)) (NodeKernels(kernelNode = n.identity, kernelMemory = memory)))
 
-    validState (graph, held, frames, clips) = held.graphRate >= 8000.0 && held.graphRate <= 384000.0 && held.graphPosition >= 0 && held.graphPosition <= satSub 9223372036854775807 frames && length (filterList (held.graphKernels, \bank => validBank (graph, bank, bankPosition (held, frames, clips, bank.kernelNode)) && length (banksAt (held, bank.kernelNode)) == 1)) == length held.graphKernels && (held.graphPosition == 0 || length held.graphKernels == length (filterList (graph.nodes, stateful)))
+    validState (graph, held, frames, clips) = Ranges::audioRate held.graphRate && held.graphPosition >= 0 && held.graphPosition <= satSub 9223372036854775807 frames && length (filterList (held.graphKernels, \bank => validBank (graph, bank, bankPosition (held, frames, clips, bank.kernelNode)) && length (banksAt (held, bank.kernelNode)) == 1)) == length held.graphKernels && (held.graphPosition == 0 || length held.graphKernels == length (filterList (graph.nodes, stateful)))
 
     emitted (plan, clips, held, frames, n, channels, samples, notes, remaining) =
         clip = NodeClip(clipNode = n.identity, clipChannels = channels, clipSamples = samples, clipNotes = notes)
@@ -126,6 +128,16 @@ module GraphClips
                 next = stored (held, n, MidiMemory(voice = rendered.heldKernel))
                 emitted (plan, clips, next, frames, n, 1, rendered.kernelSamples, [], remaining)
 
+    gateMemory memory = match memory
+        EnvelopeMemory gate => Success(value = gate)
+        _ => Error(message = IncompatibleLayout(detail = "The envelope has incompatible DSP memory."))
+
+    // [DAW-MODULATORS] An envelope keeps its stage, level and held note between blocks.
+    envelope (plan, clips, held, frames, n, remaining) =
+        use gate <- Outcomes::carried (resumeState (held, n.identity, gateMemory, \() => Success(value = EnvelopeModules::initial ()), "A continuing envelope lost its state.", "An envelope has duplicate DSP memory."))
+        use rendered <- Outcomes::carried (EnvelopeModules::block (plan.graph, held.graphRate, clips, n, gate, frames))
+        emitted (plan, clips, stored (held, n, EnvelopeMemory(gate = rendered.heldKernel)), frames, n, 1, rendered.kernelSamples, [], remaining)
+
     // [SYNTH-ADVANCED-CORE-PORTS] Explicit stereo-to-mono adapter: the documented (left + right) / 2 downmix.
     downmixed (graph, clips, n) = match ClipInputs::routed (graph, clips, n.identity, 0)
         Error why => Error(message = why)
@@ -181,7 +193,7 @@ module GraphClips
     copied (plan, clips, held, frames, n, channels, remaining, outcome) = Outcomes::carried (outcome, \samples => emitted (plan, clips, held, frames, n, channels, samples, [], remaining))
 
     panned (graph, clips, n, channels) = Outcomes::carried (Seek::first (n.parameters, \p => p.key == "pan"), \pan =>
-        match pan.initial >= -1.0 && pan.initial <= 1.0
+        match Ranges::within (pan.initial, -1.0, 1.0)
             false => Error(message = InvalidConfiguration(detail = "Pan must be between -1 and 1."))
             true =>
                 gains = mapList (toList (range (0, channels)), \lane => WaveMath::panGain (toFloat channels, toFloat lane, pan.initial))
@@ -205,6 +217,7 @@ module GraphClips
             true => midi (plan, clips, held, frames, n, remaining)
             false => processed (plan, clips, held, frames, n, 1, remaining)
         Granular _ _ _ => granular (plan, clips, held, frames, n, remaining)
+        Adsr => envelope (plan, clips, held, frames, n, remaining)
         External _ _ => Outcomes::carried (hostRequest (plan.graph, clips, n, held, frames), \request => Success(value = BlockWaiting(request = request, pending = GraphPending(pendingGraph = plan.graph, pendingState = held, pendingClips = clips, pendingFrames = frames, pendingNode = n.identity))))
         MidiNotes | FormulaNotes _ => Outcomes::carried (MidiClips::timeline (n, held.graphPosition, frames), \notes => emitted (plan, clips, held, frames, n, 0, [], notes, remaining))
         _ => Outcomes::carried (ClipLayouts::channels n, \count => routed (plan, clips, held, frames, n, count, remaining))
@@ -218,15 +231,15 @@ module GraphClips
     (** Prepare a render order that rejects cycles even through delay components.
     # Examples
     ```osprey
-    cycle = Graph(nodes = [Components::gain (1, 1.0), Components::gain (3, 1.0)], cables = [Cable(source = 1, outlet = 0, destination = 3, inlet = 0), Cable(source = 3, outlet = 0, destination = 1, inlet = 0)])
+    cycle = Graph(modulations = [], nodes = [Components::gain (1, 1.0), Components::gain (3, 1.0)], cables = [Cable(source = 1, outlet = 0, destination = 3, inlet = 0), Cable(source = 3, outlet = 0, destination = 1, inlet = 0)])
     arithmetic = handler Arith
         overflow _ _ _ wrapped => wrapped
         divideByZero _ _ => 0.0
         remainderByZero _ => 0
-    print "${arithmetic (\() => GraphClips::ordered (Graph(nodes = [Components::gain (1, 1.0)], cables = [])))} ${arithmetic (\() => GraphClips::ordered cycle)}"
+    print "${arithmetic (\() => GraphClips::ordered (Graph(modulations = [], nodes = [Components::gain (1, 1.0)], cables = [])))} ${arithmetic (\() => GraphClips::ordered cycle)}"
     ```
     ```output
-    Valid { value: { graph: { nodes: [{ identity: 1, processor: Amplifier, inputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], outputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], parameters: [{ key: "gain", label: "Gain", unit: Amplitude, minimum: 0.0, maximum: 8.0, initial: 1.0, automatable: true }] }], cables: [] }, order: [1], feedback: [] } } Invalid { fault: Cycle }
+    Valid { value: { graph: { nodes: [{ identity: 1, processor: Amplifier, inputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], outputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], parameters: [{ key: "gain", label: "Gain", unit: Amplitude, minimum: 0.0, maximum: 8.0, initial: 1.0, automatable: true }] }], cables: [], modulations: [] }, order: [1], feedback: [] } } Invalid { fault: Cycle }
     ```
     *)
     export ordered graph = Graphs::prepare (graph(nodes = mapList (graph.nodes, acyclic)))
@@ -248,7 +261,7 @@ module GraphClips
         overflow _ _ _ wrapped => wrapped
         divideByZero _ _ => 0.0
         remainderByZero _ => 0
-    print "${arithmetic (\() => GraphClips::next (Graph(nodes = [Components::gain (1, 1.0)], cables = []), GraphState(graphPosition = 0, graphRate = 48000.0, graphHosted = [], graphKernels = []), 16))}"
+    print "${arithmetic (\() => GraphClips::next (Graph(modulations = [], nodes = [Components::gain (1, 1.0)], cables = []), GraphState(graphPosition = 0, graphRate = 48000.0, graphHosted = [], graphKernels = []), 16))}"
     ```
     ```output
     Error(IncompatibleLayout { detail: "The block needs one output, connected inputs and valid bounded buffers and state." })
@@ -274,7 +287,7 @@ module GraphClips
         overflow _ _ _ wrapped => wrapped
         divideByZero _ _ => 0.0
         remainderByZero _ => 0
-    print "${arithmetic (\() => GraphClips::start (Graph(nodes = [Components::gain (1, 1.0)], cables = []), 48000.0, 16))}"
+    print "${arithmetic (\() => GraphClips::start (Graph(modulations = [], nodes = [Components::gain (1, 1.0)], cables = []), 48000.0, 16))}"
     ```
     ```output
     Error(IncompatibleLayout { detail: "The block needs one output, connected inputs and valid bounded buffers and state." })
@@ -312,7 +325,7 @@ module GraphClips
         overflow _ _ _ wrapped => wrapped
         divideByZero _ _ => 0.0
         remainderByZero _ => 0
-    print "${arithmetic (\() => GraphClips::advance (Graph(nodes = [Components::gain (1, 1.0)], cables = []), 48000.0, [], 16))}"
+    print "${arithmetic (\() => GraphClips::advance (Graph(modulations = [], nodes = [Components::gain (1, 1.0)], cables = []), 48000.0, [], 16))}"
     ```
     ```output
     Error(IncompatibleLayout { detail: "The block needs one output, connected inputs and valid bounded buffers and state." })

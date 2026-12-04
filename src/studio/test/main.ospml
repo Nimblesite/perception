@@ -39,6 +39,9 @@ hostedTest ("View → Patch Controls toggles the patch panel: it puts away a doc
 // The editor after wiring `source`'s outlet `outlet` into `destination`'s inlet `inlet`, as the socket controls do.
 wired (editor, source, outlet, destination, inlet) = tapped (tapped (editor, synth::Source(identity = source, outlet = outlet)), synth::Connect(identity = destination, inlet = inlet))
 
+// The editor after `identity`'s `inlet` is unplugged.
+unwired (editor, identity, inlet) = tapped (editor, synth::Disconnect(identity = identity, inlet = inlet))
+
 // The editor after an action, as its controls leave it.
 tapped (editor, action) = synth::EditorState::tapped (editor, action)
 
@@ -50,13 +53,13 @@ removedNode (editor, identity) = tapped (tapped (editor, synth::Select(identity 
 
 // A refused edit leaves the graph exactly as it was and says why.
 refusedEdit (before, after) =
-    expect (structuralEquals (after.graph, before.graph), true)
+    alike (after.graph, before.graph)
     nonEmpty after.message
 
 // `action` on `editor` is refused.
 refusedTap (editor, action) = refusedEdit (editor, tapped (editor, action))
 
-hasCable (editor, c) = expect (length (filterList (editor.graph.cables, \k => k.source == c.s && k.destination == c.d && k.inlet == c.i)), 1)
+hasCable (editor, c) = countOf ((filterList (editor.graph.cables, \k => k.source == c.s && k.destination == c.d && k.inlet == c.i)), 1)
 
 // [STUDIO-ROUTING-VERIFY] Two sines, two gains, a mixer, an output and a MIDI generator: one sine fans out to both
 // gains, the gains merge in the mixer, and every refused edit (an event outlet into audio, a cycle, a missing
@@ -65,19 +68,19 @@ addedModules kinds = foldList (kinds, synth::EditorState::initial (), \(editor, 
 
 graphEditJourney () =
     added = addedModules socketKinds
-    expect (mapList (added.graph.nodes, \n => n.identity), [0, 1, 2, 3, 4, 5, 6])
+    expect (identities added.graph.nodes, [0, 1, 2, 3, 4, 5, 6])
     patched = foldList (socketRoutes, added, socketWired)
     forEachList (socketRoutes, \c => hasCable (patched, c))
     forEachList (listConcat socketRefusedRoutes [{ s = 1, d = 5, i = 3 }, { s = 1, d = 9, i = 0 }], \bad => refusedEdit (patched, socketWired (patched, bad)))
     refusedTap (patched, synth::Source(identity = 1, outlet = 4))
-    unplugged = tapped (patched, synth::Disconnect(identity = 3, inlet = 0))
+    unplugged = unwired (patched, 3, 0)
     lengths (patched.graph.cables, 5, unplugged.graph.cables, 4)
-    refusedTap (unplugged, synth::Disconnect(identity = 3, inlet = 0))
+    refusedEdit (unplugged, unwired (unplugged, 3, 0))
     rerouted = wired (unplugged, 1, 0, 3, 0)
     hasCable (rerouted, { s = 1, d = 3, i = 0 })
-    expect (length (filterList (rerouted.graph.cables, \k => k.source == 0)), 1)
+    countOf ((filterList (rerouted.graph.cables, \k => k.source == 0)), 1)
     gone = removedNode (rerouted, 4)
-    expect (mapList (gone.graph.nodes, \n => n.identity), [0, 1, 2, 3, 5, 6])
+    expect (identities gone.graph.nodes, [0, 1, 2, 3, 5, 6])
     lengths (rerouted.graph.cables, 5, gone.graph.cables, 2)
     forEachList ([{ s = 0, d = 2, i = 0 }, { s = 1, d = 3, i = 0 }], \c => hasCable (gone, c))
     expect (gone.selected, -1)
@@ -86,7 +89,7 @@ graphEditJourney () =
 // [STUDIO-ROUTING-EDITOR] The editor's actual actions create independent routable instances: three modules wired socket by socket.
 componentsJourney () =
     output = addedModules starterChain
-    expect (length output.graph.nodes, 3)
+    countOf (output.graph.nodes, 3)
     routed = wired (output, 0, 0, 1, 0)
     second = wired (routed, 1, 0, 2, 0)
     lengths (routed.graph.cables, 1, second.graph.cables, 2)
@@ -119,14 +122,14 @@ hostedTest ("original Perception Studio sliders and module palette operate the e
 hostedTest ("patch inspector shows only the selected module and preserves routing", inspectorJourney)
 
 // Shared assertions on a driven synth: each names the one field it checks.
-cablesOf (d, count) = expect (length (Drive::holding d).graph.cables, count)
+cablesOf (d, count) = countOf ((Drive::holding d).graph.cables, count)
 
 // The driven editor's cable count, and whether its canvas offers the cable `label`.
 cablesOffered (d, count, label, shown) =
     cablesOf (d, count)
     offeredIn (d, label, shown)
 
-sameGraph (one, other) = expect (structuralEquals ((Drive::holding one).graph, (Drive::holding other).graph), true)
+sameGraph (one, other) = samePart (one, other, \held => held.graph)
 
 selectedIs (d, identity) = expect ((Drive::holding d).selected, identity)
 
@@ -175,35 +178,41 @@ cabled (source, outlet, destination, inlet) = daw::PatchCable(source = source, o
 freshTrack (name, instrument) = daw::Track(name = name, instrument = instrument, gain = 1.0, pan = 0.0, bus = "", sends = [], positions = [], notes = [])
 
 // A track holding `nodes` and `cables` as its patch, from an attack of 10 ms to a release of `release`.
-patchTrack (name, nodes, cables, release) = freshTrack (name, daw::PatchInstrument(routing = daw::Routing(nodes = nodes, cables = cables, attack = 0.01, release = release)))
+patchTrack (name, nodes, cables, release) = freshTrack (name, daw::PatchInstrument(routing = daw::Routing(modulations = [], nodes = nodes, cables = cables, attack = 0.01, release = release)))
 
 // A track whose patch is the chain `nodes`, each cabled into the next, from an attack of 10 ms to `release`.
 chainTrack (name, nodes, release) = patchTrack (name, nodes, serial (length nodes), release)
 
 // Cables joining `count` nodes in a row: each outlet 0 into the next node's inlet 0.
-serial (count) = mapList (toList (range (1, count)), \i => cabled (i, 0, satAdd i 1, 0))
+serial (count) = mapList (toList (range (1, count)), chainCable)
 
 // A setting a parameter follows: pitched, struck or constant.
 setting (key, value, follow) = daw::Setting(key = key, value = value, follow = follow)
-
-// A note struck at `pitch` from beat `start`, held for `held` beats, at `velocity`.
-beamed (pitch, start, held, velocity) = daw::Note(pitch = pitch, start = start, length = held, velocity = velocity)
 
 // The keys patch: a sine an octave above the note through a struck gain of half, into the output.
 keysTrack () = chainTrack ("keys", [piece (1, "sine", [setting ("frequency", 2.0, daw::Pitched)]), piece (2, "gain", [setting ("gain", 0.5, daw::Struck)]), piece (3, "output", [])], 0.1)
 
 bellTrack () = freshTrack ("bell", daw::BellInstrument(decay = 2.0, brightness = 0.5))
 
-timeline tracks = daw::Arrangement(title = "Bridge", tempo = 120.0, meterTop = 4, meterBottom = 4, sampleRate = 48000, buses = [], tracks = tracks)
+timeline tracks = arrangedSong (120.0, 48000, tracks)
 
-pluckTrack () = freshTrack ("pluck", daw::PluckInstrument(brightness = 0.7, decay = 0.9))
+// A track named `name` on the pluck as it ships: 0.7 bright, ringing 0.9 s.
+onPluck (name) = freshTrack (name, daw::PluckInstrument(brightness = 0.7, decay = 0.9))
 
-settled (graph, identity, key, value) = valid (synth::Graphs::node (graph, identity), \n => reads (listGet (filterList (n.parameters, \p => p.key == key)) 0, \p => expect (toString p.initial, toString value)))
+pluckTrack () = onPluck ("pluck")
+
+settled (graph, identity, key, value) = valid (synth::Graphs::node (graph, identity), \n => reads (synth::Graphs::parameterNamed (n, key), \p => expect (toString p.initial, toString value)))
 
 // Two lengths that must match.
 lengths (one, first, other, second) =
-    expect (length one, first)
-    expect (length other, second)
+    countOf (one, first)
+    countOf (other, second)
+
+// The identities of `nodes`, in order.
+identities (nodes) = mapList (nodes, \n => n.identity)
+
+// `read` at each of `at`, in order, is `want`.
+readings (read, at, want) = expect (mapList (at, read), want)
 
 // The channel counts of `ports`, in order.
 widths (ports) = mapList (ports, \p => p.channels)
@@ -211,14 +220,20 @@ widths (ports) = mapList (ports, \p => p.channels)
 // The frequency MIDI `midi` sounds an octave above.
 octaveAbove midi = synth::Waves::midiFrequency midi * 2.0
 
-// The keys patch as it reopens: sine an octave above middle C through half gain.
+// Node 1's frequency as the patch reopens: an octave above `midi`.
+octaveTuned (graph, midi) = settled (graph, 1, "frequency", octaveAbove midi)
+
+// The keys patch's sine as it reopens: an octave above middle C.
+keysTuned graph = octaveTuned (graph, 60.0)
+
+// The keys patch as it reopens: that sine through half gain.
 keysSaved graph =
-    settled (graph, 1, "frequency", octaveAbove 60.0)
+    keysTuned graph
     settled (graph, 2, "gain", 0.5)
 
 // A built-in voice: one node feeding the output through one cable.
 voiced graph =
-    expect ([length graph.nodes, length graph.cables], [2, 1])
+    lengths (graph.nodes, 2, graph.cables, 1)
     settled (graph, 1, "frequency", synth::Waves::midiFrequency 60.0)
 
 // A built-in voice's tone: the decay and brightness it reopens with.
@@ -243,7 +258,7 @@ trackPatchJourney () =
         toned (graph, 0.9, 0.7))
     failsWith (daw::TrackPatches::picked (song, 3), "The arrangement has no track 3.")
     failsWith (daw::TrackPatches::picked (timeline [], 0), "The arrangement has no track 0.")
-    succeeds (daw::TrackPatches::patch (keysTrack ()), \graph => expect (length graph.nodes, 3))
+    succeeds (daw::TrackPatches::patch (keysTrack ()), \graph => countOf (graph.nodes, 3))
 
 journeyTest ("tapping a timeline track opens its own patch in Perception Studio; built-in tracks open as one voice, missing ones say why not", trackPatchJourney)
 
@@ -260,23 +275,20 @@ trackPart (song, voice, count) = synth::Outcomes::carried (trackBuses (song, daw
     Success(value = mapList (buses.left, \value => value / daw::ArrangeMath::panLeft 0.0)))
 
 // A note as the graph plays it, from the first frame to the end of its span.
-sampledAt (note, instrument, tempo) = synth::Outcomes::carried (daw::NoteRenders::checkedSpan (note, tempo, 48000.0, instrument), \span =>
-    voice = freshTrack ("note", instrument)
-    song = timeline [voice]
-    trackPart (song(tempo = tempo), voice(notes = [note(start = 0.0)]), span.total))
+sampledAt (note, instrument, tempo) = heardInSong (note(start = 0.0), instrument, tempo)
 
 sampledNote (note, instrument) = sampledAt (note, instrument, 120.0)
 
 comparedNote (note, plain, patch, inspect) = succeeds (sampledNote (note, plain), \expected =>
     succeeds (sampledNote (note, patch), \heard =>
-        expect (length heard, length expected)
+        countOf (heard, length expected)
         inspect (heard, expected)))
 
 noteSounds (heard, expected) = expect (length (filterList (heard, \sample => sample != 0.0)) > 0, expected)
 
 heardAlike (note, plain, stray) = comparedNote (note, plain, stray, \(heard, expected) =>
     noteSounds (heard, true)
-    expect (structuralEquals (heard, expected), true))
+    alike (heard, expected))
 
 // A patch with an input left unplugged renders the whole note; `sounding` says whether anything is heard.
 rendersWhole (note, plain, patch, sounding) = comparedNote (note, plain, patch, \(heard, _) => noteSounds (heard, sounding))
@@ -285,22 +297,20 @@ rendersWhole (note, plain, patch, sounding) = comparedNote (note, plain, patch, 
 // at its full length, a mixer with one input unplugged still passes the other, and a patch with nothing
 // reaching its output is a silent track. None of them refuses the note, so none of them stops the song.
 unpluggedJourney (keys, route) =
-    note = beamed (60, 0.0, 1.0, 1.0)
+    note = struck (60, 0.0, 1.0, 1.0)
     pulled = route(cables = filterList (route.cables, \c => c.destination != 2))
     orphan = route(cables = [])
     half = route(nodes = listAppend route.nodes (piece (9, "mixer", [])), cables = [cabled (1, 0, 9, 0), cabled (9, 0, 2, 0), cabled (2, 0, 3, 0)])
-    forEachList ([{ note = note, routing = pulled, sounding = false }, { note = note, routing = orphan, sounding = false }, { note = note, routing = half, sounding = true }, { note = beamed (40, 3.0, 1.5, 0.5), routing = half, sounding = true }], \row => rendersWhole (row.note, keys.instrument, daw::PatchInstrument(routing = row.routing), row.sounding))
+    forEachList ([{ note = note, routing = pulled, sounding = false }, { note = note, routing = orphan, sounding = false }, { note = note, routing = half, sounding = true }, { note = struck (40, 3.0, 1.5, 0.5), routing = half, sounding = true }], \row => rendersWhole (row.note, keys.instrument, daw::PatchInstrument(routing = row.routing), row.sounding))
 
 strayJourney () =
     keys = keysTrack ()
     match keys.instrument
         daw::PatchInstrument route =>
             stray = strayed route
-            succeeds (daw::PatchVoices::patched (beamed (60, 0.0, 1.0, 1.0), stray), \graph =>
-                expect (length graph.nodes, 5)
-                expect (length graph.cables, 3))
-            heardAlike (beamed (69, 0.0, 0.25, 0.5), keys.instrument, daw::PatchInstrument(routing = stray))
-            heardAlike (beamed (40, 3.0, 1.5, 1.0), keys.instrument, daw::PatchInstrument(routing = stray))
+            succeeds (daw::PatchVoices::patched (struck (60, 0.0, 1.0, 1.0), stray), \graph => lengths (graph.nodes, 5, graph.cables, 3))
+            heardAlike (struck (69, 0.0, 0.25, 0.5), keys.instrument, daw::PatchInstrument(routing = stray))
+            heardAlike (struck (40, 3.0, 1.5, 1.0), keys.instrument, daw::PatchInstrument(routing = stray))
             unpluggedJourney (keys, route)
         _ => expect (false, true)
 
@@ -308,23 +318,23 @@ journeyTest ("a module left unwired in the patch is silent, an unplugged input h
 
 // [DAW-PROJECT-PATCH] Save a changed graph on its track, then play the same note bindings from the reopened project.
 projectPatchJourney () =
-    note = beamed (72, 32.0, 0.5, 0.25)
+    note = struck (72, 32.0, 0.5, 0.25)
     original = keysTrack ()
     track = original(notes = [note], pan = -0.25)
     song = timeline [bellTrack (), track]
     succeeds (daw::TrackPatches::patch track, \graph =>
-        patchPlays (track, beamed (72, 0.0, 1.0, 1.0), \heard => settled (heard, 1, "frequency", octaveAbove 72.0))
-        settled (graph, 1, "frequency", octaveAbove 60.0)
+        patchPlays (track, struck (72, 0.0, 1.0, 1.0), \heard => octaveTuned (heard, 72.0))
+        keysTuned graph
         tone = synth::Components::sine (1, synth::Waves::midiFrequency 60.0 * 3.0)
         amp = synth::Components::gain (2, 0.75)
         valid (synth::Patches::built ([tone, amp, synth::Components::delay (7, 128), synth::Components::output 3], [flowRoute (1, 2, 0), flowRoute (2, 7, 0), flowRoute (7, 3, 0)]), \edit =>
             succeeds (daw::PatchRecords::stored (track, edit), \next =>
                 succeeds (daw::Projects::replaced (song, 1, next), \changed =>
-                    succeeds (synth::Outcomes::carried (daw::SongFiles::encode changed, daw::SongFiles::decode), \opened =>
-                        expect (structuralEquals (opened, changed), true)
-                        trackAt (opened, 0, \other => expect (structuralEquals (other, bellTrack ()), true))
+                    succeeds (reopened changed, \opened =>
+                        alike (opened, changed)
+                        trackAt (opened, 0, \other => alike (other, bellTrack ()))
                         trackAt (opened, 1, \voice =>
-                            expect (structuralEquals (voice.notes, [note]), true)
+                            alike (voice.notes, [note])
                             expect (voice.pan, -0.25)
                             match voice.instrument
                                 daw::PatchInstrument route =>
@@ -333,16 +343,16 @@ projectPatchJourney () =
                                     succeeds (daw::PatchVoices::patched (note, route), \heard =>
                                         settled (heard, 1, "frequency", synth::Waves::midiFrequency 72.0 * 3.0)
                                         settled (heard, 2, "gain", 0.1875)
-                                        expect (structuralEquals (heard.cables, edit.cables), true))
+                                        alike (heard.cables, edit.cables))
                                 _ => expect (false, true)))))))
     succeeds (daw::TrackPatches::patch (bellTrack ()), \originalGraph =>
         bell = bellTrack ()
         moved = daw::NodePosition(layoutNode = 1, layoutX = 227.5, layoutY = 314.25)
         deleted = daw::NodePosition(layoutNode = 99, layoutX = 999.0, layoutY = 0.0)
         succeeds (daw::PatchRecords::savedAt (song, 0, originalGraph, [moved, deleted]), \layout =>
-            succeeds (synth::Outcomes::carried (daw::SongFiles::encode layout, daw::SongFiles::decode), \reopened =>
-                trackAt (reopened, 0, \savedBell => expect (structuralEquals (savedBell, bell(positions = [moved])), true))
-                trackAt (reopened, 1, \keys => expect (structuralEquals (keys, track), true)))))
+            succeeds (reopened layout, \reopened =>
+                trackAt (reopened, 0, \savedBell => alike (savedBell, bell(positions = [moved])))
+                trackAt (reopened, 1, \keys => alike (keys, track)))))
 
 // The note played through `track`'s patch, as its graph sounds it.
 patchPlays (track, note, check) = succeeds (daw::PatchVoices::patched (note, daw::TrackPatches::routing track.instrument), check)
@@ -354,17 +364,17 @@ projectPortsJourney () =
     routes = [flowRoute (11, 12, 0), flowRoute (13, 12, 1), flowRoute (12, 14, 0), flowRoute (14, 15, 0), flowRoute (13, 15, 1), flowRoute (15, 16, 0)]
     valid (synth::Patches::built (nodes, routes), \graph =>
         withSavedPatch (graph, \changed =>
-            succeeds (synth::Outcomes::carried (daw::SongFiles::encode changed, daw::SongFiles::decode), \opened =>
+            succeeds (reopened changed, \opened =>
                 trackAt (opened, 0, \track =>
                     routing = daw::TrackPatches::routing track.instrument
-                    expect (mapList (filterList (routing.nodes, \n => n.identity >= 20), \n => n.component), ["pitchShifter", "spectral"]))
+                    expect (components (filterList (routing.nodes, \n => n.identity >= 20)), ["pitchShifter", "spectral"]))
                 reopenedPatch (opened, graph)
-                trackAt (opened, 0, \track => patchPlays (track, beamed (72, 0.0, 1.0, 1.0), \higher =>
+                trackAt (opened, 0, \track => patchPlays (track, struck (72, 0.0, 1.0, 1.0), \higher =>
                     settled (higher, 11, "frequency", 522.0)
                     settled (higher, 13, "frequency", 1.7))))))
 
 // The project's first track reopens as the `graph` it saved.
-reopenedPatch (opened, graph) = succeeds (daw::TrackPatches::picked (opened, 0), \again => expect (structuralEquals (again, graph), true))
+reopenedPatch (opened, graph) = gives (daw::TrackPatches::picked (opened, 0), graph)
 
 // A grain cloud on the built-in sample saves an empty asset and reopens as the same graph; one naming a
 // missing WAV says why the track cannot open.
@@ -406,7 +416,7 @@ mixerReopened (project, storedWidth, first, second) =
     reads (listGet (ofKind ("mixer", routing.nodes)) 0, \saved =>
         expect (saved.size, storedWidth)
         match storedWidth == 0
-            true => expect (length saved.settings, 0)
+            true => countOf (saved.settings, 0)
             false =>
                 expect (mapList (saved.settings, \s => s.key), ["firstGain", "secondGain"])
                 expect (mapList (saved.settings, \s => s.value), [first, second])
@@ -416,7 +426,7 @@ mixerReopened (project, storedWidth, first, second) =
         true =>
             settled (heard, 4, "pan", -0.4)
             valid (synth::Graphs::node (heard, 4), \panner => expect (widths panner.outputs, [storedWidth]))
-        false => expect (length (ofKind ("panner", routing.nodes)), 0)
+        false => countOf ((ofKind ("panner", routing.nodes)), 0)
     settled (heard, 1, "firstGain", first)
     settled (heard, 1, "secondGain", second)
     use n <- valid (synth::Graphs::node (heard, 1))
@@ -425,6 +435,9 @@ mixerReopened (project, storedWidth, first, second) =
 
 // The patch nodes that are `kind` of module.
 ofKind (kind, nodes) = filterList (nodes, \n => n.component == kind)
+
+// The component names of `nodes`, in order.
+components (nodes) = mapList (nodes, \n => n.component)
 
 journeyTest ("the project JSON reopens the edited patch, its note bindings, track mix and timeline together", \() =>
     projectPatchJourney ()
@@ -435,7 +448,7 @@ journeyTest ("the project JSON reopens the edited patch, its note bindings, trac
 
 // [DAW-PROJECT] One project file holds the timeline, each track's mix and each track's patch: a saved project
 // reads back to the same notes, routing and patch; mix edits are checked; the transport plays an excerpt.
-scored track = track(notes = [beamed (60, 0.0, 1.0, 0.5), beamed (64, 4.0, 2.5, 0.75), beamed (67, 8.5, 0.25, 1.0), beamed (72, 12.0, 1.0, 0.25)])
+scored track = track(notes = [struck (60, 0.0, 1.0, 0.5), struck (64, 4.0, 2.5, 0.75), struck (67, 8.5, 0.25, 1.0), struck (72, 12.0, 1.0, 0.25)])
 
 song () = timeline [scored (bellTrack ()), scored (keysTrack ()), pluckTrack ()]
 
@@ -450,11 +463,14 @@ mixedTo (voice, gain, pan) =
     expect (voice.gain, gain)
     expect (voice.pan, pan)
 
-encoded (arrangement, check) = succeeds (daw::SongFiles::encode arrangement, check)
+// `value` through the `codec`, which must succeed.
+through (codec, value, check) = succeeds (codec value, check)
+
+encoded (arrangement, check) = through (daw::SongFiles::encode, arrangement, check)
 
 sourceContains (source, snippets) = forEachList (snippets, \snippet => expect (contains source snippet.text, snippet.wanted))
 
-decoded (text, check) = succeeds (daw::SongFiles::decode text, check)
+decoded (text, check) = through (daw::SongFiles::decode, text, check)
 
 withSavedPatch (graph, check) = succeeds (daw::PatchRecords::saved (timeline [keysTrack ()], 0, graph), check)
 
@@ -468,7 +484,7 @@ roundTrip arrangement = encoded (arrangement, \text => decoded (text, \back =>
     countOf (back.tracks, 3)
     trackAt (back, 1, \voice => scoredStarts voice)
     succeeds (daw::TrackPatches::picked (back, 1), \graph =>
-        expect (length graph.cables, 2)
+        countOf (graph.cables, 2)
         keysSaved graph)))
 
 mixJourney arrangement =
@@ -481,12 +497,15 @@ mixJourney arrangement =
 excerptJourney arrangement =
     cut = daw::Projects::excerpt (arrangement, 4.0, 8.0)
     trackAt (cut, 1, \voice => expect (starts voice, [0.0, 4.5]))
-    trackAt (cut, 2, \voice => expect (length voice.notes, 0))
-    expect (length (daw::Projects::excerpt (arrangement, 13.0, 4.0)).tracks, 3)
+    trackAt (cut, 2, \voice => countOf (voice.notes, 0))
+    countOf ((daw::Projects::excerpt (arrangement, 13.0, 4.0)).tracks, 3)
 
 // [DAW-TRANSPORT-PLAYHEAD] A ruler tap moves Play's start marker to the tapped bar and keeps the track.
 // A tap on the lanes at `x`, `y` is the lane `action`, or the test fails.
 laneAction (editor, x, y, action) = succeeds (synth::TimelineView::laneAt (editor, x, y), \got => expect (got, action))
+
+// A tap on the lanes at each (`x`, `y`) of `points` is the `action`, or the test fails.
+laneActionAt (editor, action, points) = forEachList (points, \at => laneAction (editor, listGet at 0 ?: 0.0, listGet at 1 ?: 0.0, action))
 
 // A lane tap at `x`, `y` that moves the playhead to `bar`.
 laneSetsBar (editor, x, y, bar) =
@@ -526,7 +545,7 @@ saveJourney arrangement =
     selected = synth::DawSession::picked (reopened, 1)
     patch = (synth::DawSession::shown (selected, synth::PatchPage)).stepStore
     expect (patch.patchTrack, 1)
-    succeeds (daw::TrackPatches::picked (arrangement, 1), \graph => expect (structuralEquals (patch.graph, graph), true))
+    gives (daw::TrackPatches::picked (arrangement, 1), patch.graph)
     row = Semantics::element (synth::MixView::access reopened, "Mix track 2")
     center = Semantics::point (row, 0.5)
     succeeds (synth::MixView::rowAt (reopened, 242.5, center.pointY), \action => mixFromRow (reopened, action, path))
@@ -566,7 +585,7 @@ ranWith (step, executable, arguments) = match asked step
     [ui::Run ran given _ _ _ _] =>
         expect (ran, executable)
         expect (given, arguments)
-    _ => expect (length step.requests, 1)
+    _ => countOf (step.requests, 1)
 
 said (step, ticket, message) =
     expect (step.stepStore.songTicket, ticket)
@@ -575,8 +594,11 @@ said (step, ticket, message) =
 // `path` as it reads, or "unread" where nothing is there.
 fileRead (path) = readFile path ?: "unread"
 
-// The project at `path` is the encoding of `arrangement`.
-savedAs (arrangement, path) = encoded (arrangement, \text => expect (readFile path ?: "", text))
+// Nothing has been written to the live folder's `name`.
+liveEmpty (name) = expect (fileRead "${liveFolder ()}/${name}", "")
+
+// The project.json in `folder` is the encoding of `arrangement`.
+savedProject (arrangement, folder) = encoded (arrangement, \text => expect (readFile "${folder}/project.json" ?: "", text))
 rendererSaid output = Success(value = "{\"status\":0,\"stdout\":\"${output}\",\"stderr\":\"\"}")
 
 liveFolder () = "${transportRoot ()}/bin/song/live"
@@ -590,7 +612,7 @@ streams (step, message, from, beats, mode) =
     match asked step
         [ui::Run ran given _ _ _ _, ui::Animate on] =>
             expect (ran, "/bin/sh")
-            expect (length given, 9)
+            countOf (given, 9)
             expect (listGet given 0 ?: "", "-c")
             // [DAW-RENDER-MASTER] Play makes no note ahead of the graph: no maker runs beside the stream.
             command = listGet given 1 ?: ""
@@ -598,10 +620,10 @@ streams (step, message, from, beats, mode) =
             expect (contains command "\"$3/controls\";", true)
             expect (mapList ([2, 3, 4, 5, 6, 7, 8], \index => listGet given index ?: ""), ["${transportRoot ()}/bin/worker", "${transportRoot ()}/bin/daw", "${liveFolder ()}/project.json", liveFolder (), from, beats, mode])
             expect (on, true)
-        _ => expect (length step.requests, 2)
+        _ => countOf (step.requests, 2)
     expect (synth::DawSession::phase step.stepStore, "Playing")
     expect (step.stepStore.playClock, 0.0)
-    expect (fileRead "${liveFolder ()}/played.json", "")
+    liveEmpty "played.json"
 
 // Play streams bars 2–4 live: from beat 4 to beat 9, once.
 streamsBars24 (step) = streams (step, playingBars24, "4.0", "9.0", "live")
@@ -613,7 +635,7 @@ deviceSaid (accepted, returned, running) = "{\"status\":0,\"acceptedFrames\":${a
 framedAfter (editor, text, elapsed) =
     _answered = writeFile "${liveFolder ()}/played.json" text
     step = synth::DawSession::framed (editor, elapsed)
-    expect (length step.requests, 0)
+    countOf (step.requests, 0)
     step.stepStore
 
 heardAt (editor, beat, seconds) =
@@ -677,12 +699,10 @@ rangeJourney ready =
     streams (synth::DawSession::play shorter.stepStore, "Playing bars 2–3 of Bridge.", "4.0", "8.0", "live")
     forEachList ([1, 0, 9], \bar => expect (synth::DawSession::rangeEnd (synth::DawSession::ended (ready, bar)).stepStore, 13.0))
     short = shorter.stepStore
-    expect ([synth::DawSession::rangeEnd (short(playStart = 2)), synth::DawSession::rangeEnd (short(playStart = 3))], [12.0, 13.0])
+    readings (\bar => synth::DawSession::rangeEnd (short(playStart = bar)), [2, 3], [12.0, 13.0])
     // Either marker is taken anywhere down its line, in the ruler or the lanes, and moves alone.
-    forEachList ([
-    { x = 1092.0, y = 212.0, action = synth::MoveEnd(bar = 3) }, { x = 1092.0, y = 200.0, action = synth::MoveEnd(bar = 3) },
-    { x = 1090.0, y = 400.0, action = synth::MoveEnd(bar = 3) }, { x = 473.0, y = 200.0, action = synth::MoveStart(bar = 1) },
-    { x = 475.0, y = 400.0, action = synth::MoveStart(bar = 1) }], \tap => laneAction (ready, tap.x, tap.y, tap.action))
+    laneActionAt (ready, synth::MoveEnd(bar = 3), [[1092.0, 212.0], [1092.0, 200.0], [1090.0, 400.0]])
+    laneActionAt (ready, synth::MoveStart(bar = 1), [[473.0, 200.0], [475.0, 400.0]])
     laneSetsBar (ready, 600.0, 200.0, 1)
     expect ([synth::TimelineView::startAt (ready, 198.0), synth::TimelineView::startAt (ready, 1092.0), synth::TimelineView::startAt (short, 1092.0)], [0, 3, 2])
     later = synth::DawSession::started (short, 2)
@@ -690,9 +710,9 @@ rangeJourney ready =
     rangeIs (later.stepStore, 8.0, 12.0)
     earlier = synth::DawSession::started (short, 0)
     rangeIs (earlier.stepStore, 0.0, 12.0)
-    expect ([synth::TimelineView::endAt (ready, 198.0), synth::TimelineView::endAt (ready, 1092.0)], [2, 3])
-    expect ([synth::TimelineGeometry::endBar (9.9, 1.0, 4.0), synth::TimelineGeometry::endBar (10.0, 1.0, 4.0)], [2.0, 3.0])
-    expect ([synth::TimelineGeometry::grabs (100.0, 106.0), synth::TimelineGeometry::grabs (100.0, 106.5)], [true, false])
+    readings (\at => synth::TimelineView::endAt (ready, at), [198.0, 1092.0], [2, 3])
+    readings (\at => synth::TimelineGeometry::endBar (at, 1.0, 4.0), [9.9, 10.0], [2.0, 3.0])
+    readings (\gap => synth::TimelineGeometry::grabs (100.0, gap), [106.0, 106.5], [true, false])
     said (synth::DawSession::play (ready(playStart = 4)), "", "The start marker is at the song's end; move it back to play.")
     playing = synth::DawSession::play ready
     said (synth::DawSession::ended (playing.stepStore, 3), liveTicket (), "Stop first to move the end marker.")
@@ -710,23 +730,20 @@ faderJourney opened =
     // On the patch page a gesture is a card drag, never a held fader.
     faderHeld (synth::DawSession::slid (opened(page = synth::PatchPage), 1, 2.0, 0.5), false)
     before = gainOf (ready, 1)
-    held = synth::DawSession::slid (ready, 1, 2.0, 0.5)
+    held = faderSlid (ready, 2.0, 2.0)
     faderHeld (held, true)
-    faderIs (held, 2.0)
-    expect (length held.past, length ready.past)
+    countOf (held.past, length ready.past)
     expect (held.revision, satAdd ready.revision 1)
-    moved = synth::DawSession::slid (held, 1, 3.0, 0.5)
-    faderIs (moved, 3.0)
-    expect (length moved.gesture, 1)
+    moved = faderSlid (held, 3.0, 3.0)
+    countOf (moved.gesture, 1)
     // A value out of range leaves the fader where it was, still held.
-    wild = synth::DawSession::slid (moved, 1, 9.0, 0.5)
-    faderIs (wild, 3.0)
+    wild = faderSlid (moved, 9.0, 3.0)
     faderHeld (wild, true)
     released = synth::DawSession::dropped moved
     settled = released.stepStore
     faderHeld (settled, false)
     faderIs (settled, 3.0)
-    expect (length settled.past, satAdd (length ready.past) 1)
+    countOf (settled.past, satAdd (length ready.past) 1)
     expect (contains (readFile settled.songPath ?: "") "\"gain\":3.0", true)
     undone = synth::EditorHistory::undo settled
     faderIs (undone, before)
@@ -736,11 +753,17 @@ faderIs (editor, gain) = expect (gainOf (editor, 1), gain)
 
 faderHeld (editor, held) = expect (synth::DawSession::holding editor, held)
 
+// Track 1's fader dragged to ask for `gain`, which must then read `shown`.
+faderSlid (editor, asked, shown) =
+    slid = synth::DawSession::slid (editor, 1, asked, 0.5)
+    faderIs (slid, shown)
+    slid
+
 // After a mix edit Play streams the edited snapshot.
 remixed (ready, louder) =
     edited = ready(song = louder)
     streamsBars24 (synth::DawSession::play edited)
-    savedAs (louder, "${liveFolder ()}/project.json")
+    savedProject (louder, liveFolder ())
 
 songFolder () = "${transportRoot ()}/bin/song/song"
 
@@ -756,6 +779,17 @@ renderStarted (editor) =
 
 // The step of a render of the whole song starting.
 renderAnew (step) = said (step, renderTicket (), renderingAllOfBridge)
+
+// The renderer's reply carrying `output`, delivered for `ticket`.
+rendererDone (editor, ticket, output) = synth::DawSession::completed (editor, ticket, rendererSaid output)
+
+// Play refused while `ticket` is outstanding: the step says so and keeps the ticket.
+busyPlay (step, ticket) = said (synth::DawSession::play step, ticket, theSongIsAlready)
+
+// While a render is outstanding both Render song and Play are refused, each keeping the ticket.
+renderBusy step =
+    said (synth::DawSession::renderSong step, renderTicket (), theSongIsAlready)
+    busyPlay (step, renderTicket ())
 
 // `count` RIFF headers back to back: a WAV too short, header-only or truncated.
 riff (count) = join (mapList (toList (range (0, count)), \_ => "RIFF")) ""
@@ -781,11 +815,10 @@ renderSongJourney ready =
     first = renderStarted ready
     ranWith (first, "${transportRoot ()}/bin/daw", ["${songFolder ()}/project.json", songFolder ()])
     expect (fileSize "${songFolder ()}/song.wav" ?: -1, 0)
-    savedAs (song (), "${songFolder ()}/project.json")
+    savedProject (song (), songFolder ())
     expect (synth::DawSession::phase first.stepStore, "Rendering…")
-    said (synth::DawSession::renderSong first.stepStore, renderTicket (), theSongIsAlready)
-    said (synth::DawSession::play first.stepStore, renderTicket (), theSongIsAlready)
-    said (synth::DawSession::completed (first.stepStore, renderTicket (), rendererSaid "daw: refused"), "", "Rendering failed: daw: refused")
+    renderBusy first.stepStore
+    said (rendererDone (first.stepStore, renderTicket (), "daw: refused"), "", "Rendering failed: daw: refused")
     rendererTranscript (first, "daw: Bridge\ndaw: unknown patch setting.\n", "Rendering failed: daw: unknown patch setting.")
     rendererTranscript (first, "", "Rendering failed: The renderer produced no audio.")
     wavStub (riff 64, \() => expect (true, true))
@@ -796,9 +829,9 @@ renderSongJourney ready =
         expect (awaitProcess process, 0)
         _closed = cleanupProcess process
         expect ((fileSize "${songFolder ()}/song.wav" ?: 0) > 44, true))
-    done = synth::DawSession::completed (first.stepStore, renderTicket (), rendererSaid "daw: wrote it")
+    done = rendererDone (first.stepStore, renderTicket (), "daw: wrote it")
     said (done, "", "Rendered ${songFolder ()}/song.wav.")
-    expect (length done.requests, 0)
+    countOf (done.requests, 0)
     said (synth::DawSession::renderSong ready, "", "${songFolder ()}/song.wav is already this project.")
     // [DAW-PAGES] A render cancelled mid-way leaves an empty, header-only or truncated WAV beside the same project:
     // the next render makes it again rather than keeping it.
@@ -807,7 +840,7 @@ renderSongJourney ready =
 
 // A song whose last note ends on a bar line: the end of the ruler is that last bar, never the empty one after it,
 // and Play and Stop are the transport, coloured apart from the page tabs.
-barLined track = track(notes = [beamed (60, 0.0, 1.0, 0.5), beamed (64, 12.0, 4.0, 0.5)])
+barLined track = track(notes = [struck (60, 0.0, 1.0, 0.5), struck (64, 12.0, 4.0, 0.5)])
 
 labelled (editor, label) = filterList (synth::TimelineView::headerAreas editor, \a => a.accessLabel == label)
 
@@ -837,7 +870,7 @@ zoomJourney lined =
     expect (synth::TimelineView::shownFrom closer, 2.0)
     expect (closer.rollBar, 1)
     expect (closer.track, at.track)
-    expect (length closer.past, length at.past)
+    countOf (closer.past, length at.past)
     expect (daw::Arrangements::beats closer.song, 16.0)
     // Beats 2 to 10 are in view: both notes lie outside, so the lane draws no trace, and a tap reads the new scale.
     forEachList ([{ x = 205.0, bar = 0 }, { x = 645.0, bar = 1 }, { x = 1085.0, bar = 2 }], \point =>
@@ -855,18 +888,18 @@ zoomJourney lined =
     expect ([wider.laneStart, fitted.laneStart, withLastNote.laneStart], [0.0, 0.0, 8.0])
     expect (mapList ([closer(playStart = 0), closer(playStart = 1), at], \editor => (synth::TimelineView::following editor).laneStart), [0.0, 4.0, 0.0])
     expect (synth::TimelineGeometry::laneX (6.0, 2.0, 8.0), 645.0)
-    expect ([synth::TimelineGeometry::laneEdge 100.0, synth::TimelineGeometry::laneEdge 2000.0], [198.0, 1092.0])
+    readings (\edge => synth::TimelineGeometry::laneEdge edge, [100.0, 2000.0], [198.0, 1092.0])
     forEachList ([{ factor = 1.0, zoom = 0.5, beats = 16.0, want = 1.0 }, { factor = 4.0, zoom = 1.25, beats = 0.0, want = 1.0 }, { factor = 4.0, zoom = 1.25, beats = 16.0, want = 5.0 }], \row => expect (synth::TimelineGeometry::zoomed (row.factor, row.zoom, row.beats), row.want))
     // The ruler: bars with every fourth numbered, then every bar, then beats, then sixteenths.
     forEachList ([[65.0, 4.0, 16.0], [64.0, 4.0, 4.0], [17.0, 4.0, 4.0], [16.0, 1.0, 4.0], [5.0, 1.0, 4.0], [4.0, 0.25, 1.0], [1.0, 0.25, 1.0]], \row =>
-        expect (synth::TimelineGeometry::rulerStep (listGet row 0 ?: 0.0, 4.0, 1.0), listGet row 1 ?: 0.0)
-        expect (synth::TimelineGeometry::rulerMajor (listGet row 0 ?: 0.0, 4.0, 1.0), listGet row 2 ?: 0.0))
-    expect ([synth::TimelineGeometry::onDivision (8.0, 4.0), synth::TimelineGeometry::onDivision (9.0, 4.0)], [1.0, 0.0])
+        width = listGet row 0 ?: 0.0
+        expect ([synth::TimelineGeometry::rulerStep (width, 4.0, 1.0), synth::TimelineGeometry::rulerMajor (width, 4.0, 1.0)], [listGet row 1 ?: 0.0, listGet row 2 ?: 0.0]))
+    readings (\beat => synth::TimelineGeometry::onDivision (beat, 4.0), [8.0, 9.0], [1.0, 0.0])
     expect (synth::TimelineGeometry::beatInBar (6.0, 4.0, 1.0), 3.0)
     expect (synth::TimelineGeometry::rulerBeat (2.0, 1.0, 3.0), 5.0)
     expect (synth::TimelineGeometry::rulerCount (8.0, 1.0), 10.0)
     // Every keymap gives the three zoom commands keys.
-    forEachList (synth::Keymaps::names, \name => forEachList (["zoomIn", "zoomOut", "zoomFit"], \command => expect (synth::Keymaps::keys (synth::Keymaps::preset name, command) != "", true)))
+    forEachList (synth::Keymaps::names, \name => commandsKeyed (synth::Keymaps::preset name, ["zoomIn", "zoomOut", "zoomFit"]))
     keyOf ("Perception Studio", "zoomIn", "Cmd+OemPlus")
     keyOf ("Ableton Style", "zoomFit", "Cmd+D0")
     keyOf ("Logic Style", "zoomOut", "Cmd+Left")
@@ -886,33 +919,33 @@ makerJourney () =
     folder = "${transportRoot ()}/bin/song/makers"
     _cleared = daw::Shell::hosted (\() => daw::Shell::ran (20, "rm -rf ${daw::Shell::quoted folder}"))
     plucked = barLined (pluckTrack ())
-    echoed = plucked(name = "echoed", notes = listAppend plucked.notes (beamed (60, 4.0, 1.0, 0.5)))
+    echoed = plucked(name = "echoed", notes = listAppend plucked.notes (struck (60, 4.0, 1.0, 0.5)))
     darker = plucked(name = "darker", instrument = daw::PluckInstrument(brightness = 0.3, decay = 0.9))
     song = timeline [plucked, echoed, darker, restTrack ()]
     expect ([madeBy (song, folder, [0, 1], 2), madeBy (song, folder, [1, 0], 2)], [4, 0])
     succeeds (daw::NoteCache::found (song, folder), \dirs =>
-        expect (length dirs, 4)
+        countOf (dirs, 4)
         expect ([(listGet dirs 0 ?: "a") == (listGet dirs 1 ?: "b"), (listGet dirs 0 ?: "a") == (listGet dirs 2 ?: "a"), (listGet dirs 3 ?: "x") == ""], [true, false, true])
         forEachList ([0, 2], \index => expect (keptNotes (listGet dirs index ?: ""), 2))
         succeeds (daw::Arrangements::opened (song, echoed), \play =>
             kept = daw::NoteCache::seeded (listGet dirs 1 ?: "", play, 9223372036854775807)
-            expect (length kept.made, 2)
+            countOf (kept.made, 2)
             forEachList (kept.made, \m =>
-                expect (length m.chord, 2)
-                expect (length (listGet m.chord 0 ?: []) > 0 && length (listGet m.chord 0 ?: []) == length (listGet m.chord 1 ?: []), true))
-            expect (structuralEquals (daw::NoteCache::seeded ("", play, 9223372036854775807), play), true))
+                countOf (m.chord, 2)
+                reads (listGet m.chord 0, \first => reads (listGet m.chord 1, \second => expect (length first > 0 && length first == length second, true))))
+            alike (daw::NoteCache::seeded ("", play, 9223372036854775807), play))
         brighter = song(tracks = listConcat (synth::Sequences::take (song.tracks, 2)) [darker(instrument = daw::PluckInstrument(brightness = 0.9, decay = 0.9)), restTrack ()])
         expect (madeBy (brighter, folder, [0], 1), 2)
         succeeds (daw::NoteCache::found (brighter, folder), \moved =>
             expect ((listGet moved 2 ?: "") == (listGet dirs 2 ?: ""), false)
             expect (listGet moved 0 ?: "", listGet dirs 0 ?: "a"))
         expect (keptNotes (listGet dirs 2 ?: ""), 0)
-        expect (length (filterList (listDir "${folder}/notes" ?: [], \entry => endsWith entry "/")), 2))
+        countOf ((filterList (listDir "${folder}/notes" ?: [], \entry => endsWith entry "/")), 2))
     forEachList ([{ worker = 2, workers = 2 }, { worker = -1, workers = 2 }, { worker = 0, workers = 65 }], \bad =>
         failsWith (maker (song, folder, bad.worker, bad.workers), "A maker needs its number, from 0, and the count of makers, at most 64."))
 
 // A track that never sounds, on the pluck's instrument.
-restTrack () = freshTrack ("rest", daw::PluckInstrument(brightness = 0.7, decay = 0.9))
+restTrack () = onPluck ("rest")
 
 // True when a lane press grabs the scrollbar.
 scrollPress outcome = match outcome
@@ -930,22 +963,32 @@ picksTrack (editor, x, y, index, bar) = laneAction (editor, x, y, synth::PickTra
 // The names of the tracks the lanes show, first lane first.
 laneLabels editor = mapList (synth::TimelineView::laneAccess editor, \a => a.accessLabel)
 
+// True when a shape is one of the scrollbar's rectangles at x = 1119..1124.
+scrollShape shape = match shape
+    ui::Rect x _ w _ _ _ _ => x == 1121.5 && w == 5.0
+    _ => false
+
+// The scrollbar's rectangles `editor` draws.
+scrollShapes editor = filterList (synth::TimelineView::shapes editor, scrollShape)
+
 // [DAW-LAYOUT-FILL] [DAW-TESTS] Ten tracks scroll in seven lanes: a press anywhere on the 217-point bar puts the
 // thumb's middle under it, clamped to the first and last page; outside the bar, or with seven tracks or fewer,
 // nothing scrolls. The scrolled lanes draw, name and pick the tracks now in view, and a track kept in view moves
 // the lanes no further than it must.
 scrollJourney lined =
-    ten = lined(song = timeline (mapList (toList (range (0, 10)), \i => barLined (freshTrack ("lane ${i}", daw::PluckInstrument(brightness = 0.7, decay = 0.9))))), track = 0, laneTop = 0)
+    ten = lined(song = timeline (mapList (toList (range (0, 10)), \i => barLined (onPluck ("lane ${i}")))), track = 0, laneTop = 0)
+    few = [lined, ten(song = timeline (mapList (toList (range (0, 7)), \_ => pluckTrack ())))]
+    countOf (scrollShapes ten, 2)
+    forEachList (few, \short => countOf (scrollShapes short, 0))
     forEachList ([{ y = 221.0, top = 0 }, { y = 250.0, top = 0 }, { y = 300.0, top = 0 }, { y = 320.0, top = 1 }, { y = 329.5, top = 2 }, { y = 380.0, top = 3 }, { y = 437.9, top = 3 }], \row =>
         forEachList ([1113.0, 1121.0, 1131.9], \x => scrollsTo (ten, x, row.y, row.top)))
     forEachList ([{ x = 1112.9, y = 300.0 }, { x = 1132.0, y = 300.0 }, { x = 1121.0, y = 220.9 }, { x = 1121.0, y = 438.0 }], \point =>
         expect (scrollPress (synth::TimelineView::laneAt (ten, point.x, point.y)), false))
-    forEachList ([lined, ten(song = timeline (mapList (toList (range (0, 7)), \_ => pluckTrack ())))], \few =>
-        expect (scrollPress (synth::TimelineView::laneAt (few, 1121.0, 300.0)), false))
+    forEachList (few, \short => expect (scrollPress (synth::TimelineView::laneAt (short, 1121.0, 300.0)), false))
     expect (laneLabels ten, ["Track 1", "Track 2", "Track 3", "Track 4", "Track 5", "Track 6", "Track 7"])
     down = synth::TimelineView::scrolled (ten, 2)
     expect ([down.laneTop, down.revision], [2, satAdd ten.revision 1])
-    expect (length down.laneTraces, 10)
+    countOf (down.laneTraces, 10)
     expect (laneLabels down, ["Track 3", "Track 4", "Track 5", "Track 6", "Track 7", "Track 8", "Track 9"])
     expect ((synth::TimelineView::scrolled (down, 2)).revision, down.revision)
     // The first lane now holds track 3, the last track 9.
@@ -967,7 +1010,7 @@ barLineJourney ready =
     // [DAW-HEADER] The header holds the page tabs and the transport; every other command is in the menu bar.
     headerLabels (ready, ["Timeline", "Track patch", "Bus routing", "Return to start", "Play"], 1)
     headerLabels (ready, ["Render song", "Open song", "Save project", "Keyboard", "Play bars", "Stop"], 0)
-    expect (length (synth::TimelineView::headerAreas ready), 8)
+    countOf ((synth::TimelineView::headerAreas ready), 8)
     // The song overview has one column per bar of the song.
     lengths (synth::Header::overview lined.song, 4, synth::Header::overview (timeline []), 1)
     expect (synth::TimelineGeometry::playableBar (-1.0, 16.0, 4.0), 0.0)
@@ -979,7 +1022,7 @@ barLineJourney ready =
     headerAction (ready, 4, synth::PlaySong)
 
 // The header holds each of `labels` exactly `count` times.
-headerLabels (editor, labels, count) = forEachList (labels, \label => expect (length (labelled (editor, label)), count))
+headerLabels (editor, labels, count) = forEachList (labels, \label => countOf ((labelled (editor, label)), count))
 
 // The header's control at `index` runs `action`.
 headerAction (editor, index, action) = expect (synth::Header::songAction (editor, index), action)
@@ -996,7 +1039,7 @@ stopJourney ready =
     expect (songStopAt idle, -1)
     live = stopsWhen (idle, "daw-song:live:project")
     expect (songStopAt (synth::DawSession::stop live).stepStore, -1)
-    ended = synth::DawSession::completed (live, live.songTicket, rendererSaid "")
+    ended = rendererDone (live, live.songTicket, "")
     expect (songStopAt ended.stepStore, -1)
     _rendering = stopsWhen (idle, "daw-song:render:project")
     expect (synth::EditorView::toolbarAt (idle, 900.0, 32.0) ?: -1, -1)
@@ -1017,7 +1060,7 @@ stopsWhen (editor, ticket) =
 refusedPlay (editor, message) = said (synth::DawSession::play editor, "", message)
 
 // A request on another ticket completes while the song plays from beat 5.
-elsewhere (editor) = synth::DawSession::completed (editor(playStart = 5), "daw-song:other", rendererSaid "")
+elsewhere (editor) = rendererDone (editor(playStart = 5), "daw-song:other", "")
 
 // No lane under (`x`, `y`).
 noLane (editor, x, y) = failsWith (synth::TimelineView::laneAt (editor, x, y), "No lane here.")
@@ -1038,17 +1081,17 @@ transportJourney () =
     refusedPlay (ready(workerPath = ""), "Launch Perception Studio with its audio worker to play the song.")
     idle = synth::DawSession::framed (ready, 1.0)
     expect (idle.stepStore.playBeat, -1.0)
-    expect (length idle.requests, 0)
+    countOf (idle.requests, 0)
     first = synth::DawSession::play ready
     streamsBars24 first
-    savedAs (song (), "${liveFolder ()}/project.json")
-    said (synth::DawSession::play first.stepStore, liveTicket (), theSongIsAlready)
-    expect (length (synth::DawSession::play first.stepStore).requests, 0)
+    savedProject (song (), liveFolder ())
+    busyPlay (first.stepStore, liveTicket ())
+    countOf ((synth::DawSession::play first.stepStore).requests, 0)
     followJourney first.stepStore
     // The start marker moves while the song plays; the stream launched is the one that ends.
     moved = first.stepStore
     said (elsewhere moved, liveTicket (), playingBars24)
-    over = synth::DawSession::completed (moved(playStart = 5), liveTicket (), rendererSaid "")
+    over = rendererDone (moved(playStart = 5), liveTicket (), "")
     said (over, "", "Bridge finished.")
     halted (over, [ui::Animate(animated = false)])
     succeeds (writeFile "${liveFolder ()}/fault.txt" "Track keys: unknown patch setting.\n", \_ => expect (true, true))
@@ -1056,7 +1099,7 @@ transportJourney () =
     said (synth::DawSession::completed (first.stepStore, liveTicket (), Error(message = "The audio device failed.")), "", "Song playback failed: The audio device failed.")
     again = synth::DawSession::play ready
     streamsBars24 again
-    expect (fileRead "${liveFolder ()}/fault.txt", "")
+    liveEmpty "fault.txt"
     resumed = again.stepStore
     playing = elsewhere resumed
     stopped = synth::DawSession::stop (framedAfter (playing.stepStore, deviceSaid (48000, 0, "true"), 0.25))
@@ -1102,11 +1145,12 @@ closeTo (got, want) = expect (abs (got - want) <= 0.000000001, true)
 sampleAt (side, index, want) = closeTo (listGet side index ?: -1.0, want)
 
 // A stereo pair centred at `level`: frame `i` of each side at its share under the pan law.
-centred (pair, i, level) =
-    sampleAt (pair.left, i, level * daw::ArrangeMath::panLeft 0.0)
-    sampleAt (pair.right, i, level * daw::ArrangeMath::panRight 0.0)
+centred (pair, i, level) = forEachList ([{ side = pair.left, share = daw::ArrangeMath::panLeft 0.0 }, { side = pair.right, share = daw::ArrangeMath::panRight 0.0 }], \s => sampleAt (s.side, i, level * s.share))
 
 routedTo (song, buses) = song(buses = buses)
+
+// The master mix of `song` with `buses` declared, over `groups`.
+mastered (song, buses, groups) = daw::BusMix::mastered (routedTo (song, buses), groups)
 
 shaped bus = bus(gain = 2.0, equaliser = daw::Equaliser(low = 6.0, mid = 0.0, high = -6.0))
 
@@ -1132,27 +1176,30 @@ boosted master =
 
 keyedRoute buses =
     expect (buses.left, [])
-    expect (length buses.groups, 1)
+    countOf (buses.groups, 1)
     reads (listGet buses.groups 0, \group => padsGroup (group, 10))
-    expect (length buses.keys, 1)
+    countOf (buses.keys, 1)
     expect ((listGet buses.keys 0 ?: daw::Keyed(name = "", samples = [])).name, "bell")
 
 // The pads group of `frames` frames.
 padsGroup (group, frames) =
     expect (group.name, "pads")
-    expect (length group.left, frames)
+    countOf (group.left, frames)
+
+// The tracks whose `read` gives `want`.
+tracksWith (read, want, tracks) = filterList (tracks, \t => read t == want)
 
 // The tracks routed to `bus`.
-onBus (bus, tracks) = filterList (tracks, \t => t.bus == bus)
+onBus (bus, tracks) = tracksWith (\t => t.bus, bus, tracks)
 
 projectBuses song =
-    expect (length song.buses, 1)
+    countOf (song.buses, 1)
     succeeds (daw::BusMix::named (song, "pads"), \bus => expect (bus.compressor.sidechain, "kick"))
     countOf (onBus ("pads", song.tracks), 2)
     countOf (onBus ("", song.tracks), 15)
-    expect ([daw::BusMix::keys (song, "kick"), daw::BusMix::keys (song, "glow")], [true, false])
+    readings (\bus => daw::BusMix::keys (song, bus), ["kick", "glow"], [true, false])
     failsWith (daw::BusMix::named (song, "drums"), "Bus drums is not in the song.")
-    encoded (song, \text => decoded (text, \again => expect (structuralEquals (again.buses, song.buses), true)))
+    encoded (song, \text => decoded (text, \again => alike (again.buses, song.buses)))
 
 // [DAW-MIX-BUS-OUTPUT] Run every processor once, even with the downstream bus declared first.
 busChain song =
@@ -1161,7 +1208,7 @@ busChain song =
     printBus = flat(name = "Print", gain = 0.5, output = "Glue")
     glue = flat(name = "Glue", gain = 0.25)
     forEachList ([[glue, printBus, pads], [pads, glue, printBus]], \order =>
-        succeeds (daw::BusMix::mastered (routedTo (song, order), grouped ()), \master =>
+        succeeds (mastered (song, order, grouped ()), \master =>
             sampleAt (master.left, 150, 0.0625)
             sampleAt (master.right, 150, 0.03125)))
     project = routedTo (song, [glue, printBus, pads])
@@ -1172,20 +1219,21 @@ busChain song =
 busJourney () =
     song = timeline [bellTrack ()]
     busChain song
+    // Each bus layout mastered over the shipped groups; with no groups behind it a bus carries nothing to Master.
     forEachList ([
-    { buses = [padsBus (4.0, "kick")], groups = grouped (), check = ducking },
-    { buses = [padsBus (1.0, "kick")], groups = grouped (), check = \master => sampleAt (master.left, 150, 0.5) },
-    { buses = [padsBus (4.0, "")], groups = grouped (), check = selfKeyed },
-    { buses = [shaped (padsBus (1.0, ""))], groups = grouped (), check = boosted },
-    { buses = [padsBus (4.0, "kick")], groups = daw::Arrangements::empty, check = \master => expect (master.left, []) },
-    { buses = [], groups = grouped (), check = \master => expect (master.left, []) }], \row =>
-        succeeds (daw::BusMix::mastered (routedTo (song, row.buses), row.groups), row.check))
-    failsWith (daw::BusMix::mastered (routedTo (song, [padsBus (4.0, "snare")]), grouped ()), "Bus pads: sidechain snare is not a track in the song.")
-    forEachList ([0.5, 21.0], \ratio => failsWith (daw::BusMix::mastered (routedTo (song, [padsBus (ratio, "kick")]), grouped ()), "Bus pads: gain must be 0 to 4, EQ -24 to 24 dB, ratio 1 to 20, knee 0 to 24 dB, attack and release 0 to 2 s."))
+    { buses = [padsBus (4.0, "kick")], check = ducking },
+    { buses = [padsBus (1.0, "kick")], check = \master => sampleAt (master.left, 150, 0.5) },
+    { buses = [padsBus (4.0, "")], check = selfKeyed },
+    { buses = [shaped (padsBus (1.0, ""))], check = boosted },
+    { buses = [], check = \master => expect (master.left, []) }], \row =>
+        succeeds (mastered (song, row.buses, grouped ()), row.check))
+    succeeds (mastered (song, [padsBus (4.0, "kick")], daw::Arrangements::empty), \master => expect (master.left, []))
+    failsWith (mastered (song, [padsBus (4.0, "snare")], grouped ()), "Bus pads: sidechain snare is not a track in the song.")
+    forEachList ([0.5, 21.0], \ratio => failsWith (mastered (song, [padsBus (ratio, "kick")], grouped ()), "Bus pads: gain must be 0 to 4, EQ -24 to 24 dB, ratio 1 to 20, knee 0 to 24 dB, attack and release 0 to 2 s."))
     routed = timeline [onPads (bellTrack ())]
     failsWith (trackBuses (routed, daw::Arrangements::empty, onPads (bellTrack ()), 10), "bell: Bus pads is not in the song.")
     succeeds (trackBuses (routedTo (routed, [padsBus (4.0, "bell")]), daw::Arrangements::empty, onPads (bellTrack ()), 10), keyedRoute)
-    succeeds (readFile (signalflow::App::fromRepository "src/studio/tracks/codex-version.json"), \text => decoded (text, projectBuses))
+    shipped ("codex-version.json", projectBuses)
 
 journeyTest ("bus EQ passes at 0 dB, the sidechain ducks a bus by exactly its curve, routing and project buses are checked", busJourney)
 
@@ -1194,10 +1242,10 @@ journeyTest ("arrangements lay tracks on the buses with exact pan and send, plac
 // [SYNTH-SHOWCASE] Open the shipped project, round-trip each wired patch through the studio,
 // and sound the two voices whose event, control and stereo lanes cross channel boundaries.
 showcasePatch (voice, routing) =
-    preview = beamed (60, 0.0, 0.03, 1.0)
+    preview = struck (60, 0.0, 0.03, 1.0)
     succeeds (daw::PatchVoices::patched (preview, routing), \graph =>
         succeeds (daw::PatchRecords::routed (routing, graph), \saved =>
-            succeeds (daw::PatchVoices::patched (preview, saved), \again => expect (structuralEquals (graph, again), true))))
+            gives (daw::PatchVoices::patched (preview, saved), graph)))
     match voice.name == "Spore wheel" || voice.name == "Rivet pulse"
         true => succeeds (sampledAt (preview, voice.instrument, 138.0), \samples =>
             expect (length samples > 1000, true)
@@ -1205,7 +1253,7 @@ showcasePatch (voice, routing) =
         false => scoredVoice voice
 
 showcaseKinds voice = match voice.instrument
-    daw::PatchInstrument routing => mapList (routing.nodes, \n => n.component)
+    daw::PatchInstrument routing => components routing.nodes
     _ => []
 
 showcaseVoice voice = match voice.instrument
@@ -1217,17 +1265,23 @@ showcaseProject project =
     forEachList (["sine", "operator", "additive", "wavetable", "exciter", "bowed", "resonator", "modal", "waveguide", "strikeComb", "fractionalDelay", "lossFilter", "allpass", "lowpass", "modulatedLowpass", "shaper", "shifter", "spectral", "pitchShifter", "smoother", "reverb", "grainCloud", "lfo", "gain", "modulatedGain", "stereoModulatedGain", "mixer", "delay", "midiNote", "midiOscillator", "stereo", "split", "join", "route", "downmix", "stereoOutput", "output"], \kind => expect (ui::Lists::any (kinds, \name => name == kind), true))
     succeeds (trackNamed ("Rivet pulse", project.tracks), \t =>
         expect (t.bus, "Objects")
-        expect (structuralEquals (t.sends, [audioSend (6, "Undertow", 0.06)]), true))
+        alike (t.sends, [audioSend (6, "Undertow", 0.06)]))
     pins = onBus ("Pin bed", project.tracks)
     expect (mapList (pins, \t => t.name), ["Glass pins", "Glass filament", "Porcelain bell"])
     succeeds (daw::BusPaths::path (project.buses, "Pin bed"), \path => expect (path, ["Pin bed", "Objects", "Master"]))
     forEachList (project.tracks, showcaseVoice)
 
+// A list with something in it.
+filled (list) = expect (length list > 0, true)
+
 // A track carries its notes.
-scoredVoice voice = expect (length voice.notes > 0, true)
+scoredVoice voice = filled voice.notes
 
 // A project opens with its tracks.
-playable song = expect (length song.tracks > 0, true)
+playable song = filled song.tracks
+
+// The shipped song `name` under src/studio/tracks, read back and checked.
+shipped (name, check) = succeeds (readFile (signalflow::App::fromRepository "src/studio/tracks/${name}"), \text => decoded (text, check))
 
 // The tracks named `name`.
 trackNamed (name, tracks) = ui::Lists::find (tracks, \t => t.name == name)
@@ -1236,11 +1290,19 @@ trackNamed (name, tracks) = ui::Lists::find (tracks, \t => t.name == name)
 audioSend (source, bus, level) = daw::AudioSend(sendId = 1, source = source, outlet = 0, bus = bus, level = level, enabled = true)
 
 // The shipped Silt Relay project: every wired synth family, and its granular and MIDI channel paths sounding.
-showcaseJourney () = succeeds (readFile (signalflow::App::fromRepository "src/studio/tracks/silt-relay.json"), \source => decoded (source, showcaseProject))
+showcaseJourney () = shipped ("silt-relay.json", showcaseProject)
 
 journeyTest ("Silt Relay opens its wired synth families and sounds its granular and MIDI channel paths", showcaseJourney)
 
 journeyTest ("every synthesis family plays a real, finite, repeatable note through the song renderer, pitched ones in tune", familiesJourney)
+
+test ("a module dragged by its title follows the pointer at three viewport shapes and every move reuses each card and the scenery already drawn", \() => Runtime::guarded (\() => hosted cardDragJourney))
+
+journeyTest ("[DAW-MODULATORS] an ADSR envelope in a track patch rises, falls to its sustain, releases at its MIDI gate and is silent after, at three settings, the same each time", envelopeNoteJourney)
+journeyTest ("[DAW-MODULATORS] [STUDIO-ROUTING-MODULATION] an LFO moving a gain dial sets the note's level at its crest and trough for three depths, saves and reopens with the song, and older songs open unmodulated", tremoloJourney)
+journeyTest ("[DAW-MODULATORS] a synced LFO runs at the song's tempo and a free-running one continues the song's cycle where a retriggered one starts on its note, for notes at three places at two tempos", songTimingJourney)
+journeyTest ("[DAW-MODULATORS] overlapping notes on a patch track each run their own envelope and LFO, retriggered or free-running, so together they sound as each note alone, summed", polyphonicJourney)
+journeyTest ("[DAW-MODULATORS] the envelope's card draws its attack, decay, sustain and release at five curves across the card, and other modules draw no trace", envelopeCardJourney)
 
 journeyTest ("two internal audio sends survive a project round trip and sum before the track fader", tapJourney)
 
@@ -1265,11 +1327,11 @@ violetKickJourney () =
     use song <- decoded (source)
     use kick <- succeeds (trackNamed ("Kick", song.tracks))
     routing = daw::TrackPatches::routing kick.instrument
-    expect (structuralEquals (mapList (routing.nodes, \n => n.component), ["sample", "output"]), true)
+    alike (components routing.nodes, ["sample", "output"])
     use n <- reads (listGet routing.nodes 0)
     expect (daw::PatchVoices::fileName n.asset, "808-kick.wav")
     use resource <- succeeds (daw::PatchVoices::sampled (signalflow::App::fromRepository n.asset))
-    note = beamed (32, 0.0, 0.2, 1.0)
+    note = struck (32, 0.0, 0.2, 1.0)
     use audio <- succeeds (trackPart (timeline [kick], kick(notes = [note]), 256))
     forEachList ([48, 64, 127, 255], \i => reads (listGet audio i, \actual => reads (listGet resource.samples i, \wanted => closeTo (actual, wanted))))
 

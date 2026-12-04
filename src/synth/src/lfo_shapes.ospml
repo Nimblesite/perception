@@ -1,0 +1,118 @@
+// [DAW-MODULATORS] The LFO's shapes as closed forms of its position: whole cycles run plus the phase in the cycle.
+namespace synth
+
+(** Seven unipolar shapes of a cycle number and the phase within it. The random shapes draw one seeded Park–Miller value per whole
+    cycle, so a position alone fixes the value and any block partition plays the same curve. *)
+module LfoShapes
+    (** The shapes in selector order: 0 sine, 1 triangle, 2 ramp up, 3 ramp down, 4 square, 5 sample and hold, 6 smoothed random.
+    # Examples
+    ```osprey
+    print "${length (LfoShapes::shapes ())}"
+    ```
+    ```output
+    7
+    ```
+    *)
+    export shapes () = [LfoSine, LfoTriangle, LfoRampUp, LfoRampDown, LfoSquare, LfoHold, LfoDrift]
+
+    (** The value from 0 to 1 that cycle `cycle` draws.
+    # Examples
+    ```osprey
+    print "${LfoShapes::drawn 0.0 == LfoShapes::drawn 0.0} ${LfoShapes::drawn 0.0 == LfoShapes::drawn 1.0}"
+    ```
+    ```output
+    true false
+    ```
+    *)
+    export drawn cycle = GrainMath::uniform (0.0, 1.0, GrainMath::nextSeed (GrainMath::nextSeed (GrainMath::streamSeed (1.0, cycle))))
+
+    (** The shape's value `within` (0 to 1) cycle number `cycle`, with a square's high part `width` of each cycle.
+    # Examples
+    ```osprey
+    print "${LfoShapes::shaped (LfoSine, 0.5, 0.0, 0.25)} ${LfoShapes::shaped (LfoTriangle, 0.5, 2.0, 0.25)} ${LfoShapes::shaped (LfoRampDown, 0.5, 0.0, 0.75)} ${LfoShapes::shaped (LfoSquare, 0.3, 0.0, 0.25)}"
+    ```
+    ```output
+    1.0 0.5 0.25 1.0
+    ```
+    *)
+    export shaped (shape, width, cycle, within) = match shape
+        LfoSine => Waves::unipolar (Waves::sine within)
+        LfoTriangle => 1.0 - abs (2.0 * within - 1.0)
+        LfoRampUp => within
+        LfoRampDown => 1.0 - within
+        LfoSquare => high (within < width)
+        LfoHold => drawn cycle
+        LfoDrift => drawn cycle + (drawn (cycle + 1.0) - drawn cycle) * within
+
+    high on = match on
+        true => 1.0
+        false => 0.0
+
+    // A running LFO keeps its phase in `phase`, its whole cycles run in `integratorOne` and its samples run in `integratorTwo`.
+    advanced (held, step) =
+        next = Waves::wrap (held.phase + step)
+        held(phase = next, integratorOne = held.integratorOne + high (next < held.phase), integratorTwo = held.integratorTwo + 1.0)
+
+    // [DAW-MODULATORS] Note values as whole beats over a divisor: whole to thirty-second, straight, dotted and triplet.
+    noteValues () = [[4.0, 1.0], [6.0, 1.0], [8.0, 3.0], [2.0, 1.0], [3.0, 1.0], [4.0, 3.0], [1.0, 1.0], [3.0, 2.0], [2.0, 3.0], [1.0, 2.0], [3.0, 4.0], [1.0, 3.0], [1.0, 4.0], [3.0, 8.0], [1.0, 6.0], [1.0, 8.0], [3.0, 16.0], [1.0, 12.0]]
+
+    // Cycles run by sample `k` of a voice `origin` seconds into the song. Synced cycles are a ratio of whole numbers,
+    // so a cycle that ends on a frame ends exactly however long the song runs.
+    cycles (rate, set, k) = match set.sync == 1.0
+        true => ((start set * rate + k) * set.tempo * (listGet set.note 1 ?: 1.0)) / (60.0 * rate * (listGet set.note 0 ?: 1.0))
+        false => (start set + k / rate) * set.frequency
+
+    // A voice that retriggers starts its cycle on its note; a free-running one continues the song's from `origin`.
+    start set = match set.retrigger == 1.0
+        true => 0.0
+        false => set.origin
+
+    // Depth grows from none to full over the fade; bipolar output swings that depth either side of zero.
+    output (rate, set, k, value) =
+        share = match set.fade > 0.0 && k / rate < set.fade
+            true => k / rate / set.fade
+            false => 1.0
+        reach = set.depth * share
+        match set.polarity == 1.0
+            true => reach * (2.0 * value - 1.0)
+            false => 1.0 - reach + reach * value
+
+    // The value at the held position: accumulated for a free Hertz LFO from the song's start, else whole cycles of the sample count.
+    positioned (rate, held, shape, set) = match set.sync == 1.0 || start set > 0.0
+        false =>
+            moved = held.phase + set.offset
+            { value = shaped (shape, set.width, held.integratorOne + floor moved, Waves::wrap moved), next = advanced (held, set.frequency / rate) }
+        true =>
+            moved = cycles (rate, set, held.integratorTwo) + set.offset
+            { value = shaped (shape, set.width, floor moved, Waves::wrap moved), next = held(integratorTwo = held.integratorTwo + 1.0) }
+
+    timing set = (set.sync == 0.0 || set.sync == 1.0) && (set.polarity == 0.0 || set.polarity == 1.0) && (set.retrigger == 0.0 || set.retrigger == 1.0) && Ranges::within (set.tempo, 20.0, 400.0) && Ranges::within (set.fade, 0.0, 10.0) && Ranges::within (set.origin, 0.0, 86400.0)
+
+    (** One sample: `1 - depth + depth × shape` at the running position plus the phase offset, then the phase advances.
+    # Examples
+    ```osprey
+    snapshot = Parameters::initial (Graph(modulations = [], nodes = [Components::lfo (1, 2.0)], cables = []))
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    frame = SampleFrame(states = [RenderInputs::initialState (Components::lfo (1, 2.0))], values = [])
+    print "${arithmetic (\() => Outcomes::carried (LfoShapes::step (48000.0, snapshot, frame, RenderInputs::initialState (Components::lfo (1, 2.0))), \next => RenderInputs::sample (next, 1)))}"
+    ```
+    ```output
+    Success(0.5)
+    ```
+    *)
+    export step (rate, snapshot, frame, held) = Outcomes::carried (Outcomes::every (["frequency", "shape", "phase", "width", "depth", "sync", "division", "tempo", "fade", "polarity", "origin", "retrigger"], \key => RenderInputs::parameter (snapshot, held.identity, key)), \values => read (rate, frame, held, values))
+
+    read (rate, frame, held, values) = match values
+        [frequency, selector, offset, width, depth, sync, division, tempo, fade, polarity, origin, retrigger] => Outcomes::carried (Outcomes::chosen (selector, shapes (), "Unknown LFO shape."), \shape => Outcomes::carried (Outcomes::chosen (division, noteValues (), "Unknown LFO note value."), \note => swept (rate, frame, held, shape, { frequency = frequency, offset = offset, width = width, depth = depth, sync = sync, note = note, tempo = tempo, fade = fade, polarity = polarity, origin = origin, retrigger = retrigger })))
+        _ => Error(message = MissingResource(detail = "Required render parameter is missing."))
+
+    swept (rate, frame, held, shape, set) = match set.frequency >= 0.0 && set.frequency < rate * 0.5 && Ranges::within (set.offset, 0.0, 1.0) && Ranges::within (set.width, 0.01, 0.99) && Ranges::within (set.depth, 0.0, 1.0)
+        false => Error(message = InvalidConfiguration(detail = "Invalid LFO rate, phase, width or depth."))
+        true => match timing set
+            false => Error(message = InvalidConfiguration(detail = "Invalid LFO timing."))
+            true =>
+                at = positioned (rate, held, shape, set)
+                Success(value = RenderInputs::emitted (frame, at.next, output (rate, set, held.integratorTwo, at.value)))

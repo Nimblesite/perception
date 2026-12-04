@@ -8,7 +8,7 @@ DAW_MAKE = $(MAKE) -f scripts/make/perception.mk
 	daw-icon daw-events-headless daw-playback-rate daw-profile daw-video perception-website
 
 ## canary: Perception's major end-to-end checks, which ospreylang runs on every CI build
-##         [REPO-SPLIT-CANARY]: the OSC package's doctests and journeys, the synth package journeys, Perception Studio's host-free journeys, the offline song renderer
+##         [REPO-SPLIT-CANARY]: the OSC package's doctests and journeys, the synth package journeys, Perception Studio's host-free journeys, Light Orchestra's journeys, the offline song renderer
 ##         compiled under ARC, and on macOS the daw replaying smoke.jsonl in the GPUI host.
 ##         PERCEPTION_COVERAGE=<file> writes the journeys' line coverage there for scripts/coverage.mjs.
 PERCEPTION_COVERAGE ?=
@@ -18,6 +18,7 @@ canary: $(if $(filter Darwin,$(UNAME_S)),_runtime_macos_arc)
 	$(BIN) test src/osc/tests$(if $(PERCEPTION_COVERAGE), --coverage-json $(basename $(PERCEPTION_COVERAGE))-osc.json)
 	$(BIN) test src/synth/tests$(if $(PERCEPTION_COVERAGE), --coverage-json $(basename $(PERCEPTION_COVERAGE))-synth.json)
 	$(BIN) test src/studio/test$(if $(PERCEPTION_COVERAGE), --coverage-json $(PERCEPTION_COVERAGE))
+	$(BIN) test src/osprey/examples/pocket_orchestra/test
 	mkdir -p target/daw
 	$(BIN) build src/studio/render --memory=arc --quiet -o target/daw/daw
 	$(if $(filter Darwin,$(UNAME_S)),OSPREY_BIN="$(CURDIR)/$(BIN)" bash src/studio/run.sh --smoke)
@@ -28,11 +29,11 @@ canary: $(if $(filter Darwin,$(UNAME_S)),_runtime_macos_arc)
 ##                  build [CI-LINT]. scripts/lint.sh checks everything else.
 HUNT_DRIVERS := src/synth/hunt/wave:24 src/synth/hunt/worker:16 src/studio/hunt/project:3 src/studio/hunt/plugin:8 src/osc/hunt/packet:16 src/studio/hunt/osc:12
 # Heaviest first, so the longest checks start at once and the slowest bounds the step, not the last one queued.
-LINT_PROJECTS := src/studio/test src/studio $(foreach driver,$(HUNT_DRIVERS),$(firstword $(subst :, ,$(driver)))) src/studio/render src/synth/tests src/synth src/osc/tests src/osc
+LINT_PROJECTS := src/studio/test src/studio $(foreach driver,$(HUNT_DRIVERS),$(firstword $(subst :, ,$(driver)))) src/studio/render src/synth/tests src/synth src/osc/tests src/osc src/osprey/examples/pocket_orchestra/test src/osprey/examples/pocket_orchestra/kernel
 perception-lint:
 	@! $(DAW_MAKE) -n -q compiler 2>&1 >/dev/null | grep "warning: overriding" || { echo "a Perception target shares an ospreylang target's name: rename it [CI-LINT]"; false; }
 	printf '%s\n' $(LINT_PROJECTS) | xargs -P $$(getconf _NPROCESSORS_ONLN) -I{} nice $(BIN) --check --warnings-as-errors {}
-	$(BIN) fmt --check src/osc src/synth src/studio
+	$(BIN) fmt --check src/osc src/synth src/studio src/osprey/examples/pocket_orchestra
 
 ## perception-hunt: [CI-HUNT] KLEE symbolic execution (`osprey hunt`) of every driver in HUNT_DRIVERS (<project>:<symbolic
 ##                  input bytes>): untrusted WAV files, VST3 worker replies, song projects, plug-in documents and OSC packets. A
@@ -221,3 +222,31 @@ synth-vst-spectrum:
 .PHONY: synth-vst-editors
 synth-vst-editors:
 	node src/toolchain/hosts/synth_vst/editors.mjs "$(VST3_FOLDER)"
+
+## pocket-orchestra-headless: [ORCHESTRA-PLAN-ENSEMBLE] Light Orchestra's real native server and phone browser journeys,
+##                            capturing PCM without an audio device, after the sanitizer ring race (macOS).
+.PHONY: pocket-orchestra-headless pocket-orchestra _pocket-orchestra-ring
+pocket-orchestra-headless: _pocket-orchestra-ring _runtime_macos_arc
+	OSPREY_BIN="$(CURDIR)/$(BIN)" bash src/toolchain/hosts/swift/orchestra/build.sh
+	node src/toolchain/targets/macos/tests/pocket-orchestra.mjs
+
+## pocket-orchestra: The same controller journeys with the native window, visible browsers and the Mac's audio device.
+pocket-orchestra: _pocket-orchestra-ring _runtime_macos_arc
+	OSPREY_BIN="$(CURDIR)/$(BIN)" bash src/toolchain/hosts/swift/orchestra/build.sh
+	ORCHESTRA_DEVICE_TEST=1 node src/toolchain/targets/macos/tests/pocket-orchestra.mjs
+
+## _pocket-orchestra-ring: Race Light Orchestra's audio producer and callback under the address and undefined-behaviour sanitizers.
+_pocket-orchestra-ring:
+	@mkdir -p target/orchestra
+	clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g src/toolchain/targets/macos/tests/orchestra-ring.c src/toolchain/hosts/swift/orchestra/audio_ring.c -o target/orchestra/ring-test
+	python3 -c 'import subprocess; subprocess.run(["target/orchestra/ring-test"], check=True, timeout=20)'
+
+## _pocket-orchestra-open: Build and open Light Orchestra: this Mac plays audio, phones join by QR code and WebSocket.
+.PHONY: _pocket-orchestra-open _pocket-orchestra-models
+_pocket-orchestra-open: _runtime_macos_arc
+	OSPREY_BIN="$(CURDIR)/$(BIN)" bash src/toolchain/hosts/swift/orchestra/build.sh
+	open "$(CURDIR)/target/orchestra/Light Orchestra.app"
+
+## _pocket-orchestra-models: Generate Light Orchestra's native audio models from audio.td; set TYPEDIAGRAM_DIST.
+_pocket-orchestra-models:
+	node scripts/make/osprey-schema.mjs "$(TYPEDIAGRAM_DIST)" src/toolchain/hosts/swift/orchestra/audio.td src/toolchain/hosts/swift/orchestra/AudioModels.swift orchestra

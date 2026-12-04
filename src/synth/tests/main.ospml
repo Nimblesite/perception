@@ -39,13 +39,13 @@ registerFormulaJourney ()
 
 test ("route oscillator through gain to output, reject bad wiring and preserve the original patch", \() => arithmetic (\() =>
     source = node (1, synth::Oscillator, [control], [audio])
-    nodes = added ([source, node (2, synth::Amplifier, [audio], [audio]), node (3, synth::Sink, [audio], [])], Graphs::empty)
+    nodes = added ([source, node (2, synth::Amplifier, [audio], [audio]), sinkNode 3], Graphs::empty)
     chain = wired (chainRoute (), nodes)
     prepared (chain, 3)
     expect (length nodes.cables, 0)
     refused (Graphs::add (chain, source), synth::DuplicateNode)
     bad = cable (1, 2)
-    forEachList ([{ bad = cable (1, 3), why = synth::OccupiedInput }, { bad = cable (99, 2), why = synth::MissingNode }, { bad = cable (2, 1), why = synth::IncompatiblePorts }, { bad = bad(outlet = 7), why = synth::InvalidPort }], \r => refused (Graphs::connect (chain, r.bad), r.why))
+    refusedEach ([{ bad = cable (1, 3), why = synth::OccupiedInput }, { bad = cable (99, 2), why = synth::MissingNode }, { bad = cable (2, 1), why = synth::IncompatiblePorts }, { bad = bad(outlet = 7), why = synth::InvalidPort }], \c => Graphs::connect (chain, c))
     refused (Graphs::add (chain, node (4, synth::Delay(samples = 0), [audio], [audio])), synth::InvalidNode)
     corrupted = chain(nodes = listAppend chain.nodes source)
     refused (Graphs::prepare corrupted, synth::DuplicateNode)))
@@ -54,7 +54,7 @@ test ("feedback needs a delay; disconnected components and fan-out have determin
     a = monoNode (1, synth::Amplifier, [audio])
     b = monoNode (2, synth::Filter, [audio])
     graph = added ([a, b], Graphs::empty)
-    looped = wired ([cable (1, 2), cable (2, 1)], graph)
+    looped = wired (loop (1, 2), graph)
     refused (Graphs::prepare looped, synth::Cycle)
     delayed = looped(nodes = [a, b(processor = synth::Delay(samples = 1))])
     valid (Graphs::prepare delayed, \plan =>
@@ -119,25 +119,25 @@ test ("parameter edits publish applied Signals, reject stale revisions, and pres
 
 test ("graph validation covers corrupt persisted metadata, missing endpoints, fan-out and explicit channel adapters", \() => arithmetic (\() =>
     source = oscillatorSource ()
-    output = node (2, synth::Sink, [audio], [])
+    output = sinkNode 2
     graph = added ([source, output], Graphs::empty)
     third = added ([output(identity = 3)], graph)
     fan = wired (fanRoute (), third)
     prepared (fan, 3)
     invalidInlet = cable (1, 2)
-    forEachList ([{ bad = cable (1, 99), why = synth::MissingNode }, { bad = invalidInlet(inlet = 9), why = synth::InvalidPort }], \r => refused (Graphs::connect (graph, r.bad), r.why))
+    refusedEach ([{ bad = cable (1, 99), why = synth::MissingNode }, { bad = invalidInlet(inlet = 9), why = synth::InvalidPort }], \c => Graphs::connect (graph, c))
     refused (Graphs::prepare (graph(cables = [cable (1, 99)])), synth::MissingNode)
     invalidParameter = parameter "cutoff"
     forEachList ([{ bad = source(identity = -1), why = synth::InvalidNode }, { bad = source(outputs = [audio(channels = 0)]), why = synth::InvalidNode }, { bad = source(processor = synth::External(latency = 0, identifier = "")), why = synth::InvalidNode }, { bad = source(parameters = [parameter "cutoff", parameter "cutoff"]), why = synth::DuplicateParameter }, { bad = source(parameters = [invalidParameter(initial = -1.0)]), why = synth::InvalidParameter }], \r => refused (Graphs::add (Graphs::empty, r.bad), r.why))
     stereo = graph(nodes = [source, output(inputs = [audio(channels = 2)])])
-    refused (Graphs::connect (stereo, cable (1, 2)), synth::IncompatiblePorts)
+    refusedCable (stereo, cable (1, 2), synth::IncompatiblePorts)
     outlets = toList (range (2, 2052))
     sinks = mapList (outlets, \identity => output(identity = identity))
     bank = accepted (Graphs::add (graph(nodes = sinks), source))
     routes = mapList (outlets, \identity => cable (1, identity))
     crowded = bank(cables = routes)
     forEachList ([{ frames = 1024, bounded = true }, { frames = 32768, bounded = false }], \c => expect (synth::ClipLayouts::bounded (bank, c.frames), c.bounded))
-    refused (Graphs::connect (crowded, cable (1, 2)), synth::OccupiedInput)
+    refusedCable (crowded, cable (1, 2), synth::OccupiedInput)
     extended = accepted (Graphs::add (crowded, output(identity = 2052)))
     connected = accepted (Graphs::connect (extended, cable (1, 2052)))
     valid (Graphs::prepare connected, \plan =>
@@ -172,16 +172,16 @@ test ("module switches pick the waveform, bypass a module and modulate the filte
 test ("a routed oscillator and gain render exact continuous PCM across unequal blocks", \() => arithmetic (\() =>
     graph = sineChain ()
     kit = running graph
-    whole = renderBlock (kit.plan, kit.parameters, kit.start, 128)
+    whole = kitBlock (kit, kit.start, 128)
     expected = mapList (toList (range (0, 128)), \i => sineAt (0.25, 440.0, i))
-    first = renderBlock (kit.plan, kit.parameters, kit.start, 31)
-    second = renderBlock (kit.plan, kit.parameters, first, 97)
+    first = kitBlock (kit, kit.start, 31)
+    second = kitBlock (kit, first, 97)
     sameSamples (whole.samples, listConcat first.samples second.samples)
     sameSamples (whole.samples, expected)
     expect (whole.position, 128)
     fitGainJourney (graph, whole.samples)
     metersObserved (Renderer::observed (kit.parameters, whole))
-    empty = renderBlock (kit.plan, kit.parameters, whole, 0)
+    empty = kitBlock (kit, whole, 0)
     exactRows ([{ got = empty.position, want = 128 }, { got = length empty.samples, want = 0 }])
     renderRefused (Renderer::block (kit.plan, 0.0, kit.parameters, kit.start, 128))
     forEachList ([-1, 8193], \frames => renderRefused (Renderer::block (kit.plan, 48000.0, kit.parameters, kit.start, frames)))
@@ -249,6 +249,9 @@ routedCarries (route, join, f, out, source) = match source < 0
     true => near (channelOf (route, f, out), 0.0, 0.0)
     false => near (channelOf (route, f, out), channelOf (join, f, source), 0.0)
 
+// Each route-map row's output channel carries its source channel of the join over the 64 frames, or silence where it is -1.
+routedRows (route, join, rows) = forEachList (toList (range (0, 64)), \f => forEachList (rows, \m => routedCarries (route, join, f, m.out, m.src)))
+
 // The five-channel chain ends in route map `routeMap` on 9 and a sink of `width` channels on 10.
 routedChain (routeMap, width) = built (listConcat (channelChain (1, 2, 3, 8, 5)) [Components::routeChannels (9, 5, routeMap), sinkOf (10, width)], listConcat (channelCables (1, 2, 3, 8, 5)) [cable (8, 9), cable (9, 10)])
 
@@ -288,23 +291,23 @@ test ("a five-channel graph duplicates, silences and resizes channels through ex
         withRoute (clips, 8, 9, \join route =>
             clipIs (join, 5, 320)
             clipIs (route, 6, 384)
-            forEachList (frames, \f => forEachList ([{ out = 0, src = 1 }, { out = 1, src = 1 }, { out = 2, src = -1 }, { out = 3, src = 4 }, { out = 4, src = 0 }, { out = 5, src = 0 }], \m => routedCarries (route, join, f, m.out, m.src)))
+            routedRows (route, join, [{ out = 0, src = 1 }, { out = 1, src = 1 }, { out = 2, src = -1 }, { out = 3, src = 4 }, { out = 4, src = 0 }, { out = 5, src = 0 }])
             forEachList (toList (range (0, 5)), \c => forEachList (frames, \f => near (channelOf (join, f, c), channelOf (clipFrom (clips, satAdd 3 c), f, 0), 0.0)))))
     // The same five-channel join shrinks to three: duplicated, duplicated, silenced.
     succeeds (clipsOf (routedChain ([4, 4, -1], 3), 64), \clips =>
         withRoute (clips, 8, 9, \join route =>
             clipIs (route, 3, 192)
-            forEachList (frames, \f => forEachList ([{ out = 0, src = 4 }, { out = 1, src = 4 }, { out = 2, src = -1 }], \m => routedCarries (route, join, f, m.out, m.src)))))))
+            routedRows (route, join, [{ out = 0, src = 4 }, { out = 1, src = 4 }, { out = 2, src = -1 }])))))
 
 test ("channel maps out of range and mismatched channel cables are refused with typed faults", \() => arithmetic (\() =>
     forEachList ([[0, -2], [0, 5], [0, 1, 9]], \entries => refused (Graphs::add (Graphs::empty, Components::routeChannels (1, 5, entries)), synth::InvalidNode))
     refused (Graphs::add (Graphs::empty, Components::routeChannels (1, 4, [])), synth::InvalidNode)
     prepared (added ([Components::routeChannels (1, 2, [0, 1, -1, 0])], Graphs::empty), 1)
-    refused (Graphs::connect (added ([Components::routeChannels (1, 8, [7, 6, 5, 4, 3, 2, 1, 0]), Components::gain (2, 1.0)], Graphs::empty), cable (1, 2)), synth::IncompatiblePorts)
-    refused (Graphs::connect (added ([Components::stereo 1, Components::join (2, 2)], Graphs::empty), cable (1, 2)), synth::IncompatiblePorts)
-    refused (Graphs::connect (added ([Components::join (1, 4), Components::output 2], Graphs::empty), cable (1, 2)), synth::IncompatiblePorts)
+    miswired (Components::routeChannels (1, 8, [7, 6, 5, 4, 3, 2, 1, 0]), Components::gain (2, 1.0))
+    miswired (Components::stereo 1, Components::join (2, 2))
+    miswired (Components::join (1, 4), Components::output 2)
     // Stereo never widens to 5.1 implicitly: without a Route node the cable is refused.
-    refused (Graphs::connect (added ([Components::stereo 1, sinkOf (2, 6)], Graphs::empty), cable (1, 2)), synth::IncompatiblePorts)
+    miswired (Components::stereo 1, sinkOf (2, 6))
     expect (Kinds::kind synth::Split, "synth.split")
     expect (Kinds::kind synth::Join, "synth.join")
     expect (Kinds::kind (synth::Route(channelMap = [0, -1])), "synth.route")
@@ -358,7 +361,7 @@ test ("controller writes stay pending until resolved, then apply with a revision
         stale = Commands::resolve (graph, Commands::pending (done.snapshot, edit))
         rejectedWith (stale, synth::StaleRevision)
         expect (readValue stale.snapshot, 880.0)
-        forEachList ([{ change = edit(value = 0.0), fault = synth::InvalidParameter }, { change = edit(samplePosition = 1), fault = synth::InvalidFrame }, { change = edit(key = "missing"), fault = synth::MissingParameter }, { change = edit(node = 9), fault = synth::MissingNode }], \c => rejectedWith (Commands::resolve (graph, Commands::pending (initial, c.change)), c.fault))
+        forEachList (badEdits edit, \c => rejectedWith (Commands::resolve (graph, Commands::pending (initial, c.change)), c.fault))
         expect (readValue (Commands::resolve (graph, Commands::pending (initial, edit(value = 0.0)))).snapshot, 440.0)
         // A rejected receipt stays rejected.
         rejectedWith (Commands::resolve (graph, stale), synth::StaleRevision)
@@ -375,11 +378,7 @@ test ("the FFT pitch shifter effect is set in semitones and cents within an octa
     forEachList ([{ size = 256, semitones = -12.0, cents = 0.0 }, { size = 1024, semitones = 7.0, cents = 1.955 }, { size = 4096, semitones = 12.0, cents = -100.0 }, { size = 512, semitones = 0.0, cents = 50.0 }], \c =>
         n = Components::pitchShifter (1, c.size, c.semitones, c.cents)
         expect (n.processor, synth::Spectral(size = c.size, hop = intDiv c.size 4))
-        expect (shifterValue (n, "transform"), 6.0)
-        expect (shifterValue (n, "semitones"), c.semitones)
-        expect (shifterValue (n, "cents"), c.cents)
-        expect (shifterValue (n, "keepFormants"), 0.0)
-        expect (shifterValue (n, "mix"), 1.0)
+        exactRows ([{ got = shifterValue (n, "transform"), want = 6.0 }, { got = shifterValue (n, "semitones"), want = c.semitones }, { got = shifterValue (n, "cents"), want = c.cents }, { got = shifterValue (n, "keepFormants"), want = 0.0 }, { got = shifterValue (n, "mix"), want = 1.0 }])
         expect (Kinds::kind n.processor, "synth.spectral"))
     // 2 ^ ((semitones + cents / 100) / 12): an octave doubles, a fifth is 1.4983, a cent is 1.000578.
     forEachList ([{ s = 12.0, c = 0.0, want = 2.0 }, { s = -12.0, c = 0.0, want = 0.5 }, { s = 7.0, c = 0.0, want = 1.4983070768766815 }, { s = 7.0, c = 1.955, want = 1.5 }, { s = 0.0, c = 1.0, want = 1.0005777895065548 }, { s = 0.0, c = -100.0, want = 0.9438743126816935 }, { s = 0.0, c = 0.0, want = 1.0 }], \r => near (SpectralMath::semitoneRatio (r.s, r.c), r.want, 0.00001))
@@ -388,25 +387,26 @@ test ("the FFT pitch shifter effect is set in semitones and cents within an octa
     shiftEdges ()
     blocksJoined ()))
 
-test ("the true-peak brick-wall limiter holds every frame and inter-sample peak inside its ceiling by lookahead, passes quiet signals bit-exact and refuses bad settings", \() => arithmetic limitJourney)
+// Each journey of `journeys` registered as the test its `title` describes.
+registerJourneys (journeys) = forEachList (journeys, \j => test (j.title, \() => arithmetic j.run))
 
-test ("Linkwitz-Riley crossovers of 3 to 5 bands sum to their shared allpass (flat within 1e-8 dB) at 3 rates and 5 split sets, rebuild real signals sample for sample, compress only the band asked, hold every band and the sum under their ceilings and refuse bad splits and settings", \() => arithmetic bandJourney)
+// The limiter, crossover, EQ, modulator, compressor and analyser journeys.
+dynamicsJourneys = [
+{ title = "the true-peak brick-wall limiter holds every frame and inter-sample peak inside its ceiling by lookahead, passes quiet signals bit-exact and refuses bad settings", run = limitJourney },
+{ title = "Linkwitz-Riley crossovers of 3 to 5 bands sum to their shared allpass (flat within 1e-8 dB) at 3 rates and 5 split sets, rebuild real signals sample for sample, compress only the band asked, hold every band and the sum under their ceilings and refuse bad splits and settings", run = bandJourney },
+{ title = "EQ bands sit on both channels, the left, the right, the mid or the side exactly as run by hand, refuse placements a layout cannot take, and glide under automation sample-exact when still, bounded at every extreme and rising smoothly to +12 dB", run = moveJourney },
+{ title = "[DAW-MODULATORS] an ADSR envelope module gated by its notes inlet matches its closed form at every stage, three rates, three velocity depths and four curves, releases from attack, decay and sustain, retriggers legato and from its release, plays the same under any partition and refuses each bad state, note and setting with its reason", run = adsrJourney },
+{ title = "[DAW-MODULATORS] the LFO plays sine, triangle, both ramps, square, sample and hold and smoothed random against their closed forms at 3 rates, 2 speeds, 3 phases and 3 depths, sets a square's width, keeps its old sine bit for bit, holds or glides one seeded value per cycle, plays the same under any partition and refuses each bad setting with its reason", run = lfoJourney },
+{ title = "the parametric EQ equals its analog prototypes in magnitude and phase at 3 rates, 8 shapes, 5 centres, 5 gains, 4 Qs and 8 slopes, meets every landmark, filters swept tones to its response within 0.01 dB, is the identity at 0 dB, stays stable at the extremes and refuses bad bands", run = eqJourney },
+{ title = "the linked compressor settles a held sine on the static curve within 0.01 dB across 7 curves, 5 levels and 3 pitches, keeps one gain for any channel order, silence, repeats and layout, never rises with a louder channel, settles DC on the curve at every detector blend, releases a lone burst faster than dense material even at an instant attack, passes ratio 1, silence and mix 0 untouched and refuses 22 bad settings and layouts", run = compressChannelsJourney },
+{ title = "the limiter releases by program: a lone burst recovers sooner than dense material at three release times", run = limitProgramJourney },
+{ title = "the limiter holds bright tones up to 20 kHz inside the ceiling by their continuous true peak at three ceilings without over-reducing them", run = limitBrightJourney },
+{ title = "the limiter, compressor and EQ refuse NaN and infinite samples on any channel, and applying gains refuses a mismatched length or an impossible ceiling", run = limitGuardJourney },
+{ title = "the limiter links one to eight channels: the gain ignores channel order, silent and repeated channels and mono layout, never rises with a channel more, and keeps every channel under the ceiling at three settings", run = limitChannelsJourney },
+{ title = "the octave-band analyser reads sines of known level in their bands within 0.1 dB, silence at the floor, and refuses bad frames", run = spectrumJourney },
+]
 
-test ("EQ bands sit on both channels, the left, the right, the mid or the side exactly as run by hand, refuse placements a layout cannot take, and glide under automation sample-exact when still, bounded at every extreme and rising smoothly to +12 dB", \() => arithmetic moveJourney)
-
-test ("the parametric EQ equals its analog prototypes in magnitude and phase at 3 rates, 8 shapes, 5 centres, 5 gains, 4 Qs and 8 slopes, meets every landmark, filters swept tones to its response within 0.01 dB, is the identity at 0 dB, stays stable at the extremes and refuses bad bands", \() => arithmetic eqJourney)
-
-test ("the linked compressor settles a held sine on the static curve within 0.01 dB across 7 curves, 5 levels and 3 pitches, keeps one gain for any channel order, silence, repeats and layout, never rises with a louder channel, settles DC on the curve at every detector blend, releases a lone burst faster than dense material even at an instant attack, passes ratio 1, silence and mix 0 untouched and refuses 22 bad settings and layouts", \() => arithmetic compressChannelsJourney)
-
-test ("the limiter releases by program: a lone burst recovers sooner than dense material at three release times", \() => arithmetic limitProgramJourney)
-
-test ("the limiter holds bright tones up to 20 kHz inside the ceiling by their continuous true peak at three ceilings without over-reducing them", \() => arithmetic limitBrightJourney)
-
-test ("the limiter, compressor and EQ refuse NaN and infinite samples on any channel, and applying gains refuses a mismatched length or an impossible ceiling", \() => arithmetic limitGuardJourney)
-
-test ("the limiter links one to eight channels: the gain ignores channel order, silent and repeated channels and mono layout, never rises with a channel more, and keeps every channel under the ceiling at three settings", \() => arithmetic limitChannelsJourney)
-
-test ("the octave-band analyser reads sines of known level in their bands within 0.1 dB, silence at the floor, and refuses bad frames", \() => arithmetic spectrumJourney)
+registerJourneys (dynamicsJourneys)
 
 test ("FFT bins match the direct three-impulse spectrum and recover every sample at all seven frame sizes", \() => arithmetic (\() => forEachList (spectralSizes, fftImpulseJourney)))
 
@@ -414,37 +414,31 @@ registerMeshJourney ()
 registerStringJourney ()
 registerFitJourney ()
 registerTimingJourney ()
+registerModulationJourney ()
+registerLfoTimingJourney ()
 
-test ("a spectral band and bin shift preserve their declared order on both components of every bin", \() => arithmetic seriesOrderJourney)
+// The spectral series, delay, compressor, macro, partial, sample, partition, spectral-control, strike,
+// physical, rebase, edit, send, inspection, knob and activity journeys.
+moduleJourneys = [
+{ title = "a spectral band and bin shift preserve their declared order on both components of every bin", run = seriesOrderJourney },
+{ title = "a delay line retains wall-clock history across sample-rate changes and pads only expired samples", run = delayHistoryJourney },
+{ title = "compressor reduction crosses the soft knee continuously and recovers on its release coefficient", run = compressorJourney },
+{ title = "one macro moves two knobs on opposite curves and refuses either endpoint outside the declared range", run = macroGainJourney },
+{ title = "quarter-cycle partials retain phase on retrigger and agree with prepared coefficients", run = partialJourney },
+{ title = "changing a playing sample's gain and speed affects the exact addressed audio frame", run = sampleControlJourney },
+{ title = "unequal and one-sample partitions at 44.1, 48, 96 and 192 kHz play one continuous block, each edit owned by the block holding its frame", run = partitionJourney },
+{ title = "spectral controls select all morph modes, shift an octave with independent formants, and refuse fractional selectors", run = spectralControlJourney },
+{ title = "a sampled strike subtracts its integer or fractional echo and mono routes preserve or mute the impulse", run = strikeRouteJourney },
+{ title = "physical instruments reject fractional burst lengths, repeat intervals and mode counts", run = physicalCountJourney },
+{ title = "replacing a live delay resets its storage, retains oscillator state and refuses a fresh grain clock", run = rebaseJourney },
+{ title = "a cutoff edit keeps oscillator and filter state and changes the sound; a routing change sounds different", run = editAudioJourney },
+{ title = "send taps retain frame position across blocks and report missing sources", run = sendCaptureJourney },
+{ title = "spectral inspection reports the channel, clock and complex phase of a centered impulse", run = inspectionJourney },
+{ title = "a slow knob subscriber sees the latest edit and missed count while linear slew follows reversals", run = knobSnapshotJourney },
+{ title = "the activity panel sees struck modes and silent frozen reverb feedback", run = physicalActivityJourney },
+]
 
-test ("a delay line retains wall-clock history across sample-rate changes and pads only expired samples", \() => arithmetic delayHistoryJourney)
-
-test ("compressor reduction crosses the soft knee continuously and recovers on its release coefficient", \() => arithmetic compressorJourney)
-
-test ("one macro moves two knobs on opposite curves and refuses either endpoint outside the declared range", \() => arithmetic macroGainJourney)
-
-test ("quarter-cycle partials retain phase on retrigger and agree with prepared coefficients", \() => arithmetic partialJourney)
-
-test ("changing a playing sample's gain and speed affects the exact addressed audio frame", \() => arithmetic sampleControlJourney)
-
-test ("unequal and one-sample partitions at 44.1, 48, 96 and 192 kHz play one continuous block, each edit owned by the block holding its frame", \() => arithmetic partitionJourney)
-
-test ("spectral controls select all morph modes, shift an octave with independent formants, and refuse fractional selectors", \() => arithmetic spectralControlJourney)
-
-test ("a sampled strike subtracts its integer or fractional echo and mono routes preserve or mute the impulse", \() => arithmetic strikeRouteJourney)
-
-test ("physical instruments reject fractional burst lengths, repeat intervals and mode counts", \() => arithmetic physicalCountJourney)
-
-test ("replacing a live delay resets its storage, retains oscillator state and refuses a fresh grain clock", \() => arithmetic rebaseJourney)
-
-test ("a cutoff edit keeps oscillator and filter state and changes the sound; a routing change sounds different", \() => arithmetic editAudioJourney)
-
-test ("send taps retain frame position across blocks and report missing sources", \() => arithmetic sendCaptureJourney)
-
-test ("spectral inspection reports the channel, clock and complex phase of a centered impulse", \() => arithmetic inspectionJourney)
-
-test ("a slow knob subscriber sees the latest edit and missed count while linear slew follows reversals", \() => arithmetic knobSnapshotJourney)
-test ("the activity panel sees struck modes and silent frozen reverb feedback", \() => arithmetic physicalActivityJourney)
+registerJourneys (moduleJourneys)
 test ("overdriven nonlinear processors saturate in either direction and cubic antialiasing integrates the first transition", \() => arithmetic (\() =>
     config = synth::ShaperConfig(sampleRate = 48000.0, curve = synth::CubicCurve, drive = 32.0, bias = 0.0, level = 0.5, antialias = false)
     forEachList ([synth::TanhCurve, synth::HardCurve, synth::CubicCurve], \curve =>

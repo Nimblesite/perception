@@ -152,6 +152,58 @@ module SpectralStreams
         false => Error(message = IncompatibleLayout(detail = "Spectral state does not match its configuration."))
         true => Outcomes::carried (framed (config, held(input = Sequences::shifted (held.input, input), side = Sequences::shifted (held.side, side), countdown = satSub held.countdown 1)), \advanced => emitted (config, advanced))
 
+    shiftIn (prior, incoming, offset, keep, step, i) = match i < keep
+        true => listGet prior (satAdd i step) ?: 0.0
+        false => listGet incoming (satAdd offset (satSub i keep)) ?: 0.0
+
+    shiftOut (prior, keep, step, i) = match i < keep
+        true => listGet prior (satAdd i step) ?: 0.0
+        false => 0.0
+
+    fastSpan (config, held, inputs, sides, offset, step) =
+        keep = satSub config.size step
+        samples = toList (map (range (0, step), \i => Interpolation::linear (listGet held.input (satAdd i 1) ?: 0.0, listGet held.output i ?: 0.0, config.mix)))
+        nextInput = toList (map (range (0, config.size), \i => shiftIn (held.input, inputs, offset, keep, step, i)))
+        nextSide = toList (map (range (0, config.size), \i => shiftIn (held.side, sides, offset, keep, step, i)))
+        nextOutput = toList (map (range (0, config.size), \i => shiftOut (held.output, keep, step, i)))
+        { samples = samples, next = held(input = nextInput, side = nextSide, output = nextOutput, countdown = satSub held.countdown step) }
+
+    finishChunks (held, chunks) = match chunks
+        [] => Success(value = { samples = [], next = held })
+        [single] => Success(value = { samples = single, next = held })
+        _ => Success(value = { samples = Sequences::flattened chunks, next = held })
+
+    blockLoop (config, held, inputs, sides, offset, count, chunks) = match offset >= count
+        true => finishChunks (held, chunks)
+        false =>
+            remaining = satSub count offset
+            step = min remaining (satSub held.countdown 1)
+            match step >= 1
+                true =>
+                    span = fastSpan (config, held, inputs, sides, offset, step)
+                    blockLoop (config, span.next, inputs, sides, satAdd offset step, count, listAppend chunks span.samples)
+                false => Outcomes::carried (next (config, held, listGet inputs offset ?: 0.0, listGet sides offset ?: 0.0), \hopped =>
+                    blockLoop (config, hopped.next, inputs, sides, satAdd offset 1, count, listAppend chunks [hopped.sample]))
+
+    (** Process a whole block of `count` samples, shifting buffers once per hop instead of once per sample.
+    # Examples
+    ```osprey
+    config = SpectralConfig(sampleRate = 48000.0, size = 64, hop = 16, transform = SpectralPass, mix = 1.0)
+    held = SpectralStreams::initial config
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (SpectralStreams::block (config, held, [0.0, 0.0], [0.0, 0.0], 2), \r => Success(value = length r.samples)))}"
+    ```
+    ```output
+    Success(2)
+    ```
+    *)
+    export block (config, held, inputs, sides, count) = match valid (config, held)
+        false => Error(message = IncompatibleLayout(detail = "Spectral state does not match its configuration."))
+        true => blockLoop (config, held, inputs, sides, 0, count, [])
+
     bin (config, index, value) = SpectralBin(index = index, frequency = SpectralMath::binFrequency (toFloat index, toFloat config.size, config.sampleRate), magnitude = SpectralMath::magnitude (value.re, value.im), re = SpectralMath::unitRe (value.re, value.im), im = SpectralMath::unitIm (value.re, value.im))
 
     (** A typed snapshot of the current analysis window for observers: channel, the absolute sample

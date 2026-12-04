@@ -20,6 +20,12 @@ node (identity, processor, inputs, outputs) = synth::Node(identity = identity, p
 
 cable (source, destination) = synth::Cable(source = source, outlet = 0, destination = destination, inlet = 0)
 
+// The cables joining each identity of `ids` to the next, in order.
+cabled (ids) = mapList (toList (range (1, length ids)), \i => cable (listGet ids (satSub i 1) ?: 0, listGet ids i ?: 0))
+
+// A two-node loop: `a` -> `b` and back.
+loop (a, b) = [cable (a, b), cable (b, a)]
+
 // Rewiring whatever 1->2->3 chain onto the direct 1->3 cable.
 bypass (graph) = accepted (Graphs::rewire (graph, cable (1, 3)))
 
@@ -33,28 +39,37 @@ observing (snapshot, check) =
 
 readValue snapshot = observing (snapshot, \() => Observations::parameter (1, "cutoff") ?: -1.0)
 
-planFor graph = match Graphs::prepare graph
-    synth::Valid plan => plan
+// A checked outcome's value, or `fallback` once its refusal has failed the journey.
+validOr (outcome, fallback) = match outcome
+    synth::Valid value => value
     synth::Invalid _ =>
-        expect (false, true)
-        synth::Prepared(graph = Graphs::empty, order = [], feedback = [])
+        unexpected ()
+        fallback
+
+planFor graph = validOr (Graphs::prepare graph, synth::Prepared(graph = Graphs::empty, order = [], feedback = []))
+
+// No plan, no audio and no meters: what `rendered` returns once its expectation has failed.
+emptyRender () = synth::Rendered(states = [], samples = [], position = 0, meters = [])
 
 rendered result = match result
     Success block => block
     Error why =>
         print (synth::Faults::detail why)
         expect (false, true)
-        synth::Rendered(states = [], samples = [], position = 0, meters = [])
+        emptyRender ()
 
 renderRefused result = match result
     Success _ => unexpected ()
     Error _ => expect (true, true)
 
-// A fresh render of `graph`'s first `frames`, which must be refused.
-renderRefusedFrom (graph, frames) = renderRefused (freshRender (graph, frames))
-
 // A fresh render of `graph`'s first `frames`, before its Result is read.
 freshRender (graph, frames) = Renderer::block (planFor graph, rate, Parameters::initial graph, rendered (Renderer::start graph), frames)
+
+// A fresh render of `graph`'s first `frames` read by `read`.
+fresh (graph, frames, read) = read (freshRender (graph, frames))
+
+// A fresh render of `graph`'s first `frames`, which must be refused.
+renderRefusedFrom (graph, frames) = fresh (graph, frames, renderRefused)
 
 // The 64-point one-partial sine table the wavetable journeys load.
 sineTable (check) = succeeds (synth::Wavetables::prepare (64, [synth::TableSpectrum(amplitudes = [1.0], phases = [0.0])]), check)
@@ -65,13 +80,7 @@ switched (n, key, high, value) = n(parameters = listAppend n.parameters (synth::
 disabled (n) = switched (n, "enabled", 1.0, 0.0)
 
 // One 64-frame offline clip of `graph`'s output node 3.
-clipOf graph = match synth::GraphClips::advance (graph, 48000.0, [], 64)
-    Success action => clipReady3 action
-    Error why => Error(message = why)
-
-clipReady3 action = match action
-    synth::ClipWaiting _ _ _ => Error(message = synth::InvalidConfiguration(detail = "A built-in graph asked for a plug-in."))
-    synth::ClipReady clips => synth::ClipInputs::completed (clips, 3)
+clipOf graph = synth::Outcomes::carried (clipsOf (graph, 64), \clips => synth::ClipInputs::completed (clips, 3))
 
 // A sine through a low-pass whose cutoff inlet an LFO drives.
 switchedRender (oscillator, filter, lfo) = clipOf (built ([oscillator, filter, lfo, Components::output 3], modulatedRoute ()))
@@ -84,17 +93,35 @@ plainLowpass () = clipSamples (clipOf (sineFiltered (1000.0, 0.7)))
 
 built (nodes, cables) = wired (cables, added (nodes, Graphs::empty))
 
-added (nodes, graph) = foldList (nodes, graph, \(g, n) => accepted (Graphs::add (g, n)))
+// `items` folded into `graph` by `edit`, each accepted result the next graph.
+folded (items, graph, edit) = foldList (items, graph, \(g, item) => accepted (edit (g, item)))
 
-wired (cables, graph) = foldList (cables, graph, \(g, c) => accepted (Graphs::connect (g, c)))
+added (nodes, graph) = folded (nodes, graph, Graphs::add)
+
+wired (cables, graph) = folded (cables, graph, Graphs::connect)
+
+// A sink reading the mono audio port.
+sinkNode (identity) = node (identity, synth::Sink, [monoPort ("audio", synth::Audio, synth::Amplitude)], [])
+
+// Connecting `c` into `graph` is refused with `fault`.
+refusedCable (graph, c, fault) = refused (Graphs::connect (graph, c), fault)
+
+// The graph with `source` and `sink` alone: their 1 -> 2 cable is refused, their ports do not match.
+miswired (source, sink) = refusedCable (added ([source, sink], Graphs::empty), cable (1, 2), synth::IncompatiblePorts)
+
+// Every row's `bad` input refused with its `why` once `attempt` tries it.
+refusedEach (rows, attempt) = forEachList (rows, \r => refused (attempt r.bad, r.why))
 
 // The usual oscillator-to-output route 1 -> 2 -> 3.
-chainRoute () = [cable (1, 2), cable (2, 3)]
+chainRoute () = cabled ([1, 2, 3])
 
 // One source fanned to two destinations: 1 -> 2 and 1 -> 3.
-fanRoute () = [cable (1, 2), cable (1, 3)]
+fanRoute () = mapList ([2, 3], \destination => cable (1, destination))
 
 serial (nodes) = built (nodes, chainRoute ())
+
+// The kit's next `frames` after `prior`.
+kitBlock (kit, prior, frames) = renderBlock (kit.plan, kit.parameters, prior, frames)
 
 sineThrough (gain) = through (Components::gain (2, gain))
 
@@ -102,15 +129,16 @@ sineFiltered (cutoff, resonance) = through (Components::lowpass (2, cutoff, reso
 
 sineChain () = sineThrough (0.25)
 
-blockOf (graph, frames) = rendered (freshRender (graph, frames))
+blockOf (graph, frames) = fresh (graph, frames, rendered)
 
 renderBlock (plan, parameters, prior, frames) = rendered (Renderer::block (plan, rate, parameters, prior, frames))
 
 running (graph) = { plan = planFor graph, parameters = Parameters::initial graph, start = rendered (Renderer::start graph) }
 
-sameSamples (actual, expected) =
-    expect (length actual, length expected)
-    forEachList (toList (range (0, length expected)), \i => near (listGet actual i ?: -999.0, listGet expected i ?: -888.0, 0.00000000001))
+// `samples` carry some energy.
+audible samples = expect (absSum samples > 0.0, true)
+
+sameSamples (actual, expected) = sameWithin (actual, expected, 0.00000000001)
 
 energetic (samples, count) =
     expect (length samples, count)
@@ -200,16 +228,14 @@ clipsOf (graph, frames) = match synth::GraphClips::advance (graph, 48000.0, [], 
         synth::ClipWaiting _ _ => Error(message = synth::InvalidConfiguration(detail = "A built-in graph asked for a plug-in."))
     Error why => Error(message = why)
 
-clipFrom (clips, identity) = match synth::ClipInputs::completed (clips, identity)
-    Success clip => clip
-    Error why =>
-        expect (synth::Faults::detail why, "a rendered node clip")
-        audioClipFixture (identity, 0, [])
+clipFrom (clips, identity) = journeyOr (synth::ClipInputs::completed (clips, identity), "a rendered node clip", audioClipFixture (identity, 0, []))
 
 channelOf (clip, frame, channel) = listGet clip.clipSamples (satAdd (satMul frame clip.clipChannels) channel) ?: 999.0
 
 // A clip of `channels` channels carrying exactly the samples of `of`.
-carries (clip, channels, of) = expect (clip.clipChannels == channels && structuralEquals (clip.clipSamples, of.clipSamples), true)
+carries (clip, channels, of) =
+    expect (clip.clipChannels, channels)
+    sameStructure (clip.clipSamples, of.clipSamples)
 
 // The join and route clips at `joinAt` and `routeAt`, handed to `check`.
 withRoute (clips, joinAt, routeAt, check) = check (clipFrom (clips, joinAt)) (clipFrom (clips, routeAt))
@@ -256,8 +282,7 @@ controls () = [0.0, 0.001, 0.1, 0.25, 0.5, 0.75, 0.9, 0.999, 1.0]
 closeEnough (got, want, scale) = expect (abs (got - want) <= 0.000000001 * (1.0 + abs scale), true)
 
 adapter p =
-    closeEnough (Descriptors::fromControl (p, 0.0), p.minimum, p.maximum)
-    closeEnough (Descriptors::fromControl (p, 1.0), p.maximum, p.maximum)
+    forEachList ([{ control = 0.0, want = p.minimum }, { control = 1.0, want = p.maximum }], \c => closeEnough (Descriptors::fromControl (p, c.control), c.want, p.maximum))
     forEachList (controls (), \c => closeEnough (Descriptors::toControl (p, Descriptors::fromControl (p, c)), c, 1.0))
     forEachList (controls (), \c => expect (Descriptors::fromControl (p, c) >= p.minimum - 0.000000001 * (1.0 + abs p.minimum) && Descriptors::fromControl (p, c) <= p.maximum + 0.000000001 * (1.0 + abs p.maximum), true))
     forEachList (toList (range (1, length (controls ()))), \i => expect (Descriptors::fromControl (p, listGet (controls ()) i ?: 1.0) >= Descriptors::fromControl (p, listGet (controls ()) (satSub i 1) ?: 0.0), true))
@@ -271,12 +296,16 @@ coherent port = match port.rate
     synth::Control => port.unit == synth::Normalised && port.channels == 1
     synth::Events => port.unit == synth::Notes && port.channels == 1
 
-uniqueNames ports = length (filterList (ports, \p => length (filterList (ports, \q => q.name == p.name)) == 1)) == length ports
+// How many of `ports` are named `name`.
+named (ports, name) = length (filterList (ports, \p => p.name == name))
+
+// Every port's name occurs exactly once.
+uniqueNames ports = forEachList (ports, \p => expect (named (ports, p.name), 1))
 
 declared n =
     expect (length (filterList (listConcat n.inputs n.outputs, coherent)), length n.inputs + length n.outputs)
-    expect (uniqueNames n.inputs, true)
-    expect (uniqueNames n.outputs, true)
+    uniqueNames n.inputs
+    uniqueNames n.outputs
     expect (length n.outputs >= 1 || n.processor == synth::Sink, true)
     forEachList (listConcat n.inputs n.outputs, \p => expect (p.name != "", true))
 
@@ -305,26 +334,38 @@ oneGrain (controls, frames, check) = succeeds (Grains::prepare (flat (), 4), \po
 
 frameAt (samples, index) = listGet samples index ?: -9.0
 
+// Frames `ks` of the block's left channel are silent.
+silentLeft (block, ks) = forEachList (ks, \k => near (frameAt (block.left, k), 0.0, 0.0))
+
+// Both ends of a window of `last` + 1 frames are silent.
+silentEnds (block, last) = silentLeft (block, [0, last])
+
 hann9 block =
     expect (length block.left, 16)
     // Zero at both ends of the nine-frame window, unity at its centre.
-    nearRows ([{ got = frameAt (block.left, 0), want = 0.0, within = 0.0 }, { got = frameAt (block.left, 8), want = 0.0, within = 0.0 }, { got = frameAt (block.left, 4), want = centre, within = 0.000000000001 }])
+    silentEnds (block, 8)
+    peak = frameAt (block.left, 4)
+    near (peak, centre, 0.000000000001)
     forEachList (toList (range (0, 9)), \k => near (frameAt (block.left, k), centre * (sin (pi * toFloat k / 8.0) * sin (pi * toFloat k / 8.0)), 0.000000000001))
     // cos and sin of π/4 differ in the last bit, so the centred sides agree to 1e-15, not bit for bit.
     forEachList (toList (range (0, 16)), \k => near (frameAt (block.left, k), frameAt (block.right, k), 0.000000000000001))
-    forEachList (toList (range (9, 16)), \k => near (frameAt (block.left, k), 0.0, 0.0))
+    silentLeft (block, toList (range (9, 16)))
     expect (length block.next.voices, 0)
 
 asr9 block =
     // 8 intervals: attack 2, sustain 4, release 2.
     forEachList ([{ k = 0, v = 0.0 }, { k = 1, v = 0.5 }, { k = 2, v = 1.0 }, { k = 4, v = 1.0 }, { k = 6, v = 1.0 }, { k = 7, v = 0.5 }, { k = 8, v = 0.0 }], \p => near (frameAt (block.left, p.k), centre * p.v, 0.000000000001))
 
+// A three-frame grain: silence, its centre, silence.
 short3 block =
-    nearRows ([{ got = frameAt (block.left, 0), want = 0.0, within = 0.0 }, { got = frameAt (block.left, 1), want = centre, within = 0.000000000001 }, { got = frameAt (block.left, 2), want = 0.0, within = 0.0 }])
+    silentEnds (block, 2)
+    near (frameAt (block.left, 1), centre, 0.000000000001)
     expect (length block.next.voices, 0)
 
+// A grain panned hard left: its centre at full level on the left, silence on the right.
 hardLeft block =
-    nearRows ([{ got = frameAt (block.left, 4), want = 1.0, within = 0.000000000001 }, { got = frameAt (block.right, 4), want = 0.0, within = 0.000000000001 }])
+    centres = { left = frameAt (block.left, 4), right = frameAt (block.right, 4) }
+    nearRows ([{ got = centres.left, want = 1.0, within = 0.000000000001 }, { got = centres.right, want = 0.0, within = 0.000000000001 }])
 
 // Sixteen one-frame blocks render exactly the samples of one sixteen-frame block.
 stepped (outcome, _) = match outcome
@@ -343,23 +384,14 @@ retained whole = succeeds (Grains::prepare (flat (), 4), \pool => succeeds (Grai
         succeeds (Grains::block (second.pool, 12), \tail => sameStructure (listConcat head.left tail.left, whole.left))))))
 
 // [SYNTH-ADVANCED-SPECTRAL-PITCH] The pitch shifter is the phase-vocoder spectral node, preset and bounded.
-shifterKeyed (found, p, key) = match p.key == key
-    true => p.initial
-    false => found
-
-shifterValue (n, key) = foldList (n.parameters, -1.0, \(found, p) => shifterKeyed (found, p, key))
+// The initial of `n`'s parameter `key`, or -1 when it has none.
+shifterValue (n, key) = foldList (n.parameters, -1.0, \(found, p) => either (p.key == key, p.initial, found))
 
 // The 64-point spectral shift node with its shift dial set to `bins`.
-shifted (bins) =
-    shift = Components::spectral (2, 64, 16, 3.0)
-    shift(parameters = mapList (shift.parameters, \p => shiftSet (p, bins)))
+shifted (bins) = withSetting (Components::spectral (2, 64, 16, 3.0), "shift", bins)
 
 // A sine through a 64-point spectral shift of `bins` bins, rendered for one 64-frame clip.
 shiftedBy bins = clipOf (through (shifted bins))
-
-shiftSet (p, bins) = match p.key == "shift"
-    true => p(initial = bins)
-    false => p
 
 renders outcome = match outcome
     Success _ => true
@@ -371,19 +403,26 @@ renders outcome = match outcome
 // shift was truncated, the shift dial spanned ±2047 at every size and block accumulation was quadratic.
 spectralSizes = [64, 128, 256, 512, 1024, 2048, 4096]
 
+// `timing` of `n` in samples handed to `check`.
+timed (timing, n, check) = succeeds (timing n, check)
+
 // A processor's declared latency in samples, against its expected value.
-latencyIs (n, want) = succeeds (Timings::latency n, \samples => expect (samples, want))
+latencyIs (n, want) = timed (Timings::latency, n, \samples => expect (samples, want))
+
+// The spectral node of `size` points and a quarter hop.
+spectralNode (identity, size) = Components::spectral (identity, size, intDiv size 4, 3.0)
 
 // Latency size − 1 and tail 2 · (size − 1), which outlasts latency plus a hop, for both spectral nodes at every size.
 spectralTimed size =
-    most = toFloat (satSub (intDiv size 2) 1)
+    most = toFloat (intDiv size 2) - 1.0
     whole = toFloat (satSub size 1)
-    forEachList ([Components::spectral (4, size, intDiv size 4, 3.0), Components::pitchShifter (5, size, 7.0, 25.0)], \n =>
+    hop = toFloat (intDiv size 4)
+    forEachList ([spectralNode (4, size), Components::pitchShifter (5, size, 7.0, 25.0)], \n =>
         latencyIs (n, whole)
-        succeeds (Timings::tail n, \held => expect ("${held} ${held >= whole + toFloat (intDiv size 4)}", "${2.0 * whole} true")))
+        timed (Timings::tail, n, \held => expect ("${held} ${held >= whole + hop}", "${2.0 * whole} true")))
     expect (SpectralStreams::tail size, satMul 2 (satSub size 1))
     expect (SpectralStreams::latency size, satSub size 1)
-    expect (length (filterList ((Components::spectral (2, size, intDiv size 4, 3.0)).parameters, \p => p.key == "shift" && p.minimum == 0.0 - most && p.maximum == most)), 1)
+    expect (length (filterList ((spectralNode (2, size)).parameters, \p => p.key == "shift" && p.minimum == 0.0 - most && p.maximum == most)), 1)
 
 // At 64 points the dial's ends ±31 play, ±32 and the old ±2047 are refused, and no fraction is ever truncated.
 shiftEdges () =

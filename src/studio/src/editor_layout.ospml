@@ -136,9 +136,9 @@ module StudioArt
     // The skin's LFO rate menu: each name and the hertz it plays at; "1/4" and 2 Hz are the defaults.
     rates () = [{ name = "1/1", hz = 0.5 }, { name = "1/2", hz = 1.0 }, { name = "1/4", hz = 2.0 }, { name = "1/8", hz = 4.0 }, { name = "1/16", hz = 8.0 }]
 
-    rateName hz = match ui::Lists::find (rates (), \rate => rate.hz == hz)
-        Error _ => "1/4"
-        Success rate => rate.name
+    fallback = { name = "1/4", hz = 2.0 }
+
+    rateName hz = (ui::Lists::find (rates (), \rate => rate.hz == hz) ?: fallback).name
 
     fact (name, value) = ui::Machines::fact (name, ui::Values::number value)
 
@@ -146,11 +146,10 @@ module StudioArt
     export prepared (editor, n) =
         name = role n.processor
         at = EditorLayout::position (editor, n.identity)
-        selected = match editor.selected == n.identity
-            true => name
-            false => ""
+        chosen = editor.selected == n.identity
+        selected = ui::Pick::either (chosen, name, "")
         skin = editor.skin
-        base = match editor.selected == n.identity
+        base = match chosen
             true => editor.skin
             false => skin(currents = mapList (editor.skin.currents, \current =>
                 match current.currentLayer == "menu"
@@ -163,9 +162,7 @@ module StudioArt
 
     movedShapes (machine, accept, dy) = match (ui::Templates::skin machine).skinBoard
         ui::Unboarded => []
-        ui::Boarded w h zoom atlas marks _ => match ui::Canvases::artboard (machine, zoom, w, h, atlas, mapList (filterList (marks, accept), \mark => shiftedMark (machine, mark, dy)))
-            ui::Scene _ _ _ _ primitives _ _ => primitives
-            _ => []
+        ui::Boarded _ _ _ _ marks _ => drawn (machine, mapList (filterList (marks, accept), \mark => shiftedMark (machine, mark, dy)))
 
     // Preserve repeat expressions until the canvas expands them (especially the grid).
     shiftedMark (machine, mark, dy) = match dy == 0.0
@@ -192,6 +189,7 @@ module StudioArt
             false => editor.cards
         foldList (filterList (cards, \found => found.cardRole == name), [], \(_, found) => found.cardMarks)
 
+    // The primitives of the original skin's artboard drawn with exactly these marks.
     drawn (machine, marks) = match (ui::Templates::skin machine).skinBoard
         ui::Unboarded => []
         ui::Boarded w h zoom atlas _ _ => match ui::Canvases::artboard (machine, zoom, w, h, atlas, marks)
@@ -217,10 +215,11 @@ module StudioArt
     export chromeLayer editor = satMul (satAdd (length editor.graph.nodes) 1) 100
 
     backgroundPart editor =
-        selected = match Graphs::node (editor.graph, editor.selected)
+        picked = Graphs::node (editor.graph, editor.selected)
+        selected = match picked
             Invalid _ => editor.skin
             Valid n => prepared (editor, n)
-        bare = match Graphs::node (editor.graph, editor.selected)
+        bare = match picked
             Invalid _ => true
             Valid _ => false
         machine = ui::Machines::feed (selected, [fact ("keys", 1.0), fact ("hertz", CanvasGeometry::frequency (toFloat editor.note)), ui::Machines::fact ("note", ui::Values::text (noteName editor.note))])
@@ -275,21 +274,22 @@ module StudioArt
     sliderAt (editor, n, px, py) = ui::Lists::any (CardArts::controls (editor, n), \a => EditorView::covers (a, px, py))
 
     // An unchanged control leaves the editor as it is; a changed one writes its value through the checked graph.
-    numberChange (editor, n, before, after, input, key, convert) = ui::Pick::either (ui::Machines::number (before, input) == ui::Machines::number (after, input), editor, setTo (editor, n, key, convert (ui::Machines::number (after, input))))
+    numberChange (editor, n, before, after, input, key, convert) = ui::Pick::either (unchanged (before, after, ui::Machines::number, input), editor, setTo (editor, n, key, convert (ui::Machines::number (after, input))))
 
     setTo (editor, n, key, value) = EditorState::typed (editor, EditParameter(identity = n.identity, key = key), "${value}")
 
     enabledChange (editor, n, before, after) =
         input = "${role n.processor}On"
-        ui::Pick::either (ui::Machines::flag (before, input) == ui::Machines::flag (after, input), editor, EditorState::configured (editor, n.identity, "enabled", "Enabled", 1.0, ui::Pick::either (ui::Machines::flag (after, input), 1.0, 0.0)))
+        ui::Pick::either (unchanged (before, after, ui::Machines::flag, input), editor, EditorState::configured (editor, n.identity, "enabled", "Enabled", 1.0, ui::Pick::either (ui::Machines::flag (after, input), 1.0, 0.0)))
 
     waveChange (editor, n, before, after) = ui::Pick::either (sameText (before, after, "wave"), editor, EditorState::configured (editor, n.identity, "waveform", "Waveform", 3.0, toFloat (ui::Lists::position (["Sine", "Triangle", "Saw", "Square"], \wave => wave == ui::Machines::text (after, "wave")))))
 
-    sameText (before, after, input) = ui::Machines::text (before, input) == ui::Machines::text (after, input)
+    // Whether `input` reads the same through `read` on both machines.
+    unchanged (before, after, read, input) = read (before, input) == read (after, input)
 
-    rateValue name = match ui::Lists::find (rates (), \rate => rate.name == name)
-        Error _ => 2.0
-        Success rate => rate.hz
+    sameText (before, after, input) = unchanged (before, after, ui::Machines::text, input)
+
+    rateValue name = (ui::Lists::find (rates (), \rate => rate.name == name) ?: fallback).hz
 
     rateChange (editor, n, before, after) = ui::Pick::either (sameText (before, after, "rate"), editor, setTo (editor, n, "frequency", rateValue (ui::Machines::text (after, "rate"))))
 
@@ -373,11 +373,12 @@ module CableCanvas
 
     midpoint (editor, cable) = sampled (endpoints (editor, cable), 24)
 
-    deletion editor = match listGet editor.graph.cables editor.selectedCable
-        Error _ => []
-        Success cable =>
-            at = midpoint (editor, cable)
-            [EditorView::panel (at.x - 67.0, at.y + 18.0, 134.0, 32.0, 2563389, 30001), EditorView::text ("Delete cable ×", at.x - 53.0, at.y + 26.0, 14.0, 240, 30002)]
+    // `draw` at the selected cable's midpoint, or `none` when no cable is selected.
+    atSelected (editor, none, draw) = match listGet editor.graph.cables editor.selectedCable
+        Error _ => none
+        Success cable => draw (midpoint (editor, cable))
+
+    deletion editor = atSelected (editor, [], \at => [EditorView::panel (at.x - 67.0, at.y + 18.0, 134.0, 32.0, 2563389, 30001), EditorView::text ("Delete cable ×", at.x - 53.0, at.y + 26.0, 14.0, 240, 30002)])
 
     (** The close button and drag preview remain above the node layers. *)
     export shapes editor = listConcat (cables (editor, [], wire)) (listConcat (preview editor) (deletion editor))
@@ -392,11 +393,7 @@ module CableCanvas
     (** Screen readers and host tests invoke the same physical canvas hit areas. *)
     export access editor =
         wires = cables (editor, mapList (filterList (editor.graph.nodes, \n => n.processor == Filter), \n => monitorAccess (editor, n)), cableAccess)
-        match listGet editor.graph.cables editor.selectedCable
-            Error _ => wires
-            Success cable =>
-                at = midpoint (editor, cable)
-                listAppend wires (EditorView::accessible ("Delete selected cable", at.x - 67.0, at.y + 18.0, 134.0, 32.0, false))
+        atSelected (editor, wires, \at => listAppend wires (EditorView::accessible ("Delete selected cable", at.x - 67.0, at.y + 18.0, 134.0, 32.0, false)))
 
     hit (editor, cable, px, py) =
         at = endpoints (editor, cable)
@@ -435,12 +432,15 @@ module CableCanvas
         Success outlet => outlet == editor.outlet
 
     dropped (editor, px, py) = match Graphs::node (editor.graph, EditorView::targetAt (editor, px, py))
-        Invalid _ => editor(source = -1, message = "Connection cancelled. Drop on an input socket.")
+        Invalid _ => cancelled editor
         Valid n => match socket (editor, n, n.inputs, false, px, py)
             Success inlet => EditorState::tapped (editor, Connect(identity = n.identity, inlet = inlet))
             Error _ => match n.identity == editor.source && (monitorAt (editor, n, px, py) || sameOutput (editor, n, px, py))
                 true => editor
-                false => editor(source = -1, message = "Connection cancelled. Drop on an input socket.")
+                false => cancelled editor
+
+    // A drop that made no connection leaves the source unarmed.
+    cancelled editor = editor(source = -1, message = "Connection cancelled. Drop on an input socket.")
 
     (** Pointer capture survives crossing cards; no graph mutation occurs until release. *)
     export drag (editor, px, py, down) = match CanvasGeometry::valid (px, py)
