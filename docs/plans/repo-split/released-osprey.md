@@ -1,0 +1,36 @@
+# Released Osprey only [REPO-SPLIT]
+
+Perception builds, tests and ships with **released** Osprey artifacts and nothing else. No checkout of ospreylang or osprey-native is laid over this repository, no compiler or host is built from source, and no source is copied out of either repository. FerroUI is the only UI host, and GPUI is banned ([DAW-HOST-FERROUI]).
+
+## Where each artifact comes from
+
+| Artifact | Source | Pinned by |
+|---|---|---|
+| Osprey compiler and runtimes | brew `nimblesite/tap/osprey`, scoop, the VS Code extension, or `github.com/Nimblesite/osprey/releases/download/<tag>/osprey-<v>-<platform>.tar.gz` | `scripts/osprey-version`, plus a SHA-256 for each platform in `scripts/osprey-version.sha256`, checked before unpacking (`scripts/osprey-compiler.sh`) |
+| FerroUI host | The `osprey-native` launcher (brew `nimblesite/tap/osprey-native`, scoop) fetches `osprey-host-ferroui-<platform>.tar.gz` from osprey-native's release ([NATIVE-KIT]) | `scripts/osprey-native-version` and the launcher's SHA-256. The launcher checks the kit against `kits.json` |
+| `@osprey/signal_flow`, `uitest`, `graphics`, `json` | `packages-api.ospreylang.dev`, published by ospreylang | `osprey.toml` `[dependencies]` and `osprey.lock` digests |
+| `@osprey/native` | `packages-api.ospreylang.dev`, published by osprey-native | the same |
+
+**Compatibility gate.** CI fails, naming both versions, when `osprey --version` differs from the compiler version that the pinned launcher's `kits.json` records.
+
+## Steps
+
+- [x] GPUI banned. Every smoke test and host journey goes through `src/studio/ferroui.sh` (`osprey-native run --host ferroui`), and lint fails on any GPUI reference [DAW-HOST-FERROUI].
+- [x] The FerroUI host contract is written down: [ferroui-host.md](../../specs/studio/ferroui-host.md).
+- [x] The released compiler is pinned by version and SHA-256 and fetched by `scripts/osprey-compiler.sh`.
+- [ ] `make` and CI use `scripts/osprey-compiler.sh` and no longer build the compiler from source.
+- [ ] `scripts/make/perception.mk` stands alone: it no longer includes ospreylang's `Makefile`, and has no `_runtime_*`, `COMPILER_BUILD`, `_check_programs`, `_app-suite` or `PROOF_BATCH_TARGETS`. The runtimes come in the compiler's tarball.
+- [ ] Packages come from the registry: `osprey.toml` `[dependencies]` replace every `../osprey/packages/...` source root, and `osprey.lock` is committed.
+- [ ] Pin `scripts/osprey-native-version` and its SHA-256, and add the compatibility gate.
+- [ ] Delete `scripts/workspace.sh`, `scripts/osprey-packages.sh`, the `paths` file and every workspace step in CI, in the PR where the last blocker clears.
+
+## Blockers
+
+| Blocker | Owner | Unblocks |
+|---|---|---|
+| osprey-native v0.1.2 publishes the FerroUI kits | osprey-native | the FerroUI host |
+| osprey-native v0.2.0 adds `--machine`, `--smoke --journey`, `--self-test`, `--headless`, `--empty`, `--live-processes`, `--defer-processes`, `--bundle` and windowed shots | osprey-native | the canary's macOS smoke test and every host journey |
+| `@osprey/signal_flow`, `uitest`, `graphics` and `json` on packages-api | ospreylang | removing `scripts/osprey-packages.sh` |
+| `@osprey/native` approved on packages-api | osprey-native | the same |
+| A released Lean proof checker. `synth-proofs` today needs ospreylang's Lean tools lakefile, the `src/osprey/examples/proof/batch` checker and the `osprey-syntax` crate behind `synth_proof`; the released `osprey math` accepts only its own dialect | ospreylang | [SYNTH-DSP-PROOFS] without the workspace |
+| A released KLEE runtime path: `osprey hunt` with the tarball's `libosprey_runtime_klee_*.bc` instead of `_runtime_klee` | ospreylang, to confirm | [CI-HUNT] without the workspace |
