@@ -11,6 +11,9 @@ make -C src/toolchain/targets/macos daw-render     # renders the whole SONG to t
 make -C src/toolchain/targets/macos daw-play       # plays that WAV; never renders
 make -C src/toolchain/targets/tests synth          # the app's tests, with no host
 make -C src/toolchain/targets/tests synth-vst      # Perception Modular against real SDK plug-ins, headless
+make -C src/toolchain/targets/macos/tests synth-headless   # the module journey through real host events, no window
+make -C src/toolchain/targets/macos/tests synth            # the same journey in a window
+make -C src/toolchain/targets/macos/tests synth-vst-headless   # the native menu against real plug-ins and workers
 make -C src/toolchain/targets/windows synth        # in its sandbox on Windows
 make -C src/toolchain/targets/windows/tests synth  # the Windows self-test against goldens/windows
 ```

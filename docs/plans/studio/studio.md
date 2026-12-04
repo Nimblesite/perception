@@ -53,8 +53,8 @@ The project is one graph of cables and a patch is a subgraph of it: tracks, buse
 
 ## The FerroUI host [NATIVE-FERROUI-RETARGET]
 
-- [x] GPUI is banned: every GPUI host, script, journey and make target is deleted from the repository [DAW-HOST-FERROUI].
-- [ ] Rebuild the host journeys on the released FerroUI host: the canary's macOS smoke, the module and dock journey, Perception Modular's menu against real workers, the Dragonfly, TAL and CHOW spectrum checks and the vendor editor windows. Blocked on osprey-native releasing the FerroUI host [REPO-SPLIT].
+- [x] GPUI is banned: every GPUI host, build and fallback is deleted, and every smoke test and host journey now runs on the released FerroUI host named by `FERROUI_HOST` [DAW-HOST-FERROUI].
+- [ ] Run the smoke test and host journeys green on the released FerroUI host. The host must take `--smoke --machine <m> --journey <jsonl>`, `--self-test`, `--bundle` and the `OSPREY_FERROUI_*` settings. Blocked on the osprey-native release [REPO-SPLIT].
 
 ## Window layout [DAW-LAYOUT-FILL]
 
