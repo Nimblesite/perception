@@ -1,6 +1,6 @@
 # Perception Studio: delivery plan [DAW-PLAN] [STUDIO-ROUTING] [STUDIO-INSTRUMENT-PLAN]
 
-Perception Studio is the daw. It is one app: it plays and renders a project, edits the patch graph of `@osprey/synth` sources, effects, MIDI generators, modulators and VST3 nodes, and builds instruments with macros and faces on the same patch. It must play a project in real time at 1.5× or better and lay its pages out to any window without resizing its controls. Real-time play is the first blocker: the user's verdict is that without it the app is useless, and it comes before every other item here. Studio runs on the FerroUI host (`make -C src/toolchain/targets/macos studio`); its GPUI fallback is deleted below and no GPUI work is planned.
+Perception Studio is the daw. It is one app: it plays and renders a project, edits the patch graph of `@osprey/synth` sources, effects, MIDI generators, modulators and VST3 nodes, and builds instruments with macros and faces on the same patch. It must play a project in real time at 1.5× or better and lay its pages out to any window without resizing its controls. Real-time play is the first blocker: the user's verdict is that without it the app is useless, and it comes before every other item here. Studio runs on the FerroUI host only; GPUI is banned [DAW-HOST-FERROUI].
 
 Requirements: [Perception Studio](../../specs/studio/studio.md), [patch editor and instrument builder](../../specs/studio/patch-editor.md), [VST3 hosting](../../specs/synth/vst-hosting.md) and the [scope](../../specs/studio/studio.md#scope-daw-scope). Designs: [timeline](../../designs/studio-timeline/README.md) and [device](../../designs/studio-device/README.md). Checks: `make test`, `make -C src/toolchain/targets/macos/tests daw-playback-rate`, `daw-profile`, `daw-events-headless`, `daw-video`; `make -C src/toolchain/targets/tests synth`, `synth-vst`.
 
@@ -53,7 +53,8 @@ The project is one graph of cables and a patch is a subgraph of it: tracks, buse
 
 ## The FerroUI host [NATIVE-FERROUI-RETARGET]
 
-- [ ] Delete the daw's GPUI fallback: the `daw-gpui` target in `src/toolchain/targets/macos/Makefile`, `src/studio/run.sh` and its line in `src/studio/README.md`, and the daw's entries in `_gpui-apps`, `_gpui-smoke` and `_gpui-test` in `scripts/make/apps.mk`, once `_studio_ui_test` and `_modular_ui_test` (the `synth` and `synth-vst` targets) run on FerroUI; `make -C src/toolchain/targets/macos studio` opens it on FerroUI and `make -C src/toolchain/targets/tests synth`, `synth-vst` and `make -C src/toolchain/targets/macos/tests daw-events-headless` run there [NATIVE-FERROUI-RETARGET].
+- [x] GPUI is banned: every GPUI host, script, journey and make target is deleted from the repository [DAW-HOST-FERROUI].
+- [ ] Rebuild the host journeys on the released FerroUI host: the canary's macOS smoke, the module and dock journey, Perception Modular's menu against real workers, the Dragonfly, TAL and CHOW spectrum checks and the vendor editor windows. Blocked on osprey-native releasing the FerroUI host [REPO-SPLIT].
 
 ## Window layout [DAW-LAYOUT-FILL]
 

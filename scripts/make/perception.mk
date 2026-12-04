@@ -4,12 +4,12 @@
 include Makefile
 DAW_MAKE = $(MAKE) -f scripts/make/perception.mk
 
-.PHONY: compiler synth-proofs perception-ci perception-lint perception-hunt canary perception-test synth synth-headless synth-vst daw-models daw-gpui studio daw-render daw-play \
+.PHONY: compiler synth-proofs perception-ci perception-lint perception-hunt canary perception-test synth-vst daw-models studio daw-render daw-play \
 	daw-icon daw-events-headless daw-playback-rate daw-profile daw-video perception-website
 
 ## canary: Perception's major end-to-end checks, which ospreylang runs on every CI build
 ##         [REPO-SPLIT-CANARY]: the OSC package's doctests and journeys, the synth package journeys, Perception Studio's host-free journeys, Light Orchestra's journeys, the offline song renderer
-##         compiled under ARC, and on macOS the daw replaying smoke.jsonl in the GPUI host.
+##         compiled under ARC.
 ##         PERCEPTION_COVERAGE=<file> writes the journeys' line coverage there for scripts/coverage.mjs.
 PERCEPTION_COVERAGE ?=
 canary: $(if $(filter Darwin,$(UNAME_S)),_runtime_macos_arc)
@@ -21,7 +21,6 @@ canary: $(if $(filter Darwin,$(UNAME_S)),_runtime_macos_arc)
 	$(BIN) test src/osprey/examples/pocket_orchestra/test
 	mkdir -p target/daw
 	$(BIN) build src/studio/render --memory=arc --quiet -o target/daw/daw
-	$(if $(filter Darwin,$(UNAME_S)),OSPREY_BIN="$(CURDIR)/$(BIN)" bash src/studio/run.sh --smoke)
 
 ## perception-lint: Every Perception project checked with warnings as errors (one check per core at once), and every Osprey source formatted: one
 ##                  warning, one unformatted file or one target sharing an ospreylang target's name (this file
@@ -75,14 +74,6 @@ daw-models:
 ## synth-vst: Verify isolated VST3 scanning and real instrument/effect processing headlessly.
 synth-vst: _vst_worker_test
 
-## synth: Add, drag and connect module nodes, then close/reopen the keyboard in a native window.
-synth:
-	$(DAW_MAKE) _studio_ui_test GPUI_WINDOW=
-
-## synth-headless: The same module and dock journey through the native host without a window.
-synth-headless:
-	$(DAW_MAKE) _studio_ui_test GPUI_WINDOW=--headless
-
 ## _vst_worker_build: Build Perception Modular from the pinned official SDK.
 .PHONY: _vst_worker_build _vst_worker_test _vst_worker_live_latency
 _vst_worker_build:
@@ -106,29 +97,6 @@ SYNTHESIS_THEOREMS += radixTwoSplit radixTwoUpper realBinConjugate binAdditive b
 synth-proofs: export SYNTHESIS_THEOREMS := $(SYNTHESIS_THEOREMS)
 synth-proofs: $(PROOF_BATCH_TARGETS)
 	bash scripts/proof/production-fft.sh
-
-# The host every app links into, built in the host's own target directory, which CI caches.
-GPUI_HOST_BIN := src/toolchain/hosts/gpui/target/release/osprey-gpui
-
-# Perception Studio's editable graph, module insertion and bottom dock in the real native host.
-.PHONY: _studio_ui_test
-_studio_ui_test: _runtime_macos_arc
-	OSPREY_BIN="$(CURDIR)/$(BIN)" bash src/studio/run.sh --bundle
-	OSPREY_GPUI_APP_NAME=synth OSPREY_GPUI_TITLE="Perception Studio" OSPREY_GPUI_WINDOW=1152x756 OSPREY_GPUI_CHROME=bare python3 src/toolchain/hosts/synth_vst/build.py --design-test "$(CURDIR)/$(GPUI_HOST_BIN)" $(GPUI_WINDOW)
-
-## _modular_ui_test: Drive Perception Modular's menu against real SDK modules and worker processes.
-.PHONY: _modular_ui_test
-_modular_ui_test: _runtime_macos_arc
-	$(COMPILER_BUILD)
-	python3 src/toolchain/hosts/synth_vst/build.py --test
-	OSPREY_BIN="$(CURDIR)/$(BIN)" bash src/studio/run.sh --bundle
-	python3 src/toolchain/hosts/synth_vst/build.py --studio-test "$(CURDIR)/$(GPUI_HOST_BIN)" $(STUDIO_TEST_MODE)
-
-## daw-gpui: Open the daw's Perception Studio patch editor on the GPUI host instead of FerroUI.
-##        [STUDIO-ROUTING-EDITOR] [STUDIO-ROUTING-AUDIO]
-daw-gpui: _runtime_macos
-	$(COMPILER_BUILD)
-	OSPREY_BIN="$(CURDIR)/$(BIN)" bash src/studio/run.sh
 
 ## studio: Install Perception Studio.app in /Applications so it opens from Spotlight. Set SONG to open a project after installing.
 ##        [DAW-PROJECT] [STUDIO-ROUTING-TIMELINE]
@@ -203,25 +171,6 @@ daw-profile: _runtime_macos
 daw-video: _runtime_macos
 	$(DAW_MAKE) _daw-renderer
 	bash scripts/make/daw-video.sh target/daw-video
-
-.PHONY: synth-vst-ui synth-vst-ui-headless
-## synth-vst-ui: Perception Modular's real discovery, parameter and routing journey in a native window.
-synth-vst-ui:
-	$(DAW_MAKE) _modular_ui_test
-
-## synth-vst-ui-headless: The same Perception Modular journey without a window, using real worker processes.
-synth-vst-ui-headless:
-	$(DAW_MAKE) _modular_ui_test STUDIO_TEST_MODE=--headless
-
-## synth-vst-spectrum: Measure the real Dragonfly or TAL output in the built Perception Studio host.
-.PHONY: synth-vst-spectrum
-synth-vst-spectrum:
-	node src/toolchain/hosts/synth_vst/spectrum.mjs "$(VST3_FOLDER)" "$(or $(VST3_CASE),dragonfly)" "$(or $(VST3_UI),headless)"
-
-## synth-vst-editors: Edit installed VST3 parameters and open, focus, close and reopen each native editor.
-.PHONY: synth-vst-editors
-synth-vst-editors:
-	node src/toolchain/hosts/synth_vst/editors.mjs "$(VST3_FOLDER)"
 
 ## pocket-orchestra-headless: [ORCHESTRA-PLAN-ENSEMBLE] Light Orchestra's real native server and phone browser journeys,
 ##                            capturing PCM without an audio device, after the sanitizer ring race (macOS).
