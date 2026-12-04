@@ -39,11 +39,14 @@ observing (snapshot, check) =
 
 readValue snapshot = observing (snapshot, \() => Observations::parameter (1, "cutoff") ?: -1.0)
 
-planFor graph = match Graphs::prepare graph
-    synth::Valid plan => plan
+// A checked outcome's value, or `fallback` once its refusal has failed the journey.
+validOr (outcome, fallback) = match outcome
+    synth::Valid value => value
     synth::Invalid _ =>
-        expect (false, true)
-        synth::Prepared(graph = Graphs::empty, order = [], feedback = [])
+        unexpected ()
+        fallback
+
+planFor graph = validOr (Graphs::prepare graph, synth::Prepared(graph = Graphs::empty, order = [], feedback = []))
 
 // No plan, no audio and no meters: what `rendered` returns once its expectation has failed.
 emptyRender () = synth::Rendered(states = [], samples = [], position = 0, meters = [])
@@ -77,13 +80,7 @@ switched (n, key, high, value) = n(parameters = listAppend n.parameters (synth::
 disabled (n) = switched (n, "enabled", 1.0, 0.0)
 
 // One 64-frame offline clip of `graph`'s output node 3.
-clipOf graph = match synth::GraphClips::advance (graph, 48000.0, [], 64)
-    Success action => clipReady3 action
-    Error why => Error(message = why)
-
-clipReady3 action = match action
-    synth::ClipWaiting _ _ _ => Error(message = synth::InvalidConfiguration(detail = "A built-in graph asked for a plug-in."))
-    synth::ClipReady clips => synth::ClipInputs::completed (clips, 3)
+clipOf graph = synth::Outcomes::carried (clipsOf (graph, 64), \clips => synth::ClipInputs::completed (clips, 3))
 
 // A sine through a low-pass whose cutoff inlet an LFO drives.
 switchedRender (oscillator, filter, lfo) = clipOf (built ([oscillator, filter, lfo, Components::output 3], modulatedRoute ()))
@@ -231,11 +228,7 @@ clipsOf (graph, frames) = match synth::GraphClips::advance (graph, 48000.0, [], 
         synth::ClipWaiting _ _ => Error(message = synth::InvalidConfiguration(detail = "A built-in graph asked for a plug-in."))
     Error why => Error(message = why)
 
-clipFrom (clips, identity) = match synth::ClipInputs::completed (clips, identity)
-    Success clip => clip
-    Error why =>
-        expect (synth::Faults::detail why, "a rendered node clip")
-        audioClipFixture (identity, 0, [])
+clipFrom (clips, identity) = journeyOr (synth::ClipInputs::completed (clips, identity), "a rendered node clip", audioClipFixture (identity, 0, []))
 
 channelOf (clip, frame, channel) = listGet clip.clipSamples (satAdd (satMul frame clip.clipChannels) channel) ?: 999.0
 
@@ -341,8 +334,11 @@ oneGrain (controls, frames, check) = succeeds (Grains::prepare (flat (), 4), \po
 
 frameAt (samples, index) = listGet samples index ?: -9.0
 
+// Frames `ks` of the block's left channel are silent.
+silentLeft (block, ks) = forEachList (ks, \k => near (frameAt (block.left, k), 0.0, 0.0))
+
 // Both ends of a window of `last` + 1 frames are silent.
-silentEnds (block, last) = forEachList ([0, last], \k => near (frameAt (block.left, k), 0.0, 0.0))
+silentEnds (block, last) = silentLeft (block, [0, last])
 
 hann9 block =
     expect (length block.left, 16)
@@ -353,7 +349,7 @@ hann9 block =
     forEachList (toList (range (0, 9)), \k => near (frameAt (block.left, k), centre * (sin (pi * toFloat k / 8.0) * sin (pi * toFloat k / 8.0)), 0.000000000001))
     // cos and sin of π/4 differ in the last bit, so the centred sides agree to 1e-15, not bit for bit.
     forEachList (toList (range (0, 16)), \k => near (frameAt (block.left, k), frameAt (block.right, k), 0.000000000000001))
-    forEachList (toList (range (9, 16)), \k => near (frameAt (block.left, k), 0.0, 0.0))
+    silentLeft (block, toList (range (9, 16)))
     expect (length block.next.voices, 0)
 
 asr9 block =
@@ -388,23 +384,14 @@ retained whole = succeeds (Grains::prepare (flat (), 4), \pool => succeeds (Grai
         succeeds (Grains::block (second.pool, 12), \tail => sameStructure (listConcat head.left tail.left, whole.left))))))
 
 // [SYNTH-ADVANCED-SPECTRAL-PITCH] The pitch shifter is the phase-vocoder spectral node, preset and bounded.
-shifterKeyed (found, p, key) = match p.key == key
-    true => p.initial
-    false => found
-
-shifterValue (n, key) = foldList (n.parameters, -1.0, \(found, p) => shifterKeyed (found, p, key))
+// The initial of `n`'s parameter `key`, or -1 when it has none.
+shifterValue (n, key) = foldList (n.parameters, -1.0, \(found, p) => either (p.key == key, p.initial, found))
 
 // The 64-point spectral shift node with its shift dial set to `bins`.
-shifted (bins) =
-    shift = Components::spectral (2, 64, 16, 3.0)
-    shift(parameters = mapList (shift.parameters, \p => shiftSet (p, bins)))
+shifted (bins) = withSetting (Components::spectral (2, 64, 16, 3.0), "shift", bins)
 
 // A sine through a 64-point spectral shift of `bins` bins, rendered for one 64-frame clip.
 shiftedBy bins = clipOf (through (shifted bins))
-
-shiftSet (p, bins) = match p.key == "shift"
-    true => p(initial = bins)
-    false => p
 
 renders outcome = match outcome
     Success _ => true
