@@ -20,6 +20,8 @@ Perception builds, tests and ships with **released** Osprey artifacts and nothin
 - [x] The released compiler is pinned by version and SHA-256 and fetched by `scripts/osprey-compiler.sh`.
 - [ ] `make` and CI use `scripts/osprey-compiler.sh` and no longer build the compiler from source.
 - [ ] `scripts/make/perception.mk` stands alone: it no longer includes ospreylang's `Makefile`, and has no `_runtime_*`, `COMPILER_BUILD`, `_check_programs`, `_app-suite` or `PROOF_BATCH_TARGETS`. The runtimes come in the compiler's tarball.
+- [ ] `make _perception-hunt` and CI's hunt use the released tarball's `libosprey_runtime_klee_{gc,arc}.bc` with KLEE from brew. ospreylang verified this on v0.36.0, so it isn't blocked.
+- [ ] Measure `--check --warnings-as-errors` on osprey v0.37.0 (the fix for osprey#467) and send osprey-lead the wall time. If it is still over 2 minutes, #467 is reopened.
 - [ ] Packages come from the registry: `osprey.toml` `[dependencies]` replace every `../osprey/packages/...` source root, and `osprey.lock` is committed.
 - [ ] Pin `scripts/osprey-native-version` and its SHA-256, and add the compatibility gate.
 - [ ] Delete `scripts/workspace.sh`, `scripts/osprey-packages.sh`, the `paths` file and every workspace step in CI, in the PR where the last blocker clears.
@@ -31,7 +33,6 @@ Perception builds, tests and ships with **released** Osprey artifacts and nothin
 | osprey-native v0.1.2 publishes the FerroUI kits. `release.yml` jobs `kits`, `kits-windows` and `publish` write the GitHub Release; `brew` and `scoop` push the formula and manifest, but need the `BREW_SCOOP_PAT` secret on Nimblesite/osprey-native, which isn't set (user action) | osprey-native | the FerroUI host |
 | osprey-native v0.2.0, committed for 2026-12-04 13:00 UTC: FerroUI `--machine` and `--smoke --journey <jsonl>` (exit 0 and a last line `smoke ok (N steps)`; otherwise non-zero and `smoke failed: step N: ...`), plus `kits.json` recording each kit's `osprey` version | osprey-native | the canary's macOS smoke test and the compatibility gate |
 | A later osprey-native release adds `--self-test`, `--headless`, `--empty`, `--live-processes`, `--defer-processes`, `--bundle` and windowed shots (date owed) | osprey-native | every host journey |
-| `@osprey/signal_flow`, `uitest`, `graphics` and `json` on packages-api | ospreylang | removing `scripts/osprey-packages.sh` |
+| `@osprey/signal_flow`, `uitest`, `graphics` and `json` on packages-api. No date: a package admin (the user) must create each package and bind it to Nimblesite/osprey, releases need 2 of 3 reviewers, and osprey-packages PR #73 must deploy | ospreylang (osprey-lead-3), user action | removing `scripts/osprey-packages.sh` |
 | `@osprey/native` approved on packages-api | osprey-native | the same |
-| A released Lean proof checker. `synth-proofs` today needs ospreylang's Lean tools lakefile, the `src/osprey/examples/proof/batch` checker and the `osprey-syntax` crate behind `synth_proof`; the released `osprey math` accepts only its own dialect | ospreylang | [SYNTH-DSP-PROOFS] without the workspace |
-| A released KLEE runtime path: `osprey hunt` with the tarball's `libosprey_runtime_klee_*.bc` instead of `_runtime_klee` | ospreylang, to confirm | [CI-HUNT] without the workspace |
+| A released Lean proof checker. `synth-proofs` today needs ospreylang's Lean tools lakefile, the `src/osprey/examples/proof/batch` checker and the `osprey-syntax` crate behind `synth_proof`; the released `osprey math` accepts only its own dialect. ospreylang refuses it as a new feature while it is stabilising; it is tracked as osprey#481, which only the user can prioritise | ospreylang, user priority | [SYNTH-DSP-PROOFS] without the workspace |
