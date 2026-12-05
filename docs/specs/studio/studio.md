@@ -29,7 +29,7 @@ The daw is the [Perception](https://perceptionsynth.studio/) patch studio with a
 
 ## Install on macOS [DAW-MACOS-INSTALL]
 
-Run `make -C src/toolchain/targets/macos studio` to install **Perception** in Applications. Open it from Spotlight. The first launch copies the example project into Application Support so reinstalling Perception preserves edits to it. Set `SONG=<project.json>` to open another project after installation.
+Run `make studio` to install **Perception** in Applications. Open it from Spotlight. The first launch copies the example project into Application Support so reinstalling Perception preserves edits to it. Set `SONG=<project.json>` to open another project after installation.
 
 ## Built around the person using it [DAW-HUMAN]
 

@@ -5,7 +5,7 @@ include Makefile
 DAW_MAKE = $(MAKE) -f scripts/make/perception.mk
 
 .PHONY: compiler synth-proofs perception-ci perception-lint perception-hunt canary perception-test synth synth-headless synth-vst daw-models studio daw-render daw-play \
-	daw-icon daw-events-headless daw-playback-rate daw-profile daw-video perception-website
+	daw-events-headless daw-playback-rate daw-profile daw-video perception-website
 
 ## canary: Perception's major end-to-end checks, which ospreylang runs on every CI build
 ##         [REPO-SPLIT-CANARY]: the OSC package's doctests and journeys, the synth package journeys, Perception Studio's host-free journeys, Light Orchestra's journeys, the offline song renderer
@@ -129,14 +129,12 @@ _modular_ui_test: _runtime_macos_arc
 ##        [DAW-PROJECT] [STUDIO-ROUTING-TIMELINE]
 STUDIO_APP = src/studio/build/Perception Studio.app
 
-## studio-bundle: Build "Perception Studio.app" in src/studio/build with the released FerroUI kit and prove it whole:
-##                a launcher, the VST worker and its arguments. CI's Studio job runs this [DAW-HOST-FERROUI].
+## studio-bundle: Build "Perception Studio.app" in src/studio/build with the released FerroUI kit and prove it whole
+##                (src/studio/bundle-check.sh): its name, launcher, Dock logo, VST worker and arguments. CI's Studio job runs this [DAW-HOST-FERROUI].
 studio-bundle: _daw-renderer
 	set -o pipefail; app=$$(OSPREY_BIN="$(BIN)" bash src/studio/run.sh --bundle | tail -1) && \
 	  test "$$app" = "$(abspath $(STUDIO_APP))" || { echo "studio-bundle: no bundle built (got '$$app')" >&2; exit 1; }
-	test -x "$(STUDIO_APP)/Contents/MacOS/osprey-vst-worker"
-	test -s "$(STUDIO_APP)/Contents/MacOS/osprey-arguments.json"
-	test -s "$(STUDIO_APP)/Contents/Info.plist"
+	bash src/studio/bundle-check.sh "$(STUDIO_APP)"
 
 studio: SONG =
 studio: studio-bundle
@@ -165,15 +163,10 @@ daw-play:
 	@test -f "$(SONG_WAV)" || { echo "daw-play: $(SONG_WAV) is missing; run make -C src/studio daw-render"; exit 1; }
 	timeout 3600 afplay "$(SONG_WAV)"
 
-## daw-icon: Verify the macOS DAW launches from a bundle with the original Perception Studio Dock icon.
-.PHONY: daw-icon
-daw-icon:
-	bash src/toolchain/targets/macos/tests/studio-icon.sh
-
 ## daw-events-headless: The daw's event budget on the FerroUI host, with no window: dragging a Perception Studio module
 ##                      and tapping Timeline lanes each answer within one 60 Hz display frame.
 .PHONY: daw-events-headless
-daw-events-headless: daw-icon _runtime_macos
+daw-events-headless: studio-bundle _runtime_macos
 	$(COMPILER_BUILD)
 	mkdir -p target/perception-studio-app
 	nice -n 10 $(BIN) src/studio --compile --target=macos -o target/perception-studio-app/libOspreyApp.a
