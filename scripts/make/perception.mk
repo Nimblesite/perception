@@ -21,7 +21,7 @@ canary: $(if $(filter Darwin,$(UNAME_S)),_runtime_macos_arc)
 	$(BIN) test src/osprey/examples/pocket_orchestra/test
 	mkdir -p target/daw
 	$(BIN) build src/studio/render --memory=arc --quiet -o target/daw/daw
-	$(if $(filter Darwin,$(UNAME_S)),OSPREY_BIN="$(CURDIR)/$(BIN)" bash src/studio/run.sh --smoke)
+	$(if $(filter Darwin,$(UNAME_S)),OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --smoke)
 
 ## perception-lint: Every Perception project checked with warnings as errors (one check per core at once), and every Osprey source formatted: one
 ##                  warning, one unformatted file or one target sharing an ospreylang target's name (this file
@@ -114,7 +114,7 @@ export FERROUI_HOST
 # Perception Studio's editable graph, module insertion and bottom dock in the real native host.
 .PHONY: _studio_ui_test
 _studio_ui_test: _runtime_macos_arc
-	OSPREY_BIN="$(CURDIR)/$(BIN)" bash src/studio/run.sh --bundle
+	OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --bundle
 	OSPREY_FERROUI_APP_NAME=synth OSPREY_FERROUI_TITLE="Perception Studio" OSPREY_FERROUI_WINDOW=1152x756 OSPREY_FERROUI_CHROME=bare python3 src/toolchain/hosts/synth_vst/build.py --design-test "$(FERROUI_HOST)" $(HOST_WINDOW)
 
 ## _modular_ui_test: Drive Perception Modular's menu against real SDK modules and worker processes.
@@ -122,14 +122,16 @@ _studio_ui_test: _runtime_macos_arc
 _modular_ui_test: _runtime_macos_arc
 	$(COMPILER_BUILD)
 	python3 src/toolchain/hosts/synth_vst/build.py --test
-	OSPREY_BIN="$(CURDIR)/$(BIN)" bash src/studio/run.sh --bundle
+	OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --bundle
 	python3 src/toolchain/hosts/synth_vst/build.py --studio-test "$(FERROUI_HOST)" $(STUDIO_TEST_MODE)
 
 ## studio: Install Perception Studio.app in /Applications so it opens from Spotlight. Set SONG to open a project after installing.
 ##        [DAW-PROJECT] [STUDIO-ROUTING-TIMELINE]
 studio: SONG =
-studio: _runtime_macos _daw-renderer
-	STUDIO_PROJECT="$(SONG)" OSPREY_BIN="$(CURDIR)/$(BIN)" bash src/osprey/packages/ferroui/scripts/studio.sh --install
+studio: _daw-renderer
+	set -o pipefail; app=$$(OSPREY_BIN="$(BIN)" bash src/studio/run.sh --bundle | tail -1) && \
+	  case "$$app" in *"/Perception Studio.app") ditto "$$app" "/Applications/Perception Studio.app" ;; *) echo "studio: no bundle built" >&2; exit 1 ;; esac
+	open "/Applications/Perception Studio.app"$(if $(SONG), --args "$(abspath $(SONG))")
 
 
 ## daw-render: Render a song project with the daw (a JSON piano roll, its intro recording named inside) with
@@ -222,12 +224,12 @@ synth-vst-editors:
 ##                            capturing PCM without an audio device, after the sanitizer ring race (macOS).
 .PHONY: pocket-orchestra-headless pocket-orchestra _pocket-orchestra-ring
 pocket-orchestra-headless: _pocket-orchestra-ring _runtime_macos_arc
-	OSPREY_BIN="$(CURDIR)/$(BIN)" bash src/toolchain/hosts/swift/orchestra/build.sh
+	OSPREY_BIN="$(abspath $(BIN))" bash src/toolchain/hosts/swift/orchestra/build.sh
 	node src/toolchain/targets/macos/tests/pocket-orchestra.mjs
 
 ## pocket-orchestra: The same controller journeys with the native window, visible browsers and the Mac's audio device.
 pocket-orchestra: _pocket-orchestra-ring _runtime_macos_arc
-	OSPREY_BIN="$(CURDIR)/$(BIN)" bash src/toolchain/hosts/swift/orchestra/build.sh
+	OSPREY_BIN="$(abspath $(BIN))" bash src/toolchain/hosts/swift/orchestra/build.sh
 	ORCHESTRA_DEVICE_TEST=1 node src/toolchain/targets/macos/tests/pocket-orchestra.mjs
 
 ## _pocket-orchestra-ring: Race Light Orchestra's audio producer and callback under the address and undefined-behaviour sanitizers.
@@ -239,7 +241,7 @@ _pocket-orchestra-ring:
 ## _pocket-orchestra-open: Build and open Light Orchestra: this Mac plays audio, phones join by QR code and WebSocket.
 .PHONY: _pocket-orchestra-open _pocket-orchestra-models
 _pocket-orchestra-open: _runtime_macos_arc
-	OSPREY_BIN="$(CURDIR)/$(BIN)" bash src/toolchain/hosts/swift/orchestra/build.sh
+	OSPREY_BIN="$(abspath $(BIN))" bash src/toolchain/hosts/swift/orchestra/build.sh
 	open "$(CURDIR)/target/orchestra/Light Orchestra.app"
 
 ## _pocket-orchestra-models: Generate Light Orchestra's native audio models from audio.td; set TYPEDIAGRAM_DIST.
