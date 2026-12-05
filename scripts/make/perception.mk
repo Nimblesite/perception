@@ -43,7 +43,7 @@ STUDIO_SOURCES = $(wildcard src/studio/*.ospml) $(filter %/,$(wildcard src/studi
 OSPREY_PKG = $(shell bash scripts/osprey-pkg.sh)
 .PHONY: _studio-app
 _studio-app:
-	cd src/studio && PATH="$(dir $(abspath $(BIN))):$$PATH" $(OSPREY_PKG) fetch && nice $(OSPREY_PKG) build
+	cd src/studio && export PATH="$(dir $(abspath $(BIN))):$$PATH" && $(OSPREY_PKG) fetch && nice $(OSPREY_PKG) build
 
 ## perception-hunt: [CI-HUNT] KLEE symbolic execution (`osprey hunt`) of every driver in HUNT_DRIVERS (<project>:<symbolic
 ##                  input bytes>): untrusted WAV files, VST3 worker replies, song projects, plug-in documents and OSC packets. A
