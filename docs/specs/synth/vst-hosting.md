@@ -16,7 +16,7 @@
 ```mermaid
 flowchart LR
     subgraph Studio["Perception Studio process (Osprey)"]
-        UI["Patch editor + timeline<br/>(GPUI / FerroUI host)"]
+        UI["Patch editor + timeline<br/>(FerroUI host)"]
         Graph["@osprey/synth graph<br/>built-in components"]
         Plugins["plugins.ospml<br/>catalog + bindings"]
         UI --> Graph
@@ -54,7 +54,7 @@ Every plug-in block makes a round trip through two processes and gets encoded as
 ```mermaid
 flowchart LR
     subgraph Studio["Perception Studio process"]
-        UI["Patch editor + timeline<br/>(GPUI / FerroUI host)"]
+        UI["Patch editor + timeline<br/>(FerroUI host)"]
         Graph["@osprey/synth graph<br/>built-in + VST3 nodes"]
         Host["In-process VST3 host<br/>scan, describe, load, state, editor"]
         Engine["Studio audio engine<br/>device callback"]
@@ -96,7 +96,7 @@ The scalar reference renderer accepts unwired oscillators but explicitly rejects
 
 `HostPackets` encodes checked interleaved float32 audio, MIDI and float64 normalized automation into the worker's little-endian protocol. Clips are split into at most 256-frame blocks; event offsets remain sample-accurate. The transport bounds channels, frame counts, notes and parameters before encoding. `HostResponses` checks the exact expected channel layout and frame count, finite samples, stable bounded latency and the absence of trailing data before exposing audio to the graph. Files and packets share `PcmWords`, and `WaveFiles.interleaved` records channel-aligned IEEE float32 PCM with a frame-count fact chunk.
 
-The native worker accepts binary persistent streams or bounded hexadecimal clips over stdin/stdout. The text path has exact-PCM parity with binary processing. It is suitable for reference previews; it is not a realtime device callback implementation. The GPUI process-input adapter bounds transport memory and child lifetime independently of output EOF.
+The native worker accepts binary persistent streams or bounded hexadecimal clips over stdin/stdout. The text path has exact-PCM parity with binary processing. It is suitable for reference previews; it is not a realtime device callback implementation. The FerroUI process-input adapter bounds transport memory and child lifetime independently of output EOF.
 
 ## Hosted graph clips [SYNTH-HOST-GRAPH]
 

@@ -42,7 +42,7 @@ On macOS, `osprey-vst-worker audio-device` accepts newline-framed hex blocks con
 
 ## Third-party spectrum test on macOS
 
-With the Perception Studio GPUI host built for the DAW and the VST worker built, run the following from the repository root. Point `VST3_FOLDER` at a folder containing the extracted VST3 bundle. The test runs Perception Studio with a temporary preferences folder and the real audio device. It keeps the plug-in output, the PCM submitted to the device and the device receipts under `target/pr-validation/vst-spectrum-*`.
+With `FERROUI_HOST` naming the released FerroUI host and the VST worker built, run the following from the repository root. Point `VST3_FOLDER` at a folder containing the extracted VST3 bundle. The test runs Perception Studio with a temporary preferences folder and the real audio device. It keeps the plug-in output, the PCM submitted to the device and the device receipts under `target/pr-validation/vst-spectrum-*`.
 
 ```sh
 make -C src/toolchain/targets/macos/tests synth-vst-spectrum VST3_FOLDER="/absolute/path/to/plug-ins"
@@ -64,4 +64,4 @@ The spectrum target accepts `VST3_CASE=latency` with CHOW Tape Model 2.11.4. At 
 
 Choose a track’s patch, select a VST3 node in Patch Controls, and choose **Open plug-in window**. The track patch stays in its own window alongside the arrangement. Each vendor editor runs in a separate worker for its node. Perception Studio and the vendor controller exchange normalized control values in both directions. Processor-private state and live meters belong to the processing instance.
 
-Run `make -C src/toolchain/targets/macos/tests synth-vst-editors VST3_FOLDER=/path/to/plugins` after building the worker and Perception Studio GPUI test host. The journey edits every automatable parameter in the inspector, compares the values sent to the actual vendor controller, checks its endpoint readbacks, and exercises closing and reopening both windows. For a known unresponsive editor, `node src/toolchain/hosts/synth_vst/editors.mjs /path/to/plugins --unresponsive-editor DragonflyEarlyReflections.vst3` verifies recovery and continued editing through the inspector.
+Run `make -C src/toolchain/targets/macos/tests synth-vst-editors VST3_FOLDER=/path/to/plugins` after building the worker and with `FERROUI_HOST` naming the released FerroUI host. The journey edits every automatable parameter in the inspector, compares the values sent to the actual vendor controller, checks its endpoint readbacks, and exercises closing and reopening both windows. For a known unresponsive editor, `node src/toolchain/hosts/synth_vst/editors.mjs /path/to/plugins --unresponsive-editor DragonflyEarlyReflections.vst3` verifies recovery and continued editing through the inspector.

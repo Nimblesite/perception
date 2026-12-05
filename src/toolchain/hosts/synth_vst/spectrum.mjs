@@ -159,7 +159,7 @@ if (scenario === 'latency') {
 function replay(name, actions) {
     const journey = join(run, name + '.json');
     writeFileSync(journey, JSON.stringify({ steps: actions }));
-    execFileSync('src/toolchain/hosts/gpui/target/release/osprey-gpui', [
+    execFileSync(process.env.FERROUI_HOST ?? resolve('src/studio/ferroui.sh'), [
         '--self-test', journey, run, ...(mode === 'headless' ? ['--headless'] : []), '--defer-processes', '--live-processes',
         '--machine', 'src/osprey/packages/signal_flow/signal_flow.machine.json', '--empty', '--vst-worker', worker,
     ], { stdio: 'inherit', timeout: 120000, env: { ...process.env, HOME: profile, CAPTURE: run,

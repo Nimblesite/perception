@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 const [folder, ...selected] = process.argv.slice(2);
 assert(folder, 'Supply the configured VST3 folder');
 const worker = resolve('target/vst-worker/osprey-vst-worker');
-const host = resolve('src/toolchain/hosts/gpui/target/release/osprey-gpui');
+const host = process.env.FERROUI_HOST ?? resolve('src/studio/ferroui.sh');
 const plugins = resolve(folder);
 const output = resolve('target/pr-validation');
 mkdirSync(output, { recursive: true });

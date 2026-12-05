@@ -15,10 +15,19 @@ echo "==> Every tracked source is laid into the workspace (paths)"
 unlaid=$(tracked src | grep -v -E "^($(paste -sd'|' paths))(/|$)" || true)
 [ -z "$unlaid" ] || { echo "not under any paths entry, so never built or tested:"; echo "$unlaid"; exit 1; }
 
+echo "==> FerroUI is the only UI host: GPUI appears only where it is banned [DAW-HOST-FERROUI]"
+gpui=$(git grep -n -i gpui -- . ':!scripts/lint.sh' | grep -v -i banned || true)
+[ -z "$gpui" ] || { echo "GPUI is banned; use FerroUI:"; echo "$gpui"; exit 1; }
+
 echo "==> Every action a workflow uses resolves to a published tag or branch"
 grep -rhoE 'uses: [^./][^ ]*@[^ ]+' .github | sort -u | while read -r _ ref; do
   repo=$(cut -d/ -f1,2 <<<"${ref%@*}")
-  git ls-remote --exit-code "https://github.com/$repo" "refs/tags/${ref#*@}" "refs/heads/${ref#*@}" >/dev/null || { echo "unresolvable: $ref"; exit 1; }
+  ver=${ref#*@}
+  if [[ "$ver" =~ ^[0-9a-f]{40}$ ]]; then
+    git ls-remote "https://github.com/$repo" | grep -q "^${ver}[[:space:]]" || { echo "unresolvable: $ref"; exit 1; }
+  else
+    git ls-remote --exit-code "https://github.com/$repo" "refs/tags/$ver" "refs/heads/$ver" >/dev/null || { echo "unresolvable: $ref"; exit 1; }
+  fi
 done
 
 echo "==> Shell"
