@@ -2,7 +2,7 @@
 
 Perception runs on osprey-native's released FerroUI kit and on nothing else ([DAW-HOST-FERROUI]). The kit is started through `src/studio/ferroui.sh`, which runs `osprey-native run --host ferroui -- <args>` from `src/studio`, or through `FERROUI_HOST` when that is set.
 
-Every flag below is one the retired GPUI host already had. The reference implementation is in osprey-native: `src/toolchain/hosts/gpui/src/self_test.rs`, `smoke.rs`, `smoke_replay_tests.rs` and `bundle.sh`. The FerroUI kit has to match it exactly, with GPUI's names changed to FerroUI's.
+Every flag below is one the retired, banned GPUI host already had. The reference implementation is in osprey-native: `src/toolchain/hosts/gpui/src/self_test.rs`, `smoke.rs`, `smoke_replay_tests.rs` and `bundle.sh`. The FerroUI kit has to match it exactly, with GPUI's names changed to FerroUI's.
 
 ## Flags
 
@@ -15,7 +15,7 @@ Every flag below is one the retired GPUI host already had. The reference impleme
 | `--empty` | Opens with an empty patch rather than the default one. | Modular and spectrum journeys |
 | `--vst-worker <path>` | Passed to the app as an app argument. It is Perception's own, so the host need not interpret it. | Modular and spectrum journeys |
 | `--live-processes`, `--defer-processes` | Process-input adapter modes: start child processes live, or defer them until the first frame in headless runs. They belong to the generic host process adapter. | Modular and spectrum journeys |
-| `--bundle <out-dir> <Name> <bundle-id> <icon.png> <machine.json> [plist-fragment]` | As GPUI's `bundle.sh`. Writes `<out-dir>/<Name>.app` with the icon, and bakes every `OSPREY_FERROUI_*` variable (`APP_NAME`, `TITLE`, `WINDOW`, `CHROME`, `LIGHTS`) into its launcher. Prints the bundle's path as its **last line** of stdout. Perception then copies `osprey-vst-worker` into `Contents/MacOS` and writes `osprey-arguments.json` there. | `src/studio/run.sh` |
+| `--bundle <out-dir> <Name> <bundle-id> <icon.png> <machine.json> [plist-fragment]` | As the banned GPUI host's `bundle.sh`. Writes `<out-dir>/<Name>.app` with the icon, and bakes every `OSPREY_FERROUI_*` variable (`APP_NAME`, `TITLE`, `WINDOW`, `CHROME`, `LIGHTS`) into its launcher. Prints the bundle's path as its **last line** of stdout. Perception then copies `osprey-vst-worker` into `Contents/MacOS` and writes `osprey-arguments.json` there. | `src/studio/run.sh` |
 
 ## File formats
 

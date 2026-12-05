@@ -16,6 +16,6 @@ Perception is fully decoupled from the ospreylang and osprey-native repositories
 - 🚫 **Hosts from anywhere but brew and scoop.** That bans building a host from source, and taking a host from the package registry.
 - 🚫 **Any checkout, overlay, fetch or copy of the ospreylang or osprey-native source.** That includes `scripts/workspace.sh`, `scripts/osprey-packages.sh` and the `paths` overlay.
 - 🚫 **Building the compiler or its runtimes from source.**
-- 🚫 **GPUI**, in any form ([DAW-HOST-FERROUI]).
+- 🚫 **GPUI** is banned, in any form ([DAW-HOST-FERROUI]).
 
 The work to reach this, and what each step is blocked on, is in [the released-Osprey plan](../../plans/repo-split/released-osprey.md).
