@@ -127,10 +127,20 @@ _modular_ui_test: _runtime_macos_arc
 
 ## studio: Install Perception Studio.app in /Applications so it opens from Spotlight. Set SONG to open a project after installing.
 ##        [DAW-PROJECT] [STUDIO-ROUTING-TIMELINE]
-studio: SONG =
-studio: _daw-renderer
+STUDIO_APP = src/studio/build/Perception Studio.app
+
+## studio-bundle: Build "Perception Studio.app" in src/studio/build with the released FerroUI kit and prove it whole:
+##                a launcher, the VST worker and its arguments. CI's Studio job runs this [DAW-HOST-FERROUI].
+studio-bundle: _daw-renderer
 	set -o pipefail; app=$$(OSPREY_BIN="$(BIN)" bash src/studio/run.sh --bundle | tail -1) && \
-	  case "$$app" in *"/Perception Studio.app") ditto "$$app" "/Applications/Perception Studio.app" ;; *) echo "studio: no bundle built" >&2; exit 1 ;; esac
+	  test "$$app" = "$(abspath $(STUDIO_APP))" || { echo "studio-bundle: no bundle built (got '$$app')" >&2; exit 1; }
+	test -x "$(STUDIO_APP)/Contents/MacOS/osprey-vst-worker"
+	test -s "$(STUDIO_APP)/Contents/MacOS/osprey-arguments.json"
+	test -s "$(STUDIO_APP)/Contents/Info.plist"
+
+studio: SONG =
+studio: studio-bundle
+	ditto "$(STUDIO_APP)" "/Applications/Perception Studio.app"
 	open "/Applications/Perception Studio.app"$(if $(SONG), --args "$(abspath $(SONG))")
 
 
