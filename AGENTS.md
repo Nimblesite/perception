@@ -47,6 +47,7 @@
 - 🗺️ Data models in [typeDiagram](https://typediagram.dev/docs/language-reference.html); mermaid, ❌ ASCII art
 
 ## 🤝 Workflow
+- 🏷️ **TMC names = repo + harness + number** (`PerceptionClaude1`, `PerceptionCodex1`, `PerceptionPi1`): anyone reading TMC must see which repo and which harness an agent is. Register under that name; ❌ names without both
 - ❌ subagents, linked worktrees, git hooks. One checkout
 - ⏱️ Heavy CPU runs: `nice` + strict timeouts
 - 🤖 Legwork → pi: ONLY `zai/glm-5.4` or `kimi-coding/k3.1-pro`
