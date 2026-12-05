@@ -132,7 +132,7 @@ STUDIO_APP = src/studio/build/Perception Studio.app
 ## studio-bundle: Build "Perception Studio.app" in src/studio/build with the released FerroUI kit and prove it whole
 ##                (src/studio/bundle-check.sh): its name, launcher, Dock logo, VST worker and arguments. CI's Studio job runs this [DAW-HOST-FERROUI].
 studio-bundle: _daw-renderer
-	set -o pipefail; app=$$(OSPREY_BIN="$(BIN)" bash src/studio/run.sh --bundle | tail -1) && \
+	set -o pipefail; app=$$(OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --bundle | tail -1) && \
 	  test "$$app" = "$(abspath $(STUDIO_APP))" || { echo "studio-bundle: no bundle built (got '$$app')" >&2; exit 1; }
 	bash src/studio/bundle-check.sh "$(STUDIO_APP)"
 

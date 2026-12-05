@@ -3,8 +3,9 @@
 # down again, so it holds this checkout's files, then runs its recipe from scripts/make/perception.mk there.
 # Everyday targets have plain names; the rest start with `_`.
 WORKSPACE ?= $(HOME)/.cache/perception/workspace
-# The released compiler at scripts/osprey-version; nothing is built from ospreylang source [REPO-SPLIT-DISTRIBUTION].
-RUN = $(MAKE) -C "$(WORKSPACE)" -f scripts/make/perception.mk OSPREY_PREBUILT=1 BIN="$(shell scripts/osprey-compiler.sh)"
+# The released compiler at scripts/osprey-version; nothing is built from ospreylang source [REPO-SPLIT-DISTRIBUTION]. It
+# unpacks under the workspace's target/osprey so BIN is relative there: ospreylang's proof recipes run `./$(BIN)`.
+RUN = $(MAKE) -C "$(WORKSPACE)" -f scripts/make/perception.mk OSPREY_PREBUILT=1 BIN="$(shell cd "$(WORKSPACE)" && "$(CURDIR)/scripts/osprey-compiler.sh" target/osprey)"
 RARE := compiler studio-bundle synth-proofs perception-hunt perception-test synth synth-headless synth-vst synth-vst-ui synth-vst-ui-headless synth-vst-spectrum synth-vst-editors daw-models daw-render daw-play daw-events-headless daw-playback-rate daw-profile daw-video
 
 .PHONY: help packages studio lint test ci website _workspace $(addprefix _,$(RARE))
