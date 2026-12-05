@@ -17,7 +17,7 @@
 
 ## What this is
 
-**A DAW you can see all the way through.** Every sound in Perception is a patch you can open. That includes oscillators, filters, physical models, spectral processors, dynamics, EQ and hosted VST3 plug-ins. You can read the Osprey source behind each module, and the DSP comes with formal proofs. Everything that reads untrusted input (project files, plug-in documents, OSC packets, WAV files) is hunted with KLEE symbolic execution in CI.
+**A DAW you can see all the way through.** Every sound in Perception is a patch you can open. That includes oscillators, filters, physical models, spectral processors, dynamics, EQ and hosted VST3 plug-ins. You can read the Osprey source behind each module, and the DSP comes with formal proofs. Everything that reads untrusted input (project files, plug-in documents, OSC packets, WAV files) is hunted with KLEE symbolic execution (`make _perception-hunt`).
 
 <table>
   <tr>
@@ -43,27 +43,27 @@
 | `src/studio/tracks` | The songs, every note written by hand |
 | `docs` | [Specs](docs/specs/README.md), [plans](docs/plans/studio/studio.md), designs ([timeline](docs/designs/studio-timeline/README.md), [device](docs/designs/studio-device/README.md)) and [messaging](docs/messaging/perception%20messaging.md) |
 
-`@osprey/signal_flow` stays in [ospreylang](https://github.com/Nimblesite/osprey) as a standard package. Perception moved out of it in the [repository split](https://github.com/Nimblesite/osprey/blob/main/docs/plans/repo-split.md).
+`@osprey/signal_flow`, `native`, `graphics`, `json` and `uitest` are standard packages from the Osprey registry, pinned by `scripts/packages/osprey.lock`. Perception moved out of [ospreylang](https://github.com/Nimblesite/osprey) in the [repository split](https://github.com/Nimblesite/osprey/blob/main/docs/plans/repo-split.md) and uses only released Osprey ([plan](docs/plans/repo-split/released-osprey.md)).
 
 ## Build and test
 
-Files keep their ospreylang paths. Every target first runs `scripts/workspace.sh`. It checks ospreylang out at the tag in `scripts/osprey-version` into `~/.cache/perception/workspace`, outside the checkout so editors never index it, then lays this repository over it. The root `paths` file lists what this repository owns, and ospreylang's CI reads it there.
+Files keep their ospreylang paths. Every target first runs `scripts/workspace.sh`. It checks ospreylang out at the tag in `scripts/osprey-version` into `~/.cache/perception/workspace`, outside the checkout so editors never index it, then lays this repository over it and fetches the locked packages with the released `osprey-pkg` (`scripts/osprey-packages.sh`). The root `paths` file lists what this repository owns, and ospreylang's CI reads it there.
 
 | Command | What it does |
 |---|---|
 | `make studio` | Installs Perception Studio.app in /Applications (macOS); `SONG=<project.json>` opens a project |
 | `make test` | The canary: synth and Studio journeys, the song renderer and, on macOS, the host smoke replay |
 | `make lint` | Every check but the tests: warnings as errors, formatting, paths, duplication |
-| `make ci` | Builds the compiler at `scripts/osprey-version`, lints, runs the canary, then builds the website |
+| `make ci` | Fetches the released compiler at `scripts/osprey-version`, lints, runs the canary, then builds the website |
 | `make website` | Builds the website into `src/studio/website/_site` |
 | `make help` | Every target. Rarely used ones start with `_`, e.g. `make _synth-vst`, `make _daw-profile` |
 
 CI runs three phases, once each:
 
 1. Build and check: every program compiles, lint passes, the website builds.
-2. The canary on Linux and macOS with line coverage, the synthesis proofs, the VST3 worker and the KLEE hunt.
+2. The canary on Linux and macOS with line coverage, the synthesis proofs, the VST3 worker, Light Orchestra and Perception Studio's app bundle.
 3. The coverage gate: `scripts/coverage.mjs` checks against `scripts/coverage-thresholds.json`, which only goes up.
 
-ospreylang pins this repository in `scripts/ci/downstream.json` and runs the canary on every build. A broken canary is fixed here first.
+ospreylang lays this repository's `main` with `scripts/ci/downstream.sh` and runs the canary on every build. A broken canary is fixed here first.
 
 Images and films are stored in Git LFS (`.gitattributes`); run `git lfs install` once before cloning.

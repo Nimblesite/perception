@@ -26,7 +26,7 @@ lint: _workspace
 test: _workspace
 	$(RUN) canary
 
-## ci: The compiler at scripts/osprey-version, lint, the canary, then the website.
+## ci: The released compiler at scripts/osprey-version, lint, the canary, then the website.
 ci: _workspace
 	scripts/lint.sh
 	$(RUN) perception-ci
