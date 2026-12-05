@@ -26,6 +26,7 @@ Perception builds, tests and ships with **released** Osprey artifacts and nothin
 - [x] Bump to osprey v0.37.1 (39f6149, carrying the fix for osprey#467): `--check --warnings-as-errors` on `src/studio/test` takes about 36 s, down from about 6 min.
 - [ ] Packages come from the registry: `osprey.toml` `[dependencies]` replace every `../osprey/packages/...` source root, and `osprey.lock` is committed. Interim (9db775e): `scripts/packages/osprey.lock` pins native, graphics, json and uitest, and `scripts/osprey-packages.sh` fetches them with the released `osprey-pkg` (v0.3.0) and lays them where the source roots point, because plain `osprey` doesn't resolve `[dependencies]` yet. `signal-flow` e1.r2 is locked too; e1.r3 adds `signal_flow.machine.json`.
 - [ ] Pin `scripts/osprey-native-version` and its SHA-256, and add the compatibility gate.
+- [ ] Route the host-side make targets through the released `osprey-native` instead of FerroUI's Cargo source, which no longer exists here: `_daw-events-headless` and `_daw-profile` (its `studio_events`, `daw_events` and `daw_profile` probes) and `_daw-video` (`studio.sh` and `window-id.swift`). They need osprey-native to ship those probes and a windowed journey driver (v0.3.0); until then they fail.
 - [ ] Delete `scripts/workspace.sh`, `scripts/osprey-packages.sh`, the `paths` file and every workspace step in CI, in the PR where the last blocker clears.
 
 ## Blockers
