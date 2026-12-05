@@ -24,7 +24,7 @@ Perception builds, tests and ships with **released** Osprey artifacts and nothin
 - [ ] `scripts/make/perception.mk` stands alone: it no longer includes ospreylang's `Makefile`, and has no `_runtime_*`, `COMPILER_BUILD`, `_check_programs`, `_app-suite` or `PROOF_BATCH_TARGETS`. The runtimes come in the compiler's tarball.
 - [ ] `make _perception-hunt` and CI's hunt use the released tarball's `libosprey_runtime_klee_{gc,arc}.bc` with KLEE from brew. ospreylang verified this on v0.36.0, so it isn't blocked.
 - [x] Bump to osprey v0.37.1 (39f6149, carrying the fix for osprey#467): `--check --warnings-as-errors` on `src/studio/test` takes about 36 s, down from about 6 min.
-- [ ] Packages come from the registry: `osprey.toml` `[dependencies]` replace every `../osprey/packages/...` source root, and `osprey.lock` is committed. Interim (9db775e): `scripts/packages/osprey.lock` pins native, graphics, json and uitest, and `scripts/osprey-packages.sh` fetches them with the released `osprey-pkg` (v0.3.0) and lays them where the source roots point, because plain `osprey` doesn't resolve `[dependencies]` yet. `signal-flow` joins once e1.r3 (with `signal_flow.machine.json`) is served.
+- [ ] Packages come from the registry: `osprey.toml` `[dependencies]` replace every `../osprey/packages/...` source root, and `osprey.lock` is committed. Interim (9db775e): `scripts/packages/osprey.lock` pins native, graphics, json and uitest, and `scripts/osprey-packages.sh` fetches them with the released `osprey-pkg` (v0.3.0) and lays them where the source roots point, because plain `osprey` doesn't resolve `[dependencies]` yet. `signal-flow` e1.r2 is locked too; e1.r3 adds `signal_flow.machine.json`.
 - [ ] Pin `scripts/osprey-native-version` and its SHA-256, and add the compatibility gate.
 - [ ] Delete `scripts/workspace.sh`, `scripts/osprey-packages.sh`, the `paths` file and every workspace step in CI, in the PR where the last blocker clears.
 
@@ -34,7 +34,7 @@ As of 2026-12-06 08:10 AEDT; PR #9 goes green once both are cleared.
 
 | Blocker | Owner | Unblocks |
 |---|---|---|
-| `@osprey/signal-flow` e1.r3, which adds `signal_flow.machine.json` (e1.r2 is served without it). It needs the user's passkey | osprey-packages, user | Lint, Build and Studio's bundle on PR #9 |
+| `@osprey/signal-flow` e1.r3, which adds `signal_flow.machine.json`. e1.r2 is locked (6f5fbdd, granted `io/files` and `io/terminal`), so every project lints and builds, but Studio's bundle needs the machine. It needs the user's passkey | osprey-packages, user | Studio's bundle on PR #9 |
 | `osprey-native` v0.2.2 on brew and scoop. v0.2.0 failed on linux-arm64 and v0.2.1 on the Windows CRLF pin; v0.2.2 is tagged only after osprey-native #19's CI and its full-release rehearsal are green | osprey-native | the canary's macOS smoke test, Studio's bundle job and the compatibility gate |
 | PNG assets can't be published to the registry (osprey-packages#126), so `src/studio/logo.png` is Perception's own copy | osprey-packages | dropping the vendored logo |
 | A released Lean proof checker. `synth-proofs` still needs ospreylang's Lean tools lakefile, the `src/osprey/examples/proof/batch` checker and the `osprey-syntax` crate behind `synth_proof`, while the released `osprey math` accepts only its own dialect. It is tracked as osprey#481, which only the user can prioritise | ospreylang, user priority | [SYNTH-DSP-PROOFS] without the workspace |
