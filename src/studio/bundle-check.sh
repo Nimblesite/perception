@@ -18,7 +18,9 @@ value() { /usr/libexec/PlistBuddy -c "Print :$1" "$plist"; }
 [[ $(value CFBundleIdentifier) == dev.ospreylang.synth ]] || fail "CFBundleIdentifier is not dev.ospreylang.synth"
 [[ -x "$contents/MacOS/$(value CFBundleExecutable)" ]] || fail "the launcher $(value CFBundleExecutable) is not executable"
 # The 1024px Dock icon is the Perception Studio logo, compared pixel for pixel with PNG metadata normalised.
-iconutil -c iconset "$contents/Resources/$(value CFBundleIconFile)" -o "$work/icon.iconset"
+# CFBundleIconFile may leave out the .icns extension, as macOS allows.
+icon=$(value CFBundleIconFile)
+iconutil -c iconset "$contents/Resources/${icon%.icns}.icns" -o "$work/icon.iconset"
 sips -s format bmp "$repo/src/studio/logo.png" --out "$work/logo.bmp" >/dev/null
 sips -s format bmp "$work/icon.iconset/icon_512x512@2x.png" --out "$work/icon.bmp" >/dev/null
 cmp -s "$work/logo.bmp" "$work/icon.bmp" || fail "the Dock icon is not the Perception Studio logo"

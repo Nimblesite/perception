@@ -29,11 +29,21 @@ canary: $(if $(filter Darwin,$(UNAME_S)),_runtime_macos_arc)
 ##                  build [CI-LINT]. scripts/lint.sh checks everything else.
 HUNT_DRIVERS := src/synth/hunt/wave:24 src/synth/hunt/worker:16 src/studio/hunt/project:3 src/studio/hunt/plugin:8 src/osc/hunt/packet:16 src/studio/hunt/osc:12
 # Heaviest first, so the longest checks start at once and the slowest bounds the step, not the last one queued.
-LINT_PROJECTS := src/studio/test src/studio $(foreach driver,$(HUNT_DRIVERS),$(firstword $(subst :, ,$(driver)))) src/studio/render src/synth/tests src/synth src/osc/tests src/osc src/osprey/examples/pocket_orchestra/test src/osprey/examples/pocket_orchestra/kernel
-perception-lint:
+LINT_PROJECTS := src/studio/test src/studio/.osprey/build $(foreach driver,$(HUNT_DRIVERS),$(firstword $(subst :, ,$(driver)))) src/studio/render src/synth/tests src/synth src/osc/tests src/osc src/osprey/examples/pocket_orchestra/test src/osprey/examples/pocket_orchestra/kernel
+perception-lint: _studio-app
 	@! $(DAW_MAKE) -n -q compiler 2>&1 >/dev/null | grep "warning: overriding" || { echo "a Perception target shares an ospreylang target's name: rename it [CI-LINT]"; false; }
 	printf '%s\n' $(LINT_PROJECTS) | xargs -P $$(getconf _NPROCESSORS_ONLN) -I{} nice $(BIN) --check --warnings-as-errors {}
-	$(BIN) fmt --check src/osc src/synth src/studio src/osprey/examples/pocket_orchestra
+	$(BIN) fmt --check src/osc src/synth $(STUDIO_SOURCES) src/osprey/examples/pocket_orchestra
+
+# Perception Studio is a registry project [REPO-SPLIT-DISTRIBUTION]: its packages are src/studio/osprey.toml's
+# [dependencies], pinned by osprey.local.lock, with Perception's own synth and osc overridden to this checkout
+# (osprey.local.toml). The released osprey-pkg fetches them and writes src/studio/.osprey/build, the project the
+# compiler checks; plain osprey reads no [dependencies]. Every source in src/studio but the hidden fetched packages is formatted.
+STUDIO_SOURCES = $(wildcard src/studio/*.ospml) $(filter %/,$(wildcard src/studio/*/))
+OSPREY_PKG = $(shell bash scripts/osprey-pkg.sh)
+.PHONY: _studio-app
+_studio-app:
+	cd src/studio && PATH="$(dir $(abspath $(BIN))):$$PATH" $(OSPREY_PKG) fetch && nice $(OSPREY_PKG) build
 
 ## perception-hunt: [CI-HUNT] KLEE symbolic execution (`osprey hunt`) of every driver in HUNT_DRIVERS (<project>:<symbolic
 ##                  input bytes>): untrusted WAV files, VST3 worker replies, song projects, plug-in documents and OSC packets. A
@@ -133,7 +143,7 @@ STUDIO_APP = src/studio/build/Perception Studio.app
 ##                (src/studio/bundle-check.sh): its name, launcher, Dock logo, VST worker and arguments. CI's Studio job runs this [DAW-HOST-FERROUI].
 studio-bundle: _daw-renderer
 	set -o pipefail; app=$$(OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --bundle | tail -1) && \
-	  test "$$app" = "$(abspath $(STUDIO_APP))" || { echo "studio-bundle: no bundle built (got '$$app')" >&2; exit 1; }
+	  test "$$app" = "$(CURDIR)/$(STUDIO_APP)" || { echo "studio-bundle: no bundle built (got '$$app')" >&2; exit 1; }
 	bash src/studio/bundle-check.sh "$(STUDIO_APP)"
 
 studio: SONG =
