@@ -35,7 +35,7 @@ As of 2026-12-06 08:10 AEDT; PR #9 goes green once both are cleared.
 
 | Blocker | Owner | Unblocks |
 |---|---|---|
-| `@osprey/signal-flow` e1.r3, which adds `signal_flow.machine.json`. e1.r2 is locked (6f5fbdd, granted `io/files` and `io/terminal`), so every project lints and builds, but Studio's bundle needs the machine. It needs the user's passkey | osprey-packages, user | Studio's bundle on PR #9 |
+| `@osprey/signal-flow` e1.r3, which adds `signal_flow.machine.json`. e1.r2 is locked (6f5fbdd, granted `io/files` and `io/terminal`), so every project lints and builds, but Studio's bundle and 4 canary journeys need the machine: `signalflow::App::theme` and the editor's scenes read it (with upstream's machine, `src/studio/test` passes 48 of 49 on macOS, the other needing a local worker). It needs the user's passkey | osprey-packages, user | Studio's bundle and the canary on PR #9 |
 | `osprey-native` v0.2.2 on brew and scoop. v0.2.0 failed on linux-arm64 and v0.2.1 on the Windows CRLF pin; v0.2.2 is tagged only after osprey-native #19's CI and its full-release rehearsal are green | osprey-native | the canary's macOS smoke test, Studio's bundle job and the compatibility gate |
 | PNG assets can't be published to the registry (osprey-packages#126), so `src/studio/logo.png` is Perception's own copy | osprey-packages | dropping the vendored logo |
 | A released Lean proof checker. `synth-proofs` still needs ospreylang's Lean tools lakefile, the `src/osprey/examples/proof/batch` checker and the `osprey-syntax` crate behind `synth_proof`, while the released `osprey math` accepts only its own dialect. It is tracked as osprey#481, which only the user can prioritise | ospreylang, user priority | [SYNTH-DSP-PROOFS] without the workspace |
