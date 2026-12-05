@@ -5,7 +5,7 @@
 - 🎼🚫 **Music is hand-written.** ❌ generate notes, patterns, arrangements or project files with a script, loop or generator; every note of a song in `src/studio/tracks/` is composed and written by hand
 - 🎚️ `@osprey/synth` lives here (`src/synth`); `@osprey/signal-flow` is osprey-native's, fetched from the registry (`scripts/packages/osprey.lock`)
 - 🧪 `make ci` = compiler, canary, website. `make test` = the canary: Studio's host-free journeys, ARC song renderer
-- 🚫 **GPUI is banned. FerroUI is the only legal UI host** [DAW-HOST-FERROUI]: no GPUI host, build, test, script or fallback, ever. FerroUI comes from osprey-native's release (`brew install nimblesite/tap/osprey-native` / `scoop install osprey-native`, then `osprey-native run --host ferroui`): hosts are kits, never packages
+- 🚫 **GPUI is banned. FerroUI is the only legal UI host** [DAW-HOST-FERROUI]: no GPUI host, build, test, script or fallback, ever. FerroUI comes from osprey-native's release (`brew trust --formula nimblesite/tap/osprey nimblesite/tap/osprey-native`, then `brew install nimblesite/tap/osprey-native` / `scoop install osprey-native`, then `osprey-native run --host ferroui`): hosts are kits, never packages
 - 🖥️ Apps run headless or windowed, screenshot vs committed goldens. Windows = WinUI, sandboxed (MSIX AppContainer)
 - 📜 Logging = an effect via the standard Osprey package. ❌ logs in the repo root
 
