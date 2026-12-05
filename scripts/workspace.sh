@@ -23,4 +23,6 @@ overlay() {
     git -C "$source" ls-files -z -- "${paths[@]}" | tar -C "$source" --null -T - -cf - | tar -C "$workspace" -xf -
 }
 overlay "$here"
+# The Osprey packages come from the registry, never from the ospreylang checkout [REPO-SPLIT-DISTRIBUTION].
+bash "$here/scripts/osprey-packages.sh" "$workspace"
 echo "$workspace"

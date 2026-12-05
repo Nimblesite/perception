@@ -39,7 +39,7 @@ website: _workspace
 _workspace: packages
 	scripts/workspace.sh "$(WORKSPACE)"
 
-## packages: Lay the Osprey packages the osprey.toml files name into src/osprey/packages (gitignored) at scripts/osprey-version, so the editor resolves them.
+## packages: Lay the Osprey packages scripts/packages/osprey.lock pins into src/osprey/packages (gitignored) from the registry with osprey-pkg, so the editor resolves them.
 packages:
 	scripts/osprey-packages.sh
 
