@@ -19,7 +19,7 @@ value() { /usr/libexec/PlistBuddy -c "Print :$1" "$plist"; }
 [[ -x "$contents/MacOS/$(value CFBundleExecutable)" ]] || fail "the launcher $(value CFBundleExecutable) is not executable"
 # The 1024px Dock icon is the Perception Studio logo, compared pixel for pixel with PNG metadata normalised.
 iconutil -c iconset "$contents/Resources/$(value CFBundleIconFile)" -o "$work/icon.iconset"
-sips -s format bmp "$repo/src/osprey/packages/signal_flow/skins/prism/logo.png" --out "$work/logo.bmp" >/dev/null
+sips -s format bmp "$repo/src/studio/logo.png" --out "$work/logo.bmp" >/dev/null
 sips -s format bmp "$work/icon.iconset/icon_512x512@2x.png" --out "$work/icon.bmp" >/dev/null
 cmp -s "$work/logo.bmp" "$work/icon.bmp" || fail "the Dock icon is not the Perception Studio logo"
 [[ -x "$contents/MacOS/osprey-vst-worker" ]] || fail "osprey-vst-worker is missing from Contents/MacOS"
