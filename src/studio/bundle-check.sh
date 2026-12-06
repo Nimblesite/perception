@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # [DAW-MACOS-INSTALL] [DAW-HOST-FERROUI] Checks the "Perception Studio.app" that run.sh --bundle built with osprey-native's
-# released FerroUI kit: a launchable application named Perception Studio, the Perception Studio logo as its Dock icon,
-# and Perception's own VST worker with the arguments that point the app at it.
+# released FerroUI kit: a launchable application named Perception Studio, the Perception Studio logo as its Dock icon, and
+# a launcher that, wherever the bundle is copied, runs only what is inside it (host, machine, song renderer, VST worker),
+# copies the example project into Application Support on first launch and keeps the user's edits to it after.
 # usage: bundle-check.sh <Perception Studio.app>
 set -euo pipefail
 bundle=${1:?usage: bundle-check.sh <Perception Studio.app>}
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 contents="$bundle/Contents"
 plist="$contents/Info.plist"
-work=$(mktemp -d "${TMPDIR:-/tmp}/bundle-check.XXXXXX")
+# Normalised (TMPDIR ends in /), so paths compare equal to those the launcher resolves.
+work=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/bundle-check.XXXXXX")" && pwd)
 trap 'rm -rf "$work"' EXIT
 fail() { echo "bundle-check: $*" >&2; exit 1; }
 plutil -lint "$plist" >/dev/null || fail "$plist is not a valid property list"
@@ -24,7 +26,36 @@ iconutil -c iconset "$contents/Resources/${icon%.icns}.icns" -o "$work/icon.icon
 sips -s format bmp "$repo/src/studio/logo.png" --out "$work/logo.bmp" >/dev/null
 sips -s format bmp "$work/icon.iconset/icon_512x512@2x.png" --out "$work/icon.bmp" >/dev/null
 cmp -s "$work/logo.bmp" "$work/icon.bmp" || fail "the Dock icon is not the Perception Studio logo"
-[[ -x "$contents/MacOS/osprey-vst-worker" ]] || fail "osprey-vst-worker is missing from Contents/MacOS"
-[[ $(cat "$contents/MacOS/osprey-arguments.json") == "[\"--vst-worker\", \"\${RESOURCES}/osprey-vst-worker\"]" ]] ||
-    fail "osprey-arguments.json does not point the app at its VST worker"
+# A copy in another folder, its host swapped for one that prints the arguments it was given, one per line.
+moved="$work/Applications/Perception Studio.app"
+mkdir -p "$work/Applications" && ditto "$bundle" "$moved"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@"\n' > "$moved/Contents/MacOS/ferroui-osprey-native"
+launcher=$(value CFBundleExecutable)
+# One launch of the copy, from /, with a home of its own; a launch that runs a real host is stopped after 30 s and fails.
+launched() {
+    (cd / && HOME="$work/home" "$moved/Contents/MacOS/$launcher" "$@") &
+    local pid=$! watchdog
+    (sleep 30 && kill "$pid" 2>/dev/null) & watchdog=$!
+    wait "$pid" || fail "the launcher did not run the bundle's own host"
+    kill "$watchdog" 2>/dev/null || true
+}
+# The value after the first `flag` in the arguments a launch gave the host.
+after() { awk -v flag="$1" 'found { print; exit } $0 == flag { found = 1 }' "$2"; }
+song="$work/home/Library/Application Support/Perception Studio/codex-version.json"
+launched > "$work/first"
+cmp -s "$repo/src/studio/tracks/codex-version.json" "$song" || fail "the first launch did not copy the example project"
+[[ $(after --song "$work/first") == "$song" ]] || fail "the app did not open the example project in Application Support"
+[[ $(after --machine "$work/first") == "$moved/Contents/Resources/signal_flow.machine.json" && -r "$moved/Contents/Resources/signal_flow.machine.json" ]] ||
+    fail "the machine is not the bundle's own"
+for tool in renderer:daw vst-worker:osprey-vst-worker; do
+    [[ $(after "--${tool%%:*}" "$work/first") == "$moved/Contents/MacOS/${tool#*:}" && -x "$moved/Contents/MacOS/${tool#*:}" ]] ||
+        fail "--${tool%%:*} is not the bundle's own ${tool#*:}"
+done
+outside=$(grep '^/' "$work/first" | grep -v -F -e "$moved/" -e "$song" || true)
+[[ -z $outside ]] || fail "the launcher runs files outside its bundle: $outside"
+printf 'kept\n' > "$song"
+launched > /dev/null
+[[ $(cat "$song") == kept ]] || fail "a launch replaced the user's edited project"
+launched --song /elsewhere.json > "$work/explicit"
+[[ $(after --song "$work/explicit") == /elsewhere.json ]] || fail "--song did not open the chosen project"
 echo "bundle-check: $bundle ok"
