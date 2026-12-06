@@ -57,7 +57,7 @@ Verify the change through the native menu and its keyboard shortcuts, including 
 | [Choose a destination](assign-output.png) | Change keysL’s main output while viewing its notes. Master is checked. Keys bus has focus. New stereo bus creates a group and assigns it in one edit. |
 | [Group routing](group-routing.png) | After assigning both keys tracks, the group lists both inputs. Their independent Space sends still reach the reverb return. |
 
-The captures use the real **Broken Circuitry: Reassembly** arrangement at 97.5 BPM, Perception Studio's skin assets and palette, and 1-based bar and beat labels. The 4/4 ruler is a display convention for this song. The named Keys group, parallel filter branch and Echo destination show proposed edits. [Song data](https://perceptionsynth.studio/) · [Perception Studio skin](https://github.com/Nimblesite/osprey/tree/main/src/osprey/packages/signal_flow/skins/prism)
+The captures use the real **Broken Circuitry: Reassembly** arrangement at 97.5 BPM, Perception Studio's skin assets and palette, and 1-based bar and beat labels. The 4/4 ruler is a display convention for this song. The named Keys group, parallel filter branch and Echo destination show proposed edits. [Song data](https://perceptionsynth.studio/)
 
 ## One track, one patch [STUDIO-TIMELINE-GRAPH]
 

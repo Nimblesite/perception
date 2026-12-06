@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds Perception Studio into the released FerroUI host [DAW-HOST-FERROUI], bundles it as "Perception Studio.app"
-# with the Perception Studio logo (logo.png, Perception's own copy of the Prism skin's) as its Dock icon, and opens Perception Studio's signal-flow editor.
+# with the Perception Studio logo (logo.png) as its Dock icon, and opens Perception Studio's signal-flow editor.
 # The host is ferroui.sh (osprey-native's released FerroUI kit) unless FERROUI_HOST names another; nothing is built from host source [REPO-SPLIT].
 #   run.sh            build, bundle and open
 #   run.sh --bundle   build and bundle only; prints the bundle's path
