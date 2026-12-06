@@ -636,7 +636,7 @@ def check_studio_live(destination):
 
 
 def device_tests():
-    """Exercise the actual output queue and reject malformed PCM before enqueueing."""
+    """Exercise the actual output queue, play samples past full scale, and reject malformed PCM before enqueueing."""
 
     def wave(frames, channels=2, sample=0.01):
         audio = struct.pack(f"<{frames * channels}f", *([sample] * frames * channels))
@@ -699,8 +699,16 @@ def device_tests():
             )
             receipt = exchange(wave(256).hex().encode())
             assert receipt["acceptedFrames"] == 6400, receipt
+            # [DAW-TRANSPARENCY] A Master past full scale plays on: the output clips it as any interface does, the
+            # meters show red, and nothing refuses or stops the stream.
+            for index, sample in enumerate([1.01, -1.5, 4.0]):
+                receipt = exchange(wave(256, sample=sample).hex().encode())
+                assert (
+                    receipt["status"] == 0
+                    and receipt["acceptedFrames"] == 6400 + (index + 1) * 256
+                ), receipt
             receipt = exchange(b"!drain")
-            assert receipt["returnedFrames"] == 6400 and receipt["queuedFrames"] == 0, (
+            assert receipt["returnedFrames"] == 7168 and receipt["queuedFrames"] == 0, (
                 receipt
             )
             assert receipt["running"] is False, receipt
@@ -714,7 +722,6 @@ def device_tests():
         b"short",
         wave(1, sample=float("nan")),
         wave(1, sample=float("inf")),
-        wave(1, sample=1.01),
         wave(0),
         wave(8193),
         wave(1, 3),
