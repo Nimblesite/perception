@@ -149,7 +149,7 @@ studio-bundle: _daw-renderer
 studio: SONG =
 studio: studio-bundle
 	ditto "$(STUDIO_APP)" "/Applications/Perception Studio.app"
-	open "/Applications/Perception Studio.app"$(if $(SONG), --args "$(abspath $(SONG))")
+	open "/Applications/Perception Studio.app"$(if $(SONG), --args --song "$(abspath $(SONG))")
 
 
 ## daw-render: Render a song project with the daw (a JSON piano roll, its intro recording named inside) with

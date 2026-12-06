@@ -17,15 +17,11 @@ export OSPREY_FERROUI_APP_NAME=synth OSPREY_FERROUI_TITLE="Perception Studio" OS
 app=$("$host" --bundle "$here/build" "Perception Studio" dev.ospreylang.synth \
     "$here/logo.png" "$machine" | tail -1)
 python3 "$repo/src/toolchain/hosts/synth_vst/build.py"
-python3 - "$app" "$repo/target/vst-worker/osprey-vst-worker" <<'BUNDLE_WORKER'
-import json
-import pathlib
-import shutil
-import sys
-folder = pathlib.Path(sys.argv[1]) / "Contents/MacOS"
-shutil.copy2(sys.argv[2], folder / "osprey-vst-worker")
-(folder / "osprey-arguments.json").write_text(json.dumps(["--vst-worker", "${RESOURCES}/osprey-vst-worker"]))
-BUNDLE_WORKER
+# [DAW-MACOS-INSTALL] Everything the app runs goes inside it, and its launcher finds them beside itself, so the bundle
+# works wherever it is copied: the VST worker, the song renderer (make's _daw-renderer), the machine and the example project.
+cp "$repo/target/vst-worker/osprey-vst-worker" "$repo/target/daw/daw" "$app/Contents/MacOS/"
+cp "$machine" "$repo/src/studio/tracks/codex-version.json" "$app/Contents/Resources/"
+bash "$here/launcher.sh" > "$app/Contents/MacOS/Perception Studio"
 if [ "${1:-}" = --bundle ]; then
     echo "$app"
     exit 0
