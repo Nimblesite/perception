@@ -51,7 +51,7 @@ bool wave(const std::string& bytes, Wave& result) {
     for (size_t i = 0; i < result.samples.size(); ++i) {
         const auto bits = word(bytes, 58 + i * 4);
         std::memcpy(&result.samples[i], &bits, sizeof(float));
-        if (!std::isfinite(result.samples[i]) || std::abs(result.samples[i]) > 1.0f) return false;
+        if (!std::isfinite(result.samples[i])) return false;
     }
     return true;
 }
@@ -229,7 +229,7 @@ int audioDevice() {
             std::string bytes;
             Wave block;
             if (!readHex(std::cin, bytes, true) || !wave(bytes, block))
-                return failure("Invalid bounded 48 kHz float32 WAV block; output must be within -1..1");
+                return failure("Invalid bounded 48 kHz float32 WAV block; samples must be finite");
             if (!device.push(block)) return failure(device.problem());
         }
         device.receipt();

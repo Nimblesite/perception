@@ -79,8 +79,8 @@ static int samples(Slot* slot, const uint8_t* data, uint32_t count) {
         uint32_t bits = word(data, Header + i * 4, 4);
         float value;
         memcpy(&value, &bits, sizeof(value));
-        if (!isfinite(value) || value < -1.0f || value > 1.0f) return fail("Invalid PCM sample");
-        slot->samples[i] = (int16_t)(value * 32767.0f);
+        if (!isfinite(value)) return fail("Invalid PCM sample");
+        slot->samples[i] = (int16_t)(fmaxf(-1.0f, fminf(1.0f, value)) * 32767.0f);
     }
     return 1;
 }
