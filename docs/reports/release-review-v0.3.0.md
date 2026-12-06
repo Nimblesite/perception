@@ -8,7 +8,7 @@ An adversarial review of PR #9 (released Osprey only: registry-valid manifests, 
    - **Fixed in PR #10.** `src/studio/launcher.sh` resolves everything from the bundle and seeds the example project into Application Support on first launch.
    - **Pinned by `bundle-check.sh`.** It moves a copy to another folder and launches it from `/` with its own `HOME`. It asserts that every argument points inside the bundle, that the first launch seeds the project, that edits are kept and that `--song` takes precedence.
    - The osprey-native maintainers were asked to make `--bundle` relocatable (v0.2.3).
-2. 🔴 **Prism skin PNGs are missing from the registry's `@osprey/signal-flow`.** e1.r4 ships `signal_flow.machine.json` but no PNG assets, because the registry can't publish binary files (Nimblesite/osprey-packages#126, open). Prism-skinned panels render without their art.
+2. 🔴 **Skin PNGs are missing from the registry's `@osprey/signal-flow`.** e1.r4 ships `signal_flow.machine.json` but no PNG assets, because the registry can't publish binary files (Nimblesite/osprey-packages#126, open). Skinned panels render without their art.
    - This blocks the v0.3.0 tag until a signal-flow release that includes the PNGs is published through GitHub Actions.
 
 ## What was checked
