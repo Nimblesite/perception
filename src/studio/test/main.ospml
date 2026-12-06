@@ -629,6 +629,44 @@ streams (step, message, from, beats, mode) =
 // Play streams bars 2–4 live: from beat 4 to beat 9, once.
 streamsBars24 (step) = streams (step, playingBars24, "4.0", "9.0", "live")
 
+// Mock renderer, noisy audio device and sh launcher to run DawSession's live pipeline under its output budget.
+pipeFixtures (root, command) =
+    _made = makeDir root
+    _p = writeFile "${root}/pipeline.sh" command
+    _r = writeFile "${root}/run.sh" "#!/bin/sh\nexport FAIL_DEVICE=\"$1\" FAIL_RENDER=\"$2\"\ncmd=$(cat \"$3\")\nshift 3\nexec sh -c \"$cmd\" \"$@\"\n"
+    _d = writeFile "${root}/render.sh" "#!/bin/sh\ni=0\nwhile [ \"$i\" -lt 8 ]; do printf 'block-%d\\n' \"$i\"; read -r ack || exit 2; [ \"$FAIL_RENDER\" = \"1\" ] && [ \"$i\" -eq 2 ] && exit 1; i=$((i+1)); done\n"
+    _w = writeFile "${root}/worker.sh" "#!/bin/sh\n[ \"$1\" = \"audio-device\" ] || exit 3\ni=0\nwhile read -r block; do j=0; while [ \"$j\" -lt 80 ]; do printf '{\"event\":\"audio.queue_empty\",\"count\":%d,\"acceptedFrames\":%d}\\n' \"$((i*80+j+1))\" \"$((i*160))\" >&2; j=$((j+1)); done; i=$((i+1)); [ \"$FAIL_DEVICE\" = \"1\" ] && [ \"$i\" -eq 2 ] && { printf '{\"event\":\"audio.failure\",\"message\":\"device disconnected\"}\\n' >&2; exit 1; }; printf '{\"status\":0,\"acceptedFrames\":%d,\"returnedFrames\":%d,\"queuedFrames\":0,\"channels\":2,\"emptyCallbacks\":%d,\"running\":true}\\n' \"$((i*160))\" \"$((i*160))\" \"$((i*80))\"; done\n"
+    _x = daw::Shell::hosted (\() => daw::Shell::ran (20, "chmod +x ${daw::Shell::quoted "${root}/run.sh"} ${daw::Shell::quoted "${root}/render.sh"} ${daw::Shell::quoted "${root}/worker.sh"}"))
+    root
+
+// One real execution of DawSession's live pipeline under `flags`, checking exit code, output budget and cleanup.
+pipeRun (root, name, failDevice, failRender, limit, ok, errPart, receiptPart) =
+    dir = "${root}/${name}"
+    _made = makeDir dir
+    out = "${dir}/out.txt"
+    err = "${dir}/err.txt"
+    q = \p => daw::Shell::quoted p
+    line = "${q "${root}/run.sh"} ${failDevice} ${failRender} ${q "${root}/pipeline.sh"} ${q "${root}/worker.sh"} ${q "${root}/render.sh"} ${q "${dir}/project.json"} ${q dir} 4.0 9.0 live > ${q out} 2> ${q err}"
+    result = daw::Shell::hosted (\() => daw::Shell::ran (20, line))
+    passed = match result
+        Success _ => true
+        Error _ => false
+    expect (passed, ok)
+    expect (satAdd (fileSize out ?: 999999) (fileSize err ?: 999999) <= limit, true)
+    expect (contains (fileRead err) errPart, true)
+    expect (contains (fileRead "${dir}/played.json") receiptPart, true)
+    countOf (filterList (listDir dir ?: [], \entry => contains entry "device."), 0)
+
+// [DAW-TRANSPORT-LIVE] Underrun diagnostics from audio-device never overflow the host outputLimit and kill playback,
+// while real device and renderer failures still exit non-zero and surface the device's error line.
+livePipelineJourney step = match asked step
+    [ui::Run _ given _ limit _ _, ui::Animate _] =>
+        root = pipeFixtures ("${transportRoot ()}/pipe", listGet given 1 ?: "")
+        pipeRun (root, "underruns", 0, 0, limit, true, "", "\"acceptedFrames\":1280")
+        pipeRun (root, "device-fail", 1, 0, limit, false, "device disconnected", "\"acceptedFrames\":160")
+        pipeRun (root, "render-fail", 0, 1, limit, false, "", "\"acceptedFrames\":480")
+    _ => countOf (step.requests, 2)
+
 // What the audio device answers after a block: frames accepted, frames finished, and whether it runs.
 deviceSaid (accepted, returned, running) = "{\"status\":0,\"acceptedFrames\":${accepted},\"returnedFrames\":${returned},\"queuedFrames\":${satSub accepted returned},\"channels\":2,\"emptyCallbacks\":0,\"running\":${running}}"
 
@@ -1087,6 +1125,7 @@ transportJourney () =
     countOf (idle.requests, 0)
     first = synth::DawSession::play ready
     streamsBars24 first
+    livePipelineJourney first
     savedProject (song (), liveFolder ())
     busyPlay (first.stepStore, liveTicket ())
     countOf ((synth::DawSession::play first.stepStore).requests, 0)
