@@ -15,7 +15,15 @@ store=$HOME/.cache/perception/packages
 mkdir -p "$store"
 cp "$here/scripts/packages/osprey.toml" "$lock" "$store/"
 # Quiet when it works; a failing fetch or verify prints osprey-pkg's report and fails the lay.
-quiet() { local out; out=$(cd "$store" && "$pkg" "$@" 2>&1) || { echo "osprey-pkg $*: $out" >&2; return 1; }; }
+quiet() { local out; out=$(cd "$store" && "$pkg" "$@" 2>&1) || { echo "osprey-pkg $*: $out" >&2; probe >&2; return 1; }; }
+# What packages-api answered this host, per request (osprey-pkg gives each 10 s), so a failed fetch names its cause.
+probe() {
+    local api=https://packages-api.ospreylang.dev digest
+    curl -sS -o /dev/null -w "%{http_code} %{size_download}B %{time_total}s /v1/packages\n" "$api/v1/packages" || true
+    for digest in $(python3 -c 'import json,sys; [print(p["release"]["digest"]) for p in json.load(open(sys.argv[1]))["packages"]]' "$lock"); do
+        curl -sS -o /dev/null -w "%{http_code} %{size_download}B %{time_total}s $digest\n" "$api/v1/releases/$digest/source" || true
+    done
+}
 quiet fetch
 quiet verify --offline
 rm -rf "${root:?}/src/osprey/packages"
