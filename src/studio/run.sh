@@ -18,9 +18,11 @@ app=$("$host" --bundle "$here/build" "Perception Studio" dev.ospreylang.synth \
     "$here/logo.png" "$machine" | tail -1)
 python3 "$repo/src/toolchain/hosts/synth_vst/build.py"
 # [DAW-MACOS-INSTALL] Everything the app runs goes inside it, and its launcher finds them beside itself, so the bundle
-# works wherever it is copied: the VST worker, the song renderer (make's _daw-renderer), the machine and the example project.
+# works wherever it is copied: the VST worker, the song renderer (make's _daw-renderer), the machine, its skins and the example project.
 cp "$repo/target/vst-worker/osprey-vst-worker" "$repo/target/daw/daw" "$app/Contents/MacOS/"
 cp "$machine" "$repo/src/studio/tracks/codex-version.json" "$app/Contents/Resources/"
+# The skins signal-flow ships beside its machine, which the machine names as {{assets}}/skins/...
+cp -R "$(dirname "$machine")/skins" "$app/Contents/Resources/"
 bash "$here/launcher.sh" > "$app/Contents/MacOS/Perception Studio"
 if [ "${1:-}" = --bundle ]; then
     echo "$app"

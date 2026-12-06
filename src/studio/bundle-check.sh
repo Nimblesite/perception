@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # [DAW-MACOS-INSTALL] [DAW-HOST-FERROUI] Checks the "Perception Studio.app" that run.sh --bundle built with osprey-native's
 # released FerroUI kit: a launchable application named Perception Studio, the Perception Studio logo as its Dock icon, and
-# a launcher that, wherever the bundle is copied, runs only what is inside it (host, machine, song renderer, VST worker),
+# a launcher that, wherever the bundle is copied, runs only what is inside it (host, machine and its skins, song renderer, VST worker),
 # copies the example project into Application Support on first launch and keeps the user's edits to it after.
 # usage: bundle-check.sh <Perception Studio.app>
 set -euo pipefail
@@ -51,6 +51,10 @@ for tool in renderer:daw vst-worker:osprey-vst-worker; do
     [[ $(after "--${tool%%:*}" "$work/first") == "$moved/Contents/MacOS/${tool#*:}" && -x "$moved/Contents/MacOS/${tool#*:}" ]] ||
         fail "--${tool%%:*} is not the bundle's own ${tool#*:}"
 done
+# Every skin image the machine draws ({{assets}}/skins/...) is in the bundle beside it.
+missing=$(grep -o '{{assets}}/[^"]*' "$moved/Contents/Resources/signal_flow.machine.json" | sort -u |
+    while IFS= read -r asset; do [[ -r "$moved/Contents/Resources/${asset#'{{assets}}/'}" ]] || echo "$asset"; done)
+[[ -z $missing ]] || fail "the bundle lacks the machine's skin images: $(echo $missing)"
 outside=$(grep '^/' "$work/first" | grep -v -F -e "$moved/" -e "$song" || true)
 [[ -z $outside ]] || fail "the launcher runs files outside its bundle: $outside"
 printf 'kept\n' > "$song"
