@@ -3,8 +3,9 @@
 **Perception:** the transparent modular DAW in Osprey: Perception Studio (DAW + modular patch editor), song renderer, FerroUI host, Perception Modular (isolated VST3 worker), website. 🌐 <https://perceptionsynth.studio/>
 
 - 🎼🚫 **Music is hand-written.** ❌ generate notes, patterns, arrangements or project files with a script, loop or generator; every note of a song in `src/studio/tracks/` is composed and written by hand
-- 🎚️ `@osprey/synth` lives here (`src/synth`); `@osprey/signal_flow` stays in ospreylang
-- 🧪 `make ci` = compiler, canary, website. `make test` = the canary: Studio's host-free journeys, ARC song renderer, macOS GPUI smoke
+- 🎚️ `@osprey/synth` lives here (`src/synth`); `@osprey/signal-flow` is osprey-native's, fetched from the registry (`scripts/packages/osprey.lock`)
+- 🧪 `make ci` = compiler, canary, website. `make test` = the canary: Studio's host-free journeys, ARC song renderer
+- 🚫 **GPUI is banned. FerroUI is the only legal UI host** [DAW-HOST-FERROUI]: no GPUI host, build, test, script or fallback, ever. FerroUI comes from osprey-native's release (`brew trust --formula nimblesite/tap/osprey nimblesite/tap/osprey-pkg nimblesite/tap/osprey-native`, then `brew install nimblesite/tap/osprey-native` / `scoop install osprey-native`, then `osprey-native run --host ferroui`): hosts are kits, never packages
 - 🖥️ Apps run headless or windowed, screenshot vs committed goldens. Windows = WinUI, sandboxed (MSIX AppContainer)
 - 📜 Logging = an effect via the standard Osprey package. ❌ logs in the repo root
 
@@ -22,6 +23,7 @@
 - 📍 Files keep their ospreylang paths. `scripts/workspace.sh` lays [ospreylang](https://github.com/Nimblesite/osprey) at the tag in `scripts/osprey-version` into `~/.cache/perception/workspace` (outside the checkout, so editors never index ospreylang), then this repo over it. Every make goal does that first
 - 🎯 `make help` first. 3–7 everyday targets in `Makefile`; rarely used ones start with `_` (`make _synth-vst` runs that recipe from `scripts/make/perception.mk`)
 - 🐤 `make test` (`perception.mk canary`) = what ospreylang's CI runs from this repo's `main` on Linux, macOS and Windows. 🔴 Canary broken → fix it here on `main` first
+- 🚨 **Released Osprey only** [REPO-SPLIT-DISTRIBUTION] (`docs/specs/ci/osprey-distribution.md`): packages come ONLY from the standard package manager (`osprey-pkg`, packages-api). Hosts come ONLY from brew and scoop (`osprey-native` and its kits). ❌ the compiler tarball's bundled registry, the `packages` kit, or any checkout or copy of ospreylang or osprey-native
 - 📌 Need a newer compiler → bump `scripts/osprey-version` to a released tag. ❌ Edit ospreylang files from here
 - 🧾 Specs + plans live in `docs/`; cite their IDs (`// Implements [GROUP-TOPIC]`). Language specs stay in ospreylang
 
@@ -44,7 +46,12 @@
 - 📦 Minimize deps. 🚫📦 No build output in git: generate, gitignore, ship as CI artifacts
 - 🗺️ Data models in [typeDiagram](https://typediagram.dev/docs/language-reference.html); mermaid, ❌ ASCII art
 
+## 📈 Quality mandate
+- 🎯 **Every session leaves the software better than it found it.** Leaner code: dead and duplicated code gone, static analysis one notch stricter, code reshaped to match this file's rules, tools and packages current. Faster and cheaper: profiled hot paths, shorter CI runs, smaller cloud, Supabase, GitHub and AI bills
+- 🧪 **Prove it, finish it, ship it clearly.** More coverage, a higher mutation score from extra assertions and input permutations, formal verification ratcheted up wherever it reaches; unfinished work completed; UI/UX defects fixed; specs, plans, tests, code and docs agreeing with each other; user sentiment in GitHub issues answered; website docs simpler and clearer with sharper messaging, SEO tuned to Google Trends and page metadata kept current
+
 ## 🤝 Workflow
+- 🏷️ **TMC names = repo + harness + number** (`PerceptionClaude1`, `PerceptionCodex1`, `PerceptionPi1`): anyone reading TMC must see which repo and which harness an agent is. Register under that name; ❌ names without both
 - ❌ subagents, linked worktrees, git hooks. One checkout
 - ⏱️ Heavy CPU runs: `nice` + strict timeouts
 - 🤖 Legwork → pi: ONLY `zai/glm-5.4` or `kimi-coding/k3.1-pro`

@@ -1,8 +1,8 @@
 name: CI
 
 # Perception builds inside an Osprey workspace [REPO-SPLIT]: ospreylang at the tag in scripts/osprey-version,
-# with this repository laid over it at the same paths (scripts/workspace.sh). The compiler is built
-# from that tag in the workspace, cached by ospreylang's own setup action. Three phases, each once:
+# with this repository laid over it at the same paths and the Osprey packages fetched from the registry (scripts/workspace.sh).
+# The compiler is that tag's release (scripts/osprey-compiler.sh); nothing is built from ospreylang source. Three phases, each once:
 # build, lint and check; the canary on Linux and macOS with line coverage, the synthesis proofs, the VST3
 # worker and the KLEE hunt; then the coverage gate.
 on:
@@ -14,33 +14,79 @@ on:
 permissions:
   contents: read
 
+# Every recipe uses the released compiler the "Released compiler" step puts in BIN; none builds one.
+env:
+  OSPREY_PREBUILT: "1"
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build:
-    name: Build
+  # The registry packages both locks pin, fetched from packages-api once per run and cached on the locks, so every
+  # other job lays them from the cache: jobs fetching at once drew http.transport errors [REPO-SPLIT-DISTRIBUTION].
+  packages:
+    name: Registry packages
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - &checkout
         uses: actions/checkout@v7
         with:
           path: .split
           lfs: true
+      - &packages
+        name: Cached registry packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/perception/packages
+          key: osprey-packages-${{ hashFiles('.split/scripts/packages/osprey.lock') }}
+          # Fetched once on Linux, restored on macOS too: the packages are source, the same everywhere.
+          enableCrossOsArchive: true
       - &workspace
         name: Lay the Osprey workspace
         run: bash .split/scripts/workspace.sh "$GITHUB_WORKSPACE"
+      # Perception Studio's own fetch (osprey-pkg and osprey-native into src/studio/.osprey), cached on its lock.
+      - &studio-packages
+        name: Cached Studio packages
+        uses: actions/cache@v4
+        with:
+          path: src/studio/.osprey/packages
+          key: studio-packages-${{ hashFiles('.split/src/studio/osprey.local.lock') }}
+          # Fetched once on Linux, restored on macOS too: the packages are source, the same everywhere.
+          enableCrossOsArchive: true
+      - name: Fetch Studio's packages
+        run: cd src/studio && "$(bash ../../.split/scripts/osprey-pkg.sh)" fetch
+
+  build:
+    name: Build
+    needs: packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *packages
+      - *workspace
+      # The released compiler at scripts/osprey-version, never one built from source [REPO-SPLIT-DISTRIBUTION]: every
+      # make recipe and osprey-native's kits (pinned to that release) use it. It unpacks under target/osprey so BIN is
+      # relative to the workspace: ospreylang's proof recipes run `./$(BIN)`.
       - &compiler
-        name: Build the compiler at scripts/osprey-version
+        name: Released compiler at scripts/osprey-version
+        run: echo "BIN=$(bash .split/scripts/osprey-compiler.sh target/osprey)" >> "$GITHUB_ENV"
+      # Rust and LLVM only (build: "false"): _check_programs regenerates ospreylang's models with cargo.
+      - name: Rust and LLVM toolchain
         uses: ./.github/actions/setup-osprey-compiler
+        with:
+          build: "false"
       # Every program this repository tracks compiles, with no red ([CI-PROGRAMS-COMPILE]). The
-      # workspace's index is narrowed to this repository's files, so only they are checked.
+      # workspace's index is narrowed to this repository's files, so only they are checked. Perception Studio's app
+      # is a registry project that plain osprey can't resolve, so its manifest and root sources leave the index here;
+      # Lint Osprey checks the app through osprey-pkg's build project ([REPO-SPLIT-DISTRIBUTION], `_studio-app`).
       - name: Every program compiles
         run: |
           git rm -r -q --cached .
           xargs -d "\n" git add -f -- < .split/paths
+          git rm -q --cached src/studio/osprey.toml src/studio/entry.ospml src/studio/main.ospml
           make _check_programs
       - uses: astral-sh/setup-uv@v10.4.0
       - name: Install deslop
@@ -61,11 +107,14 @@ jobs:
   # job left five minutes of a 30-minute budget.
   lint:
     name: Lint Osprey
+    needs: packages
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - *checkout
+      - *packages
       - *workspace
+      - *studio-packages
       - *compiler
       - name: Lint Osprey
         run: make -f scripts/make/perception.mk perception-lint
@@ -81,6 +130,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - *checkout
+      - *packages
       - *workspace
       - *compiler
       # The renderer bounds every host command with `timeout` (README prerequisites); macOS ships none,
@@ -92,6 +142,16 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bin"
           ln -sf "$(command -v gtimeout)" "$RUNNER_TEMP/bin/timeout"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      # The canary's Studio smoke replays through osprey-native's released FerroUI kit [DAW-HOST-FERROUI].
+      - &osprey-native
+        name: Install osprey-native (the FerroUI kit)
+        if: runner.os == 'macOS'
+        # Homebrew loads a third-party tap's formulae only once trusted: trust just the three it installs, not the tap.
+        run: |
+          set -euo pipefail
+          brew tap nimblesite/tap
+          brew trust --formula nimblesite/tap/osprey nimblesite/tap/osprey-pkg nimblesite/tap/osprey-native
+          brew install nimblesite/tap/osprey-native
       - name: Canary (the checks ospreylang runs on every build), with line coverage
         run: make -f scripts/make/perception.mk canary OSPREY_PREBUILT=1 PERCEPTION_COVERAGE=target/coverage/${{ matrix.os }}.json
       - uses: actions/upload-artifact@v7
@@ -111,6 +171,7 @@ jobs:
       WASI_SDK_VERSION: "25"
     steps:
       - *checkout
+      - *packages
       - *workspace
       - *compiler
       - uses: actions/setup-node@v7
@@ -161,32 +222,34 @@ jobs:
     timeout-minutes: 30
     steps:
       - *checkout
+      - *packages
       - *workspace
       - name: Build and test the worker
         run: make -f scripts/make/perception.mk synth-vst
 
-  # [CI-HUNT] `osprey hunt`: KLEE symbolic execution of the parsers that read untrusted input. A finding fails.
-  hunt:
-    name: "Hunt (KLEE)"
-    needs: [build, lint]
-    runs-on: macos-latest
-    timeout-minutes: 45
-    steps:
-      - *checkout
-      - *workspace
-      - *compiler
-      - name: Install KLEE
-        run: brew install klee llvm@19
-      - name: Hunt every driver
-        run: make -f scripts/make/perception.mk perception-hunt OSPREY_PREBUILT=1
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: hunt-reports
-          path: |
-            target/hunt/*/report.html
-            target/hunt/*/report.json
-          if-no-files-found: error
+  # KLEE hunt disabled in CI at the user's direction; run it locally with `make _perception-hunt`.
+  # # [CI-HUNT] `osprey hunt`: KLEE symbolic execution of the parsers that read untrusted input. A finding fails.
+  # hunt:
+  #   name: "Hunt (KLEE)"
+  #   needs: [build, lint]
+  #   runs-on: macos-latest
+  #   timeout-minutes: 45
+  #   steps:
+  #     - *checkout
+  #     - *workspace
+  #     - *compiler
+  #     - name: Install KLEE
+  #       run: brew install klee llvm@19
+  #     - name: Hunt every driver
+  #       run: make -f scripts/make/perception.mk perception-hunt OSPREY_PREBUILT=1
+  #     - uses: actions/upload-artifact@v7
+  #       if: always()
+  #       with:
+  #         name: hunt-reports
+  #         path: |
+  #           target/hunt/*/report.html
+  #           target/hunt/*/report.json
+  #         if-no-files-found: error
 
   # [ORCHESTRA-PLAN-ENSEMBLE] Light Orchestra (perception#6): its audio ring raced under the address and
   # undefined-behaviour sanitizers, then the real native server driven by phone browsers (Chromium and WebKit)
@@ -198,6 +261,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - *checkout
+      - *packages
       - *workspace
       - *compiler
       - uses: actions/setup-node@v7
@@ -210,6 +274,23 @@ jobs:
         run: npm ci --ignore-scripts && npx playwright install chromium webkit
       - name: Ring race, native server and browser journeys
         run: make -f scripts/make/perception.mk pocket-orchestra-headless OSPREY_PREBUILT=1
+
+  # [DAW-HOST-FERROUI] Perception Studio builds and bundles in osprey-native's released FerroUI kit, from brew as
+  # a user gets it: "Perception Studio.app" with its launcher, VST worker and arguments.
+  studio:
+    name: "Studio bundle (macOS)"
+    needs: [build, lint]
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *packages
+      - *workspace
+      - *studio-packages
+      - *compiler
+      - *osprey-native
+      - name: Build and check Perception Studio.app
+        run: make -f scripts/make/perception.mk studio-bundle OSPREY_PREBUILT=1
 
   # Reads the reports the test jobs wrote; runs nothing.
   coverage:
@@ -233,8 +314,8 @@ jobs:
   ci:
     name: CI
     if: always()
-    needs: [build, lint, test, proofs, vst, hunt, orchestra, coverage]
+    needs: [packages, build, lint, test, proofs, vst, orchestra, studio, coverage]
     runs-on: ubuntu-latest
     steps:
       - name: Require every job
-        run: test "${{ needs.build.result }}" = success && test "${{ needs.lint.result }}" = success && test "${{ needs.test.result }}" = success && test "${{ needs.proofs.result }}" = success && test "${{ needs.vst.result }}" = success && test "${{ needs.hunt.result }}" = success && test "${{ needs.orchestra.result }}" = success && test "${{ needs.coverage.result }}" = success
+        run: test "${{ needs.packages.result }}" = success && test "${{ needs.build.result }}" = success && test "${{ needs.lint.result }}" = success && test "${{ needs.test.result }}" = success && test "${{ needs.proofs.result }}" = success && test "${{ needs.vst.result }}" = success && test "${{ needs.orchestra.result }}" = success && test "${{ needs.studio.result }}" = success && test "${{ needs.coverage.result }}" = success

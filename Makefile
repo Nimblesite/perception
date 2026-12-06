@@ -3,8 +3,10 @@
 # down again, so it holds this checkout's files, then runs its recipe from scripts/make/perception.mk there.
 # Everyday targets have plain names; the rest start with `_`.
 WORKSPACE ?= $(HOME)/.cache/perception/workspace
-RUN = $(MAKE) -C "$(WORKSPACE)" -f scripts/make/perception.mk
-RARE := compiler synth-proofs perception-hunt perception-test synth synth-headless synth-vst synth-vst-ui synth-vst-ui-headless synth-vst-spectrum synth-vst-editors daw-models daw-gpui daw-render daw-play daw-events-headless daw-playback-rate daw-profile daw-video
+# The released compiler at scripts/osprey-version; nothing is built from ospreylang source [REPO-SPLIT-DISTRIBUTION]. It
+# unpacks under the workspace's target/osprey so BIN is relative there: ospreylang's proof recipes run `./$(BIN)`.
+RUN = $(MAKE) -C "$(WORKSPACE)" -f scripts/make/perception.mk OSPREY_PREBUILT=1 BIN="$(shell cd "$(WORKSPACE)" && "$(CURDIR)/scripts/osprey-compiler.sh" target/osprey)"
+RARE := compiler studio-bundle synth-proofs perception-hunt perception-test synth synth-headless synth-vst synth-vst-ui synth-vst-ui-headless synth-vst-spectrum synth-vst-editors daw-models daw-render daw-play daw-events-headless daw-playback-rate daw-profile daw-video
 
 .PHONY: help packages studio lint test ci website _workspace $(addprefix _,$(RARE))
 
@@ -25,7 +27,7 @@ lint: _workspace
 test: _workspace
 	$(RUN) canary
 
-## ci: The compiler at scripts/osprey-version, lint, the canary, then the website.
+## ci: The released compiler at scripts/osprey-version, lint, the canary, then the website.
 ci: _workspace
 	scripts/lint.sh
 	$(RUN) perception-ci
@@ -38,7 +40,7 @@ website: _workspace
 _workspace: packages
 	scripts/workspace.sh "$(WORKSPACE)"
 
-## packages: Lay the Osprey packages the osprey.toml files name into src/osprey/packages (gitignored) at scripts/osprey-version, so the editor resolves them.
+## packages: Lay the Osprey packages scripts/packages/osprey.lock pins into src/osprey/packages (gitignored) from the registry with osprey-pkg, so the editor resolves them.
 packages:
 	scripts/osprey-packages.sh
 

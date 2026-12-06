@@ -14,7 +14,7 @@ V=$(gh release view --json tagName -q .tagName | sed 's/^v//')
 mkdir -p /tmp/perception-$V && cd /tmp/perception-$V
 gh release download v$V --repo Nimblesite/perception --archive tar.gz
 tar -xzf *.tar.gz --strip-components 1
-brew upgrade nimblesite/tap/osprey || brew install nimblesite/tap/osprey
+brew trust --formula nimblesite/tap/osprey && { brew upgrade nimblesite/tap/osprey || brew install nimblesite/tap/osprey; }
 ```
 
 The release is the tagged source ([REPO-SPLIT]), built with the released Osprey compiler that `scripts/osprey-version` pins. **Prove what you're testing:** `$(brew --prefix)/bin/osprey --version` must match `scripts/osprey-version` in the extracted tree. Every `make` run happens in `/tmp/perception-$V`, never in this checkout. On a mismatch, 🛑 stop and report.
