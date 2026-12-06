@@ -14,7 +14,10 @@ pkg=$(bash "$here/scripts/osprey-pkg.sh")
 store=$HOME/.cache/perception/packages
 mkdir -p "$store"
 cp "$here/scripts/packages/osprey.toml" "$lock" "$store/"
-(cd "$store" && "$pkg" fetch >/dev/null && "$pkg" verify --offline >/dev/null)
+# Quiet when it works; a failing fetch or verify prints osprey-pkg's report and fails the lay.
+quiet() { local out; out=$(cd "$store" && "$pkg" "$@" 2>&1) || { echo "osprey-pkg $*: $out" >&2; return 1; }; }
+quiet fetch
+quiet verify --offline
 rm -rf "${root:?}/src/osprey/packages"
 mkdir -p "$dest"
 python3 -c 'import json,sys; [print(p["release"]["package"]["name"], p["release"]["digest"].split(":")[1]) for p in json.load(open(sys.argv[1]))["packages"]]' "$lock" |
