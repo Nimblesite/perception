@@ -23,27 +23,50 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
-    name: Build
+  # The registry packages both locks pin, fetched from packages-api once per run and cached on the locks, so every
+  # other job lays them from the cache: jobs fetching at once drew http.transport errors [REPO-SPLIT-DISTRIBUTION].
+  packages:
+    name: Registry packages
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - &checkout
         uses: actions/checkout@v7
         with:
           path: .split
           lfs: true
-      # The registry packages both locks pin, cached on the locks: each job lays them without asking packages-api again
-      # (two jobs fetching at once drew http.transport errors) [REPO-SPLIT-DISTRIBUTION].
       - &packages
         name: Cached registry packages
         uses: actions/cache@v4
         with:
           path: ~/.cache/perception/packages
-          key: osprey-packages-${{ runner.os }}-${{ hashFiles('.split/scripts/packages/osprey.lock') }}
+          key: osprey-packages-${{ hashFiles('.split/scripts/packages/osprey.lock') }}
+          # Fetched once on Linux, restored on macOS too: the packages are source, the same everywhere.
+          enableCrossOsArchive: true
       - &workspace
         name: Lay the Osprey workspace
         run: bash .split/scripts/workspace.sh "$GITHUB_WORKSPACE"
+      # Perception Studio's own fetch (osprey-pkg and osprey-native into src/studio/.osprey), cached on its lock.
+      - &studio-packages
+        name: Cached Studio packages
+        uses: actions/cache@v4
+        with:
+          path: src/studio/.osprey/packages
+          key: studio-packages-${{ hashFiles('.split/src/studio/osprey.local.lock') }}
+          # Fetched once on Linux, restored on macOS too: the packages are source, the same everywhere.
+          enableCrossOsArchive: true
+      - name: Fetch Studio's packages
+        run: cd src/studio && "$(bash ../../.split/scripts/osprey-pkg.sh)" fetch
+
+  build:
+    name: Build
+    needs: packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *packages
+      - *workspace
       # The released compiler at scripts/osprey-version, never one built from source [REPO-SPLIT-DISTRIBUTION]: every
       # make recipe and osprey-native's kits (pinned to that release) use it. It unpacks under target/osprey so BIN is
       # relative to the workspace: ospreylang's proof recipes run `./$(BIN)`.
@@ -84,19 +107,14 @@ jobs:
   # job left five minutes of a 30-minute budget.
   lint:
     name: Lint Osprey
+    needs: packages
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - *checkout
       - *packages
       - *workspace
-      # Perception Studio's own fetch (osprey-pkg and osprey-native into src/studio/.osprey), cached on its lock.
-      - &studio-packages
-        name: Cached Studio packages
-        uses: actions/cache@v4
-        with:
-          path: src/studio/.osprey/packages
-          key: studio-packages-${{ runner.os }}-${{ hashFiles('.split/src/studio/osprey.local.lock') }}
+      - *studio-packages
       - *compiler
       - name: Lint Osprey
         run: make -f scripts/make/perception.mk perception-lint
@@ -296,8 +314,8 @@ jobs:
   ci:
     name: CI
     if: always()
-    needs: [build, lint, test, proofs, vst, orchestra, studio, coverage]
+    needs: [packages, build, lint, test, proofs, vst, orchestra, studio, coverage]
     runs-on: ubuntu-latest
     steps:
       - name: Require every job
-        run: test "${{ needs.build.result }}" = success && test "${{ needs.lint.result }}" = success && test "${{ needs.test.result }}" = success && test "${{ needs.proofs.result }}" = success && test "${{ needs.vst.result }}" = success && test "${{ needs.orchestra.result }}" = success && test "${{ needs.studio.result }}" = success && test "${{ needs.coverage.result }}" = success
+        run: test "${{ needs.packages.result }}" = success && test "${{ needs.build.result }}" = success && test "${{ needs.lint.result }}" = success && test "${{ needs.test.result }}" = success && test "${{ needs.proofs.result }}" = success && test "${{ needs.vst.result }}" = success && test "${{ needs.orchestra.result }}" = success && test "${{ needs.studio.result }}" = success && test "${{ needs.coverage.result }}" = success
