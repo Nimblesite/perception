@@ -51,9 +51,9 @@ for tool in renderer:daw vst-worker:osprey-vst-worker; do
     [[ $(after "--${tool%%:*}" "$work/first") == "$moved/Contents/MacOS/${tool#*:}" && -x "$moved/Contents/MacOS/${tool#*:}" ]] ||
         fail "--${tool%%:*} is not the bundle's own ${tool#*:}"
 done
-# Every skin image the machine draws ({{assets}}/skins/...) is in the bundle beside it.
+# Every skin image the machine draws ({{assets}}/skins/...) is in the bundle beside it, and not empty.
 missing=$(grep -o '{{assets}}/[^"]*' "$moved/Contents/Resources/signal_flow.machine.json" | sort -u |
-    while IFS= read -r asset; do [[ -r "$moved/Contents/Resources/${asset#'{{assets}}/'}" ]] || echo "$asset"; done)
+    while IFS= read -r asset; do [[ -s "$moved/Contents/Resources/${asset#'{{assets}}/'}" ]] || echo "$asset"; done)
 [[ -z $missing ]] || fail "the bundle lacks the machine's skin images: $(echo $missing)"
 outside=$(grep '^/' "$work/first" | grep -v -F -e "$moved/" -e "$song" || true)
 [[ -z $outside ]] || fail "the launcher runs files outside its bundle: $outside"
