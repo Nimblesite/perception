@@ -13,7 +13,8 @@ machine="$repo/src/osprey/packages/signal_flow/signal_flow.machine.json"
 if [ "${1:-}" = --smoke ]; then
     exec "$host" --smoke --machine "$machine" --journey "$here/smoke.jsonl"
 fi
-export OSPREY_FERROUI_APP_NAME=synth OSPREY_FERROUI_TITLE="Perception Studio" OSPREY_FERROUI_WINDOW=1152x756 OSPREY_FERROUI_LIGHTS=16,18
+# [DAW-HOST-FERROUI] The window settings osprey-native's FerroUI host reads.
+export OSPREY_NATIVE_TITLE="Perception Studio" OSPREY_NATIVE_WINDOW=1152x756 OSPREY_NATIVE_APPEARANCE=dark
 app=$("$host" --bundle "$here/build" "Perception Studio" dev.ospreylang.synth \
     "$here/skins/perception/logo.png" "$machine" | tail -1)
 python3 "$repo/src/toolchain/hosts/synth_vst/build.py"

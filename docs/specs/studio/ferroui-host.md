@@ -15,7 +15,7 @@ Every flag below is one the retired, banned GPUI host already had. The reference
 | `--empty` | Opens with an empty patch rather than the default one. | Modular and spectrum journeys |
 | `--vst-worker <path>` | Passed to the app as an app argument. It is Perception's own, so the host need not interpret it. | Modular and spectrum journeys |
 | `--live-processes`, `--defer-processes` | Process-input adapter modes: start child processes live, or defer them until the first frame in headless runs. They belong to the generic host process adapter. | Modular and spectrum journeys |
-| `--bundle <out-dir> <Name> <bundle-id> <icon.png> <machine.json> [plist-fragment]` | As the banned GPUI host's `bundle.sh`. Writes `<out-dir>/<Name>.app` with the icon, and bakes every `OSPREY_FERROUI_*` variable (`APP_NAME`, `TITLE`, `WINDOW`, `CHROME`, `LIGHTS`) into its launcher. Prints the bundle's path as its **last line** of stdout. Perception then copies `osprey-vst-worker` into `Contents/MacOS` and writes `osprey-arguments.json` there. | `src/studio/run.sh` |
+| `--bundle <out-dir> <Name> <bundle-id> <icon.png> <machine.json> [plist-fragment]` | As the banned GPUI host's `bundle.sh`. Writes `<out-dir>/<Name>.app` with the icon, and bakes the host's window settings into its launcher. The host reads `OSPREY_NATIVE_TITLE`, `OSPREY_NATIVE_WINDOW`, `OSPREY_NATIVE_APPEARANCE` and `OSPREY_NATIVE_CHROME`; Perception's own launcher (`launcher.sh`) sets the first three, and `bundle-check.sh` pins them. Prints the bundle's path as its **last line** of stdout. Perception then copies `osprey-vst-worker` into `Contents/MacOS` and writes `osprey-arguments.json` there. | `src/studio/run.sh` |
 
 ## File formats
 

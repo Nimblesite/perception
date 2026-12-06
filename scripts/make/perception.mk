@@ -125,7 +125,7 @@ export FERROUI_HOST
 .PHONY: _studio_ui_test
 _studio_ui_test: _runtime_macos_arc
 	OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --bundle
-	OSPREY_FERROUI_APP_NAME=synth OSPREY_FERROUI_TITLE="Perception Studio" OSPREY_FERROUI_WINDOW=1152x756 OSPREY_FERROUI_CHROME=bare python3 src/toolchain/hosts/synth_vst/build.py --design-test "$(FERROUI_HOST)" $(HOST_WINDOW)
+	OSPREY_NATIVE_TITLE="Perception Studio" OSPREY_NATIVE_WINDOW=1152x756 OSPREY_NATIVE_APPEARANCE=dark OSPREY_NATIVE_CHROME=bare python3 src/toolchain/hosts/synth_vst/build.py --design-test "$(FERROUI_HOST)" $(HOST_WINDOW)
 
 ## _modular_ui_test: Drive Perception Modular's menu against real SDK modules and worker processes.
 .PHONY: _modular_ui_test

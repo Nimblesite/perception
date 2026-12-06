@@ -26,10 +26,14 @@ iconutil -c iconset "$contents/Resources/${icon%.icns}.icns" -o "$work/icon.icon
 sips -s format bmp "$repo/src/studio/skins/perception/logo.png" --out "$work/logo.bmp" >/dev/null
 sips -s format bmp "$work/icon.iconset/icon_512x512@2x.png" --out "$work/icon.bmp" >/dev/null
 cmp -s "$work/logo.bmp" "$work/icon.bmp" || fail "the Dock icon is not the Perception Studio logo"
-# A copy in another folder, its host swapped for one that prints the arguments it was given, one per line.
+# A copy in another folder, its host swapped for one that prints the arguments it was given, one per line, then the
+# window settings it was launched with.
 moved="$work/Applications/Perception Studio.app"
 mkdir -p "$work/Applications" && ditto "$bundle" "$moved"
-printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@"\n' > "$moved/Contents/MacOS/ferroui-osprey-native"
+cat > "$moved/Contents/MacOS/ferroui-osprey-native" <<'HOST'
+#!/usr/bin/env bash
+printf '%s\n' "$@" "title=$OSPREY_NATIVE_TITLE" "window=$OSPREY_NATIVE_WINDOW" "appearance=$OSPREY_NATIVE_APPEARANCE"
+HOST
 launcher=$(value CFBundleExecutable)
 # One launch of the copy, from /, with a home of its own; a launch that runs a real host is stopped after 30 s and fails.
 launched() {
@@ -54,7 +58,11 @@ done
 # Every skin image the machine draws ({{assets}}/skins/...) is in the bundle beside it, and not empty.
 missing=$(grep -o '{{assets}}/[^"]*' "$moved/Contents/Resources/signal_flow.machine.json" | sort -u |
     while IFS= read -r asset; do [[ -s "$moved/Contents/Resources/${asset#'{{assets}}/'}" ]] || echo "$asset"; done)
-[[ -z $missing ]] || fail "the bundle lacks the machine's skin images: $(echo $missing)"
+[[ -z $missing ]] || fail "the bundle lacks the machine's skin images: ${missing//$'\n'/ }"
+# [DAW-HOST-FERROUI] The window is titled Perception Studio, at the design's size, in the dark appearance.
+for setting in "title=Perception Studio" window=1152x756 appearance=dark; do
+    grep -qxF "$setting" "$work/first" || fail "the host was not launched with $setting"
+done
 outside=$(grep '^/' "$work/first" | grep -v -F -e "$moved/" -e "$song" || true)
 [[ -z $outside ]] || fail "the launcher runs files outside its bundle: $outside"
 printf 'kept\n' > "$song"
