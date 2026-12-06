@@ -1,28 +1,33 @@
-// The coverage gate [REPO-SPLIT]: merges every `osprey test --coverage-json` report the test jobs
-// wrote, keeps only this repository's own files (every path its `paths` file lists), and fails when
-// the merged line coverage is below scripts/coverage-thresholds.json. A line counts as covered when any
-// suite, under any memory backend, ran it. Reads reports only; runs nothing.
-// usage: node scripts/coverage.mjs <workspace> <report.json...>
+// The coverage gate: merges every `osprey test --coverage-json` report the test jobs wrote, keeps only the
+// files this repository tracks (so the registry packages in the gitignored src/osprey/packages never count), and
+// fails when the merged line coverage is below scripts/coverage-thresholds.json. Reports name files by absolute path
+// on whichever runner wrote them, so each is matched to the tracked file its path ends with. A line counts as covered
+// when any suite, under any memory backend, ran it. Reads reports only; runs nothing.
+// usage: node scripts/coverage.mjs <report.json...>
+import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { dirname, join, relative, resolve, sep } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const [workspace, ...reports] = process.argv.slice(2)
-if (!workspace || reports.length === 0) {
-  console.error('usage: node scripts/coverage.mjs <workspace> <report.json...>')
+const reports = process.argv.slice(2)
+if (reports.length === 0) {
+  console.error('usage: node scripts/coverage.mjs <report.json...>')
   process.exit(2)
 }
-const owned = readFileSync(join(here, 'paths'), 'utf8').split('\n').filter(Boolean)
+const tracked = new Set(execFileSync('git', ['-C', here, 'ls-files'], { encoding: 'utf8' }).split('\n').filter(Boolean))
 const { threshold } = JSON.parse(readFileSync(join(here, 'scripts', 'coverage-thresholds.json'), 'utf8'))
-const ours = (file) => owned.some((path) => file === path || file.startsWith(`${path}/`))
+const ours = (absolute) => {
+  const parts = absolute.split(/[\\/]/)
+  return parts.map((_, start) => parts.slice(start).join('/')).find((file) => tracked.has(file))
+}
 
 const lines = new Map()
 for (const report of reports) {
   const { files } = JSON.parse(readFileSync(report, 'utf8'))
   for (const [absolute, { lines: counts }] of Object.entries(files)) {
-    const file = relative(resolve(workspace), resolve(absolute)).split(sep).join('/')
-    if (!ours(file)) continue
+    const file = ours(absolute)
+    if (!file) continue
     const hits = lines.get(file) ?? new Map()
     for (const [line, count] of Object.entries(counts)) hits.set(line, (hits.get(line) ?? 0) + count)
     lines.set(file, hits)

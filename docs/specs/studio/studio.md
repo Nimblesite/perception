@@ -325,7 +325,7 @@ One window shows three views of one session. **Timeline** shows the tracks, the 
 
 ### Video journey [DAW-VIDEO]
 
-`make -C src/toolchain/targets/macos/tests daw-video` opens the codex project in a real window and clicks and drags it the way a user does. On the Timeline it selects glass at bar 19, drags a note's velocity and the track's Space send. On the Patch page it drags a Delay in from the module list, wires it between the smoother and the output and inspects the partials. On Mix it pulls a send, which shows the side-chained group bus, then opens the Space reverb. Back on the Timeline it presses **Play**. `STUDIO_BINARY` pins the host, so a concurrent rebuild cannot move the controls during a take. After every step a window screenshot must differ from the one before, and Play must reach the audio device, or the journey fails. It records the window to `target/daw-video/perception-studio-journey.mp4`, with the Master blocks Play sent to the device as the soundtrack, and keeps the step screenshots beside it.
+Not runnable yet: the journey drove FerroUI's Cargo source, which hosts from brew and scoop replace [REPO-SPLIT-DISTRIBUTION]. It returns when osprey-native ships a windowed journey driver ([plan](../../plans/repo-split/released-osprey.md)). The journey: open the codex project in a real window; on the Timeline select glass at bar 19 and drag a note's velocity and the Space send; on the Patch page drag in a Delay, wire it between the smoother and the output; on Mix pull a send and open the Space reverb; then press **Play**. Every step must change the window and Play must reach the audio device; the take is recorded with the Master blocks as its soundtrack.
 
 ## Math [DAW-MATH]
 

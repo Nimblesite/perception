@@ -175,7 +175,7 @@ Spec: [DAW-COMMANDS], [DAW-KEYS], [DAW-ACCESS], [DAW-STORE] in [Perception](../.
 
 ## Performance [DAW-PERF]
 
-Profiled with `sample` at 1 ms through `make -C src/toolchain/targets/macos/tests daw-profile`. Each row is done only when the same measurement is reported again with the target met. A commit to `packages/synth` is tested against `studio` on a clean `git archive HEAD` copy before it lands.
+Profiled with `sample` at 1 ms through `daw-profile`, which returns with osprey-native's probes ([released Osprey](../repo-split/released-osprey.md)). Each row is done only when the same measurement is reported again with the target met. A commit to `packages/synth` is tested against `studio` on a clean `git archive HEAD` copy before it lands.
 
 ### Engine [DAW-PERF-RENDER] [SYNTH-RENDER-BLOCK]
 

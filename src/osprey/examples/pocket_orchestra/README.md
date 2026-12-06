@@ -4,10 +4,10 @@ Your phones control a synthesizer playing on your Mac. The desktop app shows an 
 
 ## Play
 
-On an Apple silicon Mac with Xcode command-line tools, from the Osprey workspace that `scripts/workspace.sh` lays down:
+On an Apple silicon Mac with Xcode command-line tools, from this checkout's root:
 
 ```sh
-make -f scripts/make/perception.mk _pocket-orchestra-open
+make packages && make -f scripts/make/perception.mk _pocket-orchestra-open
 ```
 
 This builds and opens `target/orchestra/Light Orchestra.app`. Put the phones and Mac on the same Wi-Fi, scan the QR code, tap **Join session**, then touch the ribbon. The app plays through the Mac's current system audio output. Start with a comfortable speaker volume. The compiled app bundles its controller page and can subsequently be opened directly.

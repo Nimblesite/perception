@@ -12,7 +12,8 @@ Every Osprey source under `src/synth` and `src/studio` is formatted: `osprey fmt
 
 | Check | Tool |
 |---|---|
-| Every tracked file under `src` sits under a `paths` entry, so the workspace lays it and CI builds it | `git ls-files` |
+| Every Osprey project is in `LINT_PROJECTS`, so `perception-lint` checks it with warnings as errors | `git ls-files`, `make` |
+| No build reads ospreylang's tree (its workspace, compiler sources or FerroUI's Cargo source) [REPO-SPLIT-DISTRIBUTION] | `git grep` |
 | Every workflow `uses:` resolves to a published tag or branch (`astral-sh/setup-uv@v10` never existed and failed CI before any step ran) | `git ls-remote` |
 | Shell scripts | shellcheck 0.11.0 |
 | Python lint and format | ruff 0.15.17 |

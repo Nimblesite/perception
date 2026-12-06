@@ -1,5 +1,5 @@
 //! Reflect the production FFT's pure ML bodies into the synthesis proof environment.
-#[path = "synth_proof/signatures.rs"]
+
 mod signatures;
 use osprey_ast::{Expr, Pattern, Stmt};
 use osprey_syntax::{parse_program_with_flavor, Flavor};

@@ -1,18 +1,18 @@
-# Perception's targets [REPO-SPLIT]. They run from the root of an Osprey workspace: an ospreylang
-# checkout with this repository's files laid over it, which `make workspace` at this repository's root
-# builds and ospreylang's `make downstream` lays down. Run from the workspace root: make -f scripts/make/perception.mk <goal>.
-include Makefile
-DAW_MAKE = $(MAKE) -f scripts/make/perception.mk
+# Perception's targets, run from this checkout's root by the root Makefile with BIN, the released compiler at
+# scripts/osprey-version [REPO-SPLIT-DISTRIBUTION]: make -f scripts/make/perception.mk BIN=<osprey> <goal>.
+BIN ?= $(shell scripts/osprey-compiler.sh)
+UNAME_S := $(shell uname -s)
+DAW_MAKE = $(MAKE) -f scripts/make/perception.mk BIN="$(BIN)"
 
-.PHONY: compiler synth-proofs perception-ci perception-lint perception-hunt canary perception-test synth synth-headless synth-vst daw-models studio daw-render daw-play \
-	daw-events-headless daw-playback-rate daw-profile daw-video perception-website
+.PHONY: synth-proofs perception-ci perception-lint perception-hunt canary perception-test synth synth-headless synth-vst daw-models studio daw-render daw-play \
+	daw-playback-rate perception-website
 
 ## canary: Perception's major end-to-end checks, which ospreylang runs on every CI build
 ##         [REPO-SPLIT-CANARY]: the OSC package's doctests and journeys, the synth package journeys, Perception Studio's host-free journeys, Light Orchestra's journeys, the offline song renderer
 ##         compiled under ARC, and on macOS the daw replaying smoke.jsonl in osprey-native's released FerroUI host [DAW-HOST-FERROUI].
 ##         PERCEPTION_COVERAGE=<file> writes the journeys' line coverage there for scripts/coverage.mjs.
 PERCEPTION_COVERAGE ?=
-canary: $(if $(filter Darwin,$(UNAME_S)),_runtime_macos_arc)
+canary:
 	$(if $(PERCEPTION_COVERAGE),mkdir -p $(dir $(PERCEPTION_COVERAGE)))
 	$(BIN) src/osc --doctests
 	$(BIN) test src/osc/tests$(if $(PERCEPTION_COVERAGE), --coverage-json $(basename $(PERCEPTION_COVERAGE))-osc.json)
@@ -23,15 +23,12 @@ canary: $(if $(filter Darwin,$(UNAME_S)),_runtime_macos_arc)
 	$(BIN) build src/studio/render --memory=arc --quiet -o target/daw/daw
 	$(if $(filter Darwin,$(UNAME_S)),OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --smoke)
 
-## perception-lint: Every Perception project checked with warnings as errors (one check per core at once), and every Osprey source formatted: one
-##                  warning, one unformatted file or one target sharing an ospreylang target's name (this file
-##                  includes ospreylang's Makefile, where make only warns and silently swaps the recipe) fails the
-##                  build [CI-LINT]. scripts/lint.sh checks everything else.
+## perception-lint: Every Perception project checked with warnings as errors (one check per core at once), and every Osprey source
+##                  formatted: one warning or one unformatted file fails the build [CI-LINT]. scripts/lint.sh checks everything else.
 HUNT_DRIVERS := src/synth/hunt/wave:24 src/synth/hunt/worker:16 src/studio/hunt/project:3 src/studio/hunt/plugin:8 src/osc/hunt/packet:16 src/studio/hunt/osc:12
 # Heaviest first, so the longest checks start at once and the slowest bounds the step, not the last one queued.
 LINT_PROJECTS := src/studio/test src/studio/.osprey/build $(foreach driver,$(HUNT_DRIVERS),$(firstword $(subst :, ,$(driver)))) src/studio/render src/synth/tests src/synth src/osc/tests src/osc src/osprey/examples/pocket_orchestra/test src/osprey/examples/pocket_orchestra/kernel
 perception-lint: _studio-app
-	@! $(DAW_MAKE) -n -q compiler 2>&1 >/dev/null | grep "warning: overriding" || { echo "a Perception target shares an ospreylang target's name: rename it [CI-LINT]"; false; }
 	printf '%s\n' $(LINT_PROJECTS) | xargs -P $$(getconf _NPROCESSORS_ONLN) -I{} nice $(BIN) --check --warnings-as-errors {}
 	$(BIN) fmt --check src/osc src/synth $(STUDIO_SOURCES) src/osprey/examples/pocket_orchestra
 
@@ -51,8 +48,8 @@ _studio-app:
 ##                  target/hunt/<driver>. HUNT_TIME is each driver's budget in seconds, its compile included.
 ##                  Needs KLEE (brew install klee).
 HUNT_TIME ?= 180
-perception-hunt: _runtime_klee
-	@test -n "$(KLEE_PREFIX)" || { echo "perception-hunt: KLEE is not installed (brew install klee) [CI-HUNT]"; false; }
+perception-hunt:
+	@command -v klee >/dev/null || { echo "perception-hunt: KLEE is not installed (brew install klee) [CI-HUNT]"; false; }
 	@mkdir -p target/hunt
 	@set -e; for driver in $(HUNT_DRIVERS); do project=$${driver%:*}; \
 	  report=$$(nice $(BIN) hunt $$project --max-time $(HUNT_TIME) --input-bytes $${driver#*:} --quiet --out target/hunt/$$(echo $$project | tr / -) 2>&1) || { echo "$$report"; echo "perception-hunt: $$project failed [CI-HUNT]"; exit 1; }; \
@@ -61,16 +58,12 @@ perception-hunt: _runtime_klee
 	  ! echo "$$report" | grep -q '(0 complete)' || { echo "perception-hunt: $$project completed no path; raise HUNT_TIME [CI-HUNT]"; exit 1; }; \
 	done
 
-## compiler: The C runtime archives and the release osprey binary this product builds with.
-compiler: _runtime
-	$(COMPILER_BUILD)
-
 ## perception-ci: Every Perception check this host can run: the canary, then the website build.
-perception-ci: compiler perception-lint canary perception-website
+perception-ci: perception-lint canary perception-website
 
 ## perception-test: Perception Studio, driven by accessible label, with no host. [UI-MACHINE-TEST]
 perception-test:
-	$(MAKE) _app-suite SUITES=src/studio/test APP_SUITE_PREBUILT=1
+	$(BIN) test src/studio/test
 
 ## perception-website: Build Perception's website (Eleventy) into src/studio/website/_site.
 perception-website:
@@ -108,14 +101,14 @@ _vst_worker_live_latency:
 
 ## synth-proofs: [SYNTH-DSP-PROOFS] Every Synthesis theorem, then every production FFT, spectral-frame and
 ##               waveshaper theorem derived from src/synth and src/studio, replays in the Osprey kernel built
-##               for gc, arc and wasm32 with no axioms; each source mutation is rejected. Needs Lean (elan).
+##               for gc, arc and wasm32 with no axioms; each source mutation is rejected. Needs Lean (elan), cargo and node.
 SYNTHESIS_THEOREMS := weightedOverlapAdd travelingWavePropagation additivePeriod overlapNormalizationNecessary interpolatorFactor interpolatorEndpoints interpolatorConstant zeroPulseIndices hannEndpoints
 SYNTHESIS_THEOREMS += allpassMagnitude allpassRecurrence antiderivativeAverage antiderivativeOffset antiderivativeConstantCurve hannQuarterEnergy hannEighthEnergy
 SYNTHESIS_THEOREMS += radixTwoSplit radixTwoUpper realBinConjugate binAdditive binHomogeneous
 .PHONY: synth-proofs
 synth-proofs: export SYNTHESIS_THEOREMS := $(SYNTHESIS_THEOREMS)
-synth-proofs: $(PROOF_BATCH_TARGETS)
-	bash scripts/proof/production-fft.sh
+synth-proofs:
+	OSPREY_BIN="$(abspath $(BIN))" bash scripts/proof/production-fft.sh
 
 # The released FerroUI host every app runs in: osprey-native's FerroUI kit, through src/studio/ferroui.sh [DAW-HOST-FERROUI] [REPO-SPLIT].
 FERROUI_HOST ?= $(CURDIR)/src/studio/ferroui.sh
@@ -123,14 +116,13 @@ export FERROUI_HOST
 
 # Perception Studio's editable graph, module insertion and bottom dock in the real native host.
 .PHONY: _studio_ui_test
-_studio_ui_test: _runtime_macos_arc
+_studio_ui_test:
 	OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --bundle
 	OSPREY_NATIVE_TITLE="Perception Studio" OSPREY_NATIVE_WINDOW=1152x756 OSPREY_NATIVE_APPEARANCE=dark OSPREY_NATIVE_CHROME=bare python3 src/toolchain/hosts/synth_vst/build.py --design-test "$(FERROUI_HOST)" $(HOST_WINDOW)
 
 ## _modular_ui_test: Drive Perception Modular's menu against real SDK modules and worker processes.
 .PHONY: _modular_ui_test
-_modular_ui_test: _runtime_macos_arc
-	$(COMPILER_BUILD)
+_modular_ui_test:
 	python3 src/toolchain/hosts/synth_vst/build.py --test
 	OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --bundle
 	python3 src/toolchain/hosts/synth_vst/build.py --studio-test "$(FERROUI_HOST)" $(STUDIO_TEST_MODE)
@@ -164,7 +156,6 @@ daw-render: _daw-renderer
 # Shared song renderer for the interactive DAW and the offline bounce; ARC, as GC scans of the held mix tripled render time.
 .PHONY: _daw-renderer
 _daw-renderer:
-	$(COMPILER_BUILD)
 	mkdir -p target/daw
 	$(BIN) build src/studio/render --memory=arc -o target/daw/daw
 
@@ -173,46 +164,16 @@ daw-play:
 	@test -f "$(SONG_WAV)" || { echo "daw-play: $(SONG_WAV) is missing; run make -C src/studio daw-render"; exit 1; }
 	timeout 3600 afplay "$(SONG_WAV)"
 
-## daw-events-headless: The daw's event budget on the FerroUI host, with no window: dragging a Perception Studio module
-##                      and tapping Timeline lanes each answer within one 60 Hz display frame.
-.PHONY: daw-events-headless
-daw-events-headless: studio-bundle _runtime_macos
-	$(COMPILER_BUILD)
-	mkdir -p target/perception-studio-app
-	nice -n 10 $(BIN) src/studio --compile --target=macos -o target/perception-studio-app/libOspreyApp.a
-	OSPREY_NATIVE_APP_DIR="$(CURDIR)/target/perception-studio-app" OSPREY_RUNTIME_DIR="$(CURDIR)/src/toolchain/compiler/lib" \
-	OSPREY_NATIVE_ABI="$(CURDIR)/src/toolchain/compiler/runtime/native_abi.h" \
-	nice -n 10 cargo test --manifest-path src/osprey/packages/ferroui/Cargo.toml --release --features desktop \
-	    --test studio_events --test daw_events -- --nocapture
-
 ## daw-playback-rate: Verify cold live rendering at 1.5× real time and report start time and longest block gap.
 DAW_RATE_RENDERER ?= target/daw-profile/rate-renderer
 DAW_RATE_SONG ?= src/studio/tracks/codex-version.json
 DAW_RATE_FROM ?= 0
 DAW_RATE_BEATS ?= 2
 .PHONY: daw-playback-rate
-daw-playback-rate: _runtime_macos
-	$(COMPILER_BUILD)
+daw-playback-rate:
 	mkdir -p target/daw-profile
 	nice -n 10 $(BIN) build src/studio/render --memory=arc -o "$(DAW_RATE_RENDERER)"
 	node scripts/make/daw-playback-rate.mjs "$(DAW_RATE_RENDERER)" "$(DAW_RATE_SONG)" "$(DAW_RATE_FROM)" "$(DAW_RATE_BEATS)"
-
-## daw-profile: Measure the daw and say where the time goes ([DAW-PERF]): milliseconds per kind of user action on
-##              every page, then a 1 ms sample of the Timeline, Mix and Patch pages and of the song renderer, each
-##              attributed to Osprey functions and the runtime calls they make. Reports in target/daw-profile.
-.PHONY: daw-profile
-daw-profile: _runtime_macos
-	$(COMPILER_BUILD)
-	bash scripts/make/daw-profile.sh
-
-## daw-video: The daw in a real window, clicked and dragged like a user: a note's velocity and a Space send on the
-##            Timeline, a Delay added and wired into a patch and auditioned, a send, bus and reverb on Mix, then
-##            Play renders the edited bars. Each step must change the screen and Play must render audio. Writes target/daw-video/perception-studio-journey.mp4 (with the bars as
-##            its soundtrack) and the step screenshots. Needs screen recording and accessibility access. [DAW-VIDEO]
-.PHONY: daw-video
-daw-video: _runtime_macos
-	$(DAW_MAKE) _daw-renderer
-	bash scripts/make/daw-video.sh target/daw-video
 
 .PHONY: synth-vst-ui synth-vst-ui-headless
 ## synth-vst-ui: Perception Modular's real discovery, parameter and routing journey in a native window.
@@ -236,12 +197,12 @@ synth-vst-editors:
 ## pocket-orchestra-headless: [ORCHESTRA-PLAN-ENSEMBLE] Light Orchestra's real native server and phone browser journeys,
 ##                            capturing PCM without an audio device, after the sanitizer ring race (macOS).
 .PHONY: pocket-orchestra-headless pocket-orchestra _pocket-orchestra-ring
-pocket-orchestra-headless: _pocket-orchestra-ring _runtime_macos_arc
+pocket-orchestra-headless: _pocket-orchestra-ring
 	OSPREY_BIN="$(abspath $(BIN))" bash src/toolchain/hosts/swift/orchestra/build.sh
 	node src/toolchain/targets/macos/tests/pocket-orchestra.mjs
 
 ## pocket-orchestra: The same controller journeys with the native window, visible browsers and the Mac's audio device.
-pocket-orchestra: _pocket-orchestra-ring _runtime_macos_arc
+pocket-orchestra: _pocket-orchestra-ring
 	OSPREY_BIN="$(abspath $(BIN))" bash src/toolchain/hosts/swift/orchestra/build.sh
 	ORCHESTRA_DEVICE_TEST=1 node src/toolchain/targets/macos/tests/pocket-orchestra.mjs
 
@@ -253,7 +214,7 @@ _pocket-orchestra-ring:
 
 ## _pocket-orchestra-open: Build and open Light Orchestra: this Mac plays audio, phones join by QR code and WebSocket.
 .PHONY: _pocket-orchestra-open _pocket-orchestra-models
-_pocket-orchestra-open: _runtime_macos_arc
+_pocket-orchestra-open:
 	OSPREY_BIN="$(abspath $(BIN))" bash src/toolchain/hosts/swift/orchestra/build.sh
 	open "$(CURDIR)/target/orchestra/Light Orchestra.app"
 

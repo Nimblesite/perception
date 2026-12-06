@@ -20,7 +20,7 @@
 - 🎛️ Here: [audio synthesis](https://perceptionsynth.studio/learn/) · [reactive signals](https://www.ospreylang.dev/docs/reactive-signals/)
 
 ## 🏗️ Workspace
-- 📍 Files keep their ospreylang paths. `scripts/workspace.sh` lays [ospreylang](https://github.com/Nimblesite/osprey) at the tag in `scripts/osprey-version` into `~/.cache/perception/workspace` (outside the checkout, so editors never index ospreylang), then this repo over it. Every make goal does that first
+- 📍 Builds run from this checkout alone: the released compiler (`scripts/osprey-compiler.sh`), registry packages laid into the gitignored `src/osprey/packages` (`make packages`), hosts from brew/scoop. ❌ clone, overlay or copy ospreylang. Sole exception until ospreylang ships a proof kit: `make _synth-proofs` fetches the pinned proof kernel and `osprey-syntax`
 - 🎯 `make help` first. 3–7 everyday targets in `Makefile`; rarely used ones start with `_` (`make _synth-vst` runs that recipe from `scripts/make/perception.mk`)
 - 🐤 `make test` (`perception.mk canary`) = what ospreylang's CI runs from this repo's `main` on Linux, macOS and Windows. 🔴 Canary broken → fix it here on `main` first
 - 🚨 **Released Osprey only** [REPO-SPLIT-DISTRIBUTION] (`docs/specs/ci/osprey-distribution.md`): packages come ONLY from the standard package manager (`osprey-pkg`, packages-api). Hosts come ONLY from brew and scoop (`osprey-native` and its kits). ❌ the compiler tarball's bundled registry, the `packages` kit, or any checkout or copy of ospreylang or osprey-native

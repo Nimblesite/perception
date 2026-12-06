@@ -11,9 +11,15 @@ mapfile -t python < <(tracked '*.py')
 mapfile -t native < <(tracked '*.c' '*.cpp' '*.h' '*.mm')
 mapfile -t scripts < <(tracked '*.mjs' ':!src/studio/website')
 
-echo "==> Every tracked source is laid into the workspace (paths)"
-unlaid=$(tracked src | grep -v -E "^($(paste -sd'|' paths))(/|$)" || true)
-[ -z "$unlaid" ] || { echo "not under any paths entry, so never built or tested:"; echo "$unlaid"; exit 1; }
+echo "==> Every Osprey project is checked with warnings as errors (LINT_PROJECTS in scripts/make/perception.mk)"
+listed=" $(printf 'include scripts/make/perception.mk\nlisted:\n\t@echo $(LINT_PROJECTS)\n' | make -s -f - BIN=: listed) "
+unchecked=$(tracked '*osprey.toml' ':!scripts/packages' ':!src/studio/osprey.toml' | xargs -n1 dirname | while read -r project; do
+  [[ "$listed" == *" $project "* ]] || echo "$project"
+done)
+[ -z "$unchecked" ] || { echo "never checked by perception-lint:"; echo "$unchecked"; exit 1; }
+echo "==> No build reads an ospreylang checkout: packages from the registry, hosts from brew and scoop [REPO-SPLIT-DISTRIBUTION]"
+coupled=$(git grep -n -E 'cache/perception/workspace|src/toolchain/compiler/|packages/ferroui|target/(debug|release)/osprey|github\.com/Nimblesite/osprey(\.git)?["[:space:]]' -- . ':!scripts/lint.sh' ':!docs' ':!*.md' ':!scripts/proof/proof-kernel.sh' ':!src/synth/proofs/reflect/Cargo.toml' || true)
+[ -z "$coupled" ] || { echo "reads ospreylang's tree:"; echo "$coupled"; exit 1; }
 
 echo "==> FerroUI is the only UI host: GPUI appears only where it is banned [DAW-HOST-FERROUI]"
 gpui=$(git grep -n -i gpui -- . ':!scripts/lint.sh' | grep -v -i banned || true)

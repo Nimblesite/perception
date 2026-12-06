@@ -1,8 +1,8 @@
 name: CI
 
-# Perception builds inside an Osprey workspace [REPO-SPLIT]: ospreylang at the tag in scripts/osprey-version,
-# with this repository laid over it at the same paths and the Osprey packages fetched from the registry (scripts/workspace.sh).
-# The compiler is that tag's release (scripts/osprey-compiler.sh); nothing is built from ospreylang source. Three phases, each once:
+# Perception builds from this checkout alone [REPO-SPLIT-DISTRIBUTION]: the released compiler at scripts/osprey-version
+# (scripts/osprey-compiler.sh), the Osprey packages from the registry (scripts/osprey-packages.sh) and osprey-native's
+# hosts from brew. Nothing is built from, or laid out of, ospreylang. Three phases, each once:
 # build, lint and check; the canary on Linux and macOS with line coverage, the synthesis proofs, the VST3
 # worker and the KLEE hunt; then the coverage gate.
 on:
@@ -13,10 +13,6 @@ on:
 
 permissions:
   contents: read
-
-# Every recipe uses the released compiler the "Released compiler" step puts in BIN; none builds one.
-env:
-  OSPREY_PREBUILT: "1"
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -33,30 +29,29 @@ jobs:
       - &checkout
         uses: actions/checkout@v7
         with:
-          path: .split
           lfs: true
       - &packages
         name: Cached registry packages
         uses: actions/cache@v4
         with:
           path: ~/.cache/perception/packages
-          key: osprey-packages-${{ hashFiles('.split/scripts/packages/osprey.lock') }}
+          key: osprey-packages-${{ hashFiles('scripts/packages/osprey.lock') }}
           # Fetched once on Linux, restored on macOS too: the packages are source, the same everywhere.
           enableCrossOsArchive: true
-      - &workspace
-        name: Lay the Osprey workspace
-        run: bash .split/scripts/workspace.sh "$GITHUB_WORKSPACE"
+      - &lay
+        name: Lay the registry packages
+        run: bash scripts/osprey-packages.sh
       # Perception Studio's own fetch (osprey-pkg and osprey-native into src/studio/.osprey), cached on its lock.
       - &studio-packages
         name: Cached Studio packages
         uses: actions/cache@v4
         with:
           path: src/studio/.osprey/packages
-          key: studio-packages-${{ hashFiles('.split/src/studio/osprey.local.lock') }}
+          key: studio-packages-${{ hashFiles('src/studio/osprey.local.lock') }}
           # Fetched once on Linux, restored on macOS too: the packages are source, the same everywhere.
           enableCrossOsArchive: true
       - name: Fetch Studio's packages
-        run: cd src/studio && "$(bash ../../.split/scripts/osprey-pkg.sh)" fetch
+        run: cd src/studio && "$(bash ../../scripts/osprey-pkg.sh)" fetch
 
   build:
     name: Build
@@ -66,34 +61,18 @@ jobs:
     steps:
       - *checkout
       - *packages
-      - *workspace
+      - *lay
       # The released compiler at scripts/osprey-version, never one built from source [REPO-SPLIT-DISTRIBUTION]: every
-      # make recipe and osprey-native's kits (pinned to that release) use it. It unpacks under target/osprey so BIN is
-      # relative to the workspace: ospreylang's proof recipes run `./$(BIN)`.
+      # make recipe and osprey-native's kits (pinned to that release) use it.
       - &compiler
         name: Released compiler at scripts/osprey-version
-        run: echo "BIN=$(bash .split/scripts/osprey-compiler.sh target/osprey)" >> "$GITHUB_ENV"
-      # Rust and LLVM only (build: "false"): _check_programs regenerates ospreylang's models with cargo.
-      - name: Rust and LLVM toolchain
-        uses: ./.github/actions/setup-osprey-compiler
-        with:
-          build: "false"
-      # Every program this repository tracks compiles, with no red ([CI-PROGRAMS-COMPILE]). The
-      # workspace's index is narrowed to this repository's files, so only they are checked. Perception Studio's app
-      # is a registry project that plain osprey can't resolve, so its manifest and root sources leave the index here;
-      # Lint Osprey checks the app through osprey-pkg's build project ([REPO-SPLIT-DISTRIBUTION], `_studio-app`).
-      - name: Every program compiles
-        run: |
-          git rm -r -q --cached .
-          xargs -d "\n" git add -f -- < .split/paths
-          git rm -q --cached src/studio/osprey.toml src/studio/entry.ospml src/studio/main.ospml
-          make _check_programs
+        run: echo "BIN=$(bash scripts/osprey-compiler.sh)" >> "$GITHUB_ENV"
       - uses: astral-sh/setup-uv@v10.4.0
       - name: Install deslop
-        run: bash scripts/ci/install-deslop.sh "$RUNNER_TEMP/bin"
-      # [CI-LINT] paths, shell, Python, C/C++, JavaScript and the duplication gate, at pinned tool versions.
+        run: bash scripts/install-deslop.sh "$RUNNER_TEMP/bin"
+      # [CI-LINT] project coverage, shell, Python, C/C++, JavaScript and the duplication gate, at pinned tool versions.
       - name: Lint everything else
-        run: .split/scripts/lint.sh
+        run: scripts/lint.sh
       - uses: actions/setup-node@v7
         with:
           node-version: "24"
@@ -113,7 +92,7 @@ jobs:
     steps:
       - *checkout
       - *packages
-      - *workspace
+      - *lay
       - *studio-packages
       - *compiler
       - name: Lint Osprey
@@ -131,7 +110,7 @@ jobs:
     steps:
       - *checkout
       - *packages
-      - *workspace
+      - *lay
       # osprey-native's own fetch of Studio finds its packages laid, so the canary never asks packages-api.
       - *studio-packages
       - *compiler
@@ -155,7 +134,7 @@ jobs:
           brew trust --formula nimblesite/tap/osprey nimblesite/tap/osprey-pkg nimblesite/tap/osprey-native
           brew install nimblesite/tap/osprey-native
       - name: Canary (the checks ospreylang runs on every build), with line coverage
-        run: make -f scripts/make/perception.mk canary OSPREY_PREBUILT=1 PERCEPTION_COVERAGE=target/coverage/${{ matrix.os }}.json
+        run: make -f scripts/make/perception.mk canary PERCEPTION_COVERAGE=target/coverage/${{ matrix.os }}.json
       - uses: actions/upload-artifact@v7
         with:
           name: coverage-${{ matrix.os }}
@@ -174,7 +153,7 @@ jobs:
     steps:
       - *checkout
       - *packages
-      - *workspace
+      - *lay
       - *compiler
       - uses: actions/setup-node@v7
         with:
@@ -188,29 +167,36 @@ jobs:
           sudo mkdir -p /opt/wasi-sdk/share/wasi-sysroot
           sudo tar -xzf /tmp/wasi-sysroot.tar.gz -C /opt/wasi-sdk/share/wasi-sysroot --strip-components=1
           echo "OSPREY_WASI_SYSROOT=/opt/wasi-sdk/share/wasi-sysroot" >> "$GITHUB_ENV"
-      - name: Build the wasm runtime archive
-        run: make _runtime_wasm
-      - name: Install Lean (elan, the workspace's pinned toolchain)
+      - name: Install Lean (elan, the proofs' pinned toolchain)
         run: |
           set -euo pipefail
           # The installer is pinned to a release and its SHA-256, never master piped into sh.
           curl -sSfL -o /tmp/elan-init.sh https://raw.githubusercontent.com/leanprover/elan/v4.4.0/elan-init.sh
           echo "a620ff1641616222c8d37c54845492004bb84d6877cdbc944dd65c1aa685bf53  /tmp/elan-init.sh" | sha256sum -c -
-          sh /tmp/elan-init.sh -y --default-toolchain "$(cat src/toolchain/benchmarks/proof/tools/lean-toolchain)"
+          sh /tmp/elan-init.sh -y --default-toolchain "$(cat src/synth/proofs/lean-toolchain)"
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
       - name: Restore the Lean proof tools
         id: proof-tools
         uses: actions/cache/restore@v4
         with:
-          path: src/toolchain/benchmarks/proof/tools/.lake
-          key: proof-tools-${{ runner.os }}-${{ hashFiles('src/toolchain/benchmarks/proof/tools/lake-manifest.json', 'src/toolchain/benchmarks/proof/tools/lean-toolchain', 'src/toolchain/benchmarks/proof/tools/lakefile.toml') }}
+          path: src/synth/proofs/.lake
+          key: proof-tools-${{ runner.os }}-${{ hashFiles('src/synth/proofs/lake-manifest.json', 'src/synth/proofs/lean-toolchain', 'src/synth/proofs/lakefile.toml') }}
+      # The reflector's osprey-syntax at the tag scripts/osprey-version pins, and its build, cached on its lock.
+      - name: Cached proof reflector
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/git
+            ~/.cargo/registry
+            target/proof/production-fft/reflect
+          key: proof-reflect-${{ runner.os }}-${{ hashFiles('src/synth/proofs/reflect/Cargo.lock', 'src/synth/proofs/reflect/Cargo.toml') }}
       - name: Build lean4export
-        run: cd src/toolchain/benchmarks/proof/tools && lake build lean4export
+        run: cd src/synth/proofs && lake build lean4export
       - name: Save the Lean proof tools
         if: ${{ always() && steps.proof-tools.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
-          path: src/toolchain/benchmarks/proof/tools/.lake
+          path: src/synth/proofs/.lake
           key: ${{ steps.proof-tools.outputs.cache-primary-key }}
       - name: Synthesis and production DSP proofs
         run: make -f scripts/make/perception.mk synth-proofs
@@ -225,7 +211,7 @@ jobs:
     steps:
       - *checkout
       - *packages
-      - *workspace
+      - *lay
       # The pinned VST3 SDK and its submodules, cached on build.py (which pins the revision): cloned from GitHub once,
       # not by every job on every run (anonymous submodule clones fail intermittently).
       - &vst3sdk
@@ -246,12 +232,12 @@ jobs:
   #   timeout-minutes: 45
   #   steps:
   #     - *checkout
-  #     - *workspace
+  #     - *lay
   #     - *compiler
   #     - name: Install KLEE
   #       run: brew install klee llvm@19
   #     - name: Hunt every driver
-  #       run: make -f scripts/make/perception.mk perception-hunt OSPREY_PREBUILT=1
+  #       run: make -f scripts/make/perception.mk perception-hunt
   #     - uses: actions/upload-artifact@v7
   #       if: always()
   #       with:
@@ -272,7 +258,7 @@ jobs:
     steps:
       - *checkout
       - *packages
-      - *workspace
+      - *lay
       - *compiler
       - uses: actions/setup-node@v7
         with:
@@ -283,7 +269,7 @@ jobs:
         working-directory: src/studio/website
         run: npm ci --ignore-scripts && npx playwright install chromium webkit
       - name: Ring race, native server and browser journeys
-        run: make -f scripts/make/perception.mk pocket-orchestra-headless OSPREY_PREBUILT=1
+        run: make -f scripts/make/perception.mk pocket-orchestra-headless
 
   # [DAW-HOST-FERROUI] Perception Studio builds and bundles in osprey-native's released FerroUI kit, from brew as
   # a user gets it: "Perception Studio.app" with its launcher, VST worker and arguments.
@@ -295,13 +281,13 @@ jobs:
     steps:
       - *checkout
       - *packages
-      - *workspace
+      - *lay
       - *studio-packages
       - *vst3sdk
       - *compiler
       - *osprey-native
       - name: Build and check Perception Studio.app
-        run: make -f scripts/make/perception.mk studio-bundle OSPREY_PREBUILT=1
+        run: make -f scripts/make/perception.mk studio-bundle
 
   # Reads the reports the test jobs wrote; runs nothing.
   coverage:
@@ -311,15 +297,13 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
-        with:
-          path: .split
       - uses: actions/download-artifact@v8
         with:
           pattern: coverage-*
           merge-multiple: true
           path: target/coverage
       - name: Merged coverage of this repository's files reaches scripts/coverage-thresholds.json
-        run: node .split/scripts/coverage.mjs "$GITHUB_WORKSPACE" target/coverage/*.json
+        run: node scripts/coverage.mjs target/coverage/*.json
 
   # The one required check.
   ci:
