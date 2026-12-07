@@ -12,6 +12,10 @@ module MixAnalysis
 
     auditWhy = "Mix audit needs at least one aligned finite channel and a rate of 8 to 384 kHz."
 
+    roleWhy = "Unknown track role; use sub, bass, kick, snare, pad, lead, vocal or hats."
+
+    verdictWhy = "Track verdict needs a valid role, MIDI range 0 to 127 (min <= max), at least 2048 finite samples and a rate of 8 to 384 kHz."
+
     target (name, minLufs, maxLufs, maxTp, minCorr, tol, offsets) = { name = name, minLufs = minLufs, maxLufs = maxLufs, maxTruePeak = maxTp, minLowCorr = minCorr, toleranceDb = tol, bandOffsets = offsets }
 
     (** Versioned mastering target for `genre` (10 octave-band offsets relative to 1 kHz, LUFS window,
@@ -159,3 +163,70 @@ module MixAnalysis
     export audit (channels, rate, genre) = match Channels::aligned channels && Ranges::audioRate rate
         false => Error(message = InvalidConfiguration(detail = auditWhy))
         true => Channels::finite (channels, \() => Outcomes::carried (genreTarget genre, \target => runAudit (channels, rate, target)))
+
+    (** Expected frequency range `{ lowHz, highHz }` for an instrument `role` [DAW-ANALYSIS-TRACK].
+    # Examples
+    ```osprey
+    print "${Outcomes::carried (MixAnalysis::roleRange "bass", \r => Success(value = r.lowHz))} ${MixAnalysis::roleRange "kazoo"}"
+    ```
+    ```output
+    Success(40.0) Error(InvalidConfiguration { detail: "Unknown track role; use sub, bass, kick, snare, pad, lead, vocal or hats." })
+    ```
+    *)
+    export roleRange role = match role
+        "sub" => Success(value = { lowHz = 25.0, highHz = 120.0 })
+        "bass" => Success(value = { lowHz = 40.0, highHz = 500.0 })
+        "kick" => Success(value = { lowHz = 40.0, highHz = 250.0 })
+        "snare" => Success(value = { lowHz = 150.0, highHz = 4000.0 })
+        "pad" => Success(value = { lowHz = 120.0, highHz = 4000.0 })
+        "lead" => Success(value = { lowHz = 250.0, highHz = 8000.0 })
+        "vocal" => Success(value = { lowHz = 150.0, highHz = 6000.0 })
+        "hats" => Success(value = { lowHz = 2000.0, highHz = 16000.0 })
+        _ => Error(message = InvalidConfiguration(detail = roleWhy))
+
+    bandPower db = match db <= -100.0
+        true => 0.0
+        false => pow (10.0, floatDiv (db, 10.0))
+
+    strongerBand (best, band) = match band.level > best.level
+        true => band
+        false => best
+
+    lowerFloat (a: float, b) = match a < b
+        true => a
+        false => b
+
+    verdictFromBands (role, lo, hi, bands) =
+        dom = foldList (bands, SpectrumBand(centre = 0.0, level = -120.0, peak = -120.0), strongerBand)
+        total = foldList (bands, 0.0, \(s, b) => s + bandPower b.level)
+        below = foldList (filterList (bands, \b => b.centre < lo), 0.0, \(s, b) => s + bandPower b.level)
+        above = foldList (filterList (bands, \b => b.centre > hi), 0.0, \(s, b) => s + bandPower b.level)
+        match dom.level <= -70.0 || total <= 0.0
+            true => { passed = false, role = role, expectedLowHz = lo, expectedHighHz = hi, dominantHz = dom.centre, summary = "${role}: silent (no audible energy)" }
+            false => match floatDiv (above, total) > 0.5
+                true => { passed = false, role = role, expectedLowHz = lo, expectedHighHz = hi, dominantHz = dom.centre, summary = "${role}: most energy above ${hi} Hz (dominant at ${dom.centre} Hz)" }
+                false => match floatDiv (below, total) > 0.5
+                    true => { passed = false, role = role, expectedLowHz = lo, expectedHighHz = hi, dominantHz = dom.centre, summary = "${role}: most energy below ${lo} Hz (dominant at ${dom.centre} Hz)" }
+                    false => { passed = true, role = role, expectedLowHz = lo, expectedHighHz = hi, dominantHz = dom.centre, summary = "${role}: balanced in expected range (${lo} to ${hi} Hz, dominant at ${dom.centre} Hz)" }
+
+    (** Plain-word spectral verdict for a track given its `role`, played MIDI note span `[minMidi, maxMidi]`
+        and rendered audio: compares where the energy sits against what the role and notes ask for [DAW-ANALYSIS-TRACK].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (MixAnalysis::trackVerdict ("bass", 36, 48, Sequences::zeros 2048, 48000.0), \v => Success(value = v.passed)))}"
+    ```
+    ```output
+    Success(false)
+    ```
+    *)
+    export trackVerdict (role, minMidi, maxMidi, samples, rate) = match minMidi >= 0 && minMidi <= maxMidi && maxMidi <= 127 && length samples >= 2048 && Ranges::audioRate rate
+        false => Error(message = InvalidConfiguration(detail = verdictWhy))
+        true => Channels::finite ([samples], \() => Outcomes::carried (roleRange role, \span =>
+            Outcomes::carried (Spectra::bands (samples, rate, 2048, 1024), \bands =>
+                lo = lowerFloat (span.lowHz, PitchTrackers::midiToHz (toFloat minMidi))
+                hi = TableMath::larger (span.highHz, PitchTrackers::midiToHz (toFloat maxMidi) * 2.0)
+                Success(value = verdictFromBands (role, lo, hi, bands)))))
