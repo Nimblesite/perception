@@ -41,3 +41,6 @@ union OscInputEvent { OscNoteIn { frame: Int pitch: Int velocity: Float } OscCon
 union OscNoteKind { OscNoteOn {} OscNoteOff {} }
 type OscNoteOut { frame: Int kind: OscNoteKind pitch: Int velocity: Float }
 type OscInputState { smoother: SmootherConfig heldNotes: List<Int> controls: List<SmootherState> targets: List<Float> }
+union AcidWave { AcidSaw {} AcidSquare {} }
+type AcidStep { midi: Int gate: Bool accent: Bool slide: Bool }
+type AcidConfig { sampleRate: Float bpm: Float wave: AcidWave cutoffHz: Float resonance: Float envMod: Float decaySec: Float accentAmt: Float drive: Float }
