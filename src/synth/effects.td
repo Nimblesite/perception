@@ -38,3 +38,5 @@ type LpgState { vactrol: Float s1: Float s2: Float }
 union RotarySpeed { RotaryBrake {} RotarySlow {} RotaryFast {} }
 type RotaryConfig { sampleRate: Float speed: RotarySpeed drive: Float hornDepth: Float drumDepth: Float stereoWidth: Float mix: Float }
 type RotaryState { hornPhase: Float drumPhase: Float hornHz: Float drumHz: Float lp1: Float lp2: Float hp1: Float hp2: Float hornLine: DelayLine drumLine: DelayLine }
+type SpringConfig { sampleRate: Float decay: Float dispersion: Float tone: Float drip: Float width: Float mix: Float }
+type SpringState { lineA: DelayLine lineB: DelayLine chirpA: List<Float> chirpB: List<Float> lpA: Float lpB: Float }

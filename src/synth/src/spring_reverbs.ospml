@@ -1,0 +1,94 @@
+// [SYNTH-DSP] Vintage dual-spring surf & dub reverb tank: non-linear spring drip excitation,
+// two prime-detuned helical spring delay lines (11.3 ms & 14.9 ms), 6-stage dispersive chirp allpass
+// cascades per tank, 1-pole tonal damping and stereo width control.
+namespace synth
+
+(** Vintage dual-spring reverb tank with 6-stage chirp dispersion, non-linear spring drip
+    excitation, tonal damping and stereo width control [SYNTH-DSP]. *)
+module SpringReverbs
+    why = "A spring reverb needs rate 8 to 384 kHz, decay 0.2 to 10 s, dispersion 0 to 1, tone 0 to 1, drip 0 to 1, width 0 to 1 and mix 0 to 1."
+    stateWhy = "A spring reverb block requires two aligned finite stereo channels and a 6-stage dual-spring tank state."
+    chirpStages = 6
+
+    validConfig (c: SpringConfig) =
+        Ranges::allWithin [[c.sampleRate, 8000.0, 384000.0], [c.decay, 0.2, 10.0], [c.dispersion, 0.0, 1.0], [c.tone, 0.0, 1.0], [c.drip, 0.0, 1.0], [c.width, 0.0, 1.0], [c.mix, 0.0, 1.0]]
+
+    (** Classic surf-rock dual-spring reverb preset (2.5 s decay, 0.8 dispersion, 0.6 drip) [SYNTH-DSP].
+    # Examples
+    ```osprey
+    print "${(SpringReverbs::surfTank 48000.0).decay}"
+    ```
+    ```output
+    2.5
+    ```
+    *)
+    export surfTank sampleRate = SpringConfig(sampleRate = sampleRate, decay = 2.5, dispersion = 0.8, tone = 0.7, drip = 0.6, width = 0.85, mix = 0.45)
+
+    tankSamples (rate, ms) = max 8 (floatToInt (rate * ms * 0.001 + 0.5) ?: 8)
+
+    (** Silent initial dual-spring tank state sized for `c.sampleRate` [SYNTH-DSP].
+    # Examples
+    ```osprey
+    print "${Outcomes::carried (SpringReverbs::initial (SpringReverbs::surfTank 48000.0), \st => Success(value = length st.chirpA))}"
+    ```
+    ```output
+    Success(6)
+    ```
+    *)
+    export initial (c: SpringConfig) = Ranges::guard (validConfig c, why, \() =>
+        z = Sequences::zeros chirpStages
+        lenA = satAdd (tankSamples (c.sampleRate, 11.3)) 2
+        lenB = satAdd (tankSamples (c.sampleRate, 14.9)) 2
+        Success(value = SpringState(lineA = DelayLine(samples = Sequences::zeros lenA), lineB = DelayLine(samples = Sequences::zeros lenB), chirpA = z, chirpB = z, lpA = 0.0, lpB = 0.0)))
+
+    cascadeAllpass (stages, a, x) = foldList (stages, { out = x, next = [] }, \(acc, s) =>
+        y = -1.0 * a * acc.out + s
+        { out = y, next = listAppend acc.next (acc.out + a * y) })
+
+    stepSpring (line, chirp, lp, tap, driveIn, fb, a, damp) =
+        delayed = DelayLines::tap (line, tap) ?: 0.0
+        disp = cascadeAllpass (chirp, a, delayed)
+        filtered = (1.0 - damp) * disp.out + damp * lp
+        wrote = DelayLines::push (line, PhysicalMath::flushed (NonlinearMath::tanh (driveIn + filtered * fb)))
+        { out = filtered, line = wrote, chirp = disp.next, lp = filtered }
+
+    stepFrame (st: SpringState, l, r, tapA, tapB, fbA, fbB, a, damp, c: SpringConfig) =
+        mono = 0.5 * (l + r)
+        excited = NonlinearMath::tanh (mono * (1.0 + 2.5 * c.drip))
+        spA = stepSpring (st.lineA, st.chirpA, st.lpA, tapA, excited, fbA, a, damp)
+        spB = stepSpring (st.lineB, st.chirpB, st.lpB, tapB, excited * 0.85 + 0.15 * (l - r), fbB, a * 0.94, damp)
+        pair = Channels::stereoWidth (spA.out, spB.out, c.width)
+        wet = c.mix
+        dry = 1.0 - wet
+        { left = dry * l + wet * pair.left, right = dry * r + wet * pair.right, next = SpringState(lineA = spA.line, lineB = spB.line, chirpA = spA.chirp, chirpB = spB.chirp, lpA = spA.lp, lpB = spB.lp) }
+
+    feedbackFor (tap, rate, decay) = FitMath::clip (pow (10.0, floatDiv (-3.0 * tap, rate * decay)), 0.0, 0.95)
+
+    runBlock (channels, prior: SpringState, c: SpringConfig) =
+        tapA = toFloat (tankSamples (c.sampleRate, 11.3))
+        tapB = toFloat (tankSamples (c.sampleRate, 14.9))
+        fbA = feedbackFor (tapA, c.sampleRate, c.decay)
+        fbB = feedbackFor (tapB, c.sampleRate, c.decay)
+        a = 0.76 * c.dispersion
+        damp = 0.92 * (1.0 - c.tone)
+        Channels::streamStereo (channels, prior, \(st, l, r) => stepFrame (st, l, r, tapA, tapB, fbA, fbB, a, damp, c))
+
+    (** Stream one stereo `[left, right]` block through the dual-spring reverb tank, bit-identical
+        across arbitrary block splits [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ _ => 0
+    base = SpringReverbs::surfTank 48000.0
+    cfg = base(mix = 0.0)
+    print "${arithmetic (\() => Outcomes::carried (SpringReverbs::initial cfg, \st => Outcomes::carried (SpringReverbs::block ([[0.5], [-0.25]], st, cfg), \r => Success(value = r.channels))))}"
+    ```
+    ```output
+    Success([[0.5], [-0.25]])
+    ```
+    *)
+    export block (channels, prior: SpringState, c: SpringConfig) =
+        okState = Channels::aligned channels && length channels == 2 && length prior.chirpA == chirpStages && length prior.chirpB == chirpStages && length prior.lineA.samples >= 4 && length prior.lineB.samples >= 4
+        Channels::checkedBlock (validConfig c, why, okState, stateWhy, channels, \() => runBlock (channels, prior, c))
