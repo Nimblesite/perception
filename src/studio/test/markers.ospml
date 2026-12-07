@@ -1,0 +1,98 @@
+// [DAW-TRANSPORT-PLAYHEAD] The start marker, the end marker and Loop are saved with the project: where the user
+// left them is where they are when the project opens again.
+
+// The markers an editor shows: the start marker's bar, the end marker's bar line and the roll's bar.
+markersOf editor = [editor.playStart, editor.playEnd, editor.rollBar]
+
+// The project file as text.
+projectText path = readFile path ?: "unread"
+
+// The members a project file carries for its markers.
+markedAs (playhead, endBeat, loops) = "\"playhead\":${playhead},\"endBeat\":${endBeat},\"loops\":${loops}"
+
+// The editor with the project at `path` opened afresh.
+projectOpened path = synth::DawSession::loaded (synth::EditorState::initial (), path)
+
+// The editor after its start marker, end marker and Loop are set as `row` says, then saved.
+markedAndSaved (editor, row) =
+    started = (synth::DawSession::started (editor, row.start)).stepStore
+    ended = (synth::DawSession::ended (started, row.finish)).stepStore
+    saved = synth::DawSession::save (ended(looping = row.loop))
+    said (saved, "", "Saved song.json.")
+    saved.stepStore
+
+// A project written before markers were saved opens with the start marker on bar 1, the end marker at the song's
+// end and Loop off. Markers set and saved are in the file in beats, and a fresh editor opens with them: every start
+// bar, with and without an end marker, looping or not, in 4/4 and in 3/4.
+markersSavedJourney () =
+    path = "${madeRoom "markers"}/song.json"
+    encoded (song (), \text =>
+        old = replace text ",${markedAs ("0.0", "0.0", "false")}" "" ?: text
+        expect ([contains text (markedAs ("0.0", "0.0", "false")), contains old "playhead", contains old "endBeat", contains old "loops"], [true, false, false, false])
+        succeeds (writeFile path old, \_ => expect (true, true)))
+    opened = projectOpened path
+    expect (opened.message, "bell: 4 notes.")
+    expect (markersOf opened, [0, 0, 0])
+    expect (opened.looping, false)
+    rangeIs (opened, 0.0, 13.0)
+    forEachList ([{ start = 2, finish = 3, loop = true, playhead = "8.0", endBeat = "12.0", from = 8.0, to = 12.0 }, { start = 0, finish = 0, loop = false, playhead = "0.0", endBeat = "0.0", from = 0.0, to = 13.0 }, { start = 1, finish = 0, loop = true, playhead = "4.0", endBeat = "0.0", from = 4.0, to = 13.0 }, { start = 3, finish = 0, loop = false, playhead = "12.0", endBeat = "0.0", from = 12.0, to = 13.0 }, { start = 0, finish = 1, loop = true, playhead = "0.0", endBeat = "4.0", from = 0.0, to = 4.0 }, { start = 1, finish = 3, loop = false, playhead = "4.0", endBeat = "12.0", from = 4.0, to = 12.0 }], \row =>
+        saved = markedAndSaved (opened, row)
+        expect (contains (projectText path) (markedAs (row.playhead, row.endBeat, "${row.loop}")), true)
+        again = projectOpened path
+        expect (markersOf again, [row.start, row.finish, row.start])
+        expect (again.looping, row.loop)
+        rangeIs (again, row.from, row.to)
+        expect (structuralEquals (again.song, saved.song), true))
+    // Three beats to the bar: bar 3 starts on beat 6 and bar line 3 is beat 9.
+    bridge = opened.song
+    waltz = opened(song = bridge(meterTop = 3))
+    _waltz = markedAndSaved (waltz, { start = 2, finish = 3, loop = true })
+    expect (contains (projectText path) (markedAs ("6.0", "9.0", "true")), true)
+    expect (markersOf (projectOpened path), [2, 3, 2])
+
+// Markers moved are written with the project at the next save point even when nothing else changed: Play saves
+// first, and so does every committed edit; markers left alone write nothing. Markers never change what is heard,
+// so they are not in the snapshot a render or a play is made from, and not in a note's cache key.
+markersWrittenJourney () =
+    path = "${madeRoom "markers-written"}/song.json"
+    succeeds (daw::Projects::saved (song (), path), \_ => expect (true, true))
+    opened = projectOpened path
+    still = synth::DawSession::saving (opened, \ready => ui::Runtime::step (ready(message = "kept")))
+    expect (still.stepStore.message, "kept")
+    expect (contains (projectText path) (markedAs ("0.0", "0.0", "false")), true)
+    moved = (synth::DawSession::started (opened, 1)).stepStore
+    synced = synth::DawSession::saving (moved, \ready => ui::Runtime::step ready)
+    expect (synced.stepStore.message, "Saved song.json.")
+    expect (contains (projectText path) (markedAs ("4.0", "0.0", "false")), true)
+    expect ([synced.stepStore.song.playhead, synced.stepStore.song.endBeat], [4.0, 0.0])
+    looped = (synth::DawSession::looped ((synth::DawSession::ended (synced.stepStore, 3)).stepStore)).stepStore
+    mixed = synth::DawSession::adjusted (looped, 0, 0.5, 0.25)
+    expect (contains (projectText path) (markedAs ("4.0", "12.0", "true")), true)
+    expect (markersOf (projectOpened path), [1, 3, 1])
+    trackAt ((projectOpened path).song, 0, \voice => mixedTo (voice, 0.5, 0.25))
+    expect (markersOf mixed.stepStore, [1, 3, 1])
+    // What is heard does not depend on the markers.
+    marked = mixed.stepStore.song
+    plain = marked(playhead = 0.0, endBeat = 0.0, loops = false)
+    expect (structuralEquals (marked, plain), false)
+    through (daw::SongFiles::snapshot, marked, \heard => through (daw::SongFiles::snapshot, plain, \bare =>
+        expect (heard, bare)
+        encoded (plain, \text => expect (bare, text))
+        encoded (marked, \text => expect (heard == text, false))))
+    trackAt (marked, 0, \voice => through (\song => daw::SongFiles::noteCacheKey (song, voice), marked, \keyed =>
+        through (\song => daw::SongFiles::noteCacheKey (song, voice), plain, \bare => expect (keyed, bare))))
+
+// A project whose markers are before the song's start is refused with the reason, a marker past the song's end
+// opens where it says, a marker inside a bar opens on that bar, and a misspelt marker is still an unknown field.
+markersRefusedJourney () =
+    encoded (song (), \text =>
+        forEachList ([{ was = markedAs ("0.0", "0.0", "false"), now = markedAs ("-0.5", "0.0", "false"), why = "The project's playhead and end marker cannot be before the song starts." }, { was = markedAs ("0.0", "0.0", "false"), now = markedAs ("4.0", "-4.0", "true"), why = "The project's playhead and end marker cannot be before the song starts." }, { was = "\"playhead\"", now = "\"playHead\"", why = "The song project has no field \"playHead\"." }, { was = "\"loops\"", now = "\"looping\"", why = "The song project has no field \"looping\"." }], \row =>
+            match daw::SongFiles::decode (replace text row.was row.now ?: text)
+                Error why => expect (why, row.why)
+                Success _ => expect ("opened", row.why))
+        forEachList ([{ now = markedAs ("400.0", "0.0", "false"), start = 100, finish = 0 }, { now = markedAs ("5.5", "11.9", "true"), start = 1, finish = 3 }, { now = markedAs ("7.999", "8.0", "false"), start = 1, finish = 2 }], \row =>
+            decoded (replace text (markedAs ("0.0", "0.0", "false")) row.now ?: text, \song =>
+                blank = synth::EditorState::initial ()
+                editor = synth::Markers::opened (blank(song = song))
+                expect ([editor.playStart, editor.playEnd, editor.rollBar], [row.start, row.finish, row.start])
+                expect (editor.looping, song.loops))))
