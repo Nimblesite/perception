@@ -5,7 +5,7 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 out="$root/target/proof/production-fft"
-tools="$root/src/synth/proofs"
+tools="$root/src/proofs/synth"
 source="$root/src/synth/src/ffts.ospml"
 math="${source%/*}/spectral_math.ospml"
 arrange="$root/src/studio/src/arrange_math.ospml"
