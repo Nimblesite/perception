@@ -1,0 +1,112 @@
+// [DAW-DYNAMICS] Multichannel linked noise gate and downward expander with hysteresis, hold time,
+// floor attenuation range, 1-pole sidechain high-pass filter and streaming block state.
+namespace synth
+
+(** Linked multichannel noise gate and downward expander: opens at `threshold`, stays open down to
+    `threshold - hysteresis`, holds for `hold` seconds, then closes toward `DynamicsMath::expansion`
+    floored at `floorDb`. Reuses `DynamicsMath` and `NonlinearMath` [DAW-DYNAMICS]. *)
+module Gates
+    why = "A gate needs at least one aligned channel, rate 8 to 384 kHz, threshold -80 to 0 dB, hysteresis 0 to 24 dB, ratio 1 to 100, floor -120 to 0 dB, attack 0 to 1 s, hold 0 to 2 s, release 1 ms to 5 s and high-pass 0 or 20 Hz to 0.45 of rate."
+
+    stateWhy = "A streaming gate needs aligned finite channels matching the gate state channel count."
+
+    validConfig (c: GateConfig) = Ranges::audioRate c.sampleRate && Ranges::within (c.threshold, -80.0, 0.0) && Ranges::within (c.hysteresis, 0.0, 24.0) && Ranges::within (c.ratio, 1.0, 100.0) && Ranges::within (c.floorDb, -120.0, 0.0) && Ranges::within (c.attack, 0.0, 1.0) && Ranges::within (c.hold, 0.0, 2.0) && Ranges::within (c.release, 0.001, 5.0) && (c.highPass == 0.0 || Ranges::within (c.highPass, 20.0, c.sampleRate * 0.45))
+
+    (** Silent initial streaming gate state for `channelCount` channels, starting closed at `config.floorDb` [DAW-DYNAMICS].
+    # Examples
+    ```osprey
+    cfg = GateConfig(sampleRate = 48000.0, threshold = -30.0, hysteresis = 6.0, ratio = 10.0, floorDb = -60.0, attack = 0.001, hold = 0.02, release = 0.05, highPass = 0.0)
+    print "${Outcomes::carried (Gates::initial (2, cfg), \st => Success(value = st.gainDb))}"
+    ```
+    ```output
+    Success(-60.0)
+    ```
+    *)
+    export initial (channelCount, c: GateConfig) = match channelCount >= 1 && validConfig c
+        false => Error(message = InvalidConfiguration(detail = why))
+        true => Success(value = GateState(open = false, holdRemaining = 0, gainDb = c.floorDb, sideIn = Sequences::zeros channelCount, sideOut = Sequences::zeros channelCount))
+
+    sideStep (x, prevIn, prevOut, hpCoeff) = match hpCoeff <= 0.0
+        true => x
+        false => NonlinearMath::dcBlock (x, prevIn, prevOut, hpCoeff)
+
+    nextPhase (prior: GateState, levelDb, c: GateConfig, holdSamples) = match levelDb >= c.threshold
+        true => { open = true, hold = holdSamples }
+        false => match prior.open && levelDb >= c.threshold - c.hysteresis
+            true => { open = true, hold = holdSamples }
+            false => match prior.open && prior.holdRemaining > 0
+                true => { open = true, hold = satSub prior.holdRemaining 1 }
+                false => { open = false, hold = 0 }
+
+    targetGainDb (isOpen, levelDb, c: GateConfig) = match isOpen
+        true => 0.0
+        false => TableMath::larger (DynamicsMath::expansion (levelDb, c.threshold, c.ratio), c.floorDb)
+
+    stepFrame (prior, samples, c, hpCoeff, atkCoeff, relCoeff, holdSamples) =
+        n = length samples
+        sideOut = mapList (toList (range (0, n)), \k => sideStep (listGet samples k ?: 0.0, listGet prior.sideIn k ?: 0.0, listGet prior.sideOut k ?: 0.0, hpCoeff))
+        loudest = foldList (sideOut, 0.0, \(hi, v) => TableMath::larger (hi, abs v))
+        levelDb = DynamicsMath::decibels loudest
+        phase = nextPhase (prior, levelDb, c, holdSamples)
+        targetDb = targetGainDb (phase.open, levelDb, c)
+        nextDb = DynamicsMath::smoothed (prior.gainDb, targetDb, relCoeff, atkCoeff)
+        gain = DynamicsMath::linear nextDb
+        nextState = GateState(open = phase.open, holdRemaining = phase.hold, gainDb = nextDb, sideIn = samples, sideOut = sideOut)
+        { next = nextState, gain = gain, frame = mapList (samples, \x => x * gain) }
+
+    prependCol (cols, frame) = mapList (toList (range (0, length cols)), \k => listPrepend (listGet cols k ?: []) (listGet frame k ?: 0.0))
+
+    runBlock (channels, prior, c) =
+        hpCoeff = match c.highPass > 0.0
+            true => NonlinearMath::dcCoefficient (c.highPass, c.sampleRate)
+            false => 0.0
+        atkCoeff = DynamicsMath::coefficient (c.attack, c.sampleRate)
+        relCoeff = DynamicsMath::coefficient (c.release, c.sampleRate)
+        holdSamples = floatToInt (floor (c.hold * c.sampleRate + 0.5)) ?: 0
+        start = { held = prior, cols = mapList (channels, \_ => []), gains = [] }
+        done = foldList (toList (range (0, Channels::frames channels)), start, \(acc, i) =>
+            sample = mapList (channels, \side => listGet side i ?: 0.0)
+            res = stepFrame (acc.held, sample, c, hpCoeff, atkCoeff, relCoeff, holdSamples)
+            { held = res.next, cols = prependCol (acc.cols, res.frame), gains = listPrepend acc.gains res.gain })
+        Success(value = { channels = mapList (done.cols, listReverse), gains = listReverse done.gains, next = done.held })
+
+    validState (channels, prior: GateState) = Channels::aligned channels && length prior.sideIn == length channels && length prior.sideOut == length channels && Ranges::within (prior.gainDb, -180.0, 0.0) && prior.holdRemaining >= 0
+
+    (** Stream one multichannel block through `Gates`, returning `{ channels, gains, next }` bit-identical
+        across arbitrary block splits [DAW-DYNAMICS].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = GateConfig(sampleRate = 48000.0, threshold = -30.0, hysteresis = 6.0, ratio = 10.0, floorDb = -60.0, attack = 0.0, hold = 0.0, release = 0.05, highPass = 0.0)
+    print "${arithmetic (\() => Outcomes::carried (Gates::initial (1, cfg), \st => Outcomes::carried (Gates::block ([[1.0]], st, cfg), \r => Success(value = r.gains))))}"
+    ```
+    ```output
+    Success([1.0])
+    ```
+    *)
+    export block (channels, prior: GateState, c: GateConfig) = match validConfig c
+        false => Error(message = InvalidConfiguration(detail = why))
+        true => match validState (channels, prior)
+            false => Error(message = IncompatibleLayout(detail = stateWhy))
+            true => Channels::finite (channels, \() => runBlock (channels, prior, c))
+
+    (** Gate a whole multichannel buffer from silent closed state [DAW-DYNAMICS].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = GateConfig(sampleRate = 48000.0, threshold = -30.0, hysteresis = 6.0, ratio = 10.0, floorDb = -60.0, attack = 0.0, hold = 0.0, release = 0.05, highPass = 0.0)
+    print "${arithmetic (\() => Outcomes::carried (Gates::process ([[1.0]], cfg), \r => Success(value = r.channels)))}"
+    ```
+    ```output
+    Success([[1.0]])
+    ```
+    *)
+    export process (channels, c: GateConfig) = match Channels::aligned channels && validConfig c
+        false => Error(message = InvalidConfiguration(detail = why))
+        true => Outcomes::carried (initial (length channels, c), \st => block (channels, st, c))
