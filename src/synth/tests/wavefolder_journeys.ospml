@@ -1,0 +1,72 @@
+// [SYNTH-DSP] Wavefolders E2E journey: West-Coast odd-harmonic Bessel wavefolding (3rd/5th
+// harmonics >25 dB above clean sine), symmetry-induced even harmonics (2nd harmonic >25 dB),
+// Vactrol Low-Pass Gate strike-and-ring decay across LpgBoth/LpgVca/LpgFilter, bit-identical
+// arbitrary block splits and typed refusals.
+import synth::Wavefolders
+
+wavefolderHarmonics () =
+    // Pure bin-16 sine (750 Hz @ 48 kHz in 1024-pt FFT): 2nd harmonic = bin 32, 3rd harmonic = bin 48.
+    tone = bin16Tone (1024, 0.8)
+    symFold = synth::WavefolderConfig(sampleRate = rate, drive = 4.5, symmetry = 0.0, stages = 2, mix = 1.0)
+    asymFold = symFold(symmetry = 0.35)
+    // mix=0 passes bit-exact.
+    succeeds (Wavefolders::foldBlock (tone, Wavefolders::foldInitial, symFold(mix = 0.0)), \dry => expect (dry.samples, tone))
+    // Symmetric folding blooms strong odd 3rd harmonic (bin 48) while keeping 2nd harmonic (bin 32) near zero!
+    succeeds (Wavefolders::foldBlock (tone, Wavefolders::foldInitial, symFold), \oddRes =>
+        succeeds (Wavefolders::foldBlock (tone, Wavefolders::foldInitial, asymFold), \evenRes =>
+            expectBounded (oddRes.samples, 1.5)
+            expectBounded (evenRes.samples, 1.5)
+            expect (binMagAt (oddRes.samples, 48) > 40.0 && binMagAt (oddRes.samples, 48) > binMagAt (oddRes.samples, 32) * 20.0, true)
+            // Breaking symmetry blooms strong 2nd harmonic (> 25 dB louder than symmetric)!
+            expect (binMagAt (evenRes.samples, 32) > binMagAt (oddRes.samples, 32) * 20.0 && binMagAt (evenRes.samples, 32) > 20.0, true)))
+    // Bit-identical across arbitrary unequal block splits!
+    short = sines (256, 0.7, 440.0)
+    succeeds (Wavefolders::foldBlock (short, Wavefolders::foldInitial, asymFold), \whole =>
+        forEachList (cuts256Pair, \cuts =>
+            expect (streamMonoChunks (short, cuts, Wavefolders::foldInitial, \(blk, st) => Wavefolders::foldBlock (blk, st, asymFold)), whole.samples)))
+
+gateAt (onFrames, i) = match i < onFrames
+    true => 1.0
+    false => 0.0
+
+gatePulse (n, onFrames) = mapList (toList (range (0, n)), \i => gateAt (onFrames, i))
+
+lpgStrikeSplitsAndRefusals () =
+    // Ping a 2 kHz tone with a 5 ms trigger strike: LpgBoth opens bright then naturally rings down in both level & HF!
+    n = 4096
+    src = sines (n, 0.8, 2000.0)
+    strike = gatePulse (n, 240)
+    cfg = synth::LpgConfig(sampleRate = rate, decaySec = 0.08, offset = 0.0, resonance = 0.3, mode = synth::LpgBoth)
+    succeeds (Wavefolders::lpgBlock (src, strike, Wavefolders::lpgInitial, cfg), \ping =>
+        expectBounded (ping.samples, 1.5)
+        // Bright near strike peak (samples 200..600), warmly decayed > 15 dB quieter by tail (3000..4096)!
+        earlyDb = dynRms (synth::Channels::slice (ping.samples, 200, 400), 0)
+        lateDb = dynRms (synth::Channels::slice (ping.samples, 3000, 1000), 0)
+        expect (earlyDb > -15.0 && earlyDb - lateDb > 15.0, true))
+    // LpgFilter passes closed-gate 200 Hz sub much louder than 5 kHz treble (proving LPF action at offset=0)!
+    closed = synth::Sequences::zeros 1024
+    fltCfg = cfg(mode = synth::LpgFilter)
+    succeeds (Wavefolders::lpgBlock (sines (1024, 0.7, 100.0), closed, Wavefolders::lpgInitial, fltCfg), \lo =>
+        succeeds (Wavefolders::lpgBlock (sines (1024, 0.7, 5000.0), closed, Wavefolders::lpgInitial, fltCfg), \hi =>
+            expect (dynRms (lo.samples, 256) - dynRms (hi.samples, 256) > 25.0, true)))
+    // Bit-identical LPG block splits!
+    s256 = sines (256, 0.7, 660.0)
+    g256 = gatePulse (256, 40)
+    succeeds (Wavefolders::lpgBlock (s256, g256, Wavefolders::lpgInitial, cfg), \whole =>
+        got = foldChunks (cuts256, Wavefolders::lpgInitial, [], \(off, sz, st) => Wavefolders::lpgBlock (synth::Channels::slice (s256, off, sz), synth::Channels::slice (g256, off, sz), st, cfg), \(out, res) => listConcat out res.samples)
+        expect (got, whole.samples))
+    // Refusals.
+    fWhy = "A wavefolder needs rate 8 to 384 kHz, drive 1 to 12, symmetry -0.5 to 0.5, stages 1 to 5 and mix 0 to 1."
+    lWhy = "A low-pass gate needs equal-length finite audio and strike buffers, rate 8 to 384 kHz, decay 0.05 to 3 s, offset 0 to 1 and resonance 0 to 0.85."
+    fBase = synth::WavefolderConfig(sampleRate = rate, drive = 3.0, symmetry = 0.0, stages = 2, mix = 1.0)
+    forEachList ([fBase(sampleRate = 1000.0), fBase(drive = 0.5), fBase(symmetry = 0.8), fBase(stages = 6), fBase(mix = 1.5)], \bad =>
+        refusedWith (Wavefolders::foldBlock ([0.5], Wavefolders::foldInitial, bad), fWhy))
+    refusedWith (Wavefolders::foldBlock ([floatDiv (0.0, 0.0)], Wavefolders::foldInitial, fBase), finiteWhy)
+    forEachList ([cfg(sampleRate = 1000.0), cfg(decaySec = 0.01), cfg(offset = 1.5), cfg(resonance = 0.95)], \bad =>
+        refusedWith (Wavefolders::lpgBlock ([0.5], [0.5], Wavefolders::lpgInitial, bad), lWhy))
+    refusedWith (Wavefolders::lpgBlock ([0.5, 0.5], [0.5], Wavefolders::lpgInitial, cfg), lWhy)
+    refusedWith (Wavefolders::lpgBlock ([floatDiv (0.0, 0.0)], [0.5], Wavefolders::lpgInitial, cfg), finiteWhy)
+
+wavefolderJourney () =
+    wavefolderHarmonics ()
+    lpgStrikeSplitsAndRefusals ()

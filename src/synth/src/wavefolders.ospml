@@ -1,0 +1,122 @@
+// [SYNTH-DSP] West-Coast Buchla/Serge synthesis pair: multi-stage smooth trigonometric wavefolder
+// with symmetry even/odd harmonic control + DC blocking, and organic CdS Vactrol Low-Pass Gate (LPG).
+namespace synth
+
+(** West-Coast multi-stage trigonometric harmonic wavefolder and CdS Vactrol Low-Pass Gate (Buchla
+    259/292 style), streaming bit-identically across arbitrary block splits [SYNTH-DSP]. *)
+module Wavefolders
+    halfPi = 1.5707963267948966
+
+    pi = 3.141592653589793
+
+    foldWhy = "A wavefolder needs rate 8 to 384 kHz, drive 1 to 12, symmetry -0.5 to 0.5, stages 1 to 5 and mix 0 to 1."
+
+    lpgWhy = "A low-pass gate needs equal-length finite audio and strike buffers, rate 8 to 384 kHz, decay 0.05 to 3 s, offset 0 to 1 and resonance 0 to 0.85."
+
+    (** Silent initial wavefolder DC-blocker state [SYNTH-DSP].
+    # Examples
+    ```osprey
+    print "${Wavefolders::foldInitial.dcOut}"
+    ```
+    ```output
+    0.0
+    ```
+    *)
+    export foldInitial = WavefolderState(dcIn = 0.0, dcOut = 0.0)
+
+    (** Silent initial Vactrol Low-Pass Gate state [SYNTH-DSP].
+    # Examples
+    ```osprey
+    print "${Wavefolders::lpgInitial.vactrol}"
+    ```
+    ```output
+    0.0
+    ```
+    *)
+    export lpgInitial = LpgState(vactrol = 0.0, s1 = 0.0, s2 = 0.0)
+
+    validFold (c: WavefolderConfig) = Ranges::audioRate c.sampleRate && c.stages >= 1 && c.stages <= 5 && Ranges::allWithin [[c.drive, 1.0, 12.0], [c.symmetry, -0.5, 0.5], [c.mix, 0.0, 1.0]]
+
+    validLpg (c: LpgConfig) = Ranges::audioRate c.sampleRate && Ranges::allWithin [[c.decaySec, 0.05, 3.0], [c.offset, 0.0, 1.0], [c.resonance, 0.0, 0.85]]
+
+    foldStages (x, remaining) = match remaining <= 0
+        true => x
+        false => foldStages (sin (halfPi * x), satSub remaining 1)
+
+    stepFold (st: WavefolderState, x, dcCoeff, c: WavefolderConfig) =
+        folded = foldStages (c.drive * x + c.symmetry, c.stages)
+        clean = NonlinearMath::dcBlock (folded, st.dcIn, st.dcOut, dcCoeff)
+        { next = WavefolderState(dcIn = folded, dcOut = clean), sample = Interpolation::linear (x, clean, c.mix) }
+
+    (** Stream mono `samples` through the multi-stage West-Coast wavefolder with DC blocking,
+        bit-identical across arbitrary block splits [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = WavefolderConfig(sampleRate = 48000.0, drive = 4.0, symmetry = 0.0, stages = 2, mix = 0.0)
+    print "${arithmetic (\() => Outcomes::carried (Wavefolders::foldBlock ([0.5, -0.25], Wavefolders::foldInitial, cfg), \r => Success(value = r.samples)))}"
+    ```
+    ```output
+    Success([0.5, -0.25])
+    ```
+    *)
+    export foldBlock (samples, prior: WavefolderState, c: WavefolderConfig) =
+        Ranges::guard (validFold c, foldWhy, \() =>
+            Channels::finite ([samples], \() =>
+                match c.mix == 0.0
+                    true => Success(value = { samples = samples, next = prior })
+                    false =>
+                        dcCoeff = NonlinearMath::optionalDcCoeff (20.0, c.sampleRate)
+                        Channels::streamMono (samples, prior, \(st, x) => stepFold (st, x, dcCoeff, c))))
+
+    stepLpg (st: LpgState, x, strike, atkC, decC, c: LpgConfig) =
+        clampedStrike = FitMath::clip (strike, 0.0, 1.0)
+        coeff = match clampedStrike > st.vactrol
+            true => atkC
+            false => decC
+        nextVac = coeff * st.vactrol + (1.0 - coeff) * clampedStrike
+        open = FitMath::clip (c.offset + (1.0 - c.offset) * nextVac, 0.0, 1.0)
+        cut = FitMath::clip (80.0 * pow (2.0, open * 7.5), 40.0, c.sampleRate * 0.42)
+        g = tan (floatDiv (pi * cut, c.sampleRate))
+        k = 2.0 - 1.8 * c.resonance
+        a1 = floatDiv (1.0, 1.0 + g * (g + k))
+        a2 = g * a1
+        a3 = g * a2
+        v3 = x - st.s2
+        v1 = a1 * st.s1 + a2 * v3
+        v2 = st.s2 + a2 * st.s1 + a3 * v3
+        ns1 = PhysicalMath::flushed (2.0 * v1 - st.s1)
+        ns2 = PhysicalMath::flushed (2.0 * v2 - st.s2)
+        outY = match c.mode
+            LpgFilter => v2
+            LpgVca => x * open
+            LpgBoth => v2 * open
+        { next = LpgState(vactrol = nextVac, s1 = ns1, s2 = ns2), sample = outY }
+
+    (** Stream mono `samples` gated by `strikes` (`0..1` control/trigger) through the coupled CdS
+        Vactrol Low-Pass Gate (`LpgBoth`, `LpgVca`, `LpgFilter`), bit-identical across splits [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = LpgConfig(sampleRate = 48000.0, decaySec = 0.25, offset = 0.0, resonance = 0.2, mode = LpgBoth)
+    print "${arithmetic (\() => Outcomes::carried (Wavefolders::lpgBlock ([0.5, -0.5], [0.0, 0.0], Wavefolders::lpgInitial, cfg), \r => Success(value = r.samples)))}"
+    ```
+    ```output
+    Success([0.0, 0.0])
+    ```
+    *)
+    export lpgBlock (samples, strikes, prior: LpgState, c: LpgConfig) =
+        Ranges::guard (validLpg c && length samples == length strikes, lpgWhy, \() =>
+            Channels::finite ([samples, strikes], \() =>
+                atkC = DynamicsMath::coefficient (0.002, c.sampleRate)
+                decC = DynamicsMath::coefficient (c.decaySec, c.sampleRate)
+                done = foldList (toList (range (0, length samples)), { st = prior, out = [] }, \(acc, i) =>
+                    r = stepLpg (acc.st, listGet samples i ?: 0.0, listGet strikes i ?: 0.0, atkC, decC, c)
+                    { st = r.next, out = listPrepend acc.out r.sample })
+                Success(value = { samples = listReverse done.out, next = done.st })))

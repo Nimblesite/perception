@@ -30,3 +30,8 @@ type VocoderState { bandStates: List<VocoderBandState> sib1: Float sib2: Float }
 type GranDelayConfig { sampleRate: Float grainMs: Float pitchSemitones: Float reverse: Bool sprayMs: Float feedback: Float stereoSpread: Float freeze: Bool mix: Float seed: Int }
 type CloudGrain { age: Int dur: Int readPos: Float panL: Float panR: Float }
 type GranDelayState { lineL: DelayLine lineR: DelayLine grains: List<CloudGrain> spawnCount: Int }
+union LpgMode { LpgBoth {} LpgVca {} LpgFilter {} }
+type WavefolderConfig { sampleRate: Float drive: Float symmetry: Float stages: Int mix: Float }
+type WavefolderState { dcIn: Float dcOut: Float }
+type LpgConfig { sampleRate: Float decaySec: Float offset: Float resonance: Float mode: LpgMode }
+type LpgState { vactrol: Float s1: Float s2: Float }
