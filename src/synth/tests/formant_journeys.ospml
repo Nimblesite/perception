@@ -1,0 +1,56 @@
+// [SYNTH-DSP] FormantFilters E2E journey: A/E/I/O/U vowel indices & formant log-morphing, octave
+// shifting, acoustic vowel peak/valley discrimination on tones, dry parity, block splits and refusals.
+import synth::FormantFilters
+
+formantCfg (pos, shift, res, mix) = synth::FormantConfig(sampleRate = rate, vowelPos = pos, shiftOctaves = shift, resonance = res, mix = mix)
+
+formantChunks (channels, cuts, cfg) = match FormantFilters::initial (length channels)
+    Error _ => []
+    Success st0 =>
+        done = foldList (cuts, { offset = 0, st = st0, ch = mapList (channels, \_ => []) }, \(acc, size) =>
+            match FormantFilters::block (sliceChannels (channels, acc.offset, size), acc.st, cfg)
+                Error _ => acc
+                Success res => { offset = satAdd acc.offset size, st = res.next, ch = joinChannels (acc.ch, res.channels) })
+        done.ch
+
+formantVowelsAndPeaks () =
+    expect (FormantFilters::vowelIndex synth::VowelA, 0.0)
+    expect (FormantFilters::vowelIndex synth::VowelE, 1.0)
+    expect (FormantFilters::vowelIndex synth::VowelI, 2.0)
+    expect (FormantFilters::vowelIndex synth::VowelO, 3.0)
+    expect (FormantFilters::vowelIndex synth::VowelU, 4.0)
+    // Octave shift +1 doubles all three formants; morph 0.5 sits strictly between A (730) and E (530).
+    succeeds (FormantFilters::formants (0.0, 1.0), \hi => near (listGet hi 0 ?: 0.0, 1460.0, 0.01))
+    succeeds (FormantFilters::formants (0.5, 0.0), \mid =>
+        f1 = listGet mid 0 ?: 0.0
+        expect (f1 > 530.0 && f1 < 730.0, true))
+    // Vowel I (F1=270, F2=2290) boosts 270 Hz strongly over 1090 Hz; Vowel A (F1=730, F2=1090) does the reverse!
+    t270 = [sines (2048, 0.6, 270.0)]
+    t1090 = [sines (2048, 0.6, 1090.0)]
+    iCfg = formantCfg (2.0, 0.0, 12.0, 1.0)
+    aCfg = formantCfg (0.0, 0.0, 12.0, 1.0)
+    succeeds (FormantFilters::process (t270, iCfg(mix = 0.0)), \dry => expect (dry.channels, t270))
+    succeeds (FormantFilters::process (t270, iCfg), \iLow =>
+        succeeds (FormantFilters::process (t1090, iCfg), \iMid =>
+            expect (dynRms (listGet iLow.channels 0 ?: [], 1024) - dynRms (listGet iMid.channels 0 ?: [], 1024) > 15.0, true)))
+    succeeds (FormantFilters::process (t1090, aCfg), \aMid =>
+        succeeds (FormantFilters::process (t270, aCfg), \aLow =>
+            expect (dynRms (listGet aMid.channels 0 ?: [], 1024) - dynRms (listGet aLow.channels 0 ?: [], 1024) > 10.0, true)))
+
+formantSplitsAndRefusals () =
+    stereo = [sines (256, 0.6, 730.0), sines (256, 0.5, 1840.0)]
+    cfg = formantCfg (1.25, 0.2, 10.0, 0.8)
+    succeeds (FormantFilters::process (stereo, cfg), \whole =>
+        forEachList ([[1, 3, 7, 13, 31, 64, 137], [64, 64, 64, 64]], \cuts =>
+            expect (formantChunks (stereo, cuts, cfg), whole.channels)))
+    why = "A formant filter needs rate 8 to 384 kHz, vowelPos 0 to 4, shiftOctaves -1 to 1, resonance 2 to 25 and mix 0 to 1."
+    stWhy = "A formant filter block needs aligned finite channels and 3 parallel formant states matching channel count."
+    forEachList ([cfg(sampleRate = 1000.0), cfg(vowelPos = -0.1), cfg(vowelPos = 4.5), cfg(shiftOctaves = 2.0), cfg(resonance = 1.0), cfg(mix = 1.5)], \bad =>
+        refusedWith (FormantFilters::process ([[0.5]], bad), why))
+    refusedWith (FormantFilters::formants (5.0, 0.0), why)
+    refusedWith (FormantFilters::block (stereo, [], cfg), stWhy)
+    refusedWith (FormantFilters::process ([[floatDiv (0.0, 0.0)]], cfg), finiteWhy)
+
+formantJourney () =
+    formantVowelsAndPeaks ()
+    formantSplitsAndRefusals ()
