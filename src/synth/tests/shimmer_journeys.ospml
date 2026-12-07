@@ -1,0 +1,51 @@
+// [SYNTH-DSP] ShimmerReverbs E2E journey: exact +12 semitone octave-up harmonic bloom verified by FFT
+// (>15 dB above dry shimmer=0 tail), stereo decorrelation and mono width=0 collapse, unconditional
+// stability at high decay & shimmer=1.0, bit-exact mix=0 dry bypass, arbitrary block splits and refusals.
+import synth::ShimmerReverbs
+
+shimmerBloomAndStereo () =
+    // Feed a 750 Hz tone (bin 16 in 1024-pt FFT @ 48 kHz) into +12 st shimmer reverb:
+    // Shimmer=0.8 blooms a strong 1500 Hz octave-up harmonic (bin 32) > 15 dB above shimmer=0!
+    n = 3072
+    tone = mapList (toList (range (0, n)), \i => 0.4 * sin (floatDiv (6.283185307179586 * 16.0 * toFloat i, 1024.0)))
+    base = ShimmerReverbs::cathedral rate
+    plainCfg = base(shimmer = 0.0, damping = 0.1, mix = 1.0, decay = 3.0)
+    shimCfg = plainCfg(shimmer = 0.8, shiftSemitones = 12.0)
+    succeeds (ShimmerReverbs::initial shimCfg, \st =>
+        // mix=0 passes dry stereo bit-exact.
+        succeeds (ShimmerReverbs::block ([tone, tone], st, shimCfg(mix = 0.0)), \dry => expect (dry.channels, [tone, tone]))
+        // Octave-up shimmer generates strong bin-32 (1500 Hz) energy vs zero-shimmer tail!
+        succeeds (ShimmerReverbs::block ([tone, tone], st, plainCfg), \plain =>
+            succeeds (ShimmerReverbs::block ([tone, tone], st, shimCfg), \shim =>
+                tailPlain = synth::Channels::slice (listGet plain.channels 0 ?: [], 2048, 1024)
+                tailShim = synth::Channels::slice (listGet shim.channels 0 ?: [], 2048, 1024)
+                octPlain = binMagAt (tailPlain, 32)
+                octShim = binMagAt (tailShim, 32)
+                expect (octShim > octPlain * 10.0 + 1.0, true)
+                // Mono input produces wide decorrelated stereo tail at width=1.0!
+                expectStereoWide (shim.channels, 1024, -40.0)))
+        // width=0 collapses stereo tail to exact L == R!
+        succeeds (ShimmerReverbs::block ([tone, tone], st, shimCfg(width = 0.0)), \monoOut =>
+            expect (listGet monoOut.channels 0 ?: [], listGet monoOut.channels 1 ?: []))
+        // Unconditional stability even at extreme decay=30 s and shimmer=1.0!
+        extreme = shimCfg(decay = 30.0, shimmer = 1.0, damping = 0.0)
+        succeeds (ShimmerReverbs::block ([tone, tone], st, extreme), \ex =>
+            expectBounded (listGet ex.channels 0 ?: [], 4.0)
+            expectBounded (listGet ex.channels 1 ?: [], 4.0)))
+
+shimmerSplitsAndRefusals () =
+    cfg = ShimmerReverbs::cathedral rate
+    stereo = [sines (256, 0.5, 440.0), sines (256, 0.4, 660.0)]
+    expectStereoSplit (stereo, cuts256Pair, ShimmerReverbs::initial cfg, \(blk, st) => ShimmerReverbs::block (blk, st, cfg))
+    why = "A shimmer reverb needs rate 8 to 384 kHz, size 0.5 to 2, decay 0.1 to 30 s, damping 0 to 0.95, shimmer 0 to 1, shiftSemitones -12 to 12, width 0 to 1 and mix 0 to 1."
+    stWhy = "A shimmer reverb block requires two aligned finite stereo channels and a 4-line shimmer state."
+    forEachList ([cfg(sampleRate = 1000.0), cfg(size = 0.2), cfg(decay = 0.05), cfg(damping = 0.99), cfg(shimmer = 1.5), cfg(shiftSemitones = 24.0), cfg(width = -0.1), cfg(mix = 1.5)], \bad =>
+        refusedWith (ShimmerReverbs::initial bad, why))
+    succeeds (ShimmerReverbs::initial cfg, \st =>
+        refusedWith (ShimmerReverbs::block ([[0.5]], st, cfg), stWhy)
+        refusedWith (ShimmerReverbs::block ([[0.5], [0.5]], st(lines = []), cfg), stWhy)
+        refusedWith (ShimmerReverbs::block ([[floatDiv (0.0, 0.0)], [0.5]], st, cfg), finiteWhy))
+
+shimmerJourney () =
+    shimmerBloomAndStereo ()
+    shimmerSplitsAndRefusals ()
