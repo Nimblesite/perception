@@ -8,6 +8,10 @@ import synth::LinearPhaseEqs
 
 dynDetector (threshold, ratio) = synth::CompressorConfig(sampleRate = rate, threshold = threshold, ratio = ratio, knee = 0.0, attack = 0.005, release = 0.04, window = 0.02, detector = 1.0, makeup = 0.0)
 
+band12 (shape, frequency, gain, q) = eqBand (shape, frequency, gain, q, 12)
+
+rms0 (channels, from) = dynRms (listGet channels 0 ?: [], from)
+
 dynRms (samples, from) =
     count = satSub (length samples) from
     total = foldList (toList (range (from, length samples)), 0.0, \(sum, i) =>
@@ -19,68 +23,66 @@ dynStaticParity () =
     tone = [sines (4096, 0.5, 1000.0), sines (4096, 0.3, 440.0)]
     det = dynDetector (-12.0, 4.0)
     forEachList ([synth::Bell, synth::LowShelf, synth::HighShelf, synth::Tilt], \shape =>
-        band = synth::EqBand(shape = shape, frequency = 1000.0, gain = 3.0, q = 1.0, slope = 12)
+        band = band12 (shape, 1000.0, 3.0, 1.0)
         succeeds (Equalisers::filtered (tone, rate, [band]), \want =>
             succeeds (DynamicEqs::filtered (tone, tone, band, 0.0, det, false), \got => expect (got, want))))
     // Quiet signal below threshold matches static EQ bit-for-bit even with non-zero rangeDb.
     quiet = [sines (4096, 0.05, 1000.0)]
-    band = synth::EqBand(shape = synth::Bell, frequency = 1000.0, gain = 0.0, q = 1.0, slope = 12)
+    band = band12 (synth::Bell, 1000.0, 0.0, 1.0)
     succeeds (Equalisers::filtered (quiet, rate, [band]), \want =>
         succeeds (DynamicEqs::filtered (quiet, quiet, band, -12.0, det, false), \got => expect (got, want)))
 
 dynCutAndBoost () =
     n = 16000
     loud = [sines (n, 0.9, 1000.0)]
-    inLevel = dynRms (listGet loud 0 ?: [], 8000)
-    band = synth::EqBand(shape = synth::Bell, frequency = 1000.0, gain = 0.0, q = 1.5, slope = 12)
+    inLevel = rms0 (loud, 8000)
+    band = band12 (synth::Bell, 1000.0, 0.0, 1.5)
     det = dynDetector (-20.0, 6.0)
     // Downward dynamic cut attenuates loud 1 kHz tone by at least 8 dB (capped at -10 dB).
     succeeds (DynamicEqs::filtered (loud, loud, band, -10.0, det, false), \cut =>
-        cutLevel = dynRms (listGet cut 0 ?: [], 8000)
+        cutLevel = rms0 (cut, 8000)
         expect (cutLevel - inLevel < -8.0, true)
         expect (cutLevel - inLevel > -10.5, true))
     // Upward dynamic boost lifts loud 1 kHz tone by at least 4 dB (capped at +6 dB).
     succeeds (DynamicEqs::filtered (loud, loud, band, 6.0, det, false), \boost =>
-        boostLevel = dynRms (listGet boost 0 ?: [], 8000)
+        boostLevel = rms0 (boost, 8000)
         expect (boostLevel - inLevel > 4.0, true)
         expect (boostLevel - inLevel < 6.5, true))
     // Out-of-band 80 Hz tone is barely touched by a 1000 Hz Bell even with full dynamic cut.
     bass = [sines (n, 0.9, 80.0)]
-    bassIn = dynRms (listGet bass 0 ?: [], 8000)
+    bassIn = rms0 (bass, 8000)
     succeeds (DynamicEqs::filtered (bass, bass, band, -12.0, det, false), \bassOut =>
-        near (dynRms (listGet bassOut 0 ?: [], 8000), bassIn, 0.5))
+        near (rms0 (bassOut, 8000), bassIn, 0.5))
 
 dynBandKeyedAndExternal () =
     n = 16000
     // 4 kHz de-esser: loud 80 Hz sub + quiet 4 kHz tone. Wideband triggers cut; bandKeyed ignores 80 Hz.
     mix = [mapList (toList (range (0, n)), \i => sineAt (0.9, 80.0, i) + sineAt (0.05, 4000.0, i))]
     sib = [sines (n, 0.9, 4000.0)]
-    band = synth::EqBand(shape = synth::Bell, frequency = 4000.0, gain = 0.0, q = 2.0, slope = 12)
+    band = band12 (synth::Bell, 4000.0, 0.0, 2.0)
     det = dynDetector (-18.0, 6.0)
     succeeds (DynamicEqs::filtered (sib, mix, band, -12.0, det, false), \wide =>
         succeeds (DynamicEqs::filtered (sib, mix, band, -12.0, det, true), \keyed =>
-            wideRms = dynRms (listGet wide 0 ?: [], 8000)
-            keyedRms = dynRms (listGet keyed 0 ?: [], 8000)
             // Band-keyed ignores the loud 80 Hz sub, so the 4 kHz signal stays > 8 dB louder than wideband.
-            expect (keyedRms - wideRms > 8.0, true)))
+            expect (rms0 (keyed, 8000) - rms0 (wide, 8000) > 8.0, true)))
     // External sidechain ducking: loud key ducks 1 kHz stereo track, silent key leaves it untouched.
     track = [sines (n, 0.5, 1000.0), sines (n, 0.5, 1000.0)]
     loudKey = [sines (n, 0.95, 1000.0)]
     silentKey = [copies (n, 0.0)]
-    midBand = synth::EqBand(shape = synth::Bell, frequency = 1000.0, gain = 0.0, q = 1.0, slope = 12)
+    midBand = band12 (synth::Bell, 1000.0, 0.0, 1.0)
     succeeds (DynamicEqs::filtered (track, silentKey, midBand, -12.0, det, false), \untouched =>
         expect (untouched, track)
         succeeds (DynamicEqs::filtered (track, loudKey, midBand, -12.0, det, false), \ducked =>
-            expect (dynRms (listGet ducked 0 ?: [], 8000) < dynRms (listGet track 0 ?: [], 8000) - 8.0, true)
+            expect (rms0 (ducked, 8000) < rms0 (track, 8000) - 8.0, true)
             expect (listGet ducked 0 ?: [], listGet ducked 1 ?: [])))
 
 dynRefusals () =
     why = "A dynamic EQ needs aligned channels and sidechain of equal frame count, a Bell, LowShelf, HighShelf or Tilt band, range -24 to 24 dB, and valid compressor detector settings (makeup 0)."
     one = [0.5, -0.5]
-    bell = synth::EqBand(shape = synth::Bell, frequency = 1000.0, gain = 0.0, q = 1.0, slope = 12)
+    bell = band12 (synth::Bell, 1000.0, 0.0, 1.0)
     det = dynDetector (-20.0, 4.0)
     forEachList ([synth::Notch, synth::BandPass, synth::HighPass, synth::LowPass], \badShape =>
-        refusedWith (DynamicEqs::filtered ([one], [one], synth::EqBand(shape = badShape, frequency = 1000.0, gain = 0.0, q = 1.0, slope = 12), -6.0, det, false), why))
+        refusedWith (DynamicEqs::filtered ([one], [one], band12 (badShape, 1000.0, 0.0, 1.0), -6.0, det, false), why))
     refusedWith (DynamicEqs::filtered ([one], [[0.5]], bell, -6.0, det, false), why)
     refusedWith (DynamicEqs::filtered ([one], [one], bell, -25.0, det, false), why)
     refusedWith (DynamicEqs::filtered ([one], [one], bell, 25.0, det, false), why)
@@ -104,7 +106,7 @@ linImpulseAt (at, i) = match i == at
 linImpulse (count, at) = mapList (toList (range (0, count)), \i => linImpulseAt (at, i))
 
 linSymmetry () =
-    bands = [synth::EqBand(shape = synth::Bell, frequency = 1000.0, gain = 6.0, q = 1.2, slope = 12), synth::EqBand(shape = synth::HighShelf, frequency = 5000.0, gain = -3.0, q = 0.7, slope = 12)]
+    bands = [band12 (synth::Bell, 1000.0, 6.0, 1.2), band12 (synth::HighShelf, 5000.0, -3.0, 0.7)]
     forEachList ([65, 129, 257, 513], \taps =>
         succeeds (LinearPhaseEqs::latency taps, \lat => expect (lat, intDiv (satSub taps 1) 2))
         succeeds (LinearPhaseEqs::kernel (rate, bands, taps), \k =>
@@ -115,14 +117,14 @@ linSymmetry () =
 linImpulseAndFlat () =
     // Flat / 0 dB EQ is an exact pure delay of `latency` samples.
     sig = sines (1024, 0.7, 997.0)
-    flat = [synth::EqBand(shape = synth::Bell, frequency = 1000.0, gain = 0.0, q = 1.0, slope = 12)]
+    flat = [band12 (synth::Bell, 1000.0, 0.0, 1.0)]
     succeeds (LinearPhaseEqs::filtered ([sig, sig], rate, flat, 129), \res =>
         expect (res.latency, 64)
         left = listGet res.channels 0 ?: []
         expect (left, listGet res.channels 1 ?: [])
         forEachList ([64, 128, 500, 1023], \i => near (listGet left i ?: 0.0, listGet sig (satSub i 64) ?: 1.0, 0.000000001)))
     // Non-flat EQ impulse response is strictly symmetric around `at + latency` (zero phase distortion).
-    bell = [synth::EqBand(shape = synth::Bell, frequency = 1500.0, gain = 6.0, q = 1.5, slope = 12)]
+    bell = [band12 (synth::Bell, 1500.0, 6.0, 1.5)]
     succeeds (LinearPhaseEqs::filtered ([linImpulse (1024, 300)], rate, bell, 257), \res =>
         expect (res.latency, 128)
         out = listGet res.channels 0 ?: []
@@ -131,7 +133,7 @@ linImpulseAndFlat () =
             near (listGet out (satSub peak d) ?: 0.0, listGet out (satAdd peak d) ?: 1.0, 0.0000000001)))
 
 linMagnitudeAndZeroPhase () =
-    bands = [synth::EqBand(shape = synth::Bell, frequency = 1000.0, gain = 6.0, q = 1.5, slope = 12), synth::EqBand(shape = synth::Bell, frequency = 4000.0, gain = -6.0, q = 1.5, slope = 12)]
+    bands = [band12 (synth::Bell, 1000.0, 6.0, 1.5), band12 (synth::Bell, 4000.0, -6.0, 1.5)]
     forEachList ([1000.0, 4000.0, 250.0], \freq =>
         tone = sines (4096, 0.5, freq)
         succeeds (Equalisers::response (rate, bands, freq), \resp =>
@@ -183,31 +185,31 @@ sectionMagDb (secs, f, r) =
 analogMatchedEqJourney () =
     // Exact DC, centre and Nyquist match on high-frequency air bells (where RBJ cramps to 0 dB at Nyquist!).
     forEachList ([{ f0 = 12000.0, g = 12.0, q = 0.7 }, { f0 = 16000.0, g = 6.0, q = 1.0 }, { f0 = 14000.0, g = -9.0, q = 0.8 }], \row =>
-        band = synth::EqBand(shape = synth::Bell, frequency = row.f0, gain = row.g, q = row.q, slope = 12)
+        band = band12 (synth::Bell, row.f0, row.g, row.q)
         succeeds (Equalisers::analogSections (rate, [band]), \secs =>
             near (sectionMagDb (secs, 0.0, rate), 0.0, 0.001)
             near (sectionMagDb (secs, row.f0, rate), row.g, 0.001)
             near (sectionMagDb (secs, rate * 0.5, rate), analogBellDb (rate * 0.5, row.f0, row.g, row.q), 0.001)))
     // Exact DC, corner and Nyquist match on high shelves.
     forEachList ([{ f0 = 12000.0, g = 6.0, q = 0.7071 }, { f0 = 10000.0, g = -6.0, q = 0.7071 }, { f0 = 8000.0, g = 9.0, q = 0.7071 }], \row =>
-        band = synth::EqBand(shape = synth::HighShelf, frequency = row.f0, gain = row.g, q = row.q, slope = 12)
+        band = band12 (synth::HighShelf, row.f0, row.g, row.q)
         succeeds (Equalisers::analogSections (rate, [band]), \secs =>
             near (sectionMagDb (secs, 0.0, rate), 0.0, 0.001)
             near (sectionMagDb (secs, row.f0, rate), row.g * 0.5, 0.001)
             near (sectionMagDb (secs, rate * 0.5, rate), analogShelfDb (rate * 0.5, row.f0, row.g, row.q), 0.001)))
     // Time-domain 20 kHz air tone through 12 kHz +12 dB Bell: analog-matched beats cramped RBJ by > 4 dB.
     air = [sines (4096, 0.2, 20000.0)]
-    airBand = [synth::EqBand(shape = synth::Bell, frequency = 12000.0, gain = 12.0, q = 0.7, slope = 12)]
+    airBand = [band12 (synth::Bell, 12000.0, 12.0, 0.7)]
     succeeds (Equalisers::analogFiltered (air, rate, airBand), \matchedOut =>
         succeeds (Equalisers::filtered (air, rate, airBand), \rbjOut =>
-            matchedGain = dynRms (listGet matchedOut 0 ?: [], 1024) - dynRms (listGet air 0 ?: [], 1024)
-            rbjGain = dynRms (listGet rbjOut 0 ?: [], 1024) - dynRms (listGet air 0 ?: [], 1024)
+            matchedGain = rms0 (matchedOut, 1024) - rms0 (air, 1024)
+            rbjGain = rms0 (rbjOut, 1024) - rms0 (air, 1024)
             expect (matchedGain - rbjGain > 4.0, true)
             near (matchedGain, 6.738, 0.1)))
     // Stability across extreme Q and gain (poles strictly inside unit circle) + 0 dB bit-exact unity.
     forEachList ([0.1, 0.5, 4.0, 40.0], \q => forEachList ([-24.0, 24.0], \g =>
-        succeeds (Equalisers::analogSections (rate, [synth::EqBand(shape = synth::Bell, frequency = 18000.0, gain = g, q = q, slope = 12)]), \secs =>
+        succeeds (Equalisers::analogSections (rate, [band12 (synth::Bell, 18000.0, g, q)]), \secs =>
             s = listGet secs 0 ?: synth::Biquad(b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0)
             expect (abs s.a2 < 1.0 && abs s.a1 < 1.0 + s.a2, true))))
-    succeeds (Equalisers::analogFiltered (air, rate, [synth::EqBand(shape = synth::Bell, frequency = 12000.0, gain = 0.0, q = 0.7, slope = 12)]), \out => expect (out, air))
+    succeeds (Equalisers::analogFiltered (air, rate, [band12 (synth::Bell, 12000.0, 0.0, 0.7)]), \out => expect (out, air))
     refusedWith (Equalisers::analogFiltered ([[floatDiv (0.0, 0.0)]], rate, airBand), finiteWhy)
