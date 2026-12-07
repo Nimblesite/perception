@@ -1,0 +1,143 @@
+// [SYNTH-DSP] 4-operator multi-algorithm DX7/TX81Z-style FM synthesizer with authentic 2-sample
+// averaged self-feedback, 8 classic routing algorithms, electric-piano/bell presets and bit-exact splits.
+namespace synth
+
+(** 4-operator multi-algorithm phase-modulation FM synthesizer [SYNTH-DSP]. *)
+module FmSynths
+    twoPi = 6.283185307179586
+
+    why = "An FM synth needs frames >= 0, rate 8 to 384 kHz, frequency 10 Hz to 0.45 of rate, and operators with ratio 0.125 to 32, detune -100 to 100 cents, level 0 to 1, index 0 to 12 and feedback 0 to 1."
+
+    (** Silent zero-phase initial 4-operator FM voice state [SYNTH-DSP].
+    # Examples
+    ```osprey
+    print "${FmSynths::initial.p1}"
+    ```
+    ```output
+    0.0
+    ```
+    *)
+    export initial = FmState(p1 = 0.0, p2 = 0.0, p3 = 0.0, p4 = 0.0, fbPrev = 0.0, fbPrev2 = 0.0)
+
+    validOp (op: FmOperator) = Ranges::within (op.ratio, 0.125, 32.0) && Ranges::within (op.detuneCents, -100.0, 100.0) && Ranges::within (op.level, 0.0, 1.0) && Ranges::within (op.index, 0.0, 12.0) && Ranges::within (op.feedback, 0.0, 1.0)
+
+    validConfig (frames, c: FmConfig) = frames >= 0 && Ranges::audioRate c.sampleRate && Ranges::within (c.frequency, 10.0, c.sampleRate * 0.45) && validOp c.op1 && validOp c.op2 && validOp c.op3 && validOp c.op4
+
+    opStep (baseFreq, rate, op: FmOperator) = floatDiv (baseFreq * op.ratio * pow (2.0, floatDiv (op.detuneCents, 1200.0)), rate)
+
+    evalOp (phase, modRad) = sin (twoPi * phase + modRad)
+
+    routeStack (c: FmConfig, st: FmState, o4, m4) = match c.algorithm
+        FmStack =>
+            o3 = evalOp (st.p3, m4)
+            o2 = evalOp (st.p2, o3 * c.op3.index)
+            { y = evalOp (st.p1, o2 * c.op2.index) * c.op1.level, o4 = o4 }
+        FmTree =>
+            o3 = evalOp (st.p3, 0.0)
+            o2 = evalOp (st.p2, m4 + o3 * c.op3.index)
+            { y = evalOp (st.p1, o2 * c.op2.index) * c.op1.level, o4 = o4 }
+        FmBranch =>
+            o3 = evalOp (st.p3, m4)
+            o2 = evalOp (st.p2, 0.0)
+            { y = evalOp (st.p1, o3 * c.op3.index + o2 * c.op2.index) * c.op1.level, o4 = o4 }
+        _ =>
+            o3 = evalOp (st.p3, m4) * c.op3.level
+            o2 = evalOp (st.p2, 0.0)
+            o1 = evalOp (st.p1, o2 * c.op2.index) * c.op1.level
+            { y = 0.5 * (o1 + o3), o4 = o4 }
+
+    routeMulti (c: FmConfig, st: FmState, o4, m4) = match c.algorithm
+        FmFan =>
+            s = evalOp (st.p1, m4) * c.op1.level + evalOp (st.p2, m4) * c.op2.level + evalOp (st.p3, m4) * c.op3.level
+            { y = floatDiv (s, 3.0), o4 = o4 }
+        FmTripleStack =>
+            o3 = evalOp (st.p3, m4)
+            o2 = evalOp (st.p2, o3 * c.op3.index) * c.op2.level
+            { y = 0.5 * (evalOp (st.p1, 0.0) * c.op1.level + o2), o4 = o4 }
+        FmSingleMod =>
+            s = evalOp (st.p1, 0.0) * c.op1.level + evalOp (st.p2, 0.0) * c.op2.level + evalOp (st.p3, m4) * c.op3.level
+            { y = floatDiv (s, 3.0), o4 = o4 }
+        _ =>
+            s = evalOp (st.p1, 0.0) * c.op1.level + evalOp (st.p2, 0.0) * c.op2.level + evalOp (st.p3, 0.0) * c.op3.level + o4 * c.op4.level
+            { y = 0.25 * s, o4 = o4 }
+
+    routeSample (c, st) =
+        fbMod = c.op4.feedback * 3.141592653589793 * 0.5 * (st.fbPrev + st.fbPrev2)
+        o4 = evalOp (st.p4, fbMod)
+        m4 = o4 * c.op4.index
+        match c.algorithm
+            FmStack => routeStack (c, st, o4, m4)
+            FmTree => routeStack (c, st, o4, m4)
+            FmBranch => routeStack (c, st, o4, m4)
+            FmParallelPairs => routeStack (c, st, o4, m4)
+            _ => routeMulti (c, st, o4, m4)
+
+    stepFrame (acc, c, s1, s2, s3, s4) =
+        res = routeSample (c, acc.st)
+        nextSt = FmState(p1 = Waves::wrap (acc.st.p1 + s1), p2 = Waves::wrap (acc.st.p2 + s2), p3 = Waves::wrap (acc.st.p3 + s3), p4 = Waves::wrap (acc.st.p4 + s4), fbPrev = res.o4, fbPrev2 = acc.st.fbPrev)
+        { st = nextSt, out = listPrepend acc.out res.y }
+
+    (** Render `frames` samples of 4-operator FM synthesis from state `prior`, bit-identical across
+        arbitrary block splits [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = FmSynths::electricPiano (48000.0, 440.0)
+    print "${arithmetic (\() => Outcomes::carried (FmSynths::block (4, FmSynths::initial, cfg), \r => Success(value = length r.samples)))}"
+    ```
+    ```output
+    Success(4)
+    ```
+    *)
+    export block (frames, prior: FmState, c: FmConfig) = match validConfig (frames, c)
+        false => Error(message = InvalidConfiguration(detail = why))
+        true =>
+            s1 = opStep (c.frequency, c.sampleRate, c.op1)
+            s2 = opStep (c.frequency, c.sampleRate, c.op2)
+            s3 = opStep (c.frequency, c.sampleRate, c.op3)
+            s4 = opStep (c.frequency, c.sampleRate, c.op4)
+            done = foldList (toList (range (0, frames)), { st = prior, out = [] }, \(acc, _) => stepFrame (acc, c, s1, s2, s3, s4))
+            Success(value = { samples = listReverse done.out, next = done.st })
+
+    (** Classic DX7-style glassy FM electric piano `FmConfig` preset (`1:1` warm body + `14:1` bell tine) [SYNTH-DSP].
+    # Examples
+    ```osprey
+    cfg = FmSynths::electricPiano (48000.0, 261.63)
+    print "${cfg.op4.ratio}"
+    ```
+    ```output
+    14.0
+    ```
+    *)
+    export electricPiano (sampleRate, frequency) = FmConfig(
+    sampleRate = sampleRate,
+    frequency = frequency,
+    algorithm = FmParallelPairs,
+    op1 = FmOperator(ratio = 1.0, detuneCents = 0.0, level = 0.9, index = 0.0, feedback = 0.0),
+    op2 = FmOperator(ratio = 1.0, detuneCents = 2.0, level = 0.0, index = 1.6, feedback = 0.0),
+    op3 = FmOperator(ratio = 1.0, detuneCents = -3.0, level = 0.55, index = 0.0, feedback = 0.0),
+    op4 = FmOperator(ratio = 14.0, detuneCents = 0.0, level = 0.0, index = 0.9, feedback = 0.15)
+    )
+
+    (** Metallic inharmonic FM tubular bell `FmConfig` preset (`1:3.5` + `2:5.4` dual-pair) [SYNTH-DSP].
+    # Examples
+    ```osprey
+    cfg = FmSynths::bell (48000.0, 523.25)
+    print "${cfg.op2.ratio}"
+    ```
+    ```output
+    3.5
+    ```
+    *)
+    export bell (sampleRate, frequency) = FmConfig(
+    sampleRate = sampleRate,
+    frequency = frequency,
+    algorithm = FmParallelPairs,
+    op1 = FmOperator(ratio = 1.0, detuneCents = 0.0, level = 0.9, index = 0.0, feedback = 0.0),
+    op2 = FmOperator(ratio = 3.5, detuneCents = 0.0, level = 0.0, index = 2.8, feedback = 0.0),
+    op3 = FmOperator(ratio = 2.0, detuneCents = 4.0, level = 0.6, index = 0.0, feedback = 0.0),
+    op4 = FmOperator(ratio = 5.4, detuneCents = -4.0, level = 0.0, index = 2.2, feedback = 0.25)
+    )
