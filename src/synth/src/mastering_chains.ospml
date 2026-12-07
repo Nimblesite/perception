@@ -1,0 +1,87 @@
+// [DAW-MIX-BUS] End-to-end mastering bus pipeline composing StereoImagers (24 dB/oct sub-bass
+// mono-maker), Equalisers (analog-matched sub HPF + air shelf), TapeMachines (reel-to-reel glue),
+// ITU-R BS.1770-4 loudness calibration, true-peak Limiters and MixAnalysis::audit verification.
+namespace synth
+
+(** One-call stereo mastering chain composing sub-bass mono-making, analog-matched mastering EQ,
+    optional tape saturation, LUFS target calibration, brick-wall true-peak limiting and before/after
+    `MixAnalysis::audit` verification [DAW-MIX-BUS]. *)
+module MasteringChains
+    why = "A mastering chain needs stereo finite channels, rate 8 to 384 kHz, valid genre, monoMakerHz 0 or 20 to 400, width 0 to 2, subCutHz 0 or 15 to 80, airDb -6 to 6, tapeDrive 0 to 4, targetLufs -28 to -5 and ceilingDb -6 to -0.1."
+
+    validConfig (c: MasteringConfig) = Ranges::audioRate c.sampleRate && (c.monoMakerHz == 0.0 || Ranges::within (c.monoMakerHz, 20.0, 400.0)) && (c.subCutHz == 0.0 || Ranges::within (c.subCutHz, 15.0, 80.0)) && Ranges::allWithin [[c.width, 0.0, 2.0], [c.airDb, -6.0, 6.0], [c.tapeDrive, 0.0, 4.0], [c.targetLufs, -28.0, -5.0], [c.ceilingDb, -6.0, -0.1]]
+
+    (** Genre-calibrated mastering preset (`electronic`, `pop`, `rock`, `hip-hop`, `ambient`, `classical`)
+        derived directly from `MixAnalysis::genreTarget` [DAW-MIX-BUS].
+    # Examples
+    ```osprey
+    print "${Outcomes::carried (MasteringChains::forGenre (48000.0, "electronic"), \c => Success(value = c.targetLufs))}"
+    ```
+    ```output
+    Success(-8.0)
+    ```
+    *)
+    export forGenre (sampleRate, genre) = Ranges::guard (Ranges::audioRate sampleRate, why, \() =>
+        Outcomes::carried (MixAnalysis::genreTarget genre, \t =>
+            midLufs = 0.5 * (t.minLufs + t.maxLufs)
+            monoHz = match t.minLowCorr >= 0.5
+                true => 140.0
+                false => 90.0
+            Success(value = MasteringConfig(sampleRate = sampleRate, genre = genre, monoMakerHz = monoHz, width = 1.0, subCutHz = 28.0, airDb = 1.0, tapeDrive = 0.4, targetLufs = midLufs, ceilingDb = t.maxTruePeak))))
+
+    eqBands c =
+        b0 = match c.subCutHz > 0.0
+            true => [EqBand(shape = HighPass, frequency = c.subCutHz, gain = 0.0, q = 0.7071067811865476, slope = 24)]
+            false => []
+        match c.airDb != 0.0
+            true => listAppend b0 (EqBand(shape = HighShelf, frequency = 10000.0, gain = c.airDb, q = 0.7071067811865476, slope = 12))
+            false => b0
+
+    applyTape (channels, c) = match c.tapeDrive == 0.0
+        true => Success(value = channels)
+        false =>
+            tCfg = TapeConfig(sampleRate = c.sampleRate, drive = c.tapeDrive, bias = 0.03, headBumpDb = 0.5, headBumpHz = 80.0, hfRolloffHz = 0.0, wowDepthMs = 0.0, flutterDepthMs = 0.0, hissLevel = 0.0, mix = 1.0, seed = 1)
+            Outcomes::carried (TapeMachines::initial (2, tCfg), \st =>
+                Outcomes::carried (TapeMachines::block (channels, st, tCfg), \res => Success(value = res.channels)))
+
+    scaleChannels (channels, gain) = mapList (channels, \side => mapList (side, \x => (x + 0.0) * (gain + 0.0)))
+
+    calibrateAndLimit (channels, c: MasteringConfig) =
+        use curLufs <- Outcomes::carried (Loudness::integrated (channels, c.sampleRate))
+        makeupDb = match curLufs <= -69.0
+            true => 0.0
+            false => FitMath::clip (c.targetLufs - curLufs, -24.0, 24.0)
+        scaled = scaleChannels (channels, DynamicsMath::linear makeupDb)
+        ceilingLin = DynamicsMath::linear (c.ceilingDb - 0.2)
+        use gs <- Outcomes::carried (Limiters::gains (scaled, c.sampleRate, ceilingLin, 5.0, 0.05))
+        use limited <- Outcomes::carried (Outcomes::every (scaled, \side => Limiters::applied (side, gs, ceilingLin)))
+        Success(value = { channels = limited, makeupDb = makeupDb })
+
+    runChain (channels, c: MasteringConfig) =
+        use before <- Outcomes::carried (MixAnalysis::audit (channels, c.sampleRate, c.genre))
+        imgCfg = ImagerConfig(sampleRate = c.sampleRate, width = c.width, monoBelowHz = c.monoMakerHz, balance = 0.0)
+        use imaged <- Outcomes::carried (StereoImagers::process (channels, imgCfg))
+        use eqd <- Outcomes::carried (Equalisers::analogFiltered (imaged.channels, c.sampleRate, eqBands c))
+        use taped <- Outcomes::carried (applyTape (eqd, c))
+        use fin <- Outcomes::carried (calibrateAndLimit (taped, c))
+        use after <- Outcomes::carried (MixAnalysis::audit (fin.channels, c.sampleRate, c.genre))
+        Success(value = { channels = fin.channels, before = before, after = after, makeupDb = fin.makeupDb })
+
+    (** Master a stereo `[left, right]` mix through mono-maker, analog-matched mastering EQ, tape glue,
+        LUFS calibration and 16× true-peak limiting, returning `{ channels, before, after, makeupDb }`
+        with full before/after `MixAnalysis::audit` reports [DAW-MIX-BUS].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (MasteringChains::forGenre (48000.0, "pop"), \cfg => Outcomes::carried (MasteringChains::master ([[0.0, 0.0], [0.0, 0.0]], cfg), \r => Success(value = length r.channels))))}"
+    ```
+    ```output
+    Success(2)
+    ```
+    *)
+    export master (channels, c: MasteringConfig) =
+        Ranges::guard (validConfig c && Channels::aligned channels && length channels == 2, why, \() =>
+            Channels::finite (channels, \() => runChain (channels, c)))
