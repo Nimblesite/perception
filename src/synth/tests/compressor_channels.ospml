@@ -304,3 +304,53 @@ streamingLimiterJourney () =
     limLatencyAndRamp ()
     limTruePeakAndChunks ()
     limStreamRefusals ()
+
+// [DAW-DYNAMICS-MULTIBAND] Streaming Linkwitz-Riley crossovers and multiband compressor E2E journey:
+// bit-identical band splits and multiband compression across arbitrary block partitions on stereo/3ch
+// layouts, live per-band gain reduction readouts and refusals.
+joinChannels (a, b) = mapList (toList (range (0, length a)), \k => listConcat (listGet a k ?: []) (listGet b k ?: []))
+
+xoverStreamChunks (channels, cuts, start) =
+    done = foldList (cuts, { offset = 0, held = start, bands = mapList (start.bands, \_ => mapList (channels, \_ => [])) }, \(acc, size) =>
+        match synth::Crossovers::streamBlock (sliceChannels (channels, acc.offset, size), acc.held)
+            Error _ => acc
+            Success res => { offset = satAdd acc.offset size, held = res.next, bands = mapList (toList (range (0, length acc.bands)), \b => joinChannels (listGet acc.bands b ?: [], listGet res.bands b ?: [])) })
+    done.bands
+
+mbStreamChunks (channels, cuts, start) =
+    done = foldList (cuts, { offset = 0, held = start, ch = mapList (channels, \_ => []), gains = mapList (start.configs, \_ => []) }, \(acc, size) =>
+        match synth::Multibands::streamBlock (sliceChannels (channels, acc.offset, size), acc.held)
+            Error _ => acc
+            Success res => { offset = satAdd acc.offset size, held = res.next, ch = joinChannels (acc.ch, res.channels), gains = joinChannels (acc.gains, res.bandGains) })
+    { channels = done.ch, gains = done.gains }
+
+streamingMultibandJourney () =
+    n = 256
+    rich = mapList (toList (range (0, n)), \i => sineAt (0.7, 80.0, i) + sineAt (0.4, 1000.0, i) + sineAt (0.3, 6000.0, i))
+    stereo = [rich, sines (n, 0.5, 500.0)]
+    cutsList = [[1, 3, 7, 13, 31, 64, 137], [64, 64, 64, 64]]
+    // 3-band and 4-band streaming crossovers match Crossovers::split bit-for-bit across uneven cuts.
+    forEachList ([[250.0, 2500.0], [150.0, 800.0, 4000.0]], \freqs =>
+        succeeds (synth::Crossovers::split (stereo, rate, freqs), \whole =>
+            succeeds (synth::Crossovers::streamInitial (2, rate, freqs), \st =>
+                forEachList (cutsList, \cuts => expect (xoverStreamChunks (stereo, cuts, st), whole)))))
+    // 3-band streaming multiband compressor matches Multibands::compressed bit-for-bit + reports per-band gains.
+    cfgs = [pressKeyed (-24.0, 6.0, 6.0, 0.5, 0.0), pressKeyed (-18.0, 3.0, 3.0, 0.0, 0.0), pressKeyed (-12.0, 4.0, 0.0, 1.0, 0.0)]
+    freqs = [250.0, 2500.0]
+    succeeds (synth::Multibands::compressed (stereo, rate, freqs, cfgs), \whole =>
+        succeeds (synth::Multibands::streamInitial (2, rate, freqs, cfgs), \st =>
+            forEachList (cutsList, \cuts =>
+                got = mbStreamChunks (stereo, cuts, st)
+                expect (got.channels, whole)
+                expect (length got.gains, 3)
+                expect (length (listGet got.gains 0 ?: []), n))))
+    // Refusals: 0 channels, mismatched config count, wrong channel count on block, NaN sample.
+    mbWhy = "A multiband compressor or limiter needs one setting per band, each at the buffer's rate."
+    xoWhy = "A streaming crossover needs at least one aligned channel and valid Linkwitz-Riley state."
+    eqBlkWhy = "A streaming EQ block needs at least one aligned channel and one biquad state per channel and section."
+    refusedWith (synth::Crossovers::streamInitial (0, rate, freqs), xoWhy)
+    refusedWith (synth::Multibands::streamInitial (0, rate, freqs, cfgs), mbWhy)
+    refusedWith (synth::Multibands::streamInitial (2, rate, freqs, [pressKeyed (-20.0, 4.0, 0.0, 0.5, 0.0)]), mbWhy)
+    succeeds (synth::Multibands::streamInitial (1, rate, freqs, cfgs), \monoSt =>
+        refusedWith (synth::Multibands::streamBlock (stereo, monoSt), eqBlkWhy)
+        refusedWith (synth::Multibands::streamBlock ([[floatDiv (0.0, 0.0)]], monoSt), finiteWhy))

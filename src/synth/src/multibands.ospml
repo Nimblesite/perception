@@ -91,3 +91,54 @@ module Multibands
     ```
     *)
     export limited (channels, rate, frequencies, ceilings, ceiling, milliseconds, release) = Outcomes::carried (heldBands (channels, rate, frequencies, ceilings, milliseconds, release), \done => limitedBand (summed done, rate, ceiling, { milliseconds = milliseconds, release = release }))
+
+    streamWhy = "A streaming multiband compressor needs valid crossover state, matching band count and aligned finite channels."
+
+    (** Silent initial streaming multiband compressor state for `channelCount` channels at `rate`, split at `frequencies`
+        with one `CompressorConfig` per band [DAW-DYNAMICS-MULTIBAND].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    c = CompressorConfig(sampleRate = 48000.0, threshold = -20.0, ratio = 4.0, knee = 0.0, attack = 0.01, release = 0.1, window = 0.01, detector = 1.0, makeup = 0.0)
+    print "${arithmetic (\() => Outcomes::carried (Multibands::streamInitial (2, 48000.0, [200.0, 2000.0], [c, c, c]), \st => Success(value = length st.configs)))}"
+    ```
+    ```output
+    Success(3)
+    ```
+    *)
+    export streamInitial (channelCount, rate, frequencies, configs: List<CompressorConfig>) = match channelCount >= 1 && matched (rate, frequencies, configs)
+        false => Error(message = InvalidConfiguration(detail = why))
+        true => Outcomes::carried (Crossovers::streamInitial (channelCount, rate, frequencies), \xover =>
+            Success(value = { crossover = xover, compressors = mapList (configs, \_ => Compressors::initial channelCount), configs = configs }))
+
+    streamBand (bands, held, k) =
+        band = listGet bands k ?: []
+        compState = listGet held.compressors k ?: Compressors::initial (length band)
+        Outcomes::carried (Outcomes::picked (held.configs, k, streamWhy), \c =>
+            Outcomes::carried (Compressors::block (band, compState, c), \res =>
+                Success(value = { audio = scaled (band, res.gains), gains = res.gains, next = res.next })))
+
+    (** Stream one multichannel block through Linkwitz–Riley crossover + per-band compressors, returning
+        `{ channels, bandGains, next }` bit-identical across arbitrary block splits to `Multibands::compressed`
+        [DAW-DYNAMICS-MULTIBAND].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    c = CompressorConfig(sampleRate = 48000.0, threshold = -20.0, ratio = 1.0, knee = 0.0, attack = 0.01, release = 0.1, window = 0.01, detector = 1.0, makeup = 0.0)
+    print "${arithmetic (\() => Outcomes::carried (Multibands::streamInitial (1, 48000.0, [200.0, 2000.0], [c, c, c]), \st => Outcomes::carried (Multibands::streamBlock ([[0.0, 0.0]], st), \r => Success(value = r.channels))))}"
+    ```
+    ```output
+    Success([[0.0, 0.0]])
+    ```
+    *)
+    export streamBlock (channels, held) = match length held.compressors == length held.configs && length held.configs >= 3
+        false => Error(message = IncompatibleLayout(detail = streamWhy))
+        true => Outcomes::carried (Crossovers::streamBlock (channels, held.crossover), \split =>
+            Outcomes::carried (Outcomes::every (toList (range (0, length split.bands)), \k => streamBand (split.bands, held, k)), \done =>
+                Success(value = { channels = summed (mapList (done, \d => d.audio)), bandGains = mapList (done, \d => d.gains), next = { crossover = split.next, compressors = mapList (done, \d => d.next), configs = held.configs } })))
