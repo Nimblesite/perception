@@ -1,0 +1,94 @@
+// [DAW-MIX-BUS-EQ] Dynamic EQ E2E journey: static parity when idle/zero-range, downward cut and
+// upward boost on loud in-band tones, selective band-keyed rejection of out-of-band energy, external
+// sidechain ducking, all 4 gain shapes and refusals.
+import synth::DynamicEqs
+import synth::DynamicsMath
+import synth::Equalisers
+
+dynDetector (threshold, ratio) = synth::CompressorConfig(sampleRate = rate, threshold = threshold, ratio = ratio, knee = 0.0, attack = 0.005, release = 0.04, window = 0.02, detector = 1.0, makeup = 0.0)
+
+dynRms (samples, from) =
+    count = satSub (length samples) from
+    total = foldList (toList (range (from, length samples)), 0.0, \(sum, i) =>
+        x = listGet samples i ?: 0.0
+        sum + x * x)
+    DynamicsMath::decibels (sqrt (floatDiv (total, toFloat count)))
+
+dynStaticParity () =
+    tone = [sines (4096, 0.5, 1000.0), sines (4096, 0.3, 440.0)]
+    det = dynDetector (-12.0, 4.0)
+    forEachList ([synth::Bell, synth::LowShelf, synth::HighShelf, synth::Tilt], \shape =>
+        band = synth::EqBand(shape = shape, frequency = 1000.0, gain = 3.0, q = 1.0, slope = 12)
+        succeeds (Equalisers::filtered (tone, rate, [band]), \want =>
+            succeeds (DynamicEqs::filtered (tone, tone, band, 0.0, det, false), \got => expect (got, want))))
+    // Quiet signal below threshold matches static EQ bit-for-bit even with non-zero rangeDb.
+    quiet = [sines (4096, 0.05, 1000.0)]
+    band = synth::EqBand(shape = synth::Bell, frequency = 1000.0, gain = 0.0, q = 1.0, slope = 12)
+    succeeds (Equalisers::filtered (quiet, rate, [band]), \want =>
+        succeeds (DynamicEqs::filtered (quiet, quiet, band, -12.0, det, false), \got => expect (got, want)))
+
+dynCutAndBoost () =
+    n = 16000
+    loud = [sines (n, 0.9, 1000.0)]
+    inLevel = dynRms (listGet loud 0 ?: [], 8000)
+    band = synth::EqBand(shape = synth::Bell, frequency = 1000.0, gain = 0.0, q = 1.5, slope = 12)
+    det = dynDetector (-20.0, 6.0)
+    // Downward dynamic cut attenuates loud 1 kHz tone by at least 8 dB (capped at -10 dB).
+    succeeds (DynamicEqs::filtered (loud, loud, band, -10.0, det, false), \cut =>
+        cutLevel = dynRms (listGet cut 0 ?: [], 8000)
+        expect (cutLevel - inLevel < -8.0, true)
+        expect (cutLevel - inLevel > -10.5, true))
+    // Upward dynamic boost lifts loud 1 kHz tone by at least 4 dB (capped at +6 dB).
+    succeeds (DynamicEqs::filtered (loud, loud, band, 6.0, det, false), \boost =>
+        boostLevel = dynRms (listGet boost 0 ?: [], 8000)
+        expect (boostLevel - inLevel > 4.0, true)
+        expect (boostLevel - inLevel < 6.5, true))
+    // Out-of-band 80 Hz tone is barely touched by a 1000 Hz Bell even with full dynamic cut.
+    bass = [sines (n, 0.9, 80.0)]
+    bassIn = dynRms (listGet bass 0 ?: [], 8000)
+    succeeds (DynamicEqs::filtered (bass, bass, band, -12.0, det, false), \bassOut =>
+        near (dynRms (listGet bassOut 0 ?: [], 8000), bassIn, 0.5))
+
+dynBandKeyedAndExternal () =
+    n = 16000
+    // 4 kHz de-esser: loud 80 Hz sub + quiet 4 kHz tone. Wideband triggers cut; bandKeyed ignores 80 Hz.
+    mix = [mapList (toList (range (0, n)), \i => sineAt (0.9, 80.0, i) + sineAt (0.05, 4000.0, i))]
+    sib = [sines (n, 0.9, 4000.0)]
+    band = synth::EqBand(shape = synth::Bell, frequency = 4000.0, gain = 0.0, q = 2.0, slope = 12)
+    det = dynDetector (-18.0, 6.0)
+    succeeds (DynamicEqs::filtered (sib, mix, band, -12.0, det, false), \wide =>
+        succeeds (DynamicEqs::filtered (sib, mix, band, -12.0, det, true), \keyed =>
+            wideRms = dynRms (listGet wide 0 ?: [], 8000)
+            keyedRms = dynRms (listGet keyed 0 ?: [], 8000)
+            // Band-keyed ignores the loud 80 Hz sub, so the 4 kHz signal stays > 8 dB louder than wideband.
+            expect (keyedRms - wideRms > 8.0, true)))
+    // External sidechain ducking: loud key ducks 1 kHz stereo track, silent key leaves it untouched.
+    track = [sines (n, 0.5, 1000.0), sines (n, 0.5, 1000.0)]
+    loudKey = [sines (n, 0.95, 1000.0)]
+    silentKey = [copies (n, 0.0)]
+    midBand = synth::EqBand(shape = synth::Bell, frequency = 1000.0, gain = 0.0, q = 1.0, slope = 12)
+    succeeds (DynamicEqs::filtered (track, silentKey, midBand, -12.0, det, false), \untouched =>
+        expect (untouched, track)
+        succeeds (DynamicEqs::filtered (track, loudKey, midBand, -12.0, det, false), \ducked =>
+            expect (dynRms (listGet ducked 0 ?: [], 8000) < dynRms (listGet track 0 ?: [], 8000) - 8.0, true)
+            expect (listGet ducked 0 ?: [], listGet ducked 1 ?: [])))
+
+dynRefusals () =
+    why = "A dynamic EQ needs aligned channels and sidechain of equal frame count, a Bell, LowShelf, HighShelf or Tilt band, range -24 to 24 dB, and valid compressor detector settings (makeup 0)."
+    one = [0.5, -0.5]
+    bell = synth::EqBand(shape = synth::Bell, frequency = 1000.0, gain = 0.0, q = 1.0, slope = 12)
+    det = dynDetector (-20.0, 4.0)
+    forEachList ([synth::Notch, synth::BandPass, synth::HighPass, synth::LowPass], \badShape =>
+        refusedWith (DynamicEqs::filtered ([one], [one], synth::EqBand(shape = badShape, frequency = 1000.0, gain = 0.0, q = 1.0, slope = 12), -6.0, det, false), why))
+    refusedWith (DynamicEqs::filtered ([one], [[0.5]], bell, -6.0, det, false), why)
+    refusedWith (DynamicEqs::filtered ([one], [one], bell, -25.0, det, false), why)
+    refusedWith (DynamicEqs::filtered ([one], [one], bell, 25.0, det, false), why)
+    refusedWith (DynamicEqs::filtered ([one], [one], bell, -6.0, det(makeup = 0.5), false), why)
+    refusedWith (DynamicEqs::filtered ([[floatDiv (0.0, 0.0), 0.5]], [one], bell, -6.0, det, false), "Every sample must be a finite number.")
+    refusedWith (DynamicEqs::filtered ([one], [[floatDiv (1.0, 0.0), 0.5]], bell, -6.0, det, false), "Every sample must be a finite number.")
+
+dynamicEqJourney () =
+    dynStaticParity ()
+    dynCutAndBoost ()
+    dynBandKeyedAndExternal ()
+    dynRefusals ()
