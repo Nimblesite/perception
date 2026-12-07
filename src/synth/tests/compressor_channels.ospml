@@ -111,3 +111,59 @@ pressProgram () = forEachList ([0.0, 1.0], \detector =>
     pressLoneAndDense (pressKeyed (-30.0, 6.0, 0.0, 0.0, detector), \lone dense =>
         expect (lone > dense, true)
         expect (dense < 1.0, true)))
+
+// [DAW-DYNAMICS-COMPRESSOR] Sidechain high-pass through the EQ's biquads: 0 Hz matches `gains` bit for bit,
+// sub-bass below cutoff stops pumping the compressor, steeper slopes reject more low end, tones above cutoff
+// still compress on the static curve, results match manual EQ + compressor across rates/slopes, and bad
+// cutoffs, slopes, configs and non-finite samples are refused.
+pressSidechainLast (channels, c, cutoff, slope) = match Compressors::sidechainGains (channels, c, cutoff, slope)
+    Error _ => -1.0
+    Success gains => listGet gains (satSub (length gains) 1) ?: -1.0
+
+pressSidechainMatchesEq (channels, c, cutoff, slope) =
+    band = synth::EqBand(shape = synth::HighPass, frequency = cutoff, gain = 0.0, q = 0.7071067811865476, slope = slope)
+    succeeds (Compressors::sidechainGains (channels, c, cutoff, slope), \got =>
+        succeeds (synth::Equalisers::filtered (channels, c.sampleRate, [band]), \key =>
+            succeeds (Compressors::gains (key, c), \want => expect (got, want))))
+
+pressSidechainMix () =
+    c = pressConfig (-18.0, 6.0, 0.0, 0.0)
+    mix = mapList (toList (range (0, pressFrames)), \i => sineAt (0.9, 50.0, i) + sineAt (0.08, 2000.0, i))
+    unfiltered = pressSidechainLast ([mix, mix], c, 0.0, 12)
+    filtered = pressSidechainLast ([mix, mix], c, 250.0, 24)
+    expect (DynamicsMath::decibels unfiltered < -8.0, true)
+    expect (filtered, 1.0)
+
+pressSidechainSlopes () =
+    c = pressConfig (-20.0, 4.0, 0.0, 0.0)
+    sub = [pressTone (1.0, 40.0)]
+    expect (DynamicsMath::decibels (pressSidechainLast (sub, c, 0.0, 12)) < -10.0, true)
+    expect (DynamicsMath::decibels (pressSidechainLast (sub, c, 200.0, 12)) > -0.05, true)
+    forEachList ([24, 48], \slope => expect (pressSidechainLast (sub, c, 200.0, slope), 1.0))
+    low = [pressTone (1.0, 80.0)]
+    g6 = pressSidechainLast (low, c, 200.0, 6)
+    g12 = pressSidechainLast (low, c, 200.0, 12)
+    g24 = pressSidechainLast (low, c, 200.0, 24)
+    expect (g6 < g12 && g12 <= g24, true)
+    high = [pressTone (0.8, 2000.0)]
+    wanted = pressCurve (DynamicsMath::decibels (0.8 * 0.7071067811865476), c)
+    forEachList ([6, 12, 24, 48], \slope => near (DynamicsMath::decibels (pressSidechainLast (high, c, 120.0, slope)), wanted, 0.05))
+
+pressSidechainRefusals () =
+    one = [0.5, -0.5]
+    c = pressConfig (-20.0, 4.0, 0.0, 0.0)
+    eqWhy = "An EQ needs a rate of 8 to 384 kHz and at most 8 bands, each at 10 Hz to 0.49 of the rate, a gain of -24 to 24 dB, a Q of 0.1 to 40 and a slope of 6 to 48 dB/oct in steps of 6."
+    forEachList ([{ f = -10.0, s = 12 }, { f = 5.0, s = 12 }, { f = 24000.0, s = 12 }, { f = 120.0, s = 0 }, { f = 120.0, s = 5 }, { f = 120.0, s = 10 }, { f = 120.0, s = 54 }], \bad => refusedWith (Compressors::sidechainGains ([one, one], c, bad.f, bad.s), eqWhy))
+    forEachList (pressBad (), \bad => refusedWith (Compressors::sidechainGains ([one, one], bad, 120.0, 12), pressWhy))
+    refusedWith (Compressors::sidechainGains ([], c, 120.0, 12), pressWhy)
+    refusedWith (Compressors::sidechainGains ([[floatDiv (0.0, 0.0), 0.5], one], c, 120.0, 12), "A limiter, compressor or EQ cannot process NaN or infinite samples.")
+
+pressSidechainHighPass () =
+    c = pressConfig (-20.0, 4.0, 6.0, 0.0)
+    pair = [pressTone (0.8, 120.0), pressTone (0.4, 997.0)]
+    forEachList ([0, 6, 12, 24], \slope => succeeds (Compressors::gains (pair, c), \want => succeeds (Compressors::sidechainGains (pair, c, 0.0, slope), \got => expect (got, want))))
+    pressSidechainSlopes ()
+    pressSidechainMix ()
+    short = [sines (256, 0.8, 120.0), sines (256, 0.6, 1500.0)]
+    forEachList ([44100.0, 48000.0, 96000.0], \r => forEachList ([80.0, 150.0, 300.0], \cutoff => forEachList ([6, 12, 18, 24, 36, 48], \slope => pressSidechainMatchesEq (short, pressAt (r, pressTimes), cutoff, slope))))
+    pressSidechainRefusals ()

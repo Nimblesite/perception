@@ -36,6 +36,10 @@ module Compressors
 
     valid (channels, c) = Channels::aligned channels && Ranges::audioRate c.sampleRate && Ranges::within (c.threshold, -96.0, 0.0) && Ranges::within (c.ratio, 1.0, 100.0) && Ranges::within (c.knee, 0.0, 48.0) && Ranges::within (c.attack, 0.0, 1.0) && Ranges::within (c.release, 0.001, 5.0) && Ranges::within (c.window, 0.0001, 1.0) && Ranges::within (c.detector, 0.0, 1.0) && Ranges::within (c.makeup, 0.0, 1.0)
 
+    why = "A compressor needs at least one channel, every channel the same length, a rate of 8 to 384 kHz, a threshold of -96 to 0 dB, a ratio of 1 to 100, a knee of 0 to 48 dB, an attack of 0 to 1 s, a release of 1 ms to 5 s, an RMS window of 0.1 ms to 1 s, a detector of 0 (peak) to 1 (RMS) and make-up of 0 to 1."
+
+    butterworthQ = 0.7071067811865476
+
     (** One linked linear gain per frame for `channels` (one list of samples per channel, any count): threshold
         −96–0 dB, ratio 1–100, knee 0–48 dB, attack 0–1 s, release 1 ms–5 s, RMS window 0.1 ms–1 s, detector 0 (peak) to 1 (RMS), make-up 0–1.
     # Examples
@@ -48,8 +52,35 @@ module Compressors
     ```
     *)
     export gains (channels, c: CompressorConfig) = match valid (channels, c)
-        false => Error(message = InvalidConfiguration(detail = "A compressor needs at least one channel, every channel the same length, a rate of 8 to 384 kHz, a threshold of -96 to 0 dB, a ratio of 1 to 100, a knee of 0 to 48 dB, an attack of 0 to 1 s, a release of 1 ms to 5 s, an RMS window of 0.1 ms to 1 s, a detector of 0 (peak) to 1 (RMS) and make-up of 0 to 1."))
+        false => Error(message = InvalidConfiguration(detail = why))
         true => Channels::finite (channels, \() => Success(value = run (channels, c)))
+
+    // [DAW-DYNAMICS-COMPRESSOR] Sidechain high-pass through the EQ's Butterworth biquad cascade.
+    highPassed (channels, c: CompressorConfig, highPass, slope) = match highPass == 0.0
+        true => Success(value = run (channels, c))
+        false =>
+            band = EqBand(shape = HighPass, frequency = highPass, gain = 0.0, q = butterworthQ, slope = slope)
+            Outcomes::carried (Equalisers::filtered (channels, c.sampleRate, [band]), \key => Success(value = run (key, c)))
+
+    (** Linked linear gains from `channels` keyed through a Butterworth high-pass sidechain filter from the EQ's
+        biquads at `highPass` Hz and `slope` dB/oct (6 to 48 in steps of 6); `highPass` 0.0 bypasses the filter
+        and matches `gains` bit for bit [DAW-DYNAMICS-COMPRESSOR].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    settings = CompressorConfig(sampleRate = 48000.0, threshold = -20.0, ratio = 4.0, knee = 0.0, attack = 0.0, release = 0.1, window = 0.0001, detector = 0.5, makeup = 0.0)
+    print "${arithmetic (\() => Compressors::sidechainGains ([[0.001], [0.001]], settings, 120.0, 12))} ${arithmetic (\() => Compressors::sidechainGains ([[0.001]], settings, 5.0, 12))}"
+    ```
+    ```output
+    Success([1.0]) Error(InvalidConfiguration { detail: "An EQ needs a rate of 8 to 384 kHz and at most 8 bands, each at 10 Hz to 0.49 of the rate, a gain of -24 to 24 dB, a Q of 0.1 to 40 and a slope of 6 to 48 dB/oct in steps of 6." })
+    ```
+    *)
+    export sidechainGains (channels, c: CompressorConfig, highPass, slope) = match valid (channels, c)
+        false => Error(message = InvalidConfiguration(detail = why))
+        true => Channels::finite (channels, \() => highPassed (channels, c, highPass, slope))
 
     (** One side through the gains, `mix` 0 dry to 1 fully compressed (parallel compression); refused unless there is
         one gain per sample and the mix is 0 to 1.
