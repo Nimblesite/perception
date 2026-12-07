@@ -1,0 +1,77 @@
+// [DAW-OSC-MODULE] [DAW-OSC-CHECK] [STUDIO-INSTRUMENT-SMOOTH] OscInputs E2E journey: prefix rules,
+// frame-accurate note on/off & arrival order, 20 ms smoothed 8 control outlets across block splits,
+// silence & releaseAll held-note ownership cleanup and checked out-of-range refusals.
+import synth::OscInputs
+
+oscPrefixCheck () =
+    forEachList (["/osc", "/orchestra/1", "/orchestra/1/drums", "/a_b-c.0"], \p => expect (OscInputs::validPrefix p, true))
+    forEachList (["", "/", "osc", "/osc/", "/a*", "/a?", "/a[0]", "/a{1}", "/a b", "/a#b", "/a,b"], \p => expect (OscInputs::validPrefix p, false))
+
+oscMissing () = synth::OscNoteOut(frame = -1, kind = synth::OscNoteOff, pitch = -1, velocity = -1.0)
+
+oscNotesAndOwnership () =
+    succeeds (OscInputs::initial rate, \st0 =>
+        // Same-frame arrival order preserved + retriggering pitch 60 does not duplicate held note.
+        evs1 = [synth::OscNoteIn(frame = 0, pitch = 60, velocity = 0.8), synth::OscNoteIn(frame = 0, pitch = 64, velocity = 0.6), synth::OscNoteIn(frame = 10, pitch = 60, velocity = 0.9), synth::OscNoteIn(frame = 20, pitch = 64, velocity = 0.0)]
+        succeeds (OscInputs::block (st0, evs1, 32), \b1 =>
+            expect (length b1.notes, 4)
+            n0 = listGet b1.notes 0 ?: oscMissing ()
+            n1 = listGet b1.notes 1 ?: oscMissing ()
+            n3 = listGet b1.notes 3 ?: oscMissing ()
+            expect (n0.frame == 0 && n0.kind == synth::OscNoteOn && n0.pitch == 60, true)
+            expect (n1.frame == 0 && n1.kind == synth::OscNoteOn && n1.pitch == 64, true)
+            expect (n3.frame == 20 && n3.kind == synth::OscNoteOff && n3.pitch == 64, true)
+            expect (b1.next.heldNotes, [60])
+            // Silence ends all remaining held notes at its frame and clears heldNotes.
+            succeeds (OscInputs::block (b1.next, [synth::OscNoteIn(frame = 2, pitch = 67, velocity = 0.5), synth::OscSilenceIn(frame = 5)], 16), \b2 =>
+                expect (length b2.notes, 3)
+                expect (b2.next.heldNotes, [])
+                s1 = listGet b2.notes 1 ?: oscMissing ()
+                s2 = listGet b2.notes 2 ?: oscMissing ()
+                expect (s1.frame == 5 && s1.kind == synth::OscNoteOff && s1.pitch == 60, true)
+                expect (s2.frame == 5 && s2.kind == synth::OscNoteOff && s2.pitch == 67, true))
+            // releaseAll ends held notes on removal/stop/port-close.
+            succeeds (OscInputs::releaseAll (b1.next, 7), \rel =>
+                expect (length rel.notes, 1)
+                expect (rel.next.heldNotes, [])
+                r0 = listGet rel.notes 0 ?: oscMissing ()
+                expect (r0.frame == 7 && r0.kind == synth::OscNoteOff && r0.pitch == 60, true))))
+
+oscControlsAndSplits () =
+    // At 48 kHz, 20 ms linear smoother takes 960 samples from 0.0 to 1.0 (halfway at 480 samples).
+    succeeds (OscInputs::initial rate, \st0 =>
+        evs = [synth::OscControlIn(frame = 0, outlet = 1, value = 1.0), synth::OscControlIn(frame = 0, outlet = 8, value = 0.5)]
+        succeeds (OscInputs::block (st0, evs, 1000), \whole =>
+            expect (length whole.controls, 8)
+            c1 = listGet whole.controls 0 ?: []
+            c2 = listGet whole.controls 1 ?: []
+            c8 = listGet whole.controls 7 ?: []
+            nearAt (c1, 479, 0.5, 0.002)
+            nearAt (c1, 960, 1.0, 0.0001)
+            expectAt (c2, 999, 0.0)
+            nearAt (c8, 960, 0.5, 0.0001)
+            // Splitting the same 1000 frames into 400 + 600 frames matches bit-for-bit!
+            succeeds (OscInputs::block (st0, evs, 400), \partA =>
+                succeeds (OscInputs::block (partA.next, [], 600), \partB =>
+                    joined1 = listConcat (listGet partA.controls 0 ?: []) (listGet partB.controls 0 ?: [])
+                    joined8 = listConcat (listGet partA.controls 7 ?: []) (listGet partB.controls 7 ?: [])
+                    expect (joined1, c1)
+                    expect (joined8, c8)))))
+
+oscRefusals () =
+    initWhy = "An OSC input module needs a sample rate of 8 to 384 kHz."
+    evWhy = "An OSC event needs a valid frame, pitch 0 to 127, velocity/value 0 to 1 and control outlet 1 to 8."
+    relWhy = "Releasing OSC held notes requires a non-negative frame."
+    refusedWith (OscInputs::initial 1000.0, initWhy)
+    refusedWith (OscInputs::initial 500000.0, initWhy)
+    succeeds (OscInputs::initial rate, \st =>
+        badEvents = [synth::OscNoteIn(frame = -1, pitch = 60, velocity = 0.5), synth::OscNoteIn(frame = 16, pitch = 60, velocity = 0.5), synth::OscNoteIn(frame = 0, pitch = -1, velocity = 0.5), synth::OscNoteIn(frame = 0, pitch = 128, velocity = 0.5), synth::OscNoteIn(frame = 0, pitch = 60, velocity = -0.1), synth::OscNoteIn(frame = 0, pitch = 60, velocity = 1.1), synth::OscNoteIn(frame = 0, pitch = 60, velocity = floatDiv (0.0, 0.0)), synth::OscControlIn(frame = 0, outlet = 0, value = 0.5), synth::OscControlIn(frame = 0, outlet = 9, value = 0.5), synth::OscControlIn(frame = 0, outlet = 1, value = -0.01), synth::OscControlIn(frame = 0, outlet = 1, value = 1.01), synth::OscControlIn(frame = 0, outlet = 1, value = floatDiv (0.0, 0.0)), synth::OscSilenceIn(frame = 16)]
+        forEachList (badEvents, \ev => refusedWith (OscInputs::block (st, [ev], 16), evWhy))
+        refusedWith (OscInputs::block (st, [], -1), evWhy)
+        refusedWith (OscInputs::releaseAll (st, -1), relWhy))
+
+oscInputsJourney () =
+    oscPrefixCheck ()
+    oscNotesAndOwnership ()
+    oscControlsAndSplits ()
+    oscRefusals ()

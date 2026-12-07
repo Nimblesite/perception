@@ -1,0 +1,147 @@
+// [DAW-OSC-MODULE] [DAW-OSC-CHECK] [STUDIO-INSTRUMENT-SMOOTH] Pure OSC-in module state,
+// frame-accurate note ownership, 8 smoothed (20 ms) control outlets and checked event refusals.
+namespace synth
+
+(** Pure, network-free OSC-in module engine: turns checked frame-positioned `OscInputEvent` values
+    into an `Events/Notes` stream with held-note ownership and eight 20 ms smoothed control outlets
+    (0 to 1, starting at 0) [DAW-OSC-MODULE]. *)
+module OscInputs
+    smoothSeconds = 0.02
+
+    controlCount = 8
+
+    eventWhy = "An OSC event needs a valid frame, pitch 0 to 127, velocity/value 0 to 1 and control outlet 1 to 8."
+
+    initWhy = "An OSC input module needs a sample rate of 8 to 384 kHz."
+
+    releaseWhy = "Releasing OSC held notes requires a non-negative frame."
+
+    isPatternByte b = b == 32 || b == 35 || b == 42 || b == 44 || b == 63 || b == 91 || b == 93 || b == 123 || b == 125
+
+    validByte b = b >= 33 && b <= 126 && isPatternByte b == false
+
+    (** Whether `text` is a valid OSC-in module prefix (2–255 printable ASCII bytes, starts with `/`,
+        does not end with `/`, no pattern characters) [DAW-OSC-MODULE].
+    # Examples
+    ```osprey
+    print "${OscInputs::validPrefix "/osc"} ${OscInputs::validPrefix "/orchestra/1"} ${OscInputs::validPrefix "/"} ${OscInputs::validPrefix "/a/"} ${OscInputs::validPrefix "/a*"}"
+    ```
+    ```output
+    true true false false false
+    ```
+    *)
+    export validPrefix text = length text >= 2 && length text <= 255 && startsWith text "/" && endsWith text "/" == false && foldList (toList (range (0, length text)), true, \(ok, i) => ok && validByte (byteAt text i ?: 0))
+
+    (** Initial OSC-in module state at `rate`: no held notes and 8 control outlets at 0.0 smoothed over 20 ms [DAW-OSC-MODULE].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (OscInputs::initial 48000.0, \st => Success(value = length st.targets)))}"
+    ```
+    ```output
+    Success(8)
+    ```
+    *)
+    export initial rate = match Ranges::audioRate rate
+        false => Error(message = InvalidConfiguration(detail = initWhy))
+        true => Outcomes::carried (Smoothers::configure (SmootherConfig(sampleRate = rate, time = smoothSeconds, linear = true)), \sm =>
+            Success(value = OscInputState(smoother = sm, heldNotes = [], controls = mapList (toList (range (0, controlCount)), \_ => Smoothers::initial 0.0), targets = Sequences::zeros controlCount)))
+
+    validUnit x = Ranges::within (x, 0.0, 1.0)
+
+    eventFrame ev = match ev
+        OscNoteIn f _ _ => f
+        OscControlIn f _ _ => f
+        OscSilenceIn f => f
+
+    validEvent (ev, frames) = match ev
+        OscNoteIn f p v => f >= 0 && f < frames && p >= 0 && p <= 127 && validUnit v
+        OscControlIn f o v => f >= 0 && f < frames && o >= 1 && o <= controlCount && validUnit v
+        OscSilenceIn f => f >= 0 && f < frames
+
+    addHeld (notes, pitch) = match listContains notes pitch
+        true => notes
+        false => listAppend notes pitch
+
+    dropHeld (notes, pitch) = filterList (notes, \p => p != pitch)
+
+    pickAt (values, index, value, i) = match i == index
+        true => value
+        false => listGet values i ?: 0.0
+
+    setAt (values, index, value) = mapList (toList (range (0, length values)), \i => pickAt (values, index, value, i))
+
+    applyEvent (acc, ev) = match ev
+        OscNoteIn f p v => match v > 0.0
+            true => acc(heldNotes = addHeld (acc.heldNotes, p), notes = listAppend acc.notes (OscNoteOut(frame = f, kind = OscNoteOn, pitch = p, velocity = v)))
+            false => acc(heldNotes = dropHeld (acc.heldNotes, p), notes = listAppend acc.notes (OscNoteOut(frame = f, kind = OscNoteOff, pitch = p, velocity = 0.0)))
+        OscControlIn _ o v => acc(targets = setAt (acc.targets, o - 1, v))
+        OscSilenceIn f =>
+            offs = mapList (acc.heldNotes, \p => OscNoteOut(frame = f, kind = OscNoteOff, pitch = p, velocity = 0.0))
+            acc(heldNotes = [], notes = listConcat acc.notes offs)
+
+    prependSample (cols, stepped, k) =
+        item = listGet stepped k ?: SmootherSample(sample = 0.0, next = Smoothers::initial 0.0)
+        listPrepend (listGet cols k ?: []) item.sample
+
+    stepControls (smoother, controls, targets, cols) =
+        stepped = mapList (toList (range (0, controlCount)), \k => Smoothers::next (smoother, listGet controls k ?: Smoothers::initial 0.0, listGet targets k ?: 0.0))
+        nextControls = mapList (stepped, \s => s.next)
+        nextCols = mapList (toList (range (0, controlCount)), \k => prependSample (cols, stepped, k))
+        { controls = nextControls, cols = nextCols }
+
+    stepFrame (acc, events, frame) =
+        atFrame = filterList (events, \ev => eventFrame ev == frame)
+        afterEvents = foldList (atFrame, acc, applyEvent)
+        moved = stepControls (afterEvents.smoother, afterEvents.controls, afterEvents.targets, afterEvents.cols)
+        afterEvents(controls = moved.controls, cols = moved.cols)
+
+    runBlock (prior, events, frames) =
+        start = { smoother = prior.smoother, heldNotes = prior.heldNotes, controls = prior.controls, targets = prior.targets, notes = [], cols = mapList (toList (range (0, controlCount)), \_ => []) }
+        done = foldList (toList (range (0, frames)), start, \(acc, f) => stepFrame (acc, events, f))
+        nextState = OscInputState(smoother = done.smoother, heldNotes = done.heldNotes, controls = done.controls, targets = done.targets)
+        Success(value = { notes = done.notes, controls = mapList (done.cols, listReverse), next = nextState })
+
+    validState prior = length prior.controls == controlCount && length prior.targets == controlCount
+
+    (** Process `frames` samples with typed `OscInputEvent` values in exact arrival order at their frames,
+        returning emitted `OscNoteOut` events, 8 smoothed control streams of length `frames` and the updated
+        module state [DAW-OSC-MODULE] [DAW-OSC-CHECK].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (OscInputs::initial 48000.0, \st => Outcomes::carried (OscInputs::block (st, [OscNoteIn(frame = 0, pitch = 60, velocity = 0.8)], 2), \r => Success(value = length r.notes))))}"
+    ```
+    ```output
+    Success(1)
+    ```
+    *)
+    export block (prior, events, frames) = match frames >= 0 && validState prior && foldList (events, true, \(ok, ev) => ok && validEvent (ev, frames))
+        false => Error(message = InvalidConfiguration(detail = eventWhy))
+        true => runBlock (prior, events, frames)
+
+    (** End every note currently held by the module at `frame` (used on module removal, transport stop or
+        OSC port close so a lost sender never leaves a stuck note) [DAW-OSC-MODULE].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (OscInputs::initial 48000.0, \st => Outcomes::carried (OscInputs::releaseAll (st, 0), \r => Success(value = length r.notes))))}"
+    ```
+    ```output
+    Success(0)
+    ```
+    *)
+    export releaseAll (prior, frame) = match frame >= 0 && validState prior
+        false => Error(message = InvalidConfiguration(detail = releaseWhy))
+        true =>
+            offs = mapList (prior.heldNotes, \p => OscNoteOut(frame = frame, kind = OscNoteOff, pitch = p, velocity = 0.0))
+            Success(value = { notes = offs, next = prior(heldNotes = []) })
