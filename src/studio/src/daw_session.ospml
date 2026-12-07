@@ -89,6 +89,12 @@ module DawSession
 
     fault place = "${place}/fault.txt"
 
+    // [DAW-TRANSPORT-OVERLOAD] Where the live renderer writes its meters: beside the controls it reads.
+    levels place = daw::Meters::file "${place}/controls"
+
+    // The meters as the renderer last wrote them; red ones stay red.
+    metered editor = editor(meters = daw::Meters::seen (editor.meters, daw::Meters::read (readFile (levels (live editor)) ?: "")))
+
     // The whole song is `song.wav`.
     mastered place = "${place}/song.wav"
 
@@ -192,7 +198,8 @@ module DawSession
         place = live editor
         ticket = "${liveTicket}${place}"
         _cleared = writeFile (fault place) ""
-        Runtime::asking (editor(songTicket = ticket, playBeat = rangeStart editor, playClock = 0.0, message = "${ui::Pick::either (editor.looping, "Looping", "Playing")} ${span editor} of ${editor.song.title}."), [Requests::ask (ticket, ui::Run(executable = "/bin/sh", arguments = ["-c", pipeline, editor.workerPath, editor.renderer, snapshot place, place, "${rangeStart editor}", "${rangeEnd editor - rangeStart editor}", ui::Pick::either (editor.looping, "loop", "live")], timeout = 7200000, outputLimit = 4096, plist = false, runSlice = "")), clock true])
+        _levels = writeFile (levels place) ""
+        Runtime::asking (editor(meters = daw::Meters::rewound editor.meters, songTicket = ticket, playBeat = rangeStart editor, playClock = 0.0, message = "${ui::Pick::either (editor.looping, "Looping", "Playing")} ${span editor} of ${editor.song.title}."), [Requests::ask (ticket, ui::Run(executable = "/bin/sh", arguments = ["-c", pipeline, editor.workerPath, editor.renderer, snapshot place, place, "${rangeStart editor}", "${rangeEnd editor - rangeStart editor}", ui::Pick::either (editor.looping, "loop", "live")], timeout = 7200000, outputLimit = 4096, plist = false, runSlice = "")), clock true])
 
     rendering editor =
         ticket = "${renderTicket}${whole editor}"
@@ -217,11 +224,11 @@ module DawSession
             seconds = TimelineGeometry::heardSeconds (editor.playClock, elapsed, toFloat (ui::Doc::number (doc, "returnedFrames")), toFloat (ui::Doc::number (doc, "acceptedFrames")), toFloat editor.song.sampleRate)
             TimelineView::following (editor(playClock = seconds, playBeat = sounding (editor, seconds)))
 
-    (** [DAW-TRANSPORT-FOLLOW] A display frame while the song plays: the playhead moves to the beat the device
-        has sounded, and the lanes keep it in view. *)
+    (** [DAW-TRANSPORT-FOLLOW] [DAW-TRANSPORT-OVERLOAD] A display frame while the song plays: the playhead moves
+        to the beat the device has sounded, the lanes keep it in view, and the meters show the renderer's levels. *)
     export framed (editor, elapsed) = match startsWith editor.songTicket liveTicket
         false => Runtime::step editor
-        true => Runtime::step (heard (editor, elapsed, ui::Doc::parse (readFile (receipt (live editor)) ?: "")))
+        true => Runtime::step (metered (heard (editor, elapsed, ui::Doc::parse (readFile (receipt (live editor)) ?: ""))))
 
     (** [DAW-TRANSPORT-LOOP] Turn Loop on or off; the stream in flight keeps the mode it started with. *)
     export looped editor = match editor.songTicket == ""
@@ -272,9 +279,13 @@ module DawSession
     rested (editor, message) = Runtime::asking (editor(songTicket = "", playBeat = -1.0, playClock = 0.0, message = message), [clock false])
 
     // The renderer says why it refused in `fault.txt`; an empty one is a song that played to its end.
+    // The song's last blocks are metered too: the renderer writes its meters once more as it ends.
     finished (editor, place) = match trim (readFile (fault place) ?: "")
-        "" => rested (editor, "${editor.song.title} finished.")
-        why => rested (editor, "Playback failed: ${why}")
+        "" => rested (metered editor, "${editor.song.title} finished.")
+        why => rested (metered editor, "Playback failed: ${why}")
+
+    (** [DAW-TRANSPORT-OVERLOAD] A click on a meter clears its red. *)
+    export unlit (editor, name) = editor(meters = daw::Meters::cleared (editor.meters, name))
 
     (** Stop the render or the playback in flight; the playhead returns to the start marker. *)
     export stop editor = match editor.songTicket == ""

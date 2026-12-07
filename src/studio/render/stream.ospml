@@ -49,12 +49,30 @@ module Streams
         true => next
         false => next(noteFolders = synth::Sequences::mapIndexed (stream.noteFolders, \(index, _) => retained (stream, next, index)))
 
+    // [DAW-TRANSPORT-OVERLOAD] The meters are written beside the controls every `metering` blocks: 53 ms of
+    // the device's 160-frame packets.
+    metering = 16
+
+    // The meters as they stand, where Studio reads them; a play with no control channel has no one watching.
+    shown (path, meters) = match path == ""
+        true => Success(value = 0)
+        false => writeFile (Meters::file path) (Meters::text meters)
+
+    // Level never stops Play: a block's levels join the meters, and a write that fails costs only the display.
+    metered (path, stream, levels) =
+        meters = Meters::heard (stream.meters, levels)
+        match satAdd stream.metered 1 >= metering
+            false => stream(meters = meters, metered = satAdd stream.metered 1)
+            true =>
+                _written = shown (path, meters)
+                stream(meters = Meters::rested meters, metered = 0)
+
     advanced (path, count, stream) =
         frames = min (size path) (satSub count stream.playing.cursor)
         synth::Outcomes::carried (LiveControls::receive (path, stream), \received =>
             next = changed (stream, received)
             synth::Outcomes::carried (Playback::step (next.controlScore, seeded (next.noteFolders, next.playing, satAdd next.playing.cursor frames), frames), \played =>
-                synth::Outcomes::carried (sent (next.controlScore, played), \playing => acknowledged (path, next(playing = playing)))))
+                synth::Outcomes::carried (sent (next.controlScore, played), \playing => acknowledged (path, metered (path, next(playing = playing), played.levels)))))
 
     // input flushes the printed audio before waiting. Each device receipt permits one more packet.
     acknowledged (path, next) = match path == ""
@@ -67,6 +85,7 @@ module Streams
     drained (path, stream) = match path == ""
         true => Success(value = stream)
         false =>
+            _written = shown (path, stream.meters)
             print "!drain"
             acknowledged (path, stream)
 
@@ -100,7 +119,7 @@ module Streams
             ready = match withMakers
                 true => NoteCache::opening (arrangement, playing, dirs)
                 false => playing
-            Success(value = LiveStream(playing = ready, controlVersion = 0, controlScore = arrangement, noteFolders = dirs))))
+            Success(value = LiveStream(playing = ready, controlVersion = 0, controlScore = arrangement, noteFolders = dirs, meters = [], metered = 0))))
 
     (** Play the requested window, reading live parameter revisions and prepared notes between device blocks. *)
     export played (request, arrangement, loop, path, withMakers) = match arrangement.sampleRate == 48000

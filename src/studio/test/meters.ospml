@@ -1,0 +1,144 @@
+// [DAW-TRANSPORT-OVERLOAD] Level meters end to end: the levels each played block reports, the meters the live
+// renderer keeps and writes, and the meters Perception Studio shows on the Mix page, red past full scale until clicked.
+
+import uitest::Semantics
+
+// The level a played block reports under `name`.
+levelOf (played, name) = (listGet (filterList (played.levels, \l => l.name == name)) 0 ?: daw::Level(name = name, peak = -1.0)).peak
+
+// `song` with every track and bus at `gain`.
+turnedTo (song, gain) = song(tracks = mapList (song.tracks, \track => track(gain = gain)), buses = mapList (song.buses, \bus => bus(gain = gain)))
+
+// Every block reports each track's, each bus's and Master's level in mix order. Master's is its loudest sample.
+// A track turned up is exactly as much louder on its own meter and no other track's meter moves. A mix turned
+// up past full scale still plays, and each level past full scale is counted once.
+blockLevelsJourney () =
+    song = turnedTo (playedSong 4.0, 1.0)
+    playBlock (song, 6000, \plain =>
+        expect (mapList (plain.levels, \l => l.name), ["track:0", "track:1", "track:2", "track:3", "bus:pads", "master"])
+        expect (levelOf (plain, "master"), synth::TableMath::larger (loudest plain.left, loudest plain.right))
+        forEachList (["track:0", "track:1", "track:2", "track:3", "bus:pads", "master"], \name => expect (levelOf (plain, name) > 0.0, true))
+        kickUp = song(tracks = synth::Sequences::mapIndexed (song.tracks, \(index, track) => ui::Pick::either (index == 1, track(gain = 3.0), track)))
+        playBlock (kickUp, 6000, \louder =>
+            expect (abs (levelOf (louder, "track:1") - levelOf (plain, "track:1") * 3.0) < 0.000000001, true)
+            forEachList (["track:0", "track:2", "track:3"], \name => expect (levelOf (louder, name), levelOf (plain, name))))
+        playBlock (turnedTo (song, 4.0), 6000, \hot =>
+            expect (levelOf (hot, "master") > 1.0, true)
+            expect (levelOf (hot, "master"), synth::TableMath::larger (loudest hot.left, loudest hot.right))
+            counted = daw::Meters::heard ([], hot.levels)
+            forEachList (hot.levels, \l => expect ((daw::Meters::of (counted, l.name)).over, ui::Pick::either (l.peak > 1.0, 1, 0)))))
+    // Before any note sounds every meter is at rest.
+    playBlock (timeline [playedKick [playedNote (2.0, 0.05)]], 4096, \silent =>
+        expect (mapList (silent.levels, \l => l.peak), [0.0, 0.0]))
+
+// Which meters are red, in order: of the glow track, the pad and Master; then of three tracks and Master.
+glowAndMaster () = [true, false, true]
+
+masterOnly () = [false, false, true]
+
+noneRed () = [false, false, false, false]
+
+glowAndMasterOfFour () = [true, false, false, true]
+
+overs meters = mapList (meters, \m => m.over)
+
+reds meters = mapList (meters, \m => m.red)
+
+// The renderer's meters keep each one's loudest block, count each block past full scale (exactly full scale is
+// not past it), write as text Studio reads back whole or not at all, and start each written window afresh.
+// Studio turns a meter red on a new block past full scale and holds it red until that meter is clicked; a
+// quieter meter is never red.
+metersJourney () =
+    glow = daw::Level(name = "track:0", peak = 1.008)
+    pad = daw::Level(name = "track:1", peak = 0.4)
+    sum = daw::Level(name = daw::Meters::master, peak = 1.2)
+    once = daw::Meters::heard ([], [glow, pad, sum])
+    expect (mapList (once, \m => m.name), ["track:0", "track:1", "master"])
+    expect (overs once, [1, 0, 1])
+    twice = daw::Meters::heard (once, [glow(peak = 0.2), pad(peak = 1.0), sum(peak = 1.0001)])
+    expect (overs twice, [1, 0, 2])
+    expect (mapList (twice, \m => m.level), [1.008, 1.0, 1.2])
+    expect (reds twice, [false, false, false])
+    text = daw::Meters::text twice
+    expect (text, "1008\t1\ttrack:0\n1000\t0\ttrack:1\n1200\t2\tmaster\nend\n")
+    expect (daw::Meters::text [], "\nend\n")
+    expect (daw::Meters::file "/songs/live/controls", "/songs/live/controls.levels")
+    read = daw::Meters::read text
+    expect (structuralEquals (read, twice), true)
+    forEachList (["", "\nend\n", "end", "1008\t1\ttrack:0\n", "1008\t1\ttrack:0\nen", "1008\ttrack:0\nend\n"], \half => countOf (daw::Meters::read half, 0))
+    rested = daw::Meters::rested twice
+    expect (mapList (rested, \m => m.level), [0.0, 0.0, 0.0])
+    expect (overs rested, [1, 0, 2])
+    expect ((daw::Meters::of (twice, "bus:none")).over, 0)
+    // Studio: new blocks past full scale light a meter; it stays lit through quieter readings and no reading.
+    lit = daw::Meters::seen ([], read)
+    expect (reds lit, glowAndMaster ())
+    expect (reds (daw::Meters::seen (lit, daw::Meters::read (daw::Meters::text rested))), glowAndMaster ())
+    expect (structuralEquals (daw::Meters::seen (lit, []), lit), true)
+    // A click clears only that meter; the same count leaves it clear, a higher one lights it again.
+    clicked = daw::Meters::cleared (lit, "track:0")
+    expect (reds clicked, masterOnly ())
+    expect (reds (daw::Meters::cleared (lit, "bus:none")), glowAndMaster ())
+    expect (reds (daw::Meters::seen (clicked, read)), masterOnly ())
+    again = daw::Meters::seen (clicked, daw::Meters::heard (twice, [glow]))
+    expect (reds again, glowAndMaster ())
+    // A new play counts from nothing and keeps what was red, so its first block past full scale shows.
+    rewound = daw::Meters::rewound clicked
+    expect (overs rewound, [0, 0, 0])
+    expect (reds rewound, masterOnly ())
+    expect (reds (daw::Meters::seen (rewound, daw::Meters::heard ([], [glow, pad]))), glowAndMaster ())
+
+// The editor one display frame after the renderer wrote `text` as its levels.
+levelsSaid (editor, text) =
+    _levels = writeFile "${liveFolder ()}/controls.levels" text
+    framedAfter (editor, deviceSaid (480, 240, true), 0.01)
+
+// Which of the song's three tracks and Master are held red.
+redsOf editor = mapList (["track:0", "track:1", "track:2", "master"], \name => (daw::Meters::of (editor.meters, name)).red)
+
+// Row `index`'s meter lamp on the Mix page, lit red.
+rowLamp (editor, index) =
+    high = synth::TimelineGeometry::mixHeight (toFloat (length editor.song.tracks))
+    middle = synth::TimelineGeometry::mixY (toFloat index, high) + high / 2.0
+    synth::TimelineView::box (676.0, middle - 2.0 - 1.0, 7.0, 7.0, ui::Scenes::rgb (236, 70, 70), 4)
+
+drawn (editor, shape) = ui::Lists::any (synth::MixView::shapes editor, \seen => structuralEquals (seen, shape))
+
+// A tap at the middle of the Mix page's area `label` is `action`.
+tapIs (editor, label, fraction, action) =
+    at = Semantics::point (Semantics::element (synth::MixView::access editor, label), fraction)
+    succeeds (synth::DawSession::tappedAt (editor, at.pointX, at.pointY), \got => expect (got, action))
+
+// Play starts its meters from nothing but keeps a red one red, and empties the last play's levels file.
+staleMeters ready =
+    _stale = writeFile "${liveFolder ()}/controls.levels" "900\t7\tmaster\nend\n"
+    ready(meters = [daw::Meter(name = daw::Meters::master, level = 0.9, over = 7, red = true)])
+
+// While the song plays, Studio reads the renderer's levels each frame: the glow track at 1.008 and Master turn
+// red on the Mix page and stay red through quieter and half-written readings, the quieter tracks never do, a
+// click on a meter clears it alone, and it lights again only on a new block past full scale.
+studioMetersJourney playing =
+    expect (structuralEquals (playing.meters, [daw::Meter(name = daw::Meters::master, level = 0.0, over = 0, red = true)]), true)
+    expect (readFile "${liveFolder ()}/controls.levels" ?: "unreadable", "")
+    dark = synth::DawSession::unlit (playing, daw::Meters::master)
+    page = dark(page = synth::MixPage, track = 0)
+    expect (redsOf page, noneRed ())
+    expect (redsOf (levelsSaid (page, "")), noneRed ())
+    heard = levelsSaid (page, "1008\t1\ttrack:0\n400\t0\ttrack:1\n300\t0\ttrack:2\n1008\t1\tmaster\nend\n")
+    expect (redsOf heard, glowAndMasterOfFour ())
+    forEachList ([{ index = 0, lit = true }, { index = 1, lit = false }, { index = 2, lit = false }], \row => expect (drawn (heard, rowLamp (heard, row.index)), row.lit))
+    expect (drawn (page, rowLamp (page, 0)), false)
+    later = levelsSaid (levelsSaid (heard, "200\t1\ttrack:0\n999\t0\ttrack:1\n1000\t0\ttrack:2\n150\t1\tmaster\nend\n"), "9999\t9\ttrack:1\n")
+    expect (redsOf later, glowAndMasterOfFour ())
+    expect ((daw::Meters::of (later.meters, "track:0")).level, 0.2)
+    // Clicks: each row's meter and Master's own; elsewhere on the row still picks the track.
+    tapIs (later, "Mix track 1", 0.85, synth::ClearMeter(name = "track:0"))
+    tapIs (later, "Mix track 3", 0.85, synth::ClearMeter(name = "track:2"))
+    tapIs (later, "Mix track 2", 0.71, synth::PickTrack(index = 1, bar = -1))
+    tapIs (later, "Clear Master level", 0.5, synth::ClearMeter(name = "master"))
+    cleared = synth::DawSession::unlit (later, "track:0")
+    expect (redsOf cleared, [false, false, false, true])
+    expect (drawn (cleared, rowLamp (cleared, 0)), false)
+    expect (redsOf (levelsSaid (cleared, "200\t1\ttrack:0\n999\t0\ttrack:1\n1000\t0\ttrack:2\n150\t1\tmaster\nend\n")), [false, false, false, true])
+    expect (redsOf (levelsSaid (cleared, "1100\t2\ttrack:0\n999\t0\ttrack:1\n1000\t0\ttrack:2\n150\t1\tmaster\nend\n")), glowAndMasterOfFour ())
+    expect (redsOf (synth::DawSession::unlit (cleared, "master")), noneRed ())
