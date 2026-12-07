@@ -1,0 +1,64 @@
+// [SYNTH-ARRANGEMENT] [DAW-ANALYSIS] TempoKey E2E journey: BPM detection across 80, 120, 140 and
+// 172 BPM pulse trains, musical key detection across major and minor chords/arpeggios in 6 keys,
+// silence handling and refusals.
+import synth::TempoKey
+
+pulseAt (rate, bpm, i) =
+    period = floatDiv (60.0 * rate, bpm)
+    phase = toFloat i - floor (floatDiv (toFloat i, period)) * period
+    match phase < 800.0
+        false => 0.0
+        true => exp (-1.0 * floatDiv (phase, 200.0)) * sin (floatDiv (6.283185307179586 * 120.0 * toFloat i, rate))
+
+pulseTrack (r, bpm, seconds) =
+    count = floatToInt (r * seconds) ?: 0
+    mapList (toList (range (0, count)), \i => pulseAt (r, bpm, i))
+
+chordSample (r, midis, i) = foldList (midis, 0.0, \(sum, m) =>
+    hz = 440.0 * pow (2.0, floatDiv (toFloat (m - 69), 12.0))
+    sum + 0.25 * sin (floatDiv (6.283185307179586 * hz * toFloat i, r)))
+
+chordTrack (r, midis, count) = mapList (toList (range (0, count)), \i => chordSample (r, midis, i))
+
+tempoCheck () =
+    // Use 24 kHz for fast synthesis & exact BPM verification across 4 tempos (80, 120, 140, 172 BPM).
+    r = 24000.0
+    forEachList ([80.0, 120.0, 140.0, 172.0], \bpm =>
+        succeeds (TempoKey::detectTempo (pulseTrack (r, bpm, 3.0), r), \est =>
+            near (est.bpm, bpm, 1.0)
+            expect (est.confidence > 0.4, true)))
+    // Silence yields 0 BPM and 0 confidence.
+    succeeds (TempoKey::detectTempo (synth::Sequences::zeros 8192, r), \silent =>
+        expect (silent.bpm, 0.0)
+        expect (silent.confidence, 0.0))
+
+keyCheck () =
+    r = 48000.0
+    cases = [{ midis = [60, 64, 67, 72], tonic = 0, mode = synth::MajorMode, name = "C major" }, { midis = [57, 60, 64, 69], tonic = 9, mode = synth::MinorMode, name = "A minor" }, { midis = [67, 71, 74, 79], tonic = 7, mode = synth::MajorMode, name = "G major" }, { midis = [62, 65, 69, 74], tonic = 2, mode = synth::MinorMode, name = "D minor" }, { midis = [66, 70, 73, 78], tonic = 6, mode = synth::MajorMode, name = "F# major" }, { midis = [64, 67, 71, 76], tonic = 4, mode = synth::MinorMode, name = "E minor" }]
+    forEachList (cases, \c =>
+        succeeds (TempoKey::detectKey (chordTrack (r, c.midis, 8192), r), \est =>
+            expect (est.tonic, c.tonic)
+            expect (est.mode, c.mode)
+            expect (est.name, c.name)
+            expect (est.confidence > 0.5, true)
+            expect (length est.chroma, 12)))
+
+tempoKeyCombinedAndRefusals () =
+    r = 24000.0
+    // Combined detect on a 120 BPM C-major pulse-chord stem finds both 120 BPM and C major.
+    pulses = pulseTrack (r, 120.0, 2.5)
+    chord = chordTrack (r, [60, 64, 67, 72], length pulses)
+    mixed = mapList (toList (range (0, length pulses)), \i => 0.6 * (listGet pulses i ?: 0.0) + 0.25 * (listGet chord i ?: 0.0))
+    succeeds (TempoKey::detect (mixed, r), \rep =>
+        near (rep.tempo.bpm, 120.0, 1.5)
+        expect (rep.key.name, "C major"))
+    why = "Tempo and key detection need at least 4096 finite samples and a rate of 8 to 384 kHz."
+    refusedWith (TempoKey::detectTempo ([0.0, 0.5], rate), why)
+    refusedWith (TempoKey::detectTempo (synth::Sequences::zeros 4096, 1000.0), why)
+    refusedWith (TempoKey::detectKey ([0.0, 0.5], rate), why)
+    refusedWith (TempoKey::detect (listPrepend (synth::Sequences::zeros 4095) (floatDiv (0.0, 0.0)), rate), finiteWhy)
+
+tempoKeyJourney () =
+    tempoCheck ()
+    keyCheck ()
+    tempoKeyCombinedAndRefusals ()
