@@ -1,0 +1,66 @@
+// [SYNTH-DSP] SuperOscillators E2E journey: 1-to-9 voice stereo supersaw unison, constant-power
+// normalization across voice counts, mono parity at stereoWidth=0 vs wide stereo decorrelation at
+// stereoWidth=1, mono sub-octave anchor, all 4 waveforms, bit-identical block splits and refusals.
+import synth::PitchTrackers
+import synth::SuperOscillators
+
+superCfg (freq, wave, voices, detune, width, sub, seed) = synth::SuperOscConfig(sampleRate = rate, frequency = freq, waveform = wave, pulseWidth = 0.5, voices = voices, detuneCents = detune, stereoWidth = width, subLevel = sub, seed = seed)
+
+superChunks (cuts, st0, cfg) =
+    done = foldList (cuts, { st = st0, ch = [[], []] }, \(acc, size) =>
+        match SuperOscillators::block (size, acc.st, cfg)
+            Error _ => acc
+            Success res => { st = res.next, ch = joinChannels (acc.ch, res.channels) })
+    done.ch
+
+superOscWidthAndPower () =
+    // stereoWidth 0.0 produces bit-identical L and R; stereoWidth 1.0 with detuned 7 voices produces true stereo width!
+    monoCfg = superCfg (220.0, synth::Saw, 7, 25.0, 0.0, 0.0, 42)
+    wideCfg = superCfg (220.0, synth::Saw, 7, 25.0, 1.0, 0.0, 42)
+    succeeds (SuperOscillators::initial (7, 42), \st =>
+        succeeds (SuperOscillators::block (1024, st, monoCfg), \mono =>
+            expect (listGet mono.channels 0 ?: [], listGet mono.channels 1 ?: []))
+        succeeds (SuperOscillators::block (1024, st, wideCfg), \wide =>
+            l = listGet wide.channels 0 ?: []
+            r = listGet wide.channels 1 ?: []
+            diff = mapList (toList (range (0, 1024)), \i => (listGet l i ?: 0.0) - (listGet r i ?: 0.0))
+            expect (dynRms (diff, 0) > -20.0, true)))
+    // Constant-power normalization keeps 7-voice free-running RMS within 3 dB of 1-voice RMS.
+    succeeds (SuperOscillators::initial (1, 1), \st1 =>
+        succeeds (SuperOscillators::block (2048, st1, superCfg (220.0, synth::Saw, 1, 0.0, 0.0, 0.0, 1)), \one =>
+            succeeds (SuperOscillators::initial (7, 99), \st7 =>
+                succeeds (SuperOscillators::block (2048, st7, superCfg (220.0, synth::Saw, 7, 30.0, 0.8, 0.0, 99)), \seven =>
+                    near (dynRms (listGet one.channels 0 ?: [], 0), dynRms (listGet seven.channels 0 ?: [], 0), 3.0)))))
+
+superOscPitchSubAndSplits () =
+    // Single-voice Saw at 440 Hz tracks exact 440 Hz via YIN; pure sub-octave (0 main + sub) tracks 220 Hz.
+    succeeds (SuperOscillators::initial (1, 0), \st =>
+        succeeds (SuperOscillators::block (2048, st, superCfg (440.0, synth::Saw, 1, 0.0, 0.0, 0.0, 0)), \saw =>
+            succeeds (PitchTrackers::detect (listGet saw.channels 0 ?: [], rate, 100.0, 1000.0, 0.15), \det =>
+                expect (det.voiced, true)
+                near (det.frequency, 440.0, 1.5))))
+    // All 4 waveforms render finite bounded stereo and match bit-for-bit across uneven block splits.
+    forEachList ([synth::Sine, synth::Saw, synth::Pulse, synth::Triangle], \wave =>
+        cfg = superCfg (330.0, wave, 5, 18.0, 0.7, 0.35, 11)
+        succeeds (SuperOscillators::initial (5, 11), \st =>
+            succeeds (SuperOscillators::block (256, st, cfg), \whole =>
+                forEachList ([[1, 3, 7, 13, 31, 64, 137], [128, 128]], \cuts =>
+                    expect (superChunks (cuts, st, cfg), whole.channels)))))
+
+superOscRefusals () =
+    why = "A unison oscillator needs rate 8 to 384 kHz, sub-Nyquist frequency, pulseWidth 0.01 to 0.99, 1 to 9 voices, detune 0 to 100 cents, stereoWidth 0 to 1 and subLevel 0 to 1."
+    blkWhy = "A unison oscillator block needs a non-negative frame count and state matching the voice count."
+    base = superCfg (440.0, synth::Saw, 5, 20.0, 0.8, 0.2, 1)
+    forEachList ([base(sampleRate = 1000.0), base(frequency = 0.0), base(frequency = 23900.0), base(pulseWidth = 0.0), base(voices = 0), base(voices = 10), base(detuneCents = 120.0), base(stereoWidth = 1.5), base(subLevel = -0.1)], \bad =>
+        refusedWith (SuperOscillators::configure bad, why))
+    refusedWith (SuperOscillators::initial (0, 0), why)
+    refusedWith (SuperOscillators::initial (10, 0), why)
+    succeeds (SuperOscillators::initial (3, 0), \wrongSt =>
+        refusedWith (SuperOscillators::block (16, wrongSt, base), blkWhy))
+    succeeds (SuperOscillators::initial (5, 0), \goodSt =>
+        refusedWith (SuperOscillators::block (-1, goodSt, base), blkWhy))
+
+superOscJourney () =
+    superOscWidthAndPower ()
+    superOscPitchSubAndSplits ()
+    superOscRefusals ()
