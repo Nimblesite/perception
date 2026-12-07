@@ -1,0 +1,93 @@
+// [SYNTH-DSP] BitCrushers E2E journey: exact ZOH sample-rate staircase holds, 4-bit quantization &
+// mastering TPDF dither, asymmetric vacuum-tube 2nd-harmonic generation verified via FFT, bypass
+// bit-identity, arbitrary block splits and refusals.
+import synth::BitCrushers
+import synth::Ffts
+
+crushChunks (channels, cuts, cfg) = match BitCrushers::crushInitial (length channels)
+    Error _ => []
+    Success st0 =>
+        done = foldList (cuts, { offset = 0, st = st0, ch = mapList (channels, \_ => []) }, \(acc, size) =>
+            match BitCrushers::crushBlock (sliceChannels (channels, acc.offset, size), acc.st, cfg)
+                Error _ => acc
+                Success res => { offset = satAdd acc.offset size, st = res.next, ch = joinChannels (acc.ch, res.channels) })
+        done.ch
+
+tubeChunks (channels, cuts, cfg) = match BitCrushers::tubeInitial (length channels)
+    Error _ => []
+    Success st0 =>
+        done = foldList (cuts, { offset = 0, st = st0, ch = mapList (channels, \_ => []) }, \(acc, size) =>
+            match BitCrushers::tubeBlock (sliceChannels (channels, acc.offset, size), acc.st, cfg)
+                Error _ => acc
+                Success res => { offset = satAdd acc.offset size, st = res.next, ch = joinChannels (acc.ch, res.channels) })
+        done.ch
+
+binMagAt (samples, binIdx) = match Ffts::forward samples
+    Error _ => 0.0
+    Success bins =>
+        c = listGet bins binIdx ?: synth::Complex(re = 0.0, im = 0.0)
+        sqrt (c.re * c.re + c.im * c.im)
+
+bitCrusherZohAndDither () =
+    ramp = mapList (toList (range (0, 32)), \i => floatDiv (toFloat i, 32.0))
+    // Bypass passes bit-exact.
+    bypass = synth::CrushConfig(bits = 0.0, downsample = 1.0, dither = false, mix = 1.0, seed = 1)
+    succeeds (BitCrushers::crushInitial 1, \st =>
+        succeeds (BitCrushers::crushBlock ([ramp], st, bypass), \r => expect (r.channels, [ramp]))
+        // Downsample 4.0 holds sample 0 across 0..3 and sample 4 across 4..7!
+        zohCfg = synth::CrushConfig(bits = 0.0, downsample = 4.0, dither = false, mix = 1.0, seed = 1)
+        succeeds (BitCrushers::crushBlock ([ramp], st, zohCfg), \z =>
+            s = listGet z.channels 0 ?: []
+            expectAt (s, 0, 0.0)
+            expectAt (s, 3, 0.0)
+            nearAt (s, 4, 0.125, 0.0001)
+            nearAt (s, 7, 0.125, 0.0001))
+        // TPDF dither at 4-bit preserves non-zero activity on a quiet sub-LSB signal whereas undithered truncates to 0!
+        tiny = mapList (toList (range (0, 128)), \_ => 0.02)
+        noDith = synth::CrushConfig(bits = 4.0, downsample = 1.0, dither = false, mix = 1.0, seed = 7)
+        withDith = noDith(dither = true)
+        succeeds (BitCrushers::crushBlock ([tiny], st, noDith), \u => expect (listGet u.channels 0 ?: [], synth::Sequences::zeros 128))
+        succeeds (BitCrushers::crushBlock ([tiny], st, withDith), \d =>
+            expect (dynRms (listGet d.channels 0 ?: [], 0) > -40.0, true)))
+    // Bit-identical across arbitrary unequal block splits on stereo!
+    stereo = [sines (256, 0.7, 440.0), sines (256, 0.5, 997.0)]
+    cfg = synth::CrushConfig(bits = 6.0, downsample = 3.5, dither = true, mix = 0.8, seed = 99)
+    succeeds (BitCrushers::crushInitial 2, \st =>
+        succeeds (BitCrushers::crushBlock (stereo, st, cfg), \whole =>
+            expect (crushChunks (stereo, [1, 3, 7, 13, 31, 64, 137], cfg), whole.channels)))
+
+bitCrusherTubeAndRefusals () =
+    // Pure bin-16 sine (1024-pt FFT @ 48 kHz = 750 Hz); 2nd harmonic = bin 32 (1500 Hz).
+    // Symmetric tube (bias=0) has ~zero 2nd harmonic; asymmetric tube (bias=0.4) generates strong 2nd harmonic (>30 dB louder)!
+    tone = mapList (toList (range (0, 1024)), \i => 0.7 * sin (floatDiv (6.283185307179586 * 16.0 * toFloat i, 1024.0)))
+    symCfg = synth::TubeConfig(sampleRate = rate, drive = 4.0, bias = 0.0, mix = 1.0)
+    asymCfg = symCfg(bias = 0.4)
+    succeeds (BitCrushers::tubeInitial 1, \st =>
+        succeeds (BitCrushers::tubeBlock ([tone], st, symCfg(drive = 0.0)), \dry => expect (dry.channels, [tone]))
+        succeeds (BitCrushers::tubeBlock ([tone], st, symCfg), \sym =>
+            succeeds (BitCrushers::tubeBlock ([tone], st, asymCfg), \asym =>
+                h2Sym = binMagAt (listGet sym.channels 0 ?: [], 32)
+                h2Asym = binMagAt (listGet asym.channels 0 ?: [], 32)
+                expect (h2Asym > h2Sym * 30.0 && h2Asym > 5.0, true))))
+    stereo = [sines (256, 0.7, 440.0), sines (256, 0.5, 880.0)]
+    succeeds (BitCrushers::tubeInitial 2, \st =>
+        succeeds (BitCrushers::tubeBlock (stereo, st, asymCfg), \whole =>
+            expect (tubeChunks (stereo, [1, 3, 7, 13, 31, 64, 137], asymCfg), whole.channels)))
+    cWhy = "A bit crusher needs bits 0 or 2 to 24, downsample 1 to 64 and mix 0 to 1."
+    tWhy = "A tube saturator needs rate 8 to 384 kHz, drive 0 to 12, bias -0.8 to 0.8 and mix 0 to 1."
+    sWhy = "Block state must match the aligned finite channel count."
+    cBase = synth::CrushConfig(bits = 8.0, downsample = 2.0, dither = true, mix = 1.0, seed = 1)
+    succeeds (BitCrushers::crushInitial 1, \st =>
+        forEachList ([cBase(bits = 1.0), cBase(bits = 32.0), cBase(downsample = 0.5), cBase(mix = 1.5)], \bad =>
+            refusedWith (BitCrushers::crushBlock ([[0.5]], st, bad), cWhy))
+        refusedWith (BitCrushers::crushBlock ([[0.5], [0.5]], st, cBase), sWhy)
+        refusedWith (BitCrushers::crushBlock ([[floatDiv (0.0, 0.0)]], st, cBase), finiteWhy))
+    succeeds (BitCrushers::tubeInitial 1, \st =>
+        forEachList ([symCfg(sampleRate = 1000.0), symCfg(drive = 15.0), symCfg(bias = 0.9), symCfg(mix = -0.1)], \bad =>
+            refusedWith (BitCrushers::tubeBlock ([[0.5]], st, bad), tWhy))
+        refusedWith (BitCrushers::tubeBlock ([[0.5], [0.5]], st, symCfg), sWhy)
+        refusedWith (BitCrushers::tubeBlock ([[floatDiv (0.0, 0.0)]], st, symCfg), finiteWhy))
+
+bitCrusherJourney () =
+    bitCrusherZohAndDither ()
+    bitCrusherTubeAndRefusals ()
