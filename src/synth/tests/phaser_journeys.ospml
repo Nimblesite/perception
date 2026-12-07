@@ -1,0 +1,58 @@
+// [SYNTH-DSP] Phasers E2E journey: dry mix=0 bit-exact parity, exact -180 degree notch cancellation
+// at 1 kHz on 2-stage static phaser, stereo widening via quadrature LFO vs mono parity at offset=0,
+// high-resonance feedback stability across 2-to-12 stages, block splits and refusals.
+import synth::Phasers
+
+phaserCfg (stages, rateHz, lo, hi, fb, sp, mix) = synth::PhaserConfig(sampleRate = rate, stages = stages, rateHz = rateHz, minHz = lo, maxHz = hi, feedback = fb, stereoPhase = sp, mix = mix)
+
+phaserChunks (channels, cuts, st0, cfg) =
+    done = foldList (cuts, { offset = 0, st = st0, ch = [[], []] }, \(acc, size) =>
+        match Phasers::block (sliceChannels (channels, acc.offset, size), acc.st, cfg)
+            Error _ => acc
+            Success res => { offset = satAdd acc.offset size, st = res.next, ch = joinChannels (acc.ch, res.channels) })
+    done.ch
+
+phaserNotchAndStereo () =
+    // Static 2-stage phaser at 1000 Hz shifts phase by -180 deg => 50/50 mix cancels 1 kHz by > 30 dB!
+    notchCfg = phaserCfg (2, 0.0, 1000.0, 1000.0, 0.0, 0.0, 0.5)
+    mid = sines (1024, 0.7, 1000.0)
+    lo = sines (1024, 0.7, 100.0)
+    succeeds (Phasers::initial notchCfg, \st =>
+        succeeds (Phasers::block ([mid, mid], st, notchCfg(mix = 0.0)), \dry => expect (dry.channels, [mid, mid]))
+        succeeds (Phasers::block ([mid, mid], st, notchCfg), \notched =>
+            succeeds (Phasers::block ([lo, lo], st, notchCfg), \passed =>
+                expect (dynRms (listGet passed.channels 0 ?: [], 512) - dynRms (listGet notched.channels 0 ?: [], 512) > 30.0, true))))
+    // Quadrature stereo sweep widens mono cleanly; stereoPhase=0 keeps L==R bit-identical.
+    monoCfg = phaserCfg (6, 2.0, 200.0, 4000.0, 0.6, 0.0, 0.5)
+    wideCfg = monoCfg(stereoPhase = 0.25)
+    src = [mid, mid]
+    succeeds (Phasers::initial monoCfg, \st =>
+        succeeds (Phasers::block (src, st, monoCfg), \mRes => expect (listGet mRes.channels 0 ?: [], listGet mRes.channels 1 ?: []))
+        succeeds (Phasers::block (src, st, wideCfg), \wRes =>
+            l = listGet wRes.channels 0 ?: []
+            r = listGet wRes.channels 1 ?: []
+            diff = mapList (toList (range (256, 1024)), \i => (listGet l i ?: 0.0) - (listGet r i ?: 0.0))
+            expect (dynRms (diff, 0) > -25.0, true)
+            expect (phaserChunks (src, [1, 7, 31, 128, 257, 600], st, wideCfg), wRes.channels)))
+
+phaserStagesAndRefusals () =
+    tone = sines (256, 0.5, 600.0)
+    forEachList ([2, 4, 6, 8, 12], \n =>
+        forEachList ([0.85, -0.85], \fb =>
+            c = phaserCfg (n, 1.5, 250.0, 3500.0, fb, 0.25, 0.5)
+            succeeds (Phasers::initial c, \st =>
+                succeeds (Phasers::block ([tone, tone], st, c), \res =>
+                    expect (foldList (listGet res.channels 0 ?: [], true, \(ok, x) => ok && abs x <= 4.0), true)))))
+    why = "A phaser needs rate 8 to 384 kHz, even stages 2 to 12, LFO 0 to 20 Hz, 40 <= minHz <= maxHz <= 0.45 of rate, feedback -0.9 to 0.9, stereoPhase 0 to 0.5 and mix 0 to 1."
+    stWhy = "A stereo phaser requires two aligned finite channels and matching stage state."
+    base = phaserCfg (4, 0.5, 300.0, 3000.0, 0.5, 0.25, 0.5)
+    forEachList ([base(sampleRate = 1000.0), base(stages = 3), base(stages = 14), base(rateHz = 25.0), base(minHz = 10.0), base(maxHz = 100.0), base(feedback = 0.99), base(stereoPhase = 0.8), base(mix = 1.5)], \bad =>
+        refusedWith (Phasers::initial bad, why))
+    succeeds (Phasers::initial base, \st4 =>
+        refusedWith (Phasers::block ([[0.5]], st4, base), stWhy)
+        refusedWith (Phasers::block ([[0.5], [0.5]], st4, base(stages = 6)), stWhy)
+        refusedWith (Phasers::block ([[floatDiv (0.0, 0.0)], [0.5]], st4, base), finiteWhy))
+
+phaserJourney () =
+    phaserNotchAndStereo ()
+    phaserStagesAndRefusals ()

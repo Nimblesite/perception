@@ -1,0 +1,85 @@
+// [SYNTH-DSP] Analog 2-to-12-stage quadrature stereo allpass phaser with exponential LFO sweep,
+// soft-saturated positive/negative feedback and bit-identical streaming across block splits.
+namespace synth
+
+(** Stereo 2-to-12-stage 1st-order bilinear allpass phaser with quadrature LFO sweep and soft-limited
+    resonance feedback [SYNTH-DSP]. *)
+module Phasers
+    why = "A phaser needs rate 8 to 384 kHz, even stages 2 to 12, LFO 0 to 20 Hz, 40 <= minHz <= maxHz <= 0.45 of rate, feedback -0.9 to 0.9, stereoPhase 0 to 0.5 and mix 0 to 1."
+
+    stereoWhy = "A stereo phaser requires two aligned finite channels and matching stage state."
+
+    validConfig (c: PhaserConfig) = Ranges::audioRate c.sampleRate && c.stages >= 2 && c.stages <= 12 && c.stages % 2 == 0 && Ranges::within (c.rateHz, 0.0, 20.0) && c.minHz >= 40.0 && c.maxHz >= c.minHz && c.maxHz <= c.sampleRate * 0.45 && Ranges::within (c.feedback, -0.9, 0.9) && Ranges::within (c.stereoPhase, 0.0, 0.5) && Ranges::within (c.mix, 0.0, 1.0)
+
+    (** Silent initial allpass chain state for `config.stages` stages [SYNTH-DSP].
+    # Examples
+    ```osprey
+    cfg = PhaserConfig(sampleRate = 48000.0, stages = 4, rateHz = 0.5, minHz = 300.0, maxHz = 3000.0, feedback = 0.5, stereoPhase = 0.25, mix = 0.5)
+    print "${Outcomes::carried (Phasers::initial cfg, \st => Success(value = length st.leftIn))}"
+    ```
+    ```output
+    Success(4)
+    ```
+    *)
+    export initial (c: PhaserConfig) = match validConfig c
+        false => Error(message = InvalidConfiguration(detail = why))
+        true =>
+            z = Sequences::zeros c.stages
+            Success(value = PhaserState(leftIn = z, leftOut = z, rightIn = z, rightOut = z, fbLeft = 0.0, fbRight = 0.0, phase = 0.0))
+
+    allpassCoeff (freq, rate) =
+        t = VoiceMath::warped (freq, rate)
+        floatDiv (t - 1.0, t + 1.0)
+
+    sweepHz (c: PhaserConfig, phase) = match c.rateHz == 0.0 || c.minHz == c.maxHz
+        true => c.minHz
+        false => c.minHz * pow (floatDiv (c.maxHz, c.minHz), Waves::unipolar (Waves::sine phase))
+
+    cascadeOne (x, prevIns, prevOuts, coeff, stages) =
+        start = { sig = x, ins = [], outs = [] }
+        done = foldList (toList (range (0, stages)), start, \(acc, k) =>
+            pIn = listGet prevIns k ?: 0.0
+            pOut = listGet prevOuts k ?: 0.0
+            y = (coeff + 0.0) * acc.sig + pIn - coeff * pOut
+            { sig = y, ins = listAppend acc.ins acc.sig, outs = listAppend acc.outs y })
+        done
+
+    stepFrame (acc, inL, inR, c, stepPhase) =
+        cL = allpassCoeff (sweepHz (c, acc.phase), c.sampleRate)
+        cR = allpassCoeff (sweepHz (c, Waves::wrap (acc.phase + c.stereoPhase)), c.sampleRate)
+        resL = cascadeOne (inL + c.feedback * NonlinearMath::tanh acc.fbLeft, acc.leftIn, acc.leftOut, cL, c.stages)
+        resR = cascadeOne (inR + c.feedback * NonlinearMath::tanh acc.fbRight, acc.rightIn, acc.rightOut, cR, c.stages)
+        outL = Interpolation::linear (inL, resL.sig, c.mix)
+        outR = Interpolation::linear (inR, resR.sig, c.mix)
+        { leftIn = resL.ins, leftOut = resL.outs, rightIn = resR.ins, rightOut = resR.outs, fbLeft = resL.sig, fbRight = resR.sig, phase = Waves::wrap (acc.phase + stepPhase), outL = listPrepend acc.outL outL, outR = listPrepend acc.outR outR }
+
+    validState (channels, prior: PhaserState, stages) = length channels == 2 && Channels::aligned channels && length prior.leftIn == stages && length prior.leftOut == stages && length prior.rightIn == stages && length prior.rightOut == stages
+
+    (** Stream one stereo block `[left, right]` through the analog allpass phaser, bit-identical
+        across arbitrary block splits [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = PhaserConfig(sampleRate = 48000.0, stages = 4, rateHz = 0.5, minHz = 300.0, maxHz = 3000.0, feedback = 0.0, stereoPhase = 0.25, mix = 0.0)
+    print "${arithmetic (\() => Outcomes::carried (Phasers::initial cfg, \st => Outcomes::carried (Phasers::block ([[0.5], [-0.25]], st, cfg), \r => Success(value = r.channels))))}"
+    ```
+    ```output
+    Success([[0.5], [-0.25]])
+    ```
+    *)
+    export block (channels, prior: PhaserState, c: PhaserConfig) = match validConfig c
+        false => Error(message = InvalidConfiguration(detail = why))
+        true => match validState (channels, prior, c.stages)
+            false => Error(message = IncompatibleLayout(detail = stereoWhy))
+            true => Channels::finite (channels, \() =>
+                leftIn = listGet channels 0 ?: []
+                rightIn = listGet channels 1 ?: []
+                stepPhase = floatDiv (c.rateHz, c.sampleRate)
+                start = { leftIn = prior.leftIn, leftOut = prior.leftOut, rightIn = prior.rightIn, rightOut = prior.rightOut, fbLeft = prior.fbLeft, fbRight = prior.fbRight, phase = prior.phase, outL = [], outR = [] }
+                done = foldList (toList (range (0, length leftIn)), start, \(acc, i) =>
+                    stepFrame (acc, listGet leftIn i ?: 0.0, listGet rightIn i ?: 0.0, c, stepPhase))
+                next = PhaserState(leftIn = done.leftIn, leftOut = done.leftOut, rightIn = done.rightIn, rightOut = done.rightOut, fbLeft = done.fbLeft, fbRight = done.fbRight, phase = done.phase)
+                Success(value = { channels = [listReverse done.outL, listReverse done.outR], next = next }))
