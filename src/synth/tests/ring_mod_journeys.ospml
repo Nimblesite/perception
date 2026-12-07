@@ -1,0 +1,56 @@
+// [SYNTH-DSP] RingModulators E2E journey: exact sum/difference sidebands with carrier-null via FFT,
+// 8-pole Hilbert single-sideband Bode frequency shift (+375 Hz up & -375 Hz down) suppressing image
+// sideband by >25 dB via FFT, stereo tremolo vs auto-pan width, bit-exact block splits and refusals.
+import synth::RingModulators
+
+ringAndHilbertCheck () =
+    // Bin 32 = 1500 Hz on 1024-pt FFT @ 48 kHz; carrier bin 8 = 375 Hz.
+    // Ring mod produces equal sidebands at bin 24 (1125 Hz) & bin 40 (1875 Hz) and cancels original bin 32!
+    tone = sines (1024, 0.8, 1500.0)
+    rCfg = synth::RingModConfig(sampleRate = rate, carrierHz = 375.0, mix = 1.0)
+    succeeds (RingModulators::ringBlock (tone, RingModulators::ringInitial, rCfg(mix = 0.0)), \dry => expect (dry.samples, tone))
+    succeeds (RingModulators::ringBlock (tone, RingModulators::ringInitial, rCfg), \rm =>
+        lo = binMagAt (rm.samples, 24)
+        mid = binMagAt (rm.samples, 32)
+        hi = binMagAt (rm.samples, 40)
+        near (lo, hi, 1.0)
+        expect (lo > 150.0 && mid < 1.0, true)
+        expect (streamMonoChunks (tone, cuts1024, RingModulators::ringInitial, \(blk, st) => RingModulators::ringBlock (blk, st, rCfg)), rm.samples))
+    // Hilbert single-sideband Bode frequency shift: +375 Hz shifts bin 32 -> bin 40 while suppressing image bin 24 by >25 dB!
+    longTone = sines (2048, 0.8, 1500.0)
+    upCfg = synth::FreqShiftConfig(sampleRate = rate, shiftHz = 375.0, mix = 1.0)
+    dnCfg = upCfg(shiftHz = -375.0)
+    succeeds (RingModulators::freqShiftBlock (longTone, RingModulators::freqShiftInitial (), upCfg), \up =>
+        tail = tailSlice (up.samples, 1024)
+        expect (binMagAt (tail, 40) > binMagAt (tail, 24) * 20.0 && binMagAt (tail, 40) > 200.0, true))
+    succeeds (RingModulators::freqShiftBlock (longTone, RingModulators::freqShiftInitial (), dnCfg), \dn =>
+        tail = tailSlice (dn.samples, 1024)
+        expect (binMagAt (tail, 24) > binMagAt (tail, 40) * 20.0 && binMagAt (tail, 24) > 200.0, true))
+    short = sines (256, 0.7, 1000.0)
+    succeeds (RingModulators::freqShiftBlock (short, RingModulators::freqShiftInitial (), upCfg), \whole =>
+        expect (streamMonoChunks (short, cuts256, RingModulators::freqShiftInitial (), \(blk, st) => RingModulators::freqShiftBlock (blk, st, upCfg)), whole.samples))
+
+autoPanAndRefusals () =
+    mono = copies (1024, 0.8)
+    tremCfg = synth::AutoPanConfig(sampleRate = rate, rateHz = 12.0, depth = 1.0, stereoPhase = 0.0)
+    panCfg = tremCfg(stereoPhase = 0.5)
+    succeeds (RingModulators::autoPanBlock ([mono, mono], RingModulators::autoPanInitial, tremCfg(depth = 0.0)), \dry => expect (dry.channels, [mono, mono]))
+    succeeds (RingModulators::autoPanBlock ([mono, mono], RingModulators::autoPanInitial, tremCfg), \tr => expect (listGet tr.channels 0 ?: [], listGet tr.channels 1 ?: []))
+    succeeds (RingModulators::autoPanBlock ([mono, mono], RingModulators::autoPanInitial, panCfg), \pn =>
+        expectStereoWide (pn.channels, 0, -15.0)
+        expect (streamChunks ([mono, mono], cuts1024, RingModulators::autoPanInitial, \(blk, st) => RingModulators::autoPanBlock (blk, st, panCfg)), pn.channels))
+    rWhy = "A ring modulator needs rate 8 to 384 kHz, carrierHz 0.1 Hz to 0.45 of rate and mix 0 to 1."
+    fWhy = "A frequency shifter needs rate 8 to 384 kHz, |shiftHz| <= 0.4 of rate and mix 0 to 1."
+    pWhy = "An auto-panner needs rate 8 to 384 kHz, rateHz 0.05 to 20 Hz, depth 0 to 1 and stereoPhase 0 to 0.5."
+    rBase = synth::RingModConfig(sampleRate = rate, carrierHz = 200.0, mix = 1.0)
+    fBase = synth::FreqShiftConfig(sampleRate = rate, shiftHz = 100.0, mix = 1.0)
+    forEachList ([rBase(sampleRate = 1000.0), rBase(carrierHz = 0.0), rBase(mix = 1.5)], \bad => refusedWith (RingModulators::ringBlock ([0.5], RingModulators::ringInitial, bad), rWhy))
+    forEachList ([fBase(sampleRate = 1000.0), fBase(shiftHz = 22000.0), fBase(mix = -0.1)], \bad => refusedWith (RingModulators::freqShiftBlock ([0.5], RingModulators::freqShiftInitial (), bad), fWhy))
+    forEachList ([panCfg(sampleRate = 1000.0), panCfg(rateHz = 30.0), panCfg(depth = 1.5), panCfg(stereoPhase = 0.8)], \bad => refusedWith (RingModulators::autoPanBlock ([[0.5], [0.5]], RingModulators::autoPanInitial, bad), pWhy))
+    refusedWith (RingModulators::ringBlock ([floatDiv (0.0, 0.0)], RingModulators::ringInitial, rBase), finiteWhy)
+    refusedWith (RingModulators::freqShiftBlock ([0.5], synth::FreqShiftState(iStages = [], qStages = [], iPrev = 0.0, phase = 0.0), fBase), "Frequency shifter state must hold 4 Hilbert stages per I/Q path.")
+    refusedWith (RingModulators::autoPanBlock ([[0.5]], RingModulators::autoPanInitial, panCfg), "An auto-panner requires two aligned finite channels.")
+
+ringModJourney () =
+    ringAndHilbertCheck ()
+    autoPanAndRefusals ()
