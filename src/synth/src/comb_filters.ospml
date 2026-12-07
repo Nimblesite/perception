@@ -1,0 +1,147 @@
+// [SYNTH-DSP] Tuned Karplus-Strong fractional-delay comb resonator and stereo sympathetic
+// chord resonator bank built on DelayLines and Interpolation, bit-identical across block splits.
+namespace synth
+
+(** Tuned fractional-delay comb filter and stereo sympathetic resonator bank [SYNTH-DSP]. *)
+module CombFilters
+    combWhy = "A comb filter needs rate 8 to 384 kHz, frequency 20 Hz to 0.45 of rate, feedback -0.98 to 0.98, damping 0 to 1 and mix 0 to 1."
+
+    bankWhy = "A resonator bank needs rate 8 to 384 kHz, 1 to 6 frequencies in 20 Hz to 0.45 of rate, feedback -0.96 to 0.96, damping 0 to 1, stereoSpread 0 to 1 and mix 0 to 1."
+
+    bankStateWhy = "A resonator bank state must have one comb per configured frequency."
+
+    halfRoot = 0.7071067811865476
+
+    freqValid (f, rate) = Ranges::within (f, 20.0, rate * 0.45)
+
+    validComb (c: CombConfig) = Ranges::audioRate c.sampleRate && freqValid (c.frequency, c.sampleRate) && Ranges::within (c.feedback, -0.98, 0.98) && Ranges::within (c.damping, 0.0, 1.0) && Ranges::within (c.mix, 0.0, 1.0)
+
+    validBank (c: ResonatorBankConfig) =
+        n = length c.frequencies
+        Ranges::audioRate c.sampleRate && n >= 1 && n <= 6 && foldList (c.frequencies, true, \(ok, f) => ok && freqValid (f, c.sampleRate)) && Ranges::within (c.feedback, -0.96, 0.96) && Ranges::within (c.damping, 0.0, 1.0) && Ranges::within (c.stereoSpread, 0.0, 1.0) && Ranges::within (c.mix, 0.0, 1.0)
+
+    prepareOne (rate, freq) =
+        cap = satAdd (floatToInt (ceil (floatDiv (rate, freq))) ?: 4) 4
+        Outcomes::carried (DelayLines::prepare cap, \line => Success(value = CombState(line = line, damp = 0.0)))
+
+    (** Allocate silent initial fractional-delay comb filter state [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = CombConfig(sampleRate = 48000.0, frequency = 220.0, feedback = 0.85, damping = 0.2, mix = 1.0)
+    print "${arithmetic (\() => Outcomes::carried (CombFilters::initial cfg, \st => Success(value = st.damp)))}"
+    ```
+    ```output
+    Success(0.0)
+    ```
+    *)
+    export initial (c: CombConfig) = match validComb c
+        false => Error(message = InvalidConfiguration(detail = combWhy))
+        true => prepareOne (c.sampleRate, c.frequency)
+
+    stepOne (st: CombState, x, delay, fb, damp) =
+        wet = match DelayLines::tap (st.line, TableMath::larger (1.0, delay))
+            Error _ => 0.0
+            Success v => v
+        lp = (1.0 - damp) * wet + damp * st.damp
+        nextLine = DelayLines::push (st.line, x + fb * lp)
+        { sample = wet, next = CombState(line = nextLine, damp = lp) }
+
+    (** Stream mono `samples` through a tuned comb filter, bit-identical across arbitrary block splits [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = CombConfig(sampleRate = 48000.0, frequency = 220.0, feedback = 0.8, damping = 0.1, mix = 0.0)
+    print "${arithmetic (\() => Outcomes::carried (CombFilters::initial cfg, \st => Outcomes::carried (CombFilters::block ([0.5, -0.25], st, cfg), \r => Success(value = r.samples))))}"
+    ```
+    ```output
+    Success([0.5, -0.25])
+    ```
+    *)
+    export block (samples, prior: CombState, c: CombConfig) = match validComb c
+        false => Error(message = InvalidConfiguration(detail = combWhy))
+        true => Channels::finite ([samples], \() =>
+            delay = floatDiv (c.sampleRate, c.frequency)
+            done = foldList (samples, { st = prior, out = [] }, \(acc, x) =>
+                res = stepOne (acc.st, x, delay, c.feedback, c.damping)
+                y = Interpolation::linear (x, res.sample, c.mix)
+                { st = res.next, out = listPrepend acc.out y })
+            Success(value = { samples = listReverse done.out, next = done.st }))
+
+    (** Allocate silent initial multi-voice sympathetic resonator bank state [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = ResonatorBankConfig(sampleRate = 48000.0, frequencies = [220.0, 330.0], feedback = 0.85, damping = 0.2, stereoSpread = 0.8, mix = 0.5)
+    print "${arithmetic (\() => Outcomes::carried (CombFilters::bankInitial cfg, \st => Success(value = length st.combs)))}"
+    ```
+    ```output
+    Success(2)
+    ```
+    *)
+    export bankInitial (c: ResonatorBankConfig) = match validBank c
+        false => Error(message = InvalidConfiguration(detail = bankWhy))
+        true =>
+            Outcomes::carried (Outcomes::every (c.frequencies, \f => prepareOne (c.sampleRate, f)), \combs =>
+                Success(value = ResonatorBankState(combs = combs)))
+
+    panAt (index, total, spread) = match total <= 1
+        true => 0.0
+        false => spread * (floatDiv (2.0 * toFloat index, toFloat (satSub total 1)) - 1.0)
+
+    panGains pan = match pan == 0.0
+        true => { left = halfRoot, right = halfRoot }
+        false =>
+            angle = (pan + 1.0) * 0.7853981633974483
+            { left = cos angle, right = sin angle }
+
+    stepVoice (acc, x, st, del, fb, damp, g) =
+        res = stepOne (st, x, del, fb, damp)
+        { combs = listPrepend acc.combs res.next, wetL = acc.wetL + res.sample * g.left, wetR = acc.wetR + res.sample * g.right }
+
+    stepBank (acc, x, delays, gains, norm, c: ResonatorBankConfig) =
+        n = length delays
+        stepped = foldList (toList (range (0, n)), { combs = [], wetL = 0.0, wetR = 0.0 }, \(vAcc, k) =>
+            st = listGet acc.combs k ?: CombState(line = DelayLine(samples = [0.0, 0.0]), damp = 0.0)
+            del = listGet delays k ?: 1.0
+            g = listGet gains k ?: { left = halfRoot, right = halfRoot }
+            stepVoice (vAcc, x, st, del, c.feedback, c.damping, g))
+        outL = Interpolation::linear (x, stepped.wetL * norm, c.mix)
+        outR = Interpolation::linear (x, stepped.wetR * norm, c.mix)
+        { combs = listReverse stepped.combs, outL = listPrepend acc.outL outL, outR = listPrepend acc.outR outR }
+
+    (** Excite a stereo sympathetic resonator bank from mono `samples`, panning voices by `stereoSpread`
+        with constant-power normalization and bit-exact block splits [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = ResonatorBankConfig(sampleRate = 48000.0, frequencies = [220.0, 330.0], feedback = 0.85, damping = 0.2, stereoSpread = 0.5, mix = 0.0)
+    print "${arithmetic (\() => Outcomes::carried (CombFilters::bankInitial cfg, \st => Outcomes::carried (CombFilters::bankBlock ([0.5], st, cfg), \r => Success(value = r.channels))))}"
+    ```
+    ```output
+    Success([[0.5], [0.5]])
+    ```
+    *)
+    export bankBlock (samples, prior: ResonatorBankState, c: ResonatorBankConfig) = match validBank c
+        false => Error(message = InvalidConfiguration(detail = bankWhy))
+        true => match length prior.combs == length c.frequencies
+            false => Error(message = IncompatibleLayout(detail = bankStateWhy))
+            true => Channels::finite ([samples], \() =>
+                n = length c.frequencies
+                delays = mapList (c.frequencies, \f => floatDiv (c.sampleRate, f))
+                gains = mapList (toList (range (0, n)), \k => panGains (panAt (k, n, c.stereoSpread)))
+                norm = floatDiv (1.0, sqrt (toFloat n))
+                done = foldList (samples, { combs = prior.combs, outL = [], outR = [] }, \(acc, x) => stepBank (acc, x, delays, gains, norm, c))
+                Success(value = { channels = [listReverse done.outL, listReverse done.outR], next = ResonatorBankState(combs = done.combs) }))

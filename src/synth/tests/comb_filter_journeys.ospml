@@ -1,0 +1,77 @@
+// [SYNTH-DSP] CombFilters E2E journey: positive comb resonance at exact fundamental (YIN verified),
+// negative comb hollow odd-harmonic half-frequency resonance, loop damping warming decay tails,
+// stereo sympathetic chord resonator bank spread/mono parity, bit-exact block splits and refusals.
+import synth::CombFilters
+
+combCfg (freq, fb, damp, mix) = synth::CombConfig(sampleRate = rate, frequency = freq, feedback = fb, damping = damp, mix = mix)
+
+bankCfg (freqs, fb, damp, spread, mix) = synth::ResonatorBankConfig(sampleRate = rate, frequencies = freqs, feedback = fb, damping = damp, stereoSpread = spread, mix = mix)
+
+combChunks (samples, cuts, st0, cfg) =
+    done = foldList (cuts, { offset = 0, st = st0, out = [] }, \(acc, size) =>
+        chunk = mapList (toList (range (acc.offset, satAdd acc.offset size)), \i => listGet samples i ?: 0.0)
+        match CombFilters::block (chunk, acc.st, cfg)
+            Error _ => acc
+            Success res => { offset = satAdd acc.offset size, st = res.next, out = listConcat acc.out res.samples })
+    done.out
+
+combBankChunks (samples, cuts, st0, cfg) =
+    done = foldList (cuts, { offset = 0, st = st0, ch = [[], []] }, \(acc, size) =>
+        chunk = mapList (toList (range (acc.offset, satAdd acc.offset size)), \i => listGet samples i ?: 0.0)
+        match CombFilters::bankBlock (chunk, acc.st, cfg)
+            Error _ => acc
+            Success res => { offset = satAdd acc.offset size, st = res.next, ch = joinChannels (acc.ch, res.channels) })
+    done.ch
+
+combPitchAndPolarity () =
+    imp = listPrepend (synth::Sequences::zeros 4095) 0.9
+    // Dry mix=0 returns input bit-exact; positive comb at 220 Hz rings at exact 220 Hz!
+    posCfg = combCfg (220.0, 0.94, 0.0, 1.0)
+    succeeds (CombFilters::initial posCfg, \st =>
+        succeeds (CombFilters::block (imp, st, posCfg(mix = 0.0)), \dry => expect (dry.samples, imp))
+        succeeds (CombFilters::block (imp, st, posCfg), \pos =>
+            expectBounded (pos.samples, 1.5)
+            expectPitch (pos.samples, 1024, 100.0, 500.0, 220.0, 2.0)))
+    // Negative comb at 440 Hz (hollow odd-harmonic pipe) rings one octave lower at exact 220 Hz!
+    negCfg = combCfg (440.0, -0.94, 0.0, 1.0)
+    succeeds (CombFilters::initial negCfg, \st =>
+        succeeds (CombFilters::block (imp, st, negCfg), \neg =>
+            expectPitch (neg.samples, 1024, 100.0, 500.0, 220.0, 2.0)))
+    // Loop damping warms decay tail energy relative to undamped comb + bit-identical block splits!
+    brightCfg = combCfg (330.0, 0.9, 0.0, 1.0)
+    warmCfg = brightCfg(damping = 0.65)
+    burst = sines (1024, 0.5, 4000.0)
+    succeeds (CombFilters::initial brightCfg, \stB =>
+        succeeds (CombFilters::block (burst, stB, brightCfg), \bright =>
+            succeeds (CombFilters::initial warmCfg, \stW =>
+                succeeds (CombFilters::block (burst, stW, warmCfg), \warm =>
+                    expect (dynRms (bright.samples, 512) - dynRms (warm.samples, 512) > 3.0, true)
+                    expect (combChunks (burst, cuts1024, stW, warmCfg), warm.samples)))))
+
+combBankAndRefusals () =
+    // 3-note C-major sympathetic resonator bank: mono parity at spread=0, stereo width at spread=1, bit-exact splits!
+    imp = listPrepend (synth::Sequences::zeros 511) 0.9
+    monoBank = bankCfg ([261.63, 329.63, 392.0], 0.9, 0.2, 0.0, 1.0)
+    wideBank = monoBank(stereoSpread = 1.0)
+    succeeds (CombFilters::bankInitial monoBank, \st =>
+        succeeds (CombFilters::bankBlock (imp, st, monoBank), \mRes =>
+            expect (listGet mRes.channels 0 ?: [], listGet mRes.channels 1 ?: []))
+        succeeds (CombFilters::bankBlock (imp, st, wideBank), \wRes =>
+            expectStereoWide (wRes.channels, 150, -35.0)
+            expect (combBankChunks (imp, cuts512, st, wideBank), wRes.channels)))
+    cWhy = "A comb filter needs rate 8 to 384 kHz, frequency 20 Hz to 0.45 of rate, feedback -0.98 to 0.98, damping 0 to 1 and mix 0 to 1."
+    bWhy = "A resonator bank needs rate 8 to 384 kHz, 1 to 6 frequencies in 20 Hz to 0.45 of rate, feedback -0.96 to 0.96, damping 0 to 1, stereoSpread 0 to 1 and mix 0 to 1."
+    sWhy = "A resonator bank state must have one comb per configured frequency."
+    base = combCfg (220.0, 0.8, 0.2, 0.5)
+    forEachList ([base(sampleRate = 1000.0), base(frequency = 10.0), base(feedback = 0.99), base(damping = 1.5), base(mix = -0.1)], \bad =>
+        refusedWith (CombFilters::initial bad, cWhy))
+    forEachList ([monoBank(frequencies = []), monoBank(frequencies = [100.0, 200.0, 300.0, 400.0, 500.0, 600.0, 700.0]), monoBank(feedback = 0.99), monoBank(stereoSpread = 1.5)], \bad =>
+        refusedWith (CombFilters::bankInitial bad, bWhy))
+    succeeds (CombFilters::initial base, \st => refusedWith (CombFilters::block ([floatDiv (0.0, 0.0)], st, base), finiteWhy))
+    succeeds (CombFilters::bankInitial monoBank, \st =>
+        refusedWith (CombFilters::bankBlock ([0.5], st, monoBank(frequencies = [220.0])), sWhy)
+        refusedWith (CombFilters::bankBlock ([floatDiv (0.0, 0.0)], st, monoBank), finiteWhy))
+
+combFilterJourney () =
+    combPitchAndPolarity ()
+    combBankAndRefusals ()
