@@ -161,7 +161,7 @@ _daw-renderer:
 
 ## daw-play: Play SONG's rendered WAV with afplay; it never renders (run daw-render first).
 daw-play:
-	@test -f "$(SONG_WAV)" || { echo "daw-play: $(SONG_WAV) is missing; run make -C src/studio daw-render"; exit 1; }
+	@test -f "$(SONG_WAV)" || { echo "daw-play: $(SONG_WAV) is missing; run make _daw-render"; exit 1; }
 	timeout 3600 afplay "$(SONG_WAV)"
 
 ## daw-playback-rate: Verify cold live rendering at 1.5× real time and report start time and longest block gap.

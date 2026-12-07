@@ -77,9 +77,9 @@ LFO timing settings are host choices, never modulation targets: `sync` (0 hertz,
 - [ ] Integrate Perception and Light Orchestra through the same reusable engine.
 - [ ] Add VST3 hosting after the component/graph boundary is verified.
 
-Test complete instrument journeys with many notes, automation events and routing changes. Use isolated numerical tests where mathematical or real-time isolation is necessary. Compare against independent analytical or high-precision references; record seeds, sample rates, block partitions and tolerances. Keep exact PCM goldens only where cross-target numerical behaviour is defined, and retain listening artefacts under `target/` for review. Screenshot tests belong to consuming applications, not this UI-free library.
+Test complete instrument journeys with many notes, automation events and routing changes. Use isolated numerical tests where mathematical or real-time isolation is necessary. Compare against independent analytical or high-precision references ([SYNTH-TEST-SPECTRUM] spectrum and pitch probes checked in `ProbeMath.lean` and `clip_journeys.ospml`); record seeds, sample rates, block partitions and tolerances. Keep exact PCM goldens only where cross-target numerical behaviour is defined, and retain listening artefacts under `target/` for review. Screenshot tests belong to consuming applications, not this UI-free library.
 
-## Rendering and real-time contract [SYNTH-RENDER]
+## Rendering and real-time contract [SYNTH-RENDER] [SYNTH-PERFORMANCE]
 
 Preparation takes sample rate, channel layout, maximum block size, voice/component counts and event capacity. Rendering uses caller-owned/preallocated buffers and explicit component state. The callback performs no allocation/free, GC, blocking locks, file/network I/O, logging, model loading or unbounded work. Osprey compilation to native code by itself does not prove this property; inspect and instrument the generated callback path. If current runtime facilities cannot satisfy it, report the gap and keep that path outside the callback.
 
