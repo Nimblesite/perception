@@ -158,3 +158,56 @@ linearPhaseEqJourney () =
     linImpulseAndFlat ()
     linMagnitudeAndZeroPhase ()
     linRefusals ()
+
+// [DAW-MIX-BUS-EQ] Analog-matched EQ near Nyquist: exact DC, centre and Nyquist magnitude vs the
+// continuous analog prototype, zero bilinear cramping on 12-16 kHz air bells and high shelves,
+// unconditional stability across extreme Q/gain, bit-exact 0 dB unity and refusals.
+analogBellDb (f, f0, gainDb, q) =
+    a = synth::EqMath::amplitude gainDb
+    r = floatDiv (f, f0)
+    u = (1.0 - r * r) * (1.0 - r * r)
+    v = floatDiv (r * r, q * q)
+    a2 = a * a
+    4.342944819032518 * ln (floatDiv (u + a2 * v, u + floatDiv (v, a2)))
+
+analogShelfDb (f, f0, gainDb, q) =
+    a = synth::EqMath::amplitude gainDb
+    r2 = floatDiv (f * f, f0 * f0)
+    mid = floatDiv (a * r2, q * q)
+    4.342944819032518 * ln (floatDiv (a * a * ((1.0 - a * r2) * (1.0 - a * r2) + mid), (a - r2) * (a - r2) + mid))
+
+sectionMagDb (secs, f, r) =
+    resp = Equalisers::chained (secs, synth::EqMath::omega (f, r))
+    DynamicsMath::decibels (sqrt (resp.re * resp.re + resp.im * resp.im))
+
+analogMatchedEqJourney () =
+    // Exact DC, centre and Nyquist match on high-frequency air bells (where RBJ cramps to 0 dB at Nyquist!).
+    forEachList ([{ f0 = 12000.0, g = 12.0, q = 0.7 }, { f0 = 16000.0, g = 6.0, q = 1.0 }, { f0 = 14000.0, g = -9.0, q = 0.8 }], \row =>
+        band = synth::EqBand(shape = synth::Bell, frequency = row.f0, gain = row.g, q = row.q, slope = 12)
+        succeeds (Equalisers::analogSections (rate, [band]), \secs =>
+            near (sectionMagDb (secs, 0.0, rate), 0.0, 0.001)
+            near (sectionMagDb (secs, row.f0, rate), row.g, 0.001)
+            near (sectionMagDb (secs, rate * 0.5, rate), analogBellDb (rate * 0.5, row.f0, row.g, row.q), 0.001)))
+    // Exact DC, corner and Nyquist match on high shelves.
+    forEachList ([{ f0 = 12000.0, g = 6.0, q = 0.7071 }, { f0 = 10000.0, g = -6.0, q = 0.7071 }, { f0 = 8000.0, g = 9.0, q = 0.7071 }], \row =>
+        band = synth::EqBand(shape = synth::HighShelf, frequency = row.f0, gain = row.g, q = row.q, slope = 12)
+        succeeds (Equalisers::analogSections (rate, [band]), \secs =>
+            near (sectionMagDb (secs, 0.0, rate), 0.0, 0.001)
+            near (sectionMagDb (secs, row.f0, rate), row.g * 0.5, 0.001)
+            near (sectionMagDb (secs, rate * 0.5, rate), analogShelfDb (rate * 0.5, row.f0, row.g, row.q), 0.001)))
+    // Time-domain 20 kHz air tone through 12 kHz +12 dB Bell: analog-matched beats cramped RBJ by > 4 dB.
+    air = [sines (4096, 0.2, 20000.0)]
+    airBand = [synth::EqBand(shape = synth::Bell, frequency = 12000.0, gain = 12.0, q = 0.7, slope = 12)]
+    succeeds (Equalisers::analogFiltered (air, rate, airBand), \matchedOut =>
+        succeeds (Equalisers::filtered (air, rate, airBand), \rbjOut =>
+            matchedGain = dynRms (listGet matchedOut 0 ?: [], 1024) - dynRms (listGet air 0 ?: [], 1024)
+            rbjGain = dynRms (listGet rbjOut 0 ?: [], 1024) - dynRms (listGet air 0 ?: [], 1024)
+            expect (matchedGain - rbjGain > 4.0, true)
+            near (matchedGain, 6.738, 0.1)))
+    // Stability across extreme Q and gain (poles strictly inside unit circle) + 0 dB bit-exact unity.
+    forEachList ([0.1, 0.5, 4.0, 40.0], \q => forEachList ([-24.0, 24.0], \g =>
+        succeeds (Equalisers::analogSections (rate, [synth::EqBand(shape = synth::Bell, frequency = 18000.0, gain = g, q = q, slope = 12)]), \secs =>
+            s = listGet secs 0 ?: synth::Biquad(b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0)
+            expect (abs s.a2 < 1.0 && abs s.a1 < 1.0 + s.a2, true))))
+    succeeds (Equalisers::analogFiltered (air, rate, [synth::EqBand(shape = synth::Bell, frequency = 12000.0, gain = 0.0, q = 0.7, slope = 12)]), \out => expect (out, air))
+    refusedWith (Equalisers::analogFiltered ([[floatDiv (0.0, 0.0)]], rate, airBand), finiteWhy)
