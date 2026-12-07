@@ -24,20 +24,19 @@ Perception builds, tests and ships with **released** Osprey artifacts and nothin
 - [x] `scripts/make/perception.mk` stands alone: it no longer includes ospreylang's `Makefile`, and has no `_runtime_*`, `COMPILER_BUILD`, `_check_programs`, `_app-suite` or `PROOF_BATCH_TARGETS`. The runtimes come in the compiler's tarball.
 - [ ] `make _perception-hunt` and CI's hunt use the released tarball's `libosprey_runtime_klee_{gc,arc}.bc` with KLEE from brew. ospreylang verified this on v0.36.0, so it isn't blocked.
 - [x] Bump to osprey v0.37.1 (39f6149, carrying the fix for osprey#467): `--check --warnings-as-errors` on `src/studio/test` takes about 36 s, down from about 6 min.
-- [ ] Packages come from the registry: `osprey.toml` `[dependencies]` replace every `../osprey/packages/...` source root, and `osprey.lock` is committed. Interim (9db775e): `scripts/packages/osprey.lock` pins native, graphics, json and uitest, and `scripts/osprey-packages.sh` fetches them with the released `osprey-pkg` (v0.3.0) and lays them where the source roots point, because plain `osprey` doesn't resolve `[dependencies]` yet. `signal-flow` e1.r2 is locked too; e1.r3 adds `signal_flow.machine.json`.
+- [ ] Packages come from the registry: `osprey.toml` `[dependencies]` replace every `../osprey/packages/...` source root, and `osprey.lock` is committed. Interim (9db775e, updated through `b77a524`): `scripts/packages/osprey.lock` pins `@osprey/native` (e1.r11), `graphics`, `json`, `uitest` and `signal-flow` (e1.r6), and `scripts/osprey-packages.sh` fetches them with the released `osprey-pkg` (`scripts/osprey-pkg-version`, currently v0.4.0) and lays them where the source roots point, because plain `osprey` doesn't resolve `[dependencies]` yet; Studio itself resolves `[dependencies]` through `src/studio/osprey.toml` + `osprey.local.lock`.
 - [ ] Pin `scripts/osprey-native-version` and its SHA-256, and add the compatibility gate.
 - [ ] Bring back `daw-events-headless`, `daw-profile` and `daw-video` through the released `osprey-native`. They drove FerroUI's Cargo source and were deleted when the workspace went; they return once osprey-native ships the `studio_events`, `daw_events` and `daw_profile` probes and a windowed journey driver.
 - [x] Delete `scripts/workspace.sh`, the `paths` file and every workspace step in CI: every target and CI job runs from the checkout root. `scripts/osprey-packages.sh` stays: it fetches the locked registry packages with the released `osprey-pkg`.
-- [ ] Drop the proof fetches (`scripts/proof/proof-kernel.sh`, the `osprey-syntax` git dependency of `src/synth/proofs/reflect`) once ospreylang ships a released proof kit.
+- [ ] Drop the proof fetches (`scripts/proof/proof-kernel.sh`, the `osprey-syntax` git dependency of `src/proofs/synth/reflect`) once ospreylang ships a released proof kit.
 
-## Blockers
+## Remaining blockers
 
-As of 2026-12-06 08:10 AEDT; PR #9 goes green once both are cleared.
+Updated 2026-12-07 (after PR #9, PR #15 / v0.3.0, `@osprey/signal-flow` e1.r6, `@osprey/native` e1.r11, and `osprey-native` v0.6.0 shipped):
 
 | Blocker | Owner | Unblocks |
 |---|---|---|
-| `@osprey/signal-flow` e1.r3, which adds `signal_flow.machine.json`. e1.r2 is locked (6f5fbdd, granted `io/files` and `io/terminal`), so every project lints and builds, but Studio's bundle and 4 canary journeys need the machine: `signalflow::App::theme` and the editor's scenes read it (with upstream's machine, `src/studio/test` passes 48 of 49 on macOS, the other needing a local worker). It needs the user's passkey | osprey-packages, user | Studio's bundle and the canary on PR #9 |
-| `osprey-native` v0.2.2 on brew and scoop. v0.2.0 failed on linux-arm64 and v0.2.1 on the Windows CRLF pin; v0.2.2 is tagged only after osprey-native #19's CI and its full-release rehearsal are green | osprey-native | the canary's macOS smoke test, Studio's bundle job and the compatibility gate |
 | PNG assets can't be published to the registry (osprey-packages#126), so `src/studio/skins` (every skin image signal-flow's machine draws, the logo among them) is Perception's own copy, checked against osprey-native's LFS objects | osprey-packages | dropping the vendored skins |
-| A released proof kit. `synth-proofs` fetches the proof kernel's batch checker (`scripts/proof/proof-kernel.sh`) and `osprey-syntax` (`src/synth/proofs/reflect`) at the pinned tag: no release ships either. Tracked as osprey#501 | ospreylang | [SYNTH-DSP-PROOFS] with no source fetch |
-| Publishing `@osprey/osc` and `@osprey/synth` from CI (`.github/workflows/registry-release.yml`) with osprey-pkg v0.3.0, after PR #9 merges | osprey-packages | `@osprey/synth` |
+| A released proof kit. `synth-proofs` fetches the proof kernel's batch checker (`scripts/proof/proof-kernel.sh`) and `osprey-syntax` (`src/proofs/synth/reflect`) at the pinned tag: no release ships either. Tracked as osprey#501 | ospreylang | [SYNTH-DSP-PROOFS] with no source fetch |
+| Plain `osprey` / `osprey test` resolving `[dependencies]` natively across all sub-projects (today `src/studio` uses `osprey-pkg build`, while test/render/synth/osc sub-projects read laid `src/osprey/packages`) | ospreylang | retiring `scripts/osprey-packages.sh` and `scripts/packages/osprey.lock` |
+| Publishing `@osprey/osc` and `@osprey/synth` from CI (`.github/workflows/registry-release.yml`) | osprey-packages | external consumers depending on `@osprey/synth` and `@osprey/osc` |
