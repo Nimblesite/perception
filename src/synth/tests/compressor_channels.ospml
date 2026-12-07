@@ -179,12 +179,15 @@ pressSidechainHighPass () =
 // and mismatched channel counts, section counts, bad states and non-finite samples are refused.
 sliceChannels (channels, offset, size) = mapList (channels, \side => synth::Channels::slice (side, offset, size))
 
+foldChunks (cuts, st0, acc0, stepFn, combine) =
+    done = foldList (cuts, { offset = 0, st = st0, acc = acc0 }, \(cur, size) =>
+        match stepFn (cur.offset, size, cur.st)
+            Error _ => cur
+            Success res => { offset = satAdd cur.offset size, st = res.next, acc = combine (cur.acc, res) })
+    done.acc
+
 pressStreamChunks (channels, cuts, c) =
-    done = foldList (cuts, { offset = 0, held = Compressors::initial (length channels), out = [] }, \(acc, size) =>
-        match Compressors::block (sliceChannels (channels, acc.offset, size), acc.held, c)
-            Error _ => acc
-            Success res => { offset = satAdd acc.offset size, held = res.next, out = listConcat acc.out res.gains })
-    done.out
+    foldChunks (cuts, Compressors::initial (length channels), [], \(off, sz, st) => Compressors::block (sliceChannels (channels, off, sz), st, c), \(out, res) => listConcat out res.gains)
 
 eqStreamChunks (channels, cuts, r, bands) = match synth::Equalisers::initial (length channels, r, bands)
     Error _ => []
@@ -220,11 +223,13 @@ streamingDynamicsJourney () =
 // bit-identical chunking across stereo/3ch layouts, stereo linking and refusals.
 limStreamChunks (channels, cuts, start) = streamGainChunks (channels, cuts, start, \(blk, st) => synth::Limiters::streamBlock (blk, st))
 
-impulseAt (peak, i) = match i == 0
+impulseSample (at, peak, i) = match i == at
     true => peak
     false => 0.0
 
-limImpulse (count, peak) = mapList (toList (range (0, count)), \i => impulseAt (peak, i))
+impulseAtOffset (count, at, peak) = mapList (toList (range (0, count)), \i => impulseSample (at, peak, i))
+
+limImpulse (count, peak) = impulseAtOffset (count, 0, peak)
 
 ispAt i = match i >= 16 && i < 40
     false => 0.0
@@ -322,6 +327,11 @@ refuseBadMonoBlock (runFn, stWhy) =
     refusedWith (runFn [[0.5], [0.5]], stWhy)
     refusedWith (runFn [[floatDiv (0.0, 0.0)]], finiteWhy)
 
+refuseMonoProcessor (initRes, runFn, badCfgs, cfgWhy, goodCfg, stWhy) =
+    succeeds (initRes, \st =>
+        forEachList (badCfgs, \bad => refusedWith (runFn ([[0.5]], st, bad), cfgWhy))
+        refuseBadMonoBlock (\ch => runFn (ch, st, goodCfg), stWhy))
+
 expectGainSplits (cutsList, whole, runCuts) =
     forEachList (cutsList, \cuts =>
         got = runCuts cuts
@@ -335,40 +345,19 @@ expectStereoSplit (stereo, cutsList, initRes, stepFn) =
                 expect (streamChunks (stereo, cuts, st, stepFn), whole.channels))))
 
 streamMonoChunks (samples, cuts, st0, stepFn) =
-    done = foldList (cuts, { offset = 0, st = st0, out = [] }, \(acc, size) =>
-        chunk = synth::Channels::slice (samples, acc.offset, size)
-        match stepFn (chunk, acc.st)
-            Error _ => acc
-            Success res => { offset = satAdd acc.offset size, st = res.next, out = listConcat acc.out res.samples })
-    done.out
+    foldChunks (cuts, st0, [], \(off, sz, st) => stepFn (synth::Channels::slice (samples, off, sz), st), \(out, res) => listConcat out res.samples)
 
 streamChunks (channels, cuts, st0, stepFn) =
-    done = foldList (cuts, { offset = 0, st = st0, ch = mapList (channels, \_ => []) }, \(acc, size) =>
-        match stepFn (sliceChannels (channels, acc.offset, size), acc.st)
-            Error _ => acc
-            Success res => { offset = satAdd acc.offset size, st = res.next, ch = joinChannels (acc.ch, res.channels) })
-    done.ch
+    foldChunks (cuts, st0, mapList (channels, \_ => []), \(off, sz, st) => stepFn (sliceChannels (channels, off, sz), st), \(ch, res) => joinChannels (ch, res.channels))
 
 streamGainChunks (channels, cuts, st0, stepFn) =
-    done = foldList (cuts, { offset = 0, st = st0, ch = mapList (channels, \_ => []), gains = [] }, \(acc, size) =>
-        match stepFn (sliceChannels (channels, acc.offset, size), acc.st)
-            Error _ => acc
-            Success res => { offset = satAdd acc.offset size, st = res.next, ch = joinChannels (acc.ch, res.channels), gains = listConcat acc.gains res.gains })
-    { channels = done.ch, gains = done.gains }
+    foldChunks (cuts, st0, { channels = mapList (channels, \_ => []), gains = [] }, \(off, sz, st) => stepFn (sliceChannels (channels, off, sz), st), \(cur, res) => { channels = joinChannels (cur.channels, res.channels), gains = listConcat cur.gains res.gains })
 
 xoverStreamChunks (channels, cuts, start) =
-    done = foldList (cuts, { offset = 0, held = start, bands = mapList (start.bands, \_ => mapList (channels, \_ => [])) }, \(acc, size) =>
-        match synth::Crossovers::streamBlock (sliceChannels (channels, acc.offset, size), acc.held)
-            Error _ => acc
-            Success res => { offset = satAdd acc.offset size, held = res.next, bands = mapList (toList (range (0, length acc.bands)), \b => joinChannels (listGet acc.bands b ?: [], listGet res.bands b ?: [])) })
-    done.bands
+    foldChunks (cuts, start, mapList (start.bands, \_ => mapList (channels, \_ => [])), \(off, sz, st) => synth::Crossovers::streamBlock (sliceChannels (channels, off, sz), st), \(bands, res) => mapList (toList (range (0, length bands)), \b => joinChannels (listGet bands b ?: [], listGet res.bands b ?: [])))
 
 mbStreamChunks (channels, cuts, start) =
-    done = foldList (cuts, { offset = 0, held = start, ch = mapList (channels, \_ => []), gains = mapList (start.configs, \_ => []) }, \(acc, size) =>
-        match synth::Multibands::streamBlock (sliceChannels (channels, acc.offset, size), acc.held)
-            Error _ => acc
-            Success res => { offset = satAdd acc.offset size, held = res.next, ch = joinChannels (acc.ch, res.channels), gains = joinChannels (acc.gains, res.bandGains) })
-    { channels = done.ch, gains = done.gains }
+    foldChunks (cuts, start, { channels = mapList (channels, \_ => []), gains = mapList (start.configs, \_ => []) }, \(off, sz, st) => synth::Multibands::streamBlock (sliceChannels (channels, off, sz), st), \(cur, res) => { channels = joinChannels (cur.channels, res.channels), gains = joinChannels (cur.gains, res.bandGains) })
 
 streamingMultibandJourney () =
     n = 256

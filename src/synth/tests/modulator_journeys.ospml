@@ -15,11 +15,7 @@ modulatorRates () = [44100.0, 48000.0, 96000.0]
 modulatorCuts () = [cuts512, [64, 64, 64, 64, 64, 64, 64, 64], [511, 1]]
 
 controlChunks (cuts, st0, stepFn) =
-    done = foldList (cuts, { held = st0, out = [] }, \(acc, size) =>
-        match stepFn (size, acc.held)
-            Error _ => acc
-            Success res => { held = res.next, out = listConcat acc.out res.control })
-    done.out
+    foldChunks (cuts, st0, [], \(_, sz, st) => stepFn (sz, st), \(out, res) => listConcat out res.control)
 
 floorOr (x, fallback) = match floatToInt (floor x)
     Error _ => fallback
@@ -54,12 +50,7 @@ followerRmsAndSensitivity () =
         forEachList ([1, 2, 3], \i => expectAt (out, i, 1.0)))
 
 followerChunks (samples, cuts, s) =
-    done = foldList (cuts, { offset = 0, held = EnvelopeFollowers::initial (), out = [] }, \(acc, size) =>
-        part = mapList (toList (range (acc.offset, acc.offset + size)), \i => listGet samples i ?: 0.0)
-        match EnvelopeFollowers::block (part, acc.held, s)
-            Error _ => acc
-            Success res => { offset = acc.offset + size, held = res.next, out = listConcat acc.out res.control })
-    done.out
+    foldChunks (cuts, EnvelopeFollowers::initial (), [], \(off, sz, st) => EnvelopeFollowers::block (synth::Channels::slice (samples, off, sz), st, s), \(out, res) => listConcat out res.control)
 
 followerPartitions () =
     samples = mapList (toList (range (0, 512)), \i => sineAt (0.7, 330.0, i) + sineAt (0.25, 1100.0, i))
@@ -85,12 +76,11 @@ followerRefusals () =
     good = followerCfg (rate, 0.01, 0.05, 0.01, 0.5, 1.0)
     badConfigs = [good(sampleRate = 4000.0), good(sampleRate = 400000.0), good(attack = -0.01), good(attack = 6.0), good(release = 0.0005), good(release = 11.0), good(window = 0.00005), good(window = 1.5), good(detector = -0.1), good(detector = 1.1), good(sensitivity = -0.1), good(sensitivity = 17.0)]
     forEachList (badConfigs, \bad => refusedWith (EnvelopeFollowers::follow ([0.5], bad), why))
-    refusedWith (EnvelopeFollowers::block ([0.5], { level = -0.1, meanSquare = 0.0 }, good), why)
-    refusedWith (EnvelopeFollowers::block ([0.5], { level = 0.0, meanSquare = -0.1 }, good), why)
-    refusedWith (EnvelopeFollowers::linked ([], good), why)
-    refusedWith (EnvelopeFollowers::linked ([[0.5], [0.5, 0.5]], good), why)
-    refusedWith (EnvelopeFollowers::follow ([floatDiv (0.0, 0.0)], good), "Every sample must be a finite number.")
-    refusedWith (EnvelopeFollowers::linked ([[0.5], [floatDiv (1.0, 0.0)]], good), "Every sample must be a finite number.")
+    forEachList ([{ level = -0.1, meanSquare = 0.0 }, { level = 0.0, meanSquare = -0.1 }], \badSt =>
+        refusedWith (EnvelopeFollowers::block ([0.5], badSt, good), why))
+    forEachList ([[], [[0.5], [0.5, 0.5]]], \badCh => refusedWith (EnvelopeFollowers::linked (badCh, good), why))
+    refusedWith (EnvelopeFollowers::follow ([floatDiv (0.0, 0.0)], good), finiteWhy)
+    refusedWith (EnvelopeFollowers::linked ([[0.5], [floatDiv (1.0, 0.0)]], good), finiteWhy)
 
 envelopeFollowerJourney () =
     forEachList (modulatorRates (), followerStepExact)
@@ -269,14 +259,11 @@ macroPartitionsAndRefusals () =
             expect (controlChunks (cuts, Smoothers::initial 0.1, \(size, st) => Macros::stream (size, st, 0.9, sm, false)), whole.control)))
     streamWhy = "A macro modulation source needs a non-negative frame count, amount and state in 0 to 1, and valid smoothing."
     curveWhy = "A macro curve needs an exponent of 0.25 to 4.0, finite endpoints and control amounts in 0 to 1."
-    refusedWith (Macros::stream (-1, Smoothers::initial 0.0, 0.5, sm, false), streamWhy)
-    refusedWith (Macros::stream (4, Smoothers::initial -0.1, 0.5, sm, false), streamWhy)
-    refusedWith (Macros::stream (4, Smoothers::initial 0.0, 1.1, sm, false), streamWhy)
+    forEachList ([{ n = -1, s = 0.0, a = 0.5 }, { n = 4, s = -0.1, a = 0.5 }, { n = 4, s = 0.0, a = 1.1 }], \b =>
+        refusedWith (Macros::stream (b.n, Smoothers::initial b.s, b.a, sm, false), streamWhy))
     refusedWith (Macros::stream (4, Smoothers::initial 0.0, 0.5, synth::SmootherConfig(sampleRate = rate, time = 0.0, linear = true), false), "Smoothing time must be 0.1 ms to 10 s at a valid rate.")
-    forEachList ([0.2, 4.5], \e => refusedWith (Macros::curved ([0.5], 0.0, 1.0, e), curveWhy))
-    refusedWith (Macros::curved ([-0.1], 0.0, 1.0, 1.0), curveWhy)
-    refusedWith (Macros::curved ([1.1], 0.0, 1.0, 1.0), curveWhy)
-    refusedWith (Macros::curved ([0.5], floatDiv (0.0, 0.0), 1.0, 1.0), curveWhy)
+    forEachList ([{ xs = [0.5], lo = 0.0, e = 0.2 }, { xs = [0.5], lo = 0.0, e = 4.5 }, { xs = [-0.1], lo = 0.0, e = 1.0 }, { xs = [1.1], lo = 0.0, e = 1.0 }, { xs = [0.5], lo = floatDiv (0.0, 0.0), e = 1.0 }], \b =>
+        refusedWith (Macros::curved (b.xs, b.lo, 1.0, b.e), curveWhy))
 
 macroSourceJourney () =
     forEachList (modulatorRates (), macroStreamRates)
