@@ -1,0 +1,222 @@
+// [DAW-TRANSPORT-MIDI-CLOCK] Sample-accurate 24-PPQN MIDI clock generator (zero drift),
+// MIDI 1.0 System Realtime / Song Position Pointer byte codec and external PLL clock follower.
+namespace synth
+
+(** Pure 24-PPQN MIDI clock generator, MIDI 1.0 wire codec (0xF8/0xFA/0xFB/0xFC/0xF2) and
+    external clock PLL follower [DAW-TRANSPORT-MIDI-CLOCK]. *)
+module MidiClocks
+    ppqn = 24.0
+
+    maxSpp = 16383
+
+    minBpm = 20.0
+
+    maxBpm = 400.0
+
+    clockByte = 248
+
+    startByte = 250
+
+    continueByte = 251
+
+    stopByte = 252
+
+    sppByte = 242
+
+    sppWhy = "MIDI Song Position Pointer must be 0 to 16383 sixteenth notes."
+
+    decodeWhy = "Invalid MIDI clock message bytes."
+
+    genWhy = "MIDI clock generation needs tempo 20 to 400 BPM, rate 8 to 384 kHz and non-negative frame counts."
+
+    followWhy = "MIDI clock follower needs rate 8 to 384 kHz, tempo 20 to 400 BPM and non-negative monotonic frames."
+
+    (** Encode a `MidiClockMessage` into exact MIDI 1.0 bytes (0xF8/0xFA/0xFB/0xFC or 3-byte 0xF2 SPP) [DAW-TRANSPORT-MIDI-CLOCK].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => MidiClocks::encode MidiTimingClock)} ${arithmetic (\() => MidiClocks::encode (MidiSongPosition(sixteenths = 130)))}"
+    ```
+    ```output
+    Success([248]) Success([242, 2, 1])
+    ```
+    *)
+    export encode message = match message
+        MidiTimingClock => Success(value = [clockByte])
+        MidiStart => Success(value = [startByte])
+        MidiContinue => Success(value = [continueByte])
+        MidiStop => Success(value = [stopByte])
+        MidiSongPosition s => match s >= 0 && s <= maxSpp
+            false => Error(message = InvalidConfiguration(detail = sppWhy))
+            true => Success(value = [sppByte, s % 128, intDiv s 128])
+
+    (** Decode MIDI 1.0 System Realtime / Song Position Pointer bytes back into a `MidiClockMessage` [DAW-TRANSPORT-MIDI-CLOCK].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => MidiClocks::decode [242, 2, 1])} ${arithmetic (\() => MidiClocks::decode [99])}"
+    ```
+    ```output
+    Success(MidiSongPosition { sixteenths: 130 }) Error(InvalidConfiguration { detail: "Invalid MIDI clock message bytes." })
+    ```
+    *)
+    export decode bytes = match bytes
+        [b] => match b
+            248 => Success(value = MidiTimingClock)
+            250 => Success(value = MidiStart)
+            251 => Success(value = MidiContinue)
+            252 => Success(value = MidiStop)
+            _ => Error(message = InvalidConfiguration(detail = decodeWhy))
+        [242, lsb, msb] => match lsb >= 0 && lsb <= 127 && msb >= 0 && msb <= 127
+            false => Error(message = InvalidConfiguration(detail = decodeWhy))
+            true => Success(value = MidiSongPosition(sixteenths = satAdd lsb (satMul msb 128)))
+        _ => Error(message = InvalidConfiguration(detail = decodeWhy))
+
+    (** Idle MIDI clock generator state [DAW-TRANSPORT-MIDI-CLOCK].
+    # Examples
+    ```osprey
+    print "${MidiClocks::initialGen}"
+    ```
+    ```output
+    { running: false, totalFrames: 0, emittedClocks: 0 }
+    ```
+    *)
+    export initialGen = MidiClockGen(running = false, totalFrames = 0, emittedClocks = 0)
+
+    (** Start clock generation from beat 0, emitting `MidiStart` at `frame` [DAW-TRANSPORT-MIDI-CLOCK].
+    # Examples
+    ```osprey
+    print "${Outcomes::carried (MidiClocks::start 0, \r => Success(value = r.next.running))}"
+    ```
+    ```output
+    Success(true)
+    ```
+    *)
+    export start frame = match frame >= 0
+        false => Error(message = InvalidConfiguration(detail = genWhy))
+        true => Success(value = { events = [MidiClockEvent(frame = frame, message = MidiStart)], next = MidiClockGen(running = true, totalFrames = 0, emittedClocks = 0) })
+
+    tickFrame (clockIndex, bpm, rate) = floatToInt (ceil (floatDiv (toFloat clockIndex * 60.0 * rate, ppqn * bpm))) ?: 0
+
+    (** Continue clock generation from `sixteenths`, emitting `MidiSongPosition` + `MidiContinue` at `frame` [DAW-TRANSPORT-MIDI-CLOCK].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (MidiClocks::continueFrom (0, 16, 120.0, 48000.0), \r => Success(value = r.next.emittedClocks)))}"
+    ```
+    ```output
+    Success(96)
+    ```
+    *)
+    export continueFrom (frame, sixteenths, bpm, rate) = match frame >= 0 && sixteenths >= 0 && sixteenths <= maxSpp && Ranges::within (bpm, minBpm, maxBpm) && Ranges::audioRate rate
+        false => Error(message = InvalidConfiguration(detail = genWhy))
+        true =>
+            clocks = satMul sixteenths 6
+            origin = tickFrame (clocks, bpm, rate)
+            evs = [MidiClockEvent(frame = frame, message = MidiSongPosition(sixteenths = sixteenths)), MidiClockEvent(frame = frame, message = MidiContinue)]
+            Success(value = { events = evs, next = MidiClockGen(running = true, totalFrames = origin, emittedClocks = clocks) })
+
+    (** Stop clock generation, emitting `MidiStop` at `frame` [DAW-TRANSPORT-MIDI-CLOCK].
+    # Examples
+    ```osprey
+    print "${Outcomes::carried (MidiClocks::stop (MidiClocks::initialGen, 0), \r => Success(value = r.next.running))}"
+    ```
+    ```output
+    Success(false)
+    ```
+    *)
+    export stop (prior: MidiClockGen, frame) = match frame >= 0
+        false => Error(message = InvalidConfiguration(detail = genWhy))
+        true => Success(value = { events = [MidiClockEvent(frame = frame, message = MidiStop)], next = prior(running = false) })
+
+    collectTicks (k, baseFrame, endFrame, bpm, rate, acc) =
+        pos = tickFrame (k, bpm, rate)
+        match pos < endFrame
+            false => { nextK = k, events = listReverse acc }
+            true =>
+                local = match pos >= baseFrame
+                    true => satSub pos baseFrame
+                    false => 0
+                collectTicks (satAdd k 1, baseFrame, endFrame, bpm, rate, listPrepend acc (MidiClockEvent(frame = local, message = MidiTimingClock)))
+
+    (** Generate sample-accurate 24-PPQN `MidiTimingClock` events for a block of `frames` samples with
+        zero cumulative drift across arbitrary block splits [DAW-TRANSPORT-MIDI-CLOCK].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (MidiClocks::start 0, \s => Outcomes::carried (MidiClocks::generateBlock (s.next, 120.0, 48000.0, 3000), \r => Success(value = length r.events))))}"
+    ```
+    ```output
+    Success(3)
+    ```
+    *)
+    export generateBlock (prior: MidiClockGen, bpm, rate, frames) = match Ranges::within (bpm, minBpm, maxBpm) && Ranges::audioRate rate && frames >= 0 && prior.totalFrames >= 0 && prior.emittedClocks >= 0
+        false => Error(message = InvalidConfiguration(detail = genWhy))
+        true => match prior.running && frames > 0
+            false => Success(value = { events = [], next = prior })
+            true =>
+                endFrame = satAdd prior.totalFrames frames
+                got = collectTicks (prior.emittedClocks, prior.totalFrames, endFrame, bpm, rate, [])
+                Success(value = { events = got.events, next = MidiClockGen(running = true, totalFrames = endFrame, emittedClocks = got.nextK) })
+
+    (** Initial external MIDI clock PLL follower state seeded at `defaultBpm` [DAW-TRANSPORT-MIDI-CLOCK].
+    # Examples
+    ```osprey
+    print "${Outcomes::carried (MidiClocks::initialFollower 120.0, \f => Success(value = f.bpm))}"
+    ```
+    ```output
+    Success(120.0)
+    ```
+    *)
+    export initialFollower defaultBpm = match Ranges::within (defaultBpm, minBpm, maxBpm)
+        false => Error(message = InvalidConfiguration(detail = followWhy))
+        true => Success(value = MidiClockFollower(running = false, lastClockFrame = -1, clockCount = 0, bpm = defaultBpm, positionSixteenths = 0))
+
+    stepFollow (st: MidiClockFollower, ev: MidiClockEvent, rate) = match ev.message
+        MidiStart => st(running = true, lastClockFrame = -1, clockCount = 0, positionSixteenths = 0)
+        MidiContinue => st(running = true, lastClockFrame = -1)
+        MidiStop => st(running = false, lastClockFrame = -1)
+        MidiSongPosition s => st(positionSixteenths = s, clockCount = satMul s 6)
+        MidiTimingClock =>
+            nextBpm = match st.lastClockFrame >= 0 && ev.frame > st.lastClockFrame
+                false => st.bpm
+                true =>
+                    inst = FitMath::clip (floatDiv (60.0 * rate, ppqn * toFloat (satSub ev.frame st.lastClockFrame)), minBpm, maxBpm)
+                    match st.clockCount <= 1
+                        true => inst
+                        false => st.bpm + 0.25 * (inst - st.bpm)
+            nextCount = match st.running
+                true => satAdd st.clockCount 1
+                false => st.clockCount
+            MidiClockFollower(running = st.running, lastClockFrame = ev.frame, clockCount = nextCount, bpm = nextBpm, positionSixteenths = intDiv nextCount 6)
+
+    (** Feed timestamped external `MidiClockEvent`s into the PLL follower, locking onto external tempo
+        and tracking transport state & sixteenth-note song position [DAW-TRANSPORT-MIDI-CLOCK].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    evs = [MidiClockEvent(frame = 0, message = MidiStart), MidiClockEvent(frame = 0, message = MidiTimingClock), MidiClockEvent(frame = 1000, message = MidiTimingClock)]
+    print "${arithmetic (\() => Outcomes::carried (MidiClocks::initialFollower 100.0, \f => Outcomes::carried (MidiClocks::followEvents (f, evs, 48000.0), \r => Success(value = r.bpm))))}"
+    ```
+    ```output
+    Success(120.0)
+    ```
+    *)
+    export followEvents (prior: MidiClockFollower, events, rate) = match Ranges::audioRate rate && Ranges::within (prior.bpm, minBpm, maxBpm) && foldList (events, true, \(ok, ev) => ok && ev.frame >= 0)
+        false => Error(message = InvalidConfiguration(detail = followWhy))
+        true => Success(value = foldList (events, prior, \(st, ev) => stepFollow (st, ev, rate)))
