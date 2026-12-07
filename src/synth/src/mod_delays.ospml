@@ -44,20 +44,16 @@ module ModDelays
         Error _ => 0.0
         Success v => v
 
-    stepChorus (acc, inL, inR, c, stepPhase) =
-        delL = floatDiv ((c.delayMs + c.depthMs * Waves::sine acc.phase) * c.sampleRate, msPerSec)
-        delR = floatDiv ((c.delayMs + c.depthMs * Waves::sine (Waves::wrap (acc.phase + 0.25))) * c.sampleRate, msPerSec)
-        wetL = readTap (acc.leftLine, delL)
-        wetR = readTap (acc.rightLine, delR)
-        nextL = DelayLines::push (acc.leftLine, inL + c.feedback * wetL)
-        nextR = DelayLines::push (acc.rightLine, inR + c.feedback * wetR)
-        outL = Interpolation::linear (inL, wetL, c.mix)
-        outR = Interpolation::linear (inR, wetR, c.mix)
-        { leftLine = nextL, rightLine = nextR, phase = Waves::wrap (acc.phase + stepPhase), outL = listPrepend acc.outL outL, outR = listPrepend acc.outR outR }
+    stepChorus (st: ChorusState, inL, inR, c, stepPhase) =
+        delL = floatDiv ((c.delayMs + c.depthMs * Waves::sine st.phase) * c.sampleRate, msPerSec)
+        delR = floatDiv ((c.delayMs + c.depthMs * Waves::sine (Waves::wrap (st.phase + 0.25))) * c.sampleRate, msPerSec)
+        wetL = readTap (st.leftLine, delL)
+        wetR = readTap (st.rightLine, delR)
+        nextL = DelayLines::push (st.leftLine, inL + c.feedback * wetL)
+        nextR = DelayLines::push (st.rightLine, inR + c.feedback * wetR)
+        { left = Interpolation::linear (inL, wetL, c.mix), right = Interpolation::linear (inR, wetR, c.mix), next = ChorusState(leftLine = nextL, rightLine = nextR, phase = Waves::wrap (st.phase + stepPhase)) }
 
     isStereo channels = length channels == 2 && Channels::aligned channels
-
-    runStereoBlock (valid, why, channels, run) = Channels::checkedBlock (valid, why, isStereo channels, stereoWhy, channels, \() => run (listGet channels 0 ?: [], listGet channels 1 ?: []))
 
     (** Stream a stereo block `[left, right]` through quadrature BBD chorus/flanger state `prior`,
         bit-identical across arbitrary block splits [SYNTH-DSP].
@@ -74,12 +70,9 @@ module ModDelays
     Success([[0.5], [-0.25]])
     ```
     *)
-    export chorusBlock (channels, prior: ChorusState, c: ChorusConfig) = runStereoBlock (chorusValid c, chorusWhy, channels, \(leftIn, rightIn) =>
+    export chorusBlock (channels, prior: ChorusState, c: ChorusConfig) = Channels::checkedBlock (chorusValid c, chorusWhy, isStereo channels, stereoWhy, channels, \() =>
         stepPhase = floatDiv (c.rateHz, c.sampleRate)
-        start = { leftLine = prior.leftLine, rightLine = prior.rightLine, phase = prior.phase, outL = [], outR = [] }
-        done = foldList (toList (range (0, length leftIn)), start, \(acc, i) =>
-            stepChorus (acc, listGet leftIn i ?: 0.0, listGet rightIn i ?: 0.0, c, stepPhase))
-        Success(value = { channels = [listReverse done.outL, listReverse done.outR], next = ChorusState(leftLine = done.leftLine, rightLine = done.rightLine, phase = done.phase) }))
+        Channels::streamStereo (channels, prior, \(st, l, r) => stepChorus (st, l, r, c, stepPhase)))
 
     (** Allocate silent initial stereo ping-pong tape delay lines [SYNTH-DSP].
     # Examples
@@ -102,22 +95,16 @@ module ModDelays
                 Outcomes::carried (DelayLines::prepare (msToCap (c.rightMs, c.sampleRate)), \right =>
                     Success(value = PingPongState(leftLine = left, rightLine = right, dampLeft = 0.0, dampRight = 0.0))))
 
-    damped (wet, prev, coeff) = match coeff <= 0.0
-        true => wet
-        false => NonlinearMath::damp (wet, prev, coeff)
-
-    stepPingPong (acc, inL, inR, c, delL, delR, dampCoeff) =
-        wetL = readTap (acc.leftLine, delL)
-        wetR = readTap (acc.rightLine, delR)
-        dL = damped (wetL, acc.dampLeft, dampCoeff)
-        dR = damped (wetR, acc.dampRight, dampCoeff)
+    stepPingPong (st: PingPongState, inL, inR, c, delL, delR, dampCoeff) =
+        wetL = readTap (st.leftLine, delL)
+        wetR = readTap (st.rightLine, delR)
+        dL = NonlinearMath::optionalDamp (wetL, st.dampLeft, dampCoeff)
+        dR = NonlinearMath::optionalDamp (wetR, st.dampRight, dampCoeff)
         fbL = c.feedback * ((1.0 - c.crossFeed) * dL + c.crossFeed * dR)
         fbR = c.feedback * ((1.0 - c.crossFeed) * dR + c.crossFeed * dL)
-        nextL = DelayLines::push (acc.leftLine, inL + fbL)
-        nextR = DelayLines::push (acc.rightLine, inR + fbR)
-        outL = Interpolation::linear (inL, wetL, c.mix)
-        outR = Interpolation::linear (inR, wetR, c.mix)
-        { leftLine = nextL, rightLine = nextR, dampLeft = dL, dampRight = dR, outL = listPrepend acc.outL outL, outR = listPrepend acc.outR outR }
+        nextL = DelayLines::push (st.leftLine, inL + fbL)
+        nextR = DelayLines::push (st.rightLine, inR + fbR)
+        { left = Interpolation::linear (inL, wetL, c.mix), right = Interpolation::linear (inR, wetR, c.mix), next = PingPongState(leftLine = nextL, rightLine = nextR, dampLeft = dL, dampRight = dR) }
 
     (** Stream a stereo block `[left, right]` through damped stereo ping-pong tape delay state `prior`,
         bit-identical across arbitrary block splits [SYNTH-DSP].
@@ -134,13 +121,8 @@ module ModDelays
     Success([[0.5], [-0.25]])
     ```
     *)
-    export pingPongBlock (channels, prior: PingPongState, c: PingPongConfig) = runStereoBlock (pingPongValid c, pingPongWhy, channels, \(leftIn, rightIn) =>
+    export pingPongBlock (channels, prior: PingPongState, c: PingPongConfig) = Channels::checkedBlock (pingPongValid c, pingPongWhy, isStereo channels, stereoWhy, channels, \() =>
         delL = floatDiv (c.leftMs * c.sampleRate, msPerSec)
         delR = floatDiv (c.rightMs * c.sampleRate, msPerSec)
-        dampCoeff = match c.dampHz > 0.0
-            true => NonlinearMath::dcCoefficient (c.dampHz, c.sampleRate)
-            false => 0.0
-        start = { leftLine = prior.leftLine, rightLine = prior.rightLine, dampLeft = prior.dampLeft, dampRight = prior.dampRight, outL = [], outR = [] }
-        done = foldList (toList (range (0, length leftIn)), start, \(acc, i) =>
-            stepPingPong (acc, listGet leftIn i ?: 0.0, listGet rightIn i ?: 0.0, c, delL, delR, dampCoeff))
-        Success(value = { channels = [listReverse done.outL, listReverse done.outR], next = PingPongState(leftLine = done.leftLine, rightLine = done.rightLine, dampLeft = done.dampLeft, dampRight = done.dampRight) }))
+        dampCoeff = NonlinearMath::optionalDcCoeff (c.dampHz, c.sampleRate)
+        Channels::streamStereo (channels, prior, \(st, l, r) => stepPingPong (st, l, r, c, delL, delR, dampCoeff)))

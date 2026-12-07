@@ -44,14 +44,13 @@ module Phasers
             { sig = y, ins = listAppend acc.ins acc.sig, outs = listAppend acc.outs y })
         done
 
-    stepFrame (acc, inL, inR, c, stepPhase) =
-        cL = allpassCoeff (sweepHz (c, acc.phase), c.sampleRate)
-        cR = allpassCoeff (sweepHz (c, Waves::wrap (acc.phase + c.stereoPhase)), c.sampleRate)
-        resL = cascadeOne (inL + c.feedback * NonlinearMath::tanh acc.fbLeft, acc.leftIn, acc.leftOut, cL, c.stages)
-        resR = cascadeOne (inR + c.feedback * NonlinearMath::tanh acc.fbRight, acc.rightIn, acc.rightOut, cR, c.stages)
-        outL = Interpolation::linear (inL, resL.sig, c.mix)
-        outR = Interpolation::linear (inR, resR.sig, c.mix)
-        { leftIn = resL.ins, leftOut = resL.outs, rightIn = resR.ins, rightOut = resR.outs, fbLeft = resL.sig, fbRight = resR.sig, phase = Waves::wrap (acc.phase + stepPhase), outL = listPrepend acc.outL outL, outR = listPrepend acc.outR outR }
+    stepFrame (st: PhaserState, inL, inR, c, stepPhase) =
+        cL = allpassCoeff (sweepHz (c, st.phase), c.sampleRate)
+        cR = allpassCoeff (sweepHz (c, Waves::wrap (st.phase + c.stereoPhase)), c.sampleRate)
+        resL = cascadeOne (inL + c.feedback * NonlinearMath::tanh st.fbLeft, st.leftIn, st.leftOut, cL, c.stages)
+        resR = cascadeOne (inR + c.feedback * NonlinearMath::tanh st.fbRight, st.rightIn, st.rightOut, cR, c.stages)
+        next = PhaserState(leftIn = resL.ins, leftOut = resL.outs, rightIn = resR.ins, rightOut = resR.outs, fbLeft = resL.sig, fbRight = resR.sig, phase = Waves::wrap (st.phase + stepPhase))
+        { left = Interpolation::linear (inL, resL.sig, c.mix), right = Interpolation::linear (inR, resR.sig, c.mix), next = next }
 
     validState (channels, prior: PhaserState, stages) = length channels == 2 && Channels::aligned channels && length prior.leftIn == stages && length prior.leftOut == stages && length prior.rightIn == stages && length prior.rightOut == stages
 
@@ -70,16 +69,6 @@ module Phasers
     Success([[0.5], [-0.25]])
     ```
     *)
-    export block (channels, prior: PhaserState, c: PhaserConfig) = match validConfig c
-        false => Error(message = InvalidConfiguration(detail = why))
-        true => match validState (channels, prior, c.stages)
-            false => Error(message = IncompatibleLayout(detail = stereoWhy))
-            true => Channels::finite (channels, \() =>
-                leftIn = listGet channels 0 ?: []
-                rightIn = listGet channels 1 ?: []
-                stepPhase = floatDiv (c.rateHz, c.sampleRate)
-                start = { leftIn = prior.leftIn, leftOut = prior.leftOut, rightIn = prior.rightIn, rightOut = prior.rightOut, fbLeft = prior.fbLeft, fbRight = prior.fbRight, phase = prior.phase, outL = [], outR = [] }
-                done = foldList (toList (range (0, length leftIn)), start, \(acc, i) =>
-                    stepFrame (acc, listGet leftIn i ?: 0.0, listGet rightIn i ?: 0.0, c, stepPhase))
-                next = PhaserState(leftIn = done.leftIn, leftOut = done.leftOut, rightIn = done.rightIn, rightOut = done.rightOut, fbLeft = done.fbLeft, fbRight = done.fbRight, phase = done.phase)
-                Success(value = { channels = [listReverse done.outL, listReverse done.outR], next = next }))
+    export block (channels, prior: PhaserState, c: PhaserConfig) = Channels::checkedBlock (validConfig c, why, validState (channels, prior, c.stages), stereoWhy, channels, \() =>
+        stepPhase = floatDiv (c.rateHz, c.sampleRate)
+        Channels::streamStereo (channels, prior, \(st, l, r) => stepFrame (st, l, r, c, stepPhase)))
