@@ -15,78 +15,64 @@ polyAdv (pool, dt) = match PolyVoices::advance (pool, dt)
     Error _ => pool
     Success next => next
 
+polyPlay (pool, events) = foldList (events, pool, \(p, e) => polyOn (p, e.n, e.v))
+
+polySlot (pool, idx) = listGet pool.voices idx ?: synth::PolyVoiceSlot(id = 0, stage = synth::VoiceIdle, note = -1, velocity = 0.0, currentNote = 0.0, age = 0.0, gateCount = 0)
+
+polyWith (maxV, mode, bend, glide, check) = succeeds (PolyVoices::prepare (polyCfg (maxV, mode, bend, glide)), check)
+
 polyStealingPolicies () =
     // StealOldest: 3 voices, fill C4 (age 0.3), E4 (age 0.2), G4 (age 0.1) -> B4 steals C4!
-    succeeds (PolyVoices::prepare (polyCfg (3, synth::StealOldest, 2.0, 0.0)), \p0 =>
-        p1 = polyAdv (polyOn (p0, 60, 0.8), 0.1)
-        p2 = polyAdv (polyOn (p1, 64, 0.8), 0.1)
-        p3 = polyAdv (polyOn (p2, 67, 0.8), 0.1)
+    polyWith (3, synth::StealOldest, 2.0, 0.0, \p0 =>
+        p3 = foldList ([60, 64, 67], p0, \(p, n) => polyAdv (polyOn (p, n, 0.8), 0.1))
         p4 = polyOn (p3, 71, 0.9)
-        expect (p4.stolenCount, 1)
-        expect (activeNotes p4, [71, 64, 67])
+        expect ({ s = p4.stolenCount, notes = activeNotes p4 }, { s = 1, notes = [71, 64, 67] })
         // Releasing voice (67) is stolen BEFORE older held voice (64)!
         p5 = polyOn (PolyVoices::noteOff (p4, 67), 72, 0.9)
-        expect (p5.stolenCount, 2)
-        expect (activeNotes p5, [71, 64, 72])
+        expect ({ s = p5.stolenCount, notes = activeNotes p5 }, { s = 2, notes = [71, 64, 72] })
         // Freeing voice 0 returns active count to 2.
         expect (length (PolyVoices::activeVoices (PolyVoices::freeVoice (p5, 0))), 2))
-    // StealQuietest: steals velocity 0.2 over 0.9 and 0.7!
-    succeeds (PolyVoices::prepare (polyCfg (3, synth::StealQuietest, 2.0, 0.0)), \p0 =>
-        p = polyOn (polyOn (polyOn (polyOn (p0, 60, 0.9), 64, 0.2), 67, 0.7), 72, 0.8)
-        expect (activeNotes p, [60, 72, 67]))
-    // StealLowest vs StealHighest on [48, 60, 72] + 64:
-    succeeds (PolyVoices::prepare (polyCfg (3, synth::StealLowest, 2.0, 0.0)), \p0 =>
-        p = polyOn (polyOn (polyOn (polyOn (p0, 48, 0.8), 60, 0.8), 72, 0.8), 64, 0.8)
-        expect (activeNotes p, [64, 60, 72]))
-    succeeds (PolyVoices::prepare (polyCfg (3, synth::StealHighest, 2.0, 0.0)), \p0 =>
-        p = polyOn (polyOn (polyOn (polyOn (p0, 48, 0.8), 60, 0.8), 72, 0.8), 64, 0.8)
-        expect (activeNotes p, [48, 60, 64]))
+    // StealQuietest, StealLowest and StealHighest policies!
+    stealCases = [
+    { mode = synth::StealQuietest, evs = [{ n = 60, v = 0.9 }, { n = 64, v = 0.2 }, { n = 67, v = 0.7 }, { n = 72, v = 0.8 }], want = [60, 72, 67] },
+    { mode = synth::StealLowest, evs = [{ n = 48, v = 0.8 }, { n = 60, v = 0.8 }, { n = 72, v = 0.8 }, { n = 64, v = 0.8 }], want = [64, 60, 72] },
+    { mode = synth::StealHighest, evs = [{ n = 48, v = 0.8 }, { n = 60, v = 0.8 }, { n = 72, v = 0.8 }, { n = 64, v = 0.8 }], want = [48, 60, 64] }
+    ]
+    forEachList (stealCases, \row => polyWith (3, row.mode, 2.0, 0.0, \p0 => expect (activeNotes (polyPlay (p0, row.evs)), row.want)))
 
 polyLegatoSustainAndBend () =
     // MonoLegato: C4 -> E4 -> G4 keeps gateCount=1, glides smoothly from 60 toward 64; lifting G4 returns to E4!
-    succeeds (PolyVoices::prepare (polyCfg (1, synth::MonoLegato, 12.0, 0.1)), \p0 =>
-        p1 = polyOn (p0, 60, 0.8)
-        p2 = polyOn (p1, 64, 0.8)
-        v2 = listGet p2.voices 0 ?: synth::PolyVoiceSlot(id = 0, stage = synth::VoiceIdle, note = -1, velocity = 0.0, currentNote = 0.0, age = 0.0, gateCount = 0)
-        expect (v2.gateCount, 1)
-        expect (v2.note, 64)
+    polyWith (1, synth::MonoLegato, 12.0, 0.1, \p0 =>
+        p2 = polyPlay (p0, [{ n = 60, v = 0.8 }, { n = 64, v = 0.8 }])
+        v2 = polySlot (p2, 0)
+        expect ({ g = v2.gateCount, n = v2.note }, { g = 1, n = 64 })
         near (v2.currentNote, 60.0, 0.0001)
         // After 0.1 s (one time constant), currentNote = 64 - 4 * e^-1 = 62.5285!
         p2g = polyAdv (p2, 0.1)
-        v2g = listGet p2g.voices 0 ?: v2
-        near (v2g.currentNote, 64.0 - 4.0 * exp (-1.0), 0.001)
+        near ((polySlot (p2g, 0)).currentNote, 64.0 - 4.0 * exp (-1.0), 0.001)
         // Press G4 (67), then lift G4 -> returns cleanly to held E4 (64)!
         p3 = PolyVoices::noteOff (polyOn (p2g, 67, 0.8), 67)
         expect (activeNotes p3, [64])
         // Pitch bend +1.0 with bendRange=12 doubles A4 (69 -> 81 = 880 Hz)!
-        succeeds (PolyVoices::setPitchBend (p3, 1.0), \bent =>
-            a4 = v2(currentNote = 69.0)
-            near (PolyVoices::voiceFrequency (bent, a4), 880.0, 0.01)))
+        succeeds (PolyVoices::setPitchBend (p3, 1.0), \bent => near (PolyVoices::voiceFrequency (bent, v2(currentNote = 69.0)), 880.0, 0.01)))
     // CC64 Sustain pedal: hold pedal, play C4+E4, lift C4 (becomes VoiceSustained while E4 stays VoiceHeld),
     // release pedal -> C4 becomes VoiceReleasing while E4 stays VoiceHeld!
-    succeeds (PolyVoices::prepare (polyCfg (4, synth::StealOldest, 2.0, 0.0)), \p0 =>
-        p1 = polyOn (polyOn (PolyVoices::setSustainPedal (p0, true), 60, 0.8), 64, 0.8)
-        p2 = PolyVoices::noteOff (p1, 60)
-        v0 = listGet p2.voices 0 ?: synth::PolyVoiceSlot(id = 0, stage = synth::VoiceIdle, note = -1, velocity = 0.0, currentNote = 0.0, age = 0.0, gateCount = 0)
-        v1 = listGet p2.voices 1 ?: v0
-        expect (v0.stage, synth::VoiceSustained)
-        expect (v1.stage, synth::VoiceHeld)
+    polyWith (4, synth::StealOldest, 2.0, 0.0, \p0 =>
+        p2 = PolyVoices::noteOff (polyPlay (PolyVoices::setSustainPedal (p0, true), [{ n = 60, v = 0.8 }, { n = 64, v = 0.8 }]), 60)
+        expect ([(polySlot (p2, 0)).stage, (polySlot (p2, 1)).stage], [synth::VoiceSustained, synth::VoiceHeld])
         p3 = PolyVoices::setSustainPedal (p2, false)
-        expect ((listGet p3.voices 0 ?: v0).stage, synth::VoiceReleasing)
-        expect ((listGet p3.voices 1 ?: v0).stage, synth::VoiceHeld)
+        expect ([(polySlot (p3, 0)).stage, (polySlot (p3, 1)).stage], [synth::VoiceReleasing, synth::VoiceHeld])
         // allNotesOff releases all voices and clears heldStack.
         pOff = PolyVoices::allNotesOff p3
         expect (pOff.heldStack, [])
-        expect ((listGet pOff.voices 1 ?: v0).stage, synth::VoiceReleasing))
-    // Refusals.
+        expect ((polySlot (pOff, 1)).stage, synth::VoiceReleasing)
+        forEachList ([{ n = -1, v = 0.5 }, { n = 128, v = 0.5 }, { n = 60, v = -0.1 }, { n = 60, v = 1.5 }], \b =>
+            refusedWith (PolyVoices::noteOn (p0, b.n, b.v), "Note must be 0 to 127 and velocity 0 to 1."))
+        refusedWith (PolyVoices::setPitchBend (p0, 1.5), "Pitch bend must lie in -1 to 1.")
+        refusedWith (PolyVoices::advance (p0, -0.1), "Advance delta time must be 0 to 10 seconds."))
     cWhy = "A poly voice pool needs 1 to 16 voices, bendRange 0 to 24 semitones and glideSeconds 0 to 5 s."
     forEachList ([polyCfg (0, synth::StealOldest, 2.0, 0.0), polyCfg (17, synth::StealOldest, 2.0, 0.0), polyCfg (4, synth::StealOldest, 30.0, 0.0), polyCfg (4, synth::StealOldest, 2.0, 6.0)], \bad =>
         refusedWith (PolyVoices::prepare bad, cWhy))
-    succeeds (PolyVoices::prepare (polyCfg (4, synth::StealOldest, 2.0, 0.0)), \p =>
-        forEachList ([{ n = -1, v = 0.5 }, { n = 128, v = 0.5 }, { n = 60, v = -0.1 }, { n = 60, v = 1.5 }], \b =>
-            refusedWith (PolyVoices::noteOn (p, b.n, b.v), "Note must be 0 to 127 and velocity 0 to 1."))
-        refusedWith (PolyVoices::setPitchBend (p, 1.5), "Pitch bend must lie in -1 to 1.")
-        refusedWith (PolyVoices::advance (p, -0.1), "Advance delta time must be 0 to 10 seconds."))
 
 polyVoiceJourney () =
     polyStealingPolicies ()
