@@ -1,0 +1,53 @@
+// [DAW-DYNAMICS] DeEssers E2E journey: split-band attenuating harsh 7.5 kHz sibilance while leaving
+// 300 Hz vocal fundamental untouched (< 0.5 dB change!), rangeDb floor cap preventing lisping, listen
+// mode isolating sibilant band, wideband mode ducking full signal, bit-exact block splits and refusals.
+import synth::DeEssers
+
+deEssCfg (freq, thresh, ratio, rangeDb, mode, listen) = synth::DeEsserConfig(sampleRate = rate, frequency = freq, threshold = thresh, ratio = ratio, rangeDb = rangeDb, attack = 0.002, release = 0.03, mode = mode, listen = listen)
+
+deEsserSplitAndListen () =
+    // Vocal fundamental (300 Hz) + harsh sibilance (7500 Hz) on 4096 samples.
+    warm = [sines (4096, 0.6, 300.0)]
+    harsh = [sines (4096, 0.7, 7500.0)]
+    splitCfg = deEssCfg (4500.0, -24.0, 8.0, 10.0, synth::SplitBandDeEss, false)
+    // Pure 300 Hz vocal fundamental stays completely untouched (gain == 1.0, RMS within 0.2 dB)!
+    succeeds (DeEssers::process (warm, splitCfg), \wRes =>
+        near (dynRms (listGet wRes.channels 0 ?: [], 2048), dynRms (listGet warm 0 ?: [], 2048), 0.2)
+        nearAt (wRes.gains, 4000, 1.0, 0.01))
+    // Harsh 7500 Hz sibilance gets attenuated strongly (> 6 dB), yet strictly capped by rangeDb (<= 10.5 dB)!
+    succeeds (DeEssers::process (harsh, splitCfg), \hRes =>
+        drop = dynRms (listGet harsh 0 ?: [], 2048) - dynRms (listGet hRes.channels 0 ?: [], 2048)
+        expect (drop > 6.0 && drop < 10.5, true))
+    // Combined signal (300 Hz + 7500 Hz): SplitBand keeps 300 Hz intact while Wideband ducks BOTH 300 Hz & 7500 Hz!
+    combo = [twoSines (4096, 0.5, 300.0, 0.7, 7500.0)]
+    wideCfg = splitCfg(mode = synth::WidebandDeEss)
+    succeeds (DeEssers::process (combo, splitCfg), \sp =>
+        succeeds (DeEssers::process (combo, wideCfg), \wb =>
+            // Measure 300 Hz bin (bin 6? Use 750 Hz + 7500 Hz? Even simpler: split output is significantly louder than wideband because 300 Hz is untouched!)
+            expect (dynRms (listGet sp.channels 0 ?: [], 2048) - dynRms (listGet wb.channels 0 ?: [], 2048) > 3.0, true)))
+    // Listen mode isolates 7500 Hz and rejects 300 Hz by > 30 dB!
+    listenCfg = splitCfg(listen = true)
+    succeeds (DeEssers::process (warm, listenCfg), \lWarm =>
+        succeeds (DeEssers::process (harsh, listenCfg), \lHarsh =>
+            expect (dynRms (listGet lHarsh.channels 0 ?: [], 2048) - dynRms (listGet lWarm.channels 0 ?: [], 2048) > 30.0, true)))
+
+deEsserSplitsAndRefusals () =
+    stereo = [twoSines (256, 0.4, 300.0, 0.7, 8000.0), sines (256, 0.6, 6500.0)]
+    cfg = deEssCfg (4500.0, -24.0, 6.0, 12.0, synth::SplitBandDeEss, false)
+    succeeds (DeEssers::initial (2, cfg), \st =>
+        succeeds (DeEssers::block (stereo, st, cfg), \whole =>
+            got = streamGainChunks (stereo, cuts256, st, \(blk, s) => DeEssers::block (blk, s, cfg))
+            expect (got.channels, whole.channels)
+            expect (got.gains, whole.gains)))
+    cWhy = "A de-esser needs at least one channel, rate 8 to 384 kHz, frequency 2000 Hz to 0.45 of rate, threshold -48 to 0 dB, ratio 1.5 to 20, rangeDb 0 to 24, attack 0 to 0.05 s and release 0.01 to 0.5 s."
+    bWhy = "A de-esser block needs aligned finite channels matching the stream channel count."
+    forEachList ([cfg(sampleRate = 1000.0), cfg(frequency = 500.0), cfg(threshold = 5.0), cfg(ratio = 1.0), cfg(rangeDb = 30.0), cfg(attack = 0.1), cfg(release = 1.0)], \bad =>
+        refusedWith (DeEssers::initial (1, bad), cWhy))
+    refusedWith (DeEssers::initial (0, cfg), cWhy)
+    succeeds (DeEssers::initial (1, cfg), \st1 =>
+        refusedWith (DeEssers::block ([[0.5], [0.5]], st1, cfg), bWhy)
+        refusedWith (DeEssers::block ([[floatDiv (0.0, 0.0)]], st1, cfg), finiteWhy))
+
+deEsserJourney () =
+    deEsserSplitAndListen ()
+    deEsserSplitsAndRefusals ()

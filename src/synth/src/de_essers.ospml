@@ -1,0 +1,97 @@
+// [DAW-DYNAMICS] Split-band and wideband mastering de-esser built on Linkwitz-Riley 24 dB/oct
+// Butterworth crossovers (Equalisers::blockSections) and Compressors::block with max-range cap
+// and sidechain listen solo, bit-identical across arbitrary block splits.
+namespace synth
+
+(** Split-band and wideband mastering de-esser with range cap and sidechain listen [DAW-DYNAMICS]. *)
+module DeEssers
+    cfgWhy = "A de-esser needs at least one channel, rate 8 to 384 kHz, frequency 2000 Hz to 0.45 of rate, threshold -48 to 0 dB, ratio 1.5 to 20, rangeDb 0 to 24, attack 0 to 0.05 s and release 0.01 to 0.5 s."
+
+    blkWhy = "A de-esser block needs aligned finite channels matching the stream channel count."
+
+    butterQ = 0.7071067811865476
+
+    validConfig (c: DeEsserConfig) = Ranges::audioRate c.sampleRate && Ranges::within (c.frequency, 2000.0, c.sampleRate * 0.45) && Ranges::within (c.threshold, -48.0, 0.0) && Ranges::within (c.ratio, 1.5, 20.0) && Ranges::within (c.rangeDb, 0.0, 24.0) && Ranges::within (c.attack, 0.0, 0.05) && Ranges::within (c.release, 0.01, 0.5)
+
+    lrPair (c: DeEsserConfig) =
+        w = EqMath::omega (c.frequency, c.sampleRate)
+        al = EqMath::alpha (w, butterQ)
+        lp = EqMath::lowPass (w, al)
+        hp = EqMath::highPass (w, al)
+        { low = [lp, lp], high = [hp, hp] }
+
+    detectorConfig (c: DeEsserConfig) = CompressorConfig(sampleRate = c.sampleRate, threshold = c.threshold, ratio = c.ratio, knee = 3.0, attack = c.attack, release = c.release, window = 0.005, detector = 1.0, makeup = 0.0)
+
+    (** Allocate silent initial multichannel streaming de-esser state [DAW-DYNAMICS].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = DeEsserConfig(sampleRate = 48000.0, frequency = 6000.0, threshold = -20.0, ratio = 6.0, rangeDb = 12.0, attack = 0.002, release = 0.05, mode = SplitBandDeEss, listen = false)
+    print "${arithmetic (\() => Outcomes::carried (DeEssers::initial (2, cfg), \st => Success(value = st.channels)))}"
+    ```
+    ```output
+    Success(2)
+    ```
+    *)
+    export initial (channelCount, c: DeEsserConfig) = match channelCount >= 1 && validConfig c
+        false => Error(message = InvalidConfiguration(detail = cfgWhy))
+        true =>
+            pair = lrPair c
+            Outcomes::carried (Equalisers::initialSections (channelCount, pair.low), \loSt =>
+                Outcomes::carried (Equalisers::initialSections (channelCount, pair.high), \hiSt =>
+                    Success(value = { channels = channelCount, lowSec = pair.low, highSec = pair.high, lowSt = loSt, highSt = hiSt, compSt = Compressors::initial channelCount, det = detectorConfig c })))
+
+    combineSide (dry, lo, hi, gains, c: DeEsserConfig) = match c.listen
+        true => hi
+        false => match c.mode
+            SplitBandDeEss => mapList (toList (range (0, length dry)), \i => (listGet lo i ?: 0.0) + (listGet hi i ?: 0.0) * (listGet gains i ?: 1.0))
+            WidebandDeEss => mapList (toList (range (0, length dry)), \i => (listGet dry i ?: 0.0) * (listGet gains i ?: 1.0))
+
+    (** Stream one multichannel block through `DeEssers`, returning `{ channels, gains, next }`
+        bit-identical across arbitrary block splits [DAW-DYNAMICS].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = DeEsserConfig(sampleRate = 48000.0, frequency = 6000.0, threshold = -20.0, ratio = 6.0, rangeDb = 0.0, attack = 0.002, release = 0.05, mode = WidebandDeEss, listen = false)
+    print "${arithmetic (\() => Outcomes::carried (DeEssers::initial (1, cfg), \st => Outcomes::carried (DeEssers::block ([[0.5, -0.25]], st, cfg), \r => Success(value = r.channels))))}"
+    ```
+    ```output
+    Success([[0.5, -0.25]])
+    ```
+    *)
+    export block (channels, prior, c: DeEsserConfig) = match validConfig c
+        false => Error(message = InvalidConfiguration(detail = cfgWhy))
+        true => match Channels::aligned channels && length channels == prior.channels
+            false => Error(message = IncompatibleLayout(detail = blkWhy))
+            true => Channels::finite (channels, \() =>
+                Outcomes::carried (Equalisers::blockSections (channels, prior.lowSt, prior.lowSec), \loRes =>
+                    Outcomes::carried (Equalisers::blockSections (channels, prior.highSt, prior.highSec), \hiRes =>
+                        Outcomes::carried (Compressors::block (hiRes.channels, prior.compSt, prior.det), \cRes =>
+                            floorGain = DynamicsMath::linear (-1.0 * c.rangeDb)
+                            capped = mapList (cRes.gains, \g => TableMath::larger (floorGain, g))
+                            outCh = mapList (toList (range (0, length channels)), \k =>
+                                combineSide (listGet channels k ?: [], listGet loRes.channels k ?: [], listGet hiRes.channels k ?: [], capped, c))
+                            nextSt = prior(lowSt = loRes.next, highSt = hiRes.next, compSt = cRes.next)
+                            Success(value = { channels = outCh, gains = capped, next = nextSt })))))
+
+    (** De-ess a whole multichannel buffer from silent initial state [DAW-DYNAMICS].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = DeEsserConfig(sampleRate = 48000.0, frequency = 6000.0, threshold = -20.0, ratio = 6.0, rangeDb = 12.0, attack = 0.002, release = 0.05, mode = SplitBandDeEss, listen = false)
+    print "${arithmetic (\() => Outcomes::carried (DeEssers::process ([[0.0, 0.0]], cfg), \r => Success(value = r.gains)))}"
+    ```
+    ```output
+    Success([1.0, 1.0])
+    ```
+    *)
+    export process (channels, c: DeEsserConfig) = Outcomes::carried (initial (length channels, c), \st => block (channels, st, c))
