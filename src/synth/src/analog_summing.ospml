@@ -1,0 +1,151 @@
+// [SYNTH-ARRANGEMENT-EFFECTS] Pure analog console summing model: per-channel and bus saturation,
+// subsonic/HF band limits, deterministic seeded thermal noise scaling as sqrt(N), component gain
+// tolerances, crosstalk, supply rail clipping and op-amp slew limiting — bit-exact transparent sum
+// when all non-idealities default to zero.
+namespace synth
+
+(** Analog console summing and bus saturation stages; every non-ideality defaults to 0.0 for a
+    bit-exact plain sum [SYNTH-ARRANGEMENT-EFFECTS]. *)
+module AnalogSumming
+    why = "Analog summing needs aligned finite channels, a rate of 8 to 384 kHz, drives 0 to 10, cutoffs under 0.49 of rate, noise 0 to 0.05, tolerance 0 to 0.2, crosstalk 0 to 0.25, rail 0 to 10 and slew 0 to 1000."
+
+    stereoWhy = "Stereo analog summing needs aligned non-empty left and right stem lists of equal frame length."
+
+    (** Default zero-drive transparent config: summing with this config equals the plain sum bit for bit [SYNTH-ARRANGEMENT-EFFECTS].
+    # Examples
+    ```osprey
+    print "${(AnalogSumming::transparent 48000.0).busDrive}"
+    ```
+    ```output
+    0.0
+    ```
+    *)
+    export transparent rate = AnalogConfig(sampleRate = rate, channelDrive = 0.0, busDrive = 0.0, lowCutHz = 0.0, highCutHz = 0.0, noiseFloor = 0.0, gainTolerance = 0.0, crosstalk = 0.0, railLimit = 0.0, slewRate = 0.0, seed = 0)
+
+    (** Odd, unity-slope-at-zero soft saturation (`tanh(drive * x) / drive`); returns `x` bit-exact when `drive == 0.0` [SYNTH-ARRANGEMENT-EFFECTS].
+    # Examples
+    ```osprey
+    print "${AnalogSumming::saturate (0.5, 0.0)} ${AnalogSumming::saturate (0.0, 2.0)}"
+    ```
+    ```output
+    0.5 0.0
+    ```
+    *)
+    export saturate (x, drive) = match drive <= 0.0
+        true => x
+        false => floatDiv (NonlinearMath::tanh (drive * x), drive)
+
+    // Deterministic hash in [-1.0, 1.0] from integer keys, independent per channel and sample.
+    noiseUnit (seed, channel, frame) =
+        raw = ((seed * 1103515245 + channel * 2654435761 + frame * 1597334677 + 12345) % 65536 + 65536) % 65536
+        floatDiv (toFloat raw, 32767.5) - 1.0
+
+    channelGain (c: AnalogConfig, k) = match c.gainTolerance == 0.0
+        true => 1.0
+        false => 1.0 + c.gainTolerance * noiseUnit (c.seed, satAdd k 1, 7919)
+
+    channelNoise (c: AnalogConfig, k, i) = match c.noiseFloor == 0.0
+        true => 0.0
+        false => c.noiseFloor * noiseUnit (c.seed, satAdd k 17, satAdd i 31)
+
+    channelCrosstalk (channels, c: AnalogConfig, k, i) = match c.crosstalk == 0.0
+        true => 0.0
+        false =>
+            prev = match k > 0
+                true => listGet (listGet channels (k - 1) ?: []) i ?: 0.0
+                false => 0.0
+            next = listGet (listGet channels (satAdd k 1) ?: []) i ?: 0.0
+            c.crosstalk * (prev + next)
+
+    sumFrame (channels, c: AnalogConfig, i) = foldList (toList (range (0, length channels)), 0.0, \(acc, k) =>
+        raw = listGet (listGet channels k ?: []) i ?: 0.0
+        gained = raw * channelGain (c, k) + channelCrosstalk (channels, c, k, i) + channelNoise (c, k, i)
+        acc + saturate (gained, c.channelDrive))
+
+    railClip (x, limit) = match limit <= 0.0
+        true => x
+        false => FitMath::clip (x, -1.0 * limit, limit)
+
+    applySlew (prev, x, maxStep) = match maxStep <= 0.0
+        true => x
+        false => prev + FitMath::clip (x - prev, -1.0 * maxStep, maxStep)
+
+    applyLowCut (x, prevIn, prevOut, coeff) = match coeff <= 0.0
+        true => x
+        false => NonlinearMath::dcBlock (x, prevIn, prevOut, coeff)
+
+    applyHighCut (x, prevOut, coeff) = match coeff <= 0.0
+        true => x
+        false => NonlinearMath::damp (x, prevOut, coeff)
+
+    stepBus (acc, x, c: AnalogConfig, lowCoeff, highCoeff, maxStep) =
+        sat = saturate (x, c.busDrive)
+        lo = applyLowCut (sat, acc.loIn, acc.loOut, lowCoeff)
+        hi = applyHighCut (lo, acc.hiOut, highCoeff)
+        railed = railClip (hi, c.railLimit)
+        slewed = applySlew (acc.slew, railed, maxStep)
+        { loIn = sat, loOut = lo, hiOut = hi, slew = slewed, out = listPrepend acc.out slewed }
+
+    busStage (rawBus, c: AnalogConfig) =
+        lowCoeff = match c.lowCutHz > 0.0
+            true => NonlinearMath::dcCoefficient (c.lowCutHz, c.sampleRate)
+            false => 0.0
+        highCoeff = match c.highCutHz > 0.0
+            true => NonlinearMath::dcCoefficient (c.highCutHz, c.sampleRate)
+            false => 0.0
+        maxStep = match c.slewRate > 0.0
+            true => floatDiv (c.slewRate * 1000.0, c.sampleRate)
+            false => 0.0
+        start = { loIn = 0.0, loOut = 0.0, hiOut = 0.0, slew = 0.0, out = [] }
+        done = foldList (rawBus, start, \(acc, x) => stepBus (acc, x, c, lowCoeff, highCoeff, maxStep))
+        listReverse done.out
+
+    validConfig (c: AnalogConfig) =
+        nyq = c.sampleRate * 0.49
+        Ranges::audioRate c.sampleRate && Ranges::within (c.channelDrive, 0.0, 10.0) && Ranges::within (c.busDrive, 0.0, 10.0) && Ranges::within (c.lowCutHz, 0.0, nyq) && Ranges::within (c.highCutHz, 0.0, nyq) && Ranges::within (c.noiseFloor, 0.0, 0.05) && Ranges::within (c.gainTolerance, 0.0, 0.2) && Ranges::within (c.crosstalk, 0.0, 0.25) && Ranges::within (c.railLimit, 0.0, 10.0) && Ranges::within (c.slewRate, 0.0, 1000.0)
+
+    (** Sum aligned mono channels through per-channel saturation, tolerance, crosstalk and noise, then
+        through bus saturation, band limits, supply rails and slew limiting [SYNTH-ARRANGEMENT-EFFECTS].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => AnalogSumming::sum ([[0.25, -0.5], [0.5, 0.25]], AnalogSumming::transparent 48000.0))}"
+    ```
+    ```output
+    Success([0.75, -0.25])
+    ```
+    *)
+    export sum (channels, c: AnalogConfig) = match Channels::aligned channels && validConfig c
+        false => Error(message = InvalidConfiguration(detail = why))
+        true => Channels::finite (channels, \() =>
+            raw = mapList (toList (range (0, Channels::frames channels)), \i => sumFrame (channels, c, i))
+            Success(value = busStage (raw, c)))
+
+    runStereo (leftStems, rightStems, c: AnalogConfig) =
+        noCross = c(crosstalk = 0.0)
+        count = Channels::frames leftStems
+        rawL = mapList (toList (range (0, count)), \i => sumFrame (leftStems, noCross, i))
+        rawR = mapList (toList (range (0, count)), \i => sumFrame (rightStems, noCross, i))
+        bleedL = mapList (toList (range (0, count)), \i => (listGet rawL i ?: 0.0) + c.crosstalk * (listGet rawR i ?: 0.0))
+        bleedR = mapList (toList (range (0, count)), \i => (listGet rawR i ?: 0.0) + c.crosstalk * (listGet rawL i ?: 0.0))
+        Success(value = [busStage (bleedL, c), busStage (bleedR, c)])
+
+    (** Sum aligned stereo stems (`leftStems`, `rightStems`) with L↔R bus crosstalk and shared console stages [SYNTH-ARRANGEMENT-EFFECTS].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => AnalogSumming::sumStereo ([[0.5]], [[0.25]], AnalogSumming::transparent 48000.0))}"
+    ```
+    ```output
+    Success([[0.5], [0.25]])
+    ```
+    *)
+    export sumStereo (leftStems, rightStems, c: AnalogConfig) = match validConfig c && Channels::aligned leftStems && Channels::aligned rightStems && Channels::frames leftStems == Channels::frames rightStems
+        false => Error(message = InvalidConfiguration(detail = stereoWhy))
+        true => Channels::finite (listConcat leftStems rightStems, \() => runStereo (leftStems, rightStems, c))
