@@ -1,0 +1,137 @@
+// [DAW-MIX-BUS-EQ] Linear-phase mastering EQ with declared latency: symmetric windowed FIR kernel
+// derived from Equalisers::chained magnitude via Ffts::inverse and applied by FFT overlap-add.
+namespace synth
+
+(** Zero-phase-distortion mastering EQ. Every valid odd tap count (33 to 1025) yields a symmetric FIR
+    kernel whose constant group delay is exactly `(taps - 1) / 2` samples, returned alongside the
+    filtered channels so the host can compensate latency. *)
+module LinearPhaseEqs
+    tau = 6.283185307179586
+
+    why = "A linear-phase EQ needs an odd tap count of 33 to 1025, aligned channels and valid EQ bands."
+
+    validTaps taps = taps >= 33 && taps <= 1025 && taps % 2 == 1
+
+    (** Constant group delay in samples for `taps` (odd, 33 to 1025) [DAW-MIX-BUS-EQ].
+    # Examples
+    ```osprey
+    print "${LinearPhaseEqs::latency 257} ${LinearPhaseEqs::latency 128}"
+    ```
+    ```output
+    Success(128) Error(InvalidConfiguration { detail: "A linear-phase EQ needs an odd tap count of 33 to 1025, aligned channels and valid EQ bands." })
+    ```
+    *)
+    export latency taps = match validTaps taps
+        false => Error(message = InvalidConfiguration(detail = why))
+        true => Success(value = intDiv (satSub taps 1) 2)
+
+    designSize taps = match taps > 513
+        true => 4096
+        false => 2048
+
+    convolveSize taps = match taps <= 127
+        true => 256
+        false => match taps <= 255
+            true => 512
+            false => match taps <= 511
+                true => 1024
+                false => match taps <= 1023
+                    true => 2048
+                    false => 4096
+
+    hann (i, taps) = 0.5 - 0.5 * cos (floatDiv (tau * toFloat i, toFloat (satSub taps 1)))
+
+    magnitudeAt (sections, k, size) =
+        resp = Equalisers::chained (sections, floatDiv (tau * toFloat k, toFloat size))
+        Complex(re = sqrt (resp.re * resp.re + resp.im * resp.im), im = 0.0)
+
+    centered (ir, taps, size) =
+        half = intDiv (satSub taps 1) 2
+        mapList (toList (range (0, taps)), \i =>
+            idx = match i >= half
+                true => satSub i half
+                false => satSub (satAdd size i) half
+            (listGet ir idx ?: 0.0) * hann (i, taps))
+
+    (** Symmetric linear-phase FIR kernel for `bands` at `rate` with `taps` (odd, 33 to 1025) [DAW-MIX-BUS-EQ].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (LinearPhaseEqs::kernel (48000.0, [], 65), \k => Success(value = listGet k 32 ?: 0.0)))}"
+    ```
+    ```output
+    Success(1.0)
+    ```
+    *)
+    export kernel (rate, bands, taps) = match validTaps taps
+        false => Error(message = InvalidConfiguration(detail = why))
+        true => Outcomes::carried (Equalisers::sections (rate, bands), \all =>
+            size = designSize taps
+            bins = mapList (toList (range (0, satAdd (intDiv size 2) 1)), \k => magnitudeAt (all, k, size))
+            Outcomes::carried (Ffts::inverse (bins, size), \ir => Success(value = centered (ir, taps, size))))
+
+    padAt (values, offset, takeCount, i) = match i < takeCount
+        true => listGet values (satAdd offset i) ?: 0.0
+        false => 0.0
+
+    padded (values, offset, takeCount, size) = mapList (toList (range (0, size)), \i => padAt (values, offset, takeCount, i))
+
+    multiplyBins (a, b) = mapList (toList (range (0, length a)), \i =>
+        x = listGet a i ?: Complex(re = 0.0, im = 0.0)
+        y = listGet b i ?: Complex(re = 0.0, im = 0.0)
+        Complex(re = SpectralMath::productRe (x.re, x.im, y.re, y.im), im = SpectralMath::productIm (x.re, x.im, y.re, y.im)))
+
+    mergeOverlap (tail, frame, takeCount, tailLen) =
+        out = mapList (toList (range (0, takeCount)), \i => (listGet frame i ?: 0.0) + (listGet tail i ?: 0.0))
+        nextTail = mapList (toList (range (0, tailLen)), \i => (listGet frame (satAdd takeCount i) ?: 0.0) + (listGet tail (satAdd takeCount i) ?: 0.0))
+        { out = out, tail = nextTail }
+
+    stepChunk (acc, side, kernelBins, size, step, tailLen) =
+        remaining = satSub (length side) acc.offset
+        takeCount = match remaining < step
+            true => remaining
+            false => step
+        chunk = padded (side, acc.offset, takeCount, size)
+        match Ffts::forward chunk
+            Error _ => acc
+            Success xBins => match Ffts::inverse (multiplyBins (xBins, kernelBins), size)
+                Error _ => acc
+                Success conv =>
+                    merged = mergeOverlap (acc.tail, conv, takeCount, tailLen)
+                    { offset = satAdd acc.offset takeCount, tail = merged.tail, chunks = listPrepend acc.chunks merged.out }
+
+    convolveSide (side, kernelBins, size, taps) = match length side == 0
+        true => []
+        false =>
+            step = satAdd (satSub size taps) 1
+            tailLen = satSub taps 1
+            blocks = satAdd (intDiv (satSub (length side) 1) step) 1
+            init = { offset = 0, tail = Sequences::zeros tailLen, chunks = [] }
+            done = foldList (toList (range (0, blocks)), init, \(acc, _) => stepChunk (acc, side, kernelBins, size, step, tailLen))
+            foldList (listReverse done.chunks, [], \(all, part) => listConcat all part)
+
+    applyKernel (channels, k, taps) =
+        size = convolveSize taps
+        Outcomes::carried (Ffts::forward (padded (k, 0, taps, size)), \kernelBins =>
+            Success(value = { channels = mapList (channels, \side => convolveSide (side, kernelBins, size, taps)), latency = intDiv (satSub taps 1) 2 }))
+
+    (** Filter every aligned channel of `channels` through a linear-phase EQ of `taps` (odd, 33 to 1025)
+        and return `{ channels, latency }` with the constant group delay in samples [DAW-MIX-BUS-EQ].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (LinearPhaseEqs::filtered ([[0.0, 0.0]], 48000.0, [], 65), \r => Success(value = r.latency)))}"
+    ```
+    ```output
+    Success(32)
+    ```
+    *)
+    export filtered (channels, rate, bands, taps) = match Channels::aligned channels && validTaps taps
+        false => Error(message = InvalidConfiguration(detail = why))
+        true => Channels::finite (channels, \() => Outcomes::carried (kernel (rate, bands, taps), \k => applyKernel (channels, k, taps)))

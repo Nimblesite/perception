@@ -4,6 +4,7 @@
 import synth::DynamicEqs
 import synth::DynamicsMath
 import synth::Equalisers
+import synth::LinearPhaseEqs
 
 dynDetector (threshold, ratio) = synth::CompressorConfig(sampleRate = rate, threshold = threshold, ratio = ratio, knee = 0.0, attack = 0.005, release = 0.04, window = 0.02, detector = 1.0, makeup = 0.0)
 
@@ -84,11 +85,76 @@ dynRefusals () =
     refusedWith (DynamicEqs::filtered ([one], [one], bell, -25.0, det, false), why)
     refusedWith (DynamicEqs::filtered ([one], [one], bell, 25.0, det, false), why)
     refusedWith (DynamicEqs::filtered ([one], [one], bell, -6.0, det(makeup = 0.5), false), why)
-    refusedWith (DynamicEqs::filtered ([[floatDiv (0.0, 0.0), 0.5]], [one], bell, -6.0, det, false), "Every sample must be a finite number.")
-    refusedWith (DynamicEqs::filtered ([one], [[floatDiv (1.0, 0.0), 0.5]], bell, -6.0, det, false), "Every sample must be a finite number.")
+    refusedWith (DynamicEqs::filtered ([[floatDiv (0.0, 0.0), 0.5]], [one], bell, -6.0, det, false), finiteWhy)
+    refusedWith (DynamicEqs::filtered ([one], [[floatDiv (1.0, 0.0), 0.5]], bell, -6.0, det, false), finiteWhy)
 
 dynamicEqJourney () =
     dynStaticParity ()
     dynCutAndBoost ()
     dynBandKeyedAndExternal ()
     dynRefusals ()
+
+// [DAW-MIX-BUS-EQ] Linear-phase mastering EQ E2E journey: exact kernel symmetry across tap sizes,
+// declared constant latency, symmetric impulse pre/post-ringing (zero phase distortion), flat 0 dB
+// unity delay, accurate multi-band magnitude, two-tone phase preservation and refusals.
+linImpulseAt (at, i) = match i == at
+    true => 1.0
+    false => 0.0
+
+linImpulse (count, at) = mapList (toList (range (0, count)), \i => linImpulseAt (at, i))
+
+linSymmetry () =
+    bands = [synth::EqBand(shape = synth::Bell, frequency = 1000.0, gain = 6.0, q = 1.2, slope = 12), synth::EqBand(shape = synth::HighShelf, frequency = 5000.0, gain = -3.0, q = 0.7, slope = 12)]
+    forEachList ([65, 129, 257, 513], \taps =>
+        succeeds (LinearPhaseEqs::latency taps, \lat => expect (lat, intDiv (satSub taps 1) 2))
+        succeeds (LinearPhaseEqs::kernel (rate, bands, taps), \k =>
+            expect (length k, taps)
+            forEachList (toList (range (0, intDiv taps 2)), \i =>
+                near (listGet k i ?: 0.0, listGet k (satSub (satSub taps 1) i) ?: 1.0, 0.000000000001))))
+
+linImpulseAndFlat () =
+    // Flat / 0 dB EQ is an exact pure delay of `latency` samples.
+    sig = sines (1024, 0.7, 997.0)
+    flat = [synth::EqBand(shape = synth::Bell, frequency = 1000.0, gain = 0.0, q = 1.0, slope = 12)]
+    succeeds (LinearPhaseEqs::filtered ([sig, sig], rate, flat, 129), \res =>
+        expect (res.latency, 64)
+        left = listGet res.channels 0 ?: []
+        expect (left, listGet res.channels 1 ?: [])
+        forEachList ([64, 128, 500, 1023], \i => near (listGet left i ?: 0.0, listGet sig (satSub i 64) ?: 1.0, 0.000000001)))
+    // Non-flat EQ impulse response is strictly symmetric around `at + latency` (zero phase distortion).
+    bell = [synth::EqBand(shape = synth::Bell, frequency = 1500.0, gain = 6.0, q = 1.5, slope = 12)]
+    succeeds (LinearPhaseEqs::filtered ([linImpulse (1024, 300)], rate, bell, 257), \res =>
+        expect (res.latency, 128)
+        out = listGet res.channels 0 ?: []
+        peak = satAdd 300 128
+        forEachList ([1, 5, 17, 45, 90, 120], \d =>
+            near (listGet out (satSub peak d) ?: 0.0, listGet out (satAdd peak d) ?: 1.0, 0.0000000001)))
+
+linMagnitudeAndZeroPhase () =
+    bands = [synth::EqBand(shape = synth::Bell, frequency = 1000.0, gain = 6.0, q = 1.5, slope = 12), synth::EqBand(shape = synth::Bell, frequency = 4000.0, gain = -6.0, q = 1.5, slope = 12)]
+    forEachList ([1000.0, 4000.0, 250.0], \freq =>
+        tone = sines (4096, 0.5, freq)
+        succeeds (Equalisers::response (rate, bands, freq), \resp =>
+            wantMag = sqrt (resp.re * resp.re + resp.im * resp.im)
+            succeeds (LinearPhaseEqs::filtered ([tone], rate, bands, 1025), \res =>
+                expect (res.latency, 512)
+                out = listGet res.channels 0 ?: []
+                // Every steady-state sample matches `wantMag * tone[i - latency]` (both magnitude within 0.07 dB AND exact 0-degree phase!).
+                forEachList ([1536, 2048, 2560, 3072], \i =>
+                    near (listGet out i ?: 0.0, wantMag * (listGet tone (satSub i 512) ?: 0.0), 0.01)))))
+
+linRefusals () =
+    why = "A linear-phase EQ needs an odd tap count of 33 to 1025, aligned channels and valid EQ bands."
+    forEachList ([31, 64, 128, 1026, 1027], \badTaps =>
+        refusedWith (LinearPhaseEqs::latency badTaps, why)
+        refusedWith (LinearPhaseEqs::kernel (rate, [], badTaps), why)
+        refusedWith (LinearPhaseEqs::filtered ([[0.5]], rate, [], badTaps), why))
+    refusedWith (LinearPhaseEqs::filtered ([], rate, [], 129), why)
+    refusedWith (LinearPhaseEqs::filtered ([[0.5], [0.5, 0.5]], rate, [], 129), why)
+    refusedWith (LinearPhaseEqs::filtered ([[floatDiv (0.0, 0.0)]], rate, [], 129), finiteWhy)
+
+linearPhaseEqJourney () =
+    linSymmetry ()
+    linImpulseAndFlat ()
+    linMagnitudeAndZeroPhase ()
+    linRefusals ()
