@@ -9,20 +9,36 @@ levelOf (played, name) = (listGet (filterList (played.levels, \l => l.name == na
 // `song` with every track and bus at `gain`.
 turnedTo (song, gain) = song(tracks = mapList (song.tracks, \track => track(gain = gain)), buses = mapList (song.buses, \bus => bus(gain = gain)))
 
+padsReduction () = daw::Meters::reductionName "pads"
+
+// [DAW-DYNAMICS] A block reports how far the pads compressor holds its bus down as the block ends: 0 for no
+// reduction, toward 1 as the gain falls toward nothing, exactly what the compressor carries into the next block.
+// A reduction is never past full scale, so it never counts as an overload.
+reductionHeld (played, reducing) =
+    depth = levelOf (played, padsReduction ())
+    held = listGet (filterList (played.playing.states, \s => s.name == "pads")) 0 ?: daw::BusState(name = "", leftBand = daw::BandState(low = 0.0, band = 0.0, level = 0.0), rightBand = daw::BandState(low = 0.0, band = 0.0, level = 0.0), level = 1.0)
+    expect (depth, 1.0 - synth::DynamicsMath::linear held.level)
+    expect ([depth > 0.0, depth >= 0.0, depth < 1.0], [reducing, true, true])
+    expect ((daw::Meters::of (daw::Meters::heard ([], played.levels), padsReduction ())).over, 0)
+
 // Every block reports each track's, each bus's and Master's level in mix order. Master's is its loudest sample.
 // A track turned up is exactly as much louder on its own meter and no other track's meter moves. A mix turned
 // up past full scale still plays, and each level past full scale is counted once.
 blockLevelsJourney () =
     song = turnedTo (playedSong 4.0, 1.0)
     playBlock (song, 6000, \plain =>
-        expect (mapList (plain.levels, \l => l.name), ["track:0", "track:1", "track:2", "track:3", "bus:pads", "master"])
+        expect (mapList (plain.levels, \l => l.name), ["track:0", "track:1", "track:2", "track:3", "bus:pads", padsReduction (), "master"])
+        reductionHeld (plain, true)
         expect (levelOf (plain, "master"), synth::TableMath::larger (loudest plain.left, loudest plain.right))
         forEachList (["track:0", "track:1", "track:2", "track:3", "bus:pads", "master"], \name => expect (levelOf (plain, name) > 0.0, true))
         kickUp = song(tracks = synth::Sequences::mapIndexed (song.tracks, \(index, track) => ui::Pick::either (index == 1, track(gain = 3.0), track)))
         playBlock (kickUp, 6000, \louder =>
             expect (abs (levelOf (louder, "track:1") - levelOf (plain, "track:1") * 3.0) < 0.000000001, true)
             forEachList (["track:0", "track:2", "track:3"], \name => expect (levelOf (louder, name), levelOf (plain, name))))
+        playBlock (turnedTo (playedSong 1.0, 1.0), 6000, \even => reductionHeld (even, false))
         playBlock (turnedTo (song, 4.0), 6000, \hot =>
+            reductionHeld (hot, true)
+            expect (levelOf (hot, padsReduction ()) > levelOf (plain, padsReduction ()), true)
             expect (levelOf (hot, "master") > 1.0, true)
             expect (levelOf (hot, "master"), synth::TableMath::larger (loudest hot.left, loudest hot.right))
             counted = daw::Meters::heard ([], hot.levels)
@@ -142,3 +158,21 @@ studioMetersJourney playing =
     expect (redsOf (levelsSaid (cleared, "200\t1\ttrack:0\n999\t0\ttrack:1\n1000\t0\ttrack:2\n150\t1\tmaster\nend\n")), [false, false, false, true])
     expect (redsOf (levelsSaid (cleared, "1100\t2\ttrack:0\n999\t0\ttrack:1\n1000\t0\ttrack:2\n150\t1\tmaster\nend\n")), glowAndMasterOfFour ())
     expect (redsOf (synth::DawSession::unlit (cleared, "master")), noneRed ())
+
+// The Mix page's reduction readout for the selected track's bus.
+reductionShown (editor, words) = drawn (editor, synth::TimelineView::label (words, 1410.0, 871.0, 12.0, synth::TimelineView::dim (), 2, 8))
+
+// [DAW-DYNAMICS] While the song plays the bus inspector says how many decibels its compressor is holding the bus
+// down, to a tenth, from the renderer's levels: nothing at 0, 6.0 dB at half gain, 20.0 dB at a tenth. A reduction
+// never turns a meter red, a track with no bus has no readout, and a stopped song shows none.
+reductionJourney playing =
+    score = playing.song
+    bused = playing(page = synth::MixPage, track = 0, song = score(buses = [padsBus (4.0, "")], tracks = synth::Sequences::mapIndexed (score.tracks, \(index, track) => ui::Pick::either (index == 0, track(bus = "pads"), track))))
+    expect (reductionShown (bused, "Reduction 0.0 dB"), true)
+    forEachList ([{ said = "0", words = "Reduction 0.0 dB" }, { said = "500", words = "Reduction 6.0 dB" }, { said = "292", words = "Reduction 3.0 dB" }, { said = "900", words = "Reduction 20.0 dB" }, { said = "999", words = "Reduction 60.0 dB" }, { said = "109", words = "Reduction 1.0 dB" }], \row =>
+        heard = levelsSaid (bused, "${row.said}\t0\treduction:pads\n700\t0\tbus:pads\nend\n")
+        expect (reductionShown (heard, row.words), true)
+        expect ((daw::Meters::of (heard.meters, padsReduction ())).red, false)
+        expect (reductionShown (heard(songTicket = ""), row.words), false)
+        expect (reductionShown (heard(track = 1), row.words), false))
+    readings (synth::TimelineGeometry::reductionTenths, [0.0, 0.5, 0.9, 0.99, 0.2057, 0.4377], [0.0, 60.0, 200.0, 400.0, 20.0, 50.0])
