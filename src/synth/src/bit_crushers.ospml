@@ -15,12 +15,7 @@ module BitCrushers
 
     validTube (c: TubeConfig) = Ranges::audioRate c.sampleRate && Ranges::within (c.drive, 0.0, 12.0) && Ranges::within (c.bias, -0.8, 0.8) && Ranges::within (c.mix, 0.0, 1.0)
 
-    // Uniform [0.0, 1.0) hash for deterministic TPDF dither (r1 - r2 in [-1.0, 1.0]).
-    uniHash (seed, ch, frame, salt) =
-        raw = ((seed * 1103515245 + satAdd ch 1 * 2654435761 + satAdd frame 1 * 1597334677 + salt) % 65536 + 65536) % 65536
-        floatDiv (toFloat raw, 65536.0)
-
-    tpdf (seed, ch, frame) = uniHash (seed, ch, frame, 12345) - uniHash (seed, ch, frame, 98765)
+    tpdf (seed, ch, frame) = Channels::unitHash (seed, ch, frame, 12345) - Channels::unitHash (seed, ch, frame, 98765)
 
     quantize (x, bits, dith) = match bits == 0.0
         true => x
@@ -46,8 +41,6 @@ module BitCrushers
         true => tpdf (c.seed, ch, frame)
         false => 0.0
 
-    prependCol (cols, frame) = mapList (toList (range (0, length cols)), \k => listPrepend (listGet cols k ?: []) (listGet frame k ?: 0.0))
-
     stepCrush (acc, samples, c) =
         latch = acc.frameCount == 0 || acc.accum >= c.downsample
         nextHeld = match latch
@@ -59,14 +52,13 @@ module BitCrushers
                 false => acc.accum - c.downsample + 1.0
             false => acc.accum + 1.0
         frameOut = mapList (toList (range (0, length samples)), \k => Interpolation::linear (listGet samples k ?: 0.0, listGet nextHeld k ?: 0.0, c.mix))
-        { held = nextHeld, accum = nextAccum, frameCount = satAdd acc.frameCount 1, cols = prependCol (acc.cols, frameOut) }
+        { held = nextHeld, accum = nextAccum, frameCount = satAdd acc.frameCount 1, cols = Channels::prependFrame (acc.cols, frameOut) }
 
     runCrush (channels, prior, c) = match c.mix == 0.0 || (c.bits == 0.0 && c.downsample == 1.0)
         true => Success(value = { channels = channels, next = prior })
         false =>
             start = { held = prior.held, accum = prior.accum, frameCount = prior.frameCount, cols = mapList (channels, \_ => []) }
-            done = foldList (toList (range (0, Channels::frames channels)), start, \(acc, i) =>
-                stepCrush (acc, mapList (channels, \side => listGet side i ?: 0.0), c))
+            done = foldList (toList (range (0, Channels::frames channels)), start, \(acc, i) => stepCrush (acc, Channels::frameAt (channels, i), c))
             Success(value = { channels = mapList (done.cols, listReverse), next = CrushState(held = done.held, accum = done.accum, frameCount = done.frameCount) })
 
     (** Stream one multichannel block through TPDF-dithered bit quantization and ZOH sample-rate

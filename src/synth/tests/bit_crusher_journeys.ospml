@@ -4,57 +4,39 @@
 import synth::BitCrushers
 import synth::Ffts
 
-crushChunks (channels, cuts, cfg) = match BitCrushers::crushInitial (length channels)
-    Error _ => []
-    Success st0 =>
-        done = foldList (cuts, { offset = 0, st = st0, ch = mapList (channels, \_ => []) }, \(acc, size) =>
-            match BitCrushers::crushBlock (sliceChannels (channels, acc.offset, size), acc.st, cfg)
-                Error _ => acc
-                Success res => { offset = satAdd acc.offset size, st = res.next, ch = joinChannels (acc.ch, res.channels) })
-        done.ch
-
-tubeChunks (channels, cuts, cfg) = match BitCrushers::tubeInitial (length channels)
-    Error _ => []
-    Success st0 =>
-        done = foldList (cuts, { offset = 0, st = st0, ch = mapList (channels, \_ => []) }, \(acc, size) =>
-            match BitCrushers::tubeBlock (sliceChannels (channels, acc.offset, size), acc.st, cfg)
-                Error _ => acc
-                Success res => { offset = satAdd acc.offset size, st = res.next, ch = joinChannels (acc.ch, res.channels) })
-        done.ch
-
 binMagAt (samples, binIdx) = match Ffts::forward samples
     Error _ => 0.0
     Success bins =>
         c = listGet bins binIdx ?: synth::Complex(re = 0.0, im = 0.0)
-        sqrt (c.re * c.re + c.im * c.im)
+        synth::SpectralMath::magnitude (c.re, c.im)
+
+crushCfg (bits, down, dith) = synth::CrushConfig(bits = bits, downsample = down, dither = dith, mix = 1.0, seed = 1)
 
 bitCrusherZohAndDither () =
     ramp = mapList (toList (range (0, 32)), \i => floatDiv (toFloat i, 32.0))
     // Bypass passes bit-exact.
-    bypass = synth::CrushConfig(bits = 0.0, downsample = 1.0, dither = false, mix = 1.0, seed = 1)
     succeeds (BitCrushers::crushInitial 1, \st =>
-        succeeds (BitCrushers::crushBlock ([ramp], st, bypass), \r => expect (r.channels, [ramp]))
+        succeeds (BitCrushers::crushBlock ([ramp], st, crushCfg (0.0, 1.0, false)), \r => expect (r.channels, [ramp]))
         // Downsample 4.0 holds sample 0 across 0..3 and sample 4 across 4..7!
-        zohCfg = synth::CrushConfig(bits = 0.0, downsample = 4.0, dither = false, mix = 1.0, seed = 1)
-        succeeds (BitCrushers::crushBlock ([ramp], st, zohCfg), \z =>
+        succeeds (BitCrushers::crushBlock ([ramp], st, crushCfg (0.0, 4.0, false)), \z =>
             s = listGet z.channels 0 ?: []
             expectAt (s, 0, 0.0)
             expectAt (s, 3, 0.0)
             nearAt (s, 4, 0.125, 0.0001)
             nearAt (s, 7, 0.125, 0.0001))
         // TPDF dither at 4-bit preserves non-zero activity on a quiet sub-LSB signal whereas undithered truncates to 0!
-        tiny = mapList (toList (range (0, 128)), \_ => 0.02)
-        noDith = synth::CrushConfig(bits = 4.0, downsample = 1.0, dither = false, mix = 1.0, seed = 7)
-        withDith = noDith(dither = true)
+        tiny = copies (128, 0.02)
+        dBase = crushCfg (4.0, 1.0, false)
+        noDith = dBase(seed = 7)
         succeeds (BitCrushers::crushBlock ([tiny], st, noDith), \u => expect (listGet u.channels 0 ?: [], synth::Sequences::zeros 128))
-        succeeds (BitCrushers::crushBlock ([tiny], st, withDith), \d =>
+        succeeds (BitCrushers::crushBlock ([tiny], st, noDith(dither = true)), \d =>
             expect (dynRms (listGet d.channels 0 ?: [], 0) > -40.0, true)))
     // Bit-identical across arbitrary unequal block splits on stereo!
     stereo = [sines (256, 0.7, 440.0), sines (256, 0.5, 997.0)]
     cfg = synth::CrushConfig(bits = 6.0, downsample = 3.5, dither = true, mix = 0.8, seed = 99)
     succeeds (BitCrushers::crushInitial 2, \st =>
         succeeds (BitCrushers::crushBlock (stereo, st, cfg), \whole =>
-            expect (crushChunks (stereo, [1, 3, 7, 13, 31, 64, 137], cfg), whole.channels)))
+            expect (streamChunks (stereo, cuts256, st, \(chunk, s) => BitCrushers::crushBlock (chunk, s, cfg)), whole.channels)))
 
 bitCrusherTubeAndRefusals () =
     // Pure bin-16 sine (1024-pt FFT @ 48 kHz = 750 Hz); 2nd harmonic = bin 32 (1500 Hz).
@@ -72,11 +54,11 @@ bitCrusherTubeAndRefusals () =
     stereo = [sines (256, 0.7, 440.0), sines (256, 0.5, 880.0)]
     succeeds (BitCrushers::tubeInitial 2, \st =>
         succeeds (BitCrushers::tubeBlock (stereo, st, asymCfg), \whole =>
-            expect (tubeChunks (stereo, [1, 3, 7, 13, 31, 64, 137], asymCfg), whole.channels)))
+            expect (streamChunks (stereo, cuts256, st, \(chunk, s) => BitCrushers::tubeBlock (chunk, s, asymCfg)), whole.channels)))
     cWhy = "A bit crusher needs bits 0 or 2 to 24, downsample 1 to 64 and mix 0 to 1."
     tWhy = "A tube saturator needs rate 8 to 384 kHz, drive 0 to 12, bias -0.8 to 0.8 and mix 0 to 1."
     sWhy = "Block state must match the aligned finite channel count."
-    cBase = synth::CrushConfig(bits = 8.0, downsample = 2.0, dither = true, mix = 1.0, seed = 1)
+    cBase = crushCfg (8.0, 2.0, true)
     succeeds (BitCrushers::crushInitial 1, \st =>
         forEachList ([cBase(bits = 1.0), cBase(bits = 32.0), cBase(downsample = 0.5), cBase(mix = 1.5)], \bad =>
             refusedWith (BitCrushers::crushBlock ([[0.5]], st, bad), cWhy))
