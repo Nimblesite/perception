@@ -1,0 +1,123 @@
+// [SYNTH-DSP] Bjorklund Euclidean rhythm generator, polymetric LCM calculator and groove micro-timing
+// MIDI event engine (MPC swing, downbeat accents, deterministic humanization jitter and step probability).
+namespace synth
+
+(** Bjorklund Euclidean rhythm generator `E(k, n)` with cyclic rotation, polymetric cycle length (LCM)
+    and groove micro-timing MIDI scheduling (swing, accents, humanize jitter, probability) [SYNTH-DSP]. *)
+module EuclideanRhythms
+    why = "A Euclidean rhythm needs 1 to 64 steps and 0 <= pulses <= steps."
+
+    polyWhy = "Polyrhythm LCM needs 1 to 16 positive step lengths (1 to 64)."
+
+    grooveWhy = "Groove scheduling needs a non-empty pattern (<= 64 steps), 1 to 32 bars, rate 8 to 384 kHz, BPM 20 to 400, stepsPerBeat 1 to 16, MIDI note 0 to 127, velocities 0 to 1, swing 0 to 0.75, humanize 0 to 50 ms and probability 0 to 1."
+
+    flatten groups = foldList (groups, [], \(acc, g) => listConcat acc g)
+
+    bjorklundLoop (head, rem) = match length rem <= 1
+        true => flatten (listConcat head rem)
+        false =>
+            m = Ranges::smallerInt (length head, length rem)
+            paired = mapList (toList (range (0, m)), \i => listConcat (listGet head i ?: []) (listGet rem i ?: []))
+            leftover = match length head > m
+                true => Sequences::drop (head, m)
+                false => Sequences::drop (rem, m)
+            bjorklundLoop (paired, leftover)
+
+    rotatePattern (pat, rot) =
+        n = length pat
+        mapList (toList (range (0, n)), \i =>
+            idx = ((i - rot) % n + n) % n
+            listGet pat idx ?: false)
+
+    (** Generate the Bjorklund Euclidean rhythm `E(pulses, steps)` rotated clockwise by `rotation` steps [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => EuclideanRhythms::pattern (3, 8, 0))}"
+    ```
+    ```output
+    Success([true, false, false, true, false, false, true, false])
+    ```
+    *)
+    export pattern (pulses, steps, rotation) = Ranges::guard (steps >= 1 && steps <= 64 && pulses >= 0 && pulses <= steps, why, \() =>
+        raw = match pulses == 0
+            true => mapList (toList (range (0, steps)), \_ => false)
+            false => match pulses == steps
+                true => mapList (toList (range (0, steps)), \_ => true)
+                false =>
+                    ones = mapList (toList (range (0, pulses)), \_ => [true])
+                    zeros = mapList (toList (range (0, satSub steps pulses)), \_ => [false])
+                    bjorklundLoop (ones, zeros)
+        Success(value = rotatePattern (raw, rotation)))
+
+    gcd (a, b) = match b == 0
+        true => a
+        false => gcd (b, a % b)
+
+    lcmPair (a, b) = satMul (intDiv a (gcd (a, b))) b
+
+    (** Exact polymetric loop length (least common multiple) where all lane lengths realign on beat 1 [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => EuclideanRhythms::polyrhythmLength [3, 4, 5])}"
+    ```
+    ```output
+    Success(60)
+    ```
+    *)
+    export polyrhythmLength lanes = Ranges::guard (length lanes >= 1 && length lanes <= 16 && foldList (lanes, true, \(ok, x) => ok && x >= 1 && x <= 64), polyWhy, \() =>
+        Success(value = foldList (lanes, 1, lcmPair)))
+
+    validGroove (c: GrooveConfig) = Ranges::audioRate c.sampleRate && c.midiNote >= 0 && c.midiNote <= 127 && Ranges::allWithin [[c.bpm, 20.0, 400.0], [c.stepsPerBeat, 1.0, 16.0], [c.accentVelocity, 0.0, 1.0], [c.normalVelocity, 0.0, 1.0], [c.swing, 0.0, 0.75], [c.humanizeMs, 0.0, 50.0], [c.probability, 0.0, 1.0]]
+
+    stepFrame (idx, stepSamples, c: GrooveConfig) =
+        swingOff = match idx % 2 == 1
+            true => c.swing * stepSamples
+            false => 0.0
+        jitter = Channels::signedNoise (c.seed, 2, idx) * c.humanizeMs * 0.001 * c.sampleRate
+        raw = toFloat idx * stepSamples + swingOff + jitter
+        clamped = match raw < 0.0
+            true => 0.0
+            false => raw
+        floatToInt (floor (clamped + 0.5)) ?: 0
+
+    stepEvent (pat, n, idx, stepSamples, c: GrooveConfig) =
+        active = listGet pat (idx % n) ?: false
+        passProb = c.probability >= 1.0 || Channels::unitHash (c.seed, 1, idx, 7919) <= c.probability
+        match active && passProb
+            false => []
+            true =>
+                vel = match idx % n == 0
+                    true => c.accentVelocity
+                    false => c.normalVelocity
+                [OscNoteOut(frame = stepFrame (idx, stepSamples, c), kind = OscNoteOn, pitch = c.midiNote, velocity = vel)]
+
+    (** Schedule `cycles` repetitions of boolean `pat` as frame-accurate `OscNoteOut` triggers with MPC
+        swing, downbeat accents, deterministic humanize micro-timing and probability gating [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = GrooveConfig(sampleRate = 48000.0, bpm = 120.0, stepsPerBeat = 4.0, midiNote = 36, accentVelocity = 1.0, normalVelocity = 0.7, swing = 0.0, humanizeMs = 0.0, probability = 1.0, seed = 1)
+    print "${arithmetic (\() => Outcomes::carried (EuclideanRhythms::schedule ([true, false, true, false], 1, cfg), \evs => Success(value = length evs)))}"
+    ```
+    ```output
+    Success(2)
+    ```
+    *)
+    export schedule (pat, cycles, c: GrooveConfig) =
+        n = length pat
+        Ranges::guard (n >= 1 && n <= 64 && cycles >= 1 && cycles <= 32 && validGroove c, grooveWhy, \() =>
+            stepSamples = floatDiv (60.0 * c.sampleRate, c.bpm * c.stepsPerBeat)
+            total = satMul n cycles
+            out = foldList (toList (range (0, total)), [], \(acc, idx) => listConcat acc (stepEvent (pat, n, idx, stepSamples, c)))
+            Success(value = out))
