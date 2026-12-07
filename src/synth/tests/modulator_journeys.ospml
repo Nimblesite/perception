@@ -2,6 +2,8 @@
 // sensitivity clipping, arbitrary block-split invariance, multichannel linking and refusals.
 import synth::DynamicsMath
 import synth::EnvelopeFollowers
+import synth::LfoShapes
+import synth::StepSequencers
 
 followerCfg (r, attack, release, window, detector, sensitivity) = { sampleRate = r, attack = attack, release = release, window = window, detector = detector, sensitivity = sensitivity }
 
@@ -76,3 +78,87 @@ envelopeFollowerJourney () =
     followerPartitions ()
     followerLinked ()
     followerRefusals ()
+
+// [DAW-MODULATORS] Step sequencer E2E journey: 1 to 64 steps, all 18 note divisions, zero drift at
+// 1000 bars, retrigger vs free-running, exact glide curve, arbitrary block splits and refusals.
+seqCfg (steps, r, tempo, division, glide, origin, retrigger) = { steps = steps, sampleRate = r, tempo = tempo, division = division, glide = glide, origin = origin, retrigger = retrigger }
+
+seqDivisions r =
+    steps = [0.2, 0.8]
+    notes = LfoShapes::noteValues ()
+    forEachList (toList (range (0, length notes)), \div =>
+        note = listGet notes div ?: [1.0, 1.0]
+        num = listGet note 0 ?: 1.0
+        den = listGet note 1 ?: 1.0
+        stepFrames = floatDiv (60.0 * r * num, 120.0 * den)
+        at = match floatToInt (floor stepFrames)
+            Error _ => 2
+            Success n => n
+        before = floatDiv (toFloat (satSub at 2), r)
+        s = seqCfg (steps, r, 120.0, div, 0.0, before, false)
+        succeeds (StepSequencers::run (5, s), \out =>
+            expect (listGet out 0 ?: -1.0, 0.2)
+            expect (listGet out 1 ?: -1.0, 0.2)
+            expect (listGet out 3 ?: -1.0, 0.8)))
+
+seqZeroDriftAndOrigin () =
+    // 1000 bars of 4/4 at 120 BPM = 2000.0 s = exactly 16000 sixteenth notes (division 12: 6000 frames/step at 48 kHz).
+    steps = [0.1, 0.4, 0.7, 1.0]
+    free = seqCfg (steps, rate, 120.0, 12, 0.0, 2000.0, false)
+    succeeds (StepSequencers::run (6002, free), \out =>
+        expect (listGet out 0 ?: -1.0, 0.1)
+        expect (listGet out 5999 ?: -1.0, 0.1)
+        expect (listGet out 6000 ?: -1.0, 0.4))
+    // Retrigger ignores origin and starts on step 0, whereas free-running starts on step 2 at 0.25 s (2 sixteenth steps).
+    offsetFree = seqCfg (steps, rate, 120.0, 12, 0.0, 0.25, false)
+    offsetRetrig = seqCfg (steps, rate, 120.0, 12, 0.0, 0.25, true)
+    succeeds (StepSequencers::run (4, offsetFree), \out => expect (listGet out 0 ?: -1.0, 0.7))
+    succeeds (StepSequencers::run (4, offsetRetrig), \out => expect (listGet out 0 ?: -1.0, 0.1))
+
+seqGlideAndSizes () =
+    // 64 steps and 1 step both work cleanly.
+    s64 = mapList (toList (range (0, 64)), \i => toFloat i / 63.0)
+    succeeds (StepSequencers::run (64, seqCfg (s64, rate, 120.0, 12, 0.0, 0.0, true)), \out => expect (listGet out 0 ?: -1.0, 0.0))
+    succeeds (StepSequencers::run (32, seqCfg ([0.6], rate, 120.0, 12, 0.01, 0.0, true)), \out => forEachList (out, \v => near (v, 0.6, 0.000000001)))
+    // Exact exponential glide across step boundary: 120 BPM 32nd-triplet (div 17 = 1/12 beat = 2000 frames at 48 kHz).
+    glide = 0.01
+    g = DynamicsMath::coefficient (glide, rate)
+    s = seqCfg ([0.2, 0.8], rate, 120.0, 17, glide, 0.0, true)
+    succeeds (StepSequencers::run (2200, s), \out =>
+        // Frame 0 starts cleanly at step 0 without ramping from 0.
+        expect (listGet out 0 ?: -1.0, 0.2)
+        expect (listGet out 1999 ?: -1.0, 0.2)
+        forEachList ([1, 10, 50, 199], \k =>
+            want = 0.2 * pow (g, toFloat k) + 0.8 * (1.0 - pow (g, toFloat k))
+            near (listGet out (satAdd 1999 k) ?: -1.0, want, 0.000000001)))
+
+seqChunks (cuts, s) =
+    done = foldList (cuts, { held = StepSequencers::initial (), out = [] }, \(acc, size) =>
+        match StepSequencers::block (size, acc.held, s)
+            Error _ => acc
+            Success res => { held = res.next, out = listConcat acc.out res.control })
+    done.out
+
+seqPartitions () =
+    forEachList ([0.0, 0.02], \glide =>
+        s = seqCfg ([0.1, 0.9, 0.3, 0.7], rate, 150.0, 17, glide, 0.0, true)
+        succeeds (StepSequencers::run (2500, s), \whole =>
+            forEachList ([[1, 3, 7, 13, 31, 64, 127, 2254], [500, 500, 500, 500, 500], [2499, 1]], \cuts =>
+                expect (seqChunks (cuts, s), whole))))
+
+seqRefusals () =
+    why = "A step sequencer needs 1 to 64 steps in 0 to 1, a rate of 8 to 384 kHz, tempo 20 to 400 BPM, division 0 to 17, glide 0 to 5 s, origin 0 to 86400 s and a non-negative frame count."
+    good = seqCfg ([0.2, 0.8], rate, 120.0, 6, 0.0, 0.0, true)
+    s65 = mapList (toList (range (0, 65)), \_ => 0.5)
+    bad = [seqCfg ([], rate, 120.0, 6, 0.0, 0.0, true), seqCfg (s65, rate, 120.0, 6, 0.0, 0.0, true), seqCfg ([-0.1], rate, 120.0, 6, 0.0, 0.0, true), seqCfg ([1.1], rate, 120.0, 6, 0.0, 0.0, true), seqCfg ([floatDiv (0.0, 0.0)], rate, 120.0, 6, 0.0, 0.0, true), seqCfg ([0.5], 4000.0, 120.0, 6, 0.0, 0.0, true), seqCfg ([0.5], rate, 19.0, 6, 0.0, 0.0, true), seqCfg ([0.5], rate, 401.0, 6, 0.0, 0.0, true), seqCfg ([0.5], rate, 120.0, -1, 0.0, 0.0, true), seqCfg ([0.5], rate, 120.0, 18, 0.0, 0.0, true), seqCfg ([0.5], rate, 120.0, 6, -0.01, 0.0, true), seqCfg ([0.5], rate, 120.0, 6, 6.0, 0.0, true), seqCfg ([0.5], rate, 120.0, 6, 0.0, -1.0, true), seqCfg ([0.5], rate, 120.0, 6, 0.0, 90000.0, true)]
+    forEachList (bad, \c => refusedWith (StepSequencers::run (8, c), why))
+    refusedWith (StepSequencers::run (-1, good), why)
+    refusedWith (StepSequencers::block (4, { value = -0.1, frames = 0, started = false }, good), why)
+    refusedWith (StepSequencers::block (4, { value = 0.5, frames = -1, started = true }, good), why)
+
+stepSequencerJourney () =
+    forEachList ([44100.0, 48000.0, 96000.0], seqDivisions)
+    seqZeroDriftAndOrigin ()
+    seqGlideAndSizes ()
+    seqPartitions ()
+    seqRefusals ()
