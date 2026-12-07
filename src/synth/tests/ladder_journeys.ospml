@@ -1,0 +1,78 @@
+// [SYNTH-DSP] LadderFilters E2E journey: 24 dB/oct vs 12 dB/oct slope separation, LP/BP/HP pole-mix
+// responses, self-oscillation at k=4.2 pitched at exact cutoff (verified by YIN!), passband bass
+// compensation, audio-rate FM stability, bit-identical block splits and refusals.
+import synth::LadderFilters
+import synth::PitchTrackers
+
+ladderCfg (cutoff, res, drive, comp, mode) = synth::LadderConfig(sampleRate = rate, cutoff = cutoff, resonance = res, drive = drive, bassComp = comp, mode = mode)
+
+ladderChunks (samples, cuts, cfg) =
+    done = foldList (cuts, { offset = 0, st = LadderFilters::initial, out = [] }, \(acc, size) =>
+        chunk = mapList (toList (range (acc.offset, satAdd acc.offset size)), \i => listGet samples i ?: 0.0)
+        match LadderFilters::block (chunk, acc.st, cfg)
+            Error _ => acc
+            Success res => { offset = satAdd acc.offset size, st = res.next, out = listConcat acc.out res.samples })
+    done.out
+
+ladderSlopesAndModes () =
+    lo = sines (1024, 0.2, 100.0)
+    mid = sines (1024, 0.2, 1000.0)
+    hi = sines (1024, 0.2, 6000.0)
+    // LP24 passes 100 Hz cleanly and attenuates 6 kHz much steeper than LP12 (cutoff 500 Hz).
+    succeeds (LadderFilters::block (lo, LadderFilters::initial, ladderCfg (500.0, 0.0, 1.0, 0.0, synth::LadderLp24)), \lpLo =>
+        succeeds (LadderFilters::block (hi, LadderFilters::initial, ladderCfg (500.0, 0.0, 1.0, 0.0, synth::LadderLp24)), \lp24Hi =>
+            succeeds (LadderFilters::block (hi, LadderFilters::initial, ladderCfg (500.0, 0.0, 1.0, 0.0, synth::LadderLp12)), \lp12Hi =>
+                expect (dynRms (lpLo.samples, 512) - dynRms (lp24Hi.samples, 512) > 40.0, true)
+                expect (dynRms (lp12Hi.samples, 512) - dynRms (lp24Hi.samples, 512) > 18.0, true))))
+    // HP24 passes 6 kHz and rejects 100 Hz; BP24 peaks at 1 kHz over both 100 Hz and 6 kHz.
+    succeeds (LadderFilters::block (lo, LadderFilters::initial, ladderCfg (1000.0, 0.0, 1.0, 0.0, synth::LadderHp24)), \hpLo =>
+        succeeds (LadderFilters::block (hi, LadderFilters::initial, ladderCfg (1000.0, 0.0, 1.0, 0.0, synth::LadderHp24)), \hpHi =>
+            expect (dynRms (hpHi.samples, 512) - dynRms (hpLo.samples, 512) > 30.0, true)))
+    succeeds (LadderFilters::block (lo, LadderFilters::initial, ladderCfg (1000.0, 0.0, 1.0, 0.0, synth::LadderBp24)), \bpLo =>
+        succeeds (LadderFilters::block (mid, LadderFilters::initial, ladderCfg (1000.0, 0.0, 1.0, 0.0, synth::LadderBp24)), \bpMid =>
+            succeeds (LadderFilters::block (hi, LadderFilters::initial, ladderCfg (1000.0, 0.0, 1.0, 0.0, synth::LadderBp24)), \bpHi =>
+                expect (dynRms (bpMid.samples, 512) > dynRms (bpLo.samples, 512) + 12.0, true)
+                expect (dynRms (bpMid.samples, 512) > dynRms (bpHi.samples, 512) + 12.0, true))))
+
+ladderSelfOscAndComp () =
+    // Self-oscillation at resonance 4.2 from a tiny 0.01 impulse rings at exact cutoff (880 Hz), bounded & finite!
+    imp = listPrepend (synth::Sequences::zeros 4095) 0.01
+    succeeds (LadderFilters::block (imp, LadderFilters::initial, ladderCfg (880.0, 4.2, 1.0, 0.0, synth::LadderLp24)), \osc =>
+        expect (foldList (osc.samples, true, \(ok, x) => ok && abs x <= 3.0), true)
+        tail = tailSlice (osc.samples, 2048)
+        expect (dynRms (tail, 0) > -25.0, true)
+        succeeds (PitchTrackers::detect (tail, rate, 200.0, 2000.0, 0.15), \det =>
+            expect (det.voiced, true)
+            near (det.frequency, 880.0, 15.0)))
+    // Bass compensation restores passband low-end level when resonance is high.
+    bass = sines (1024, 0.2, 80.0)
+    succeeds (LadderFilters::block (bass, LadderFilters::initial, ladderCfg (1000.0, 3.5, 1.0, 0.0, synth::LadderLp24)), \noComp =>
+        succeeds (LadderFilters::block (bass, LadderFilters::initial, ladderCfg (1000.0, 3.5, 1.0, 1.0, synth::LadderLp24)), \withComp =>
+            expect (dynRms (withComp.samples, 512) - dynRms (noComp.samples, 512) > 6.0, true)))
+
+ladderFmSplitsAndRefusals () =
+    // Audio-rate FM cutoff sweep (200..10000 Hz at 600 Hz) at high resonance stays strictly bounded and finite.
+    src = sines (512, 0.8, 220.0)
+    fmCutoffs = mapList (toList (range (0, 512)), \i => 5100.0 + 4900.0 * sin (floatDiv (6.283185307179586 * 600.0 * toFloat i, rate)))
+    succeeds (LadderFilters::blockModulated (src, fmCutoffs, LadderFilters::initial, ladderCfg (1000.0, 4.0, 3.0, 0.5, synth::LadderLp24)), \fm =>
+        expect (foldList (fm.samples, true, \(ok, x) => ok && abs x <= 4.0), true))
+    // Bit-identical across arbitrary unequal block splits.
+    cfg = ladderCfg (1200.0, 2.8, 2.5, 0.5, synth::LadderLp24)
+    succeeds (LadderFilters::block (src, LadderFilters::initial, cfg), \whole =>
+        forEachList ([[1, 3, 7, 13, 31, 64, 127, 266], [128, 128, 128, 128]], \cuts =>
+            expect (ladderChunks (src, cuts, cfg), whole.samples)))
+    why = "A ladder filter needs rate 8 to 384 kHz, cutoff 10 Hz to 0.45 of rate, resonance 0 to 4.5, drive 0.1 to 10 and bassComp 0 to 1."
+    modWhy = "Modulated ladder block needs equal-length finite input and valid cutoff lists."
+    refusedWith (LadderFilters::configure (cfg(sampleRate = 1000.0)), why)
+    refusedWith (LadderFilters::configure (cfg(cutoff = 5.0)), why)
+    refusedWith (LadderFilters::configure (cfg(resonance = 5.0)), why)
+    refusedWith (LadderFilters::configure (cfg(drive = 0.0)), why)
+    refusedWith (LadderFilters::configure (cfg(bassComp = 1.5)), why)
+    refusedWith (LadderFilters::block ([floatDiv (0.0, 0.0)], LadderFilters::initial, cfg), finiteWhy)
+    refusedWith (LadderFilters::blockModulated ([0.5, 0.5], [1000.0], LadderFilters::initial, cfg), modWhy)
+    refusedWith (LadderFilters::blockModulated ([0.5], [25000.0], LadderFilters::initial, cfg), modWhy)
+
+ladderJourney () =
+    ladderSlopesAndModes ()
+    ladderSelfOscAndComp ()
+    ladderFmSplitsAndRefusals ()
