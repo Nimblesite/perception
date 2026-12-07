@@ -1,6 +1,6 @@
 // Implements [ORCHESTRA-PLAN-CORE] [CONV-OSPREY]: generates Osprey and Swift models from typeDiagram schemas with typeDiagram's own emitters.
 import { readFile, writeFile } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { basename, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const [generator, schema, destination, namespace, projectRoot] = process.argv.slice(2)
@@ -49,10 +49,13 @@ if (projected) {
     if (decl.kind === 'alias') qualify(decl.target)
   }
 }
+// Every generated Osprey file says where it comes from; the emitter's own banner gives way to it.
+const banner = `// @generated from ${basename(schema)} by scripts/make/osprey-schema.mjs (make _daw-models) [CONV-OSPREY]. Do not edit.\nnamespace ${namespace}\n\n`
 if (projectRoot) {
   const { projectCodec } = await import('./osprey-project-codec.mjs')
-  await writeFile(destination, `namespace ${namespace}\n\n` + projectCodec(model, projectRoot))
+  await writeFile(destination, banner + projectCodec(model, projectRoot))
 } else {
-  const generated = swift ? converter.generateSwiftModule(model) : converter.generateOspreyModule(model)
-  await writeFile(destination, (swift ? '' : `namespace ${namespace}\n\n`) + (projected ? unwrap(generated).trimEnd() : unwrap(generated)) + '\n')
+  const generated = unwrap(swift ? converter.generateSwiftModule(model) : converter.generateOspreyModule(model))
+  const body = generated.replace(/^\/\/ Generated from typeDiagram[^\n]*\n/, '')
+  await writeFile(destination, (swift ? generated : banner + (projected ? body.trimEnd() : body)) + (swift ? '' : '\n'))
 }
