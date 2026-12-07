@@ -63,6 +63,8 @@ pressUnity () =
 
 pressWhy = "A compressor needs at least one channel, every channel the same length, a rate of 8 to 384 kHz, a threshold of -96 to 0 dB, a ratio of 1 to 100, a knee of 0 to 48 dB, an attack of 0 to 1 s, a release of 1 ms to 5 s, an RMS window of 0.1 ms to 1 s, a detector of 0 (peak) to 1 (RMS) and make-up of 0 to 1."
 
+finiteWhy = "Every sample must be a finite number."
+
 pressBad () = listConcat [pressAt (7999.0, pressTimes), pressAt (384001.0, pressTimes),
 pressConfig (-96.5, 4.0, 0.0, 0.0), pressConfig (0.5, 4.0, 0.0, 0.0), pressConfig (-20.0, 0.99, 0.0, 0.0), pressConfig (-20.0, 100.5, 0.0, 0.0),
 pressConfig (-20.0, 4.0, -0.1, 0.0), pressConfig (-20.0, 4.0, 48.5, 0.0), pressConfig (-20.0, 4.0, 0.0, -0.1), pressConfig (-20.0, 4.0, 0.0, 1.1),
@@ -156,7 +158,7 @@ pressSidechainRefusals () =
     forEachList ([{ f = -10.0, s = 12 }, { f = 5.0, s = 12 }, { f = 24000.0, s = 12 }, { f = 120.0, s = 0 }, { f = 120.0, s = 5 }, { f = 120.0, s = 10 }, { f = 120.0, s = 54 }], \bad => refusedWith (Compressors::sidechainGains ([one, one], c, bad.f, bad.s), eqWhy))
     forEachList (pressBad (), \bad => refusedWith (Compressors::sidechainGains ([one, one], bad, 120.0, 12), pressWhy))
     refusedWith (Compressors::sidechainGains ([], c, 120.0, 12), pressWhy)
-    refusedWith (Compressors::sidechainGains ([[floatDiv (0.0, 0.0), 0.5], one], c, 120.0, 12), "Every sample must be a finite number.")
+    refusedWith (Compressors::sidechainGains ([[floatDiv (0.0, 0.0), 0.5], one], c, 120.0, 12), finiteWhy)
 
 pressSidechainHighPass () =
     c = pressConfig (-20.0, 4.0, 6.0, 0.0)
@@ -167,3 +169,48 @@ pressSidechainHighPass () =
     short = [sines (256, 0.8, 120.0), sines (256, 0.6, 1500.0)]
     forEachList ([44100.0, 48000.0, 96000.0], \r => forEachList ([80.0, 150.0, 300.0], \cutoff => forEachList ([6, 12, 18, 24, 36, 48], \slope => pressSidechainMatchesEq (short, pressAt (r, pressTimes), cutoff, slope))))
     pressSidechainRefusals ()
+
+// [DAW-DYNAMICS] [DAW-MIX-BUS-EQ] Streaming compressor and streaming EQ state across arbitrary block splits:
+// splitting multichannel audio into unequal blocks produces bit-identical gains and samples to whole-buffer runs,
+// and mismatched channel counts, section counts, bad states and non-finite samples are refused.
+sliceChannels (channels, offset, size) = mapList (channels, \side => mapList (toList (range (offset, satAdd offset size)), \i => listGet side i ?: 0.0))
+
+pressStreamChunks (channels, cuts, c) =
+    done = foldList (cuts, { offset = 0, held = Compressors::initial (length channels), out = [] }, \(acc, size) =>
+        match Compressors::block (sliceChannels (channels, acc.offset, size), acc.held, c)
+            Error _ => acc
+            Success res => { offset = satAdd acc.offset size, held = res.next, out = listConcat acc.out res.gains })
+    done.out
+
+eqStreamChunks (channels, cuts, r, bands) = match synth::Equalisers::initial (length channels, r, bands)
+    Error _ => []
+    Success start =>
+        done = foldList (cuts, { offset = 0, held = start, out = mapList (channels, \_ => []) }, \(acc, size) =>
+            match synth::Equalisers::block (sliceChannels (channels, acc.offset, size), acc.held, r, bands)
+                Error _ => acc
+                Success res => { offset = satAdd acc.offset size, held = res.next, out = mapList (toList (range (0, length acc.out)), \k => listConcat (listGet acc.out k ?: []) (listGet res.channels k ?: [])) })
+        done.out
+
+streamingDynamicsJourney () =
+    cutsList = [[1, 3, 7, 13, 31, 64, 127, 266], [64, 64, 64, 64, 64, 64, 64, 64], [511, 1]]
+    stereo = [sines (512, 0.9, 220.0), sines (512, 0.5, 1100.0)]
+    quad = [sines (512, 0.8, 180.0), sines (512, 0.4, 700.0), sines (512, 0.95, 1600.0), sines (512, 0.2, 3200.0)]
+    forEachList ([stereo, quad], \ch =>
+        forEachList ([pressKeyed (-24.0, 6.0, 6.0, 0.5, 0.0), pressKeyed (-18.0, 4.0, 3.0, 0.0, 0.5), pressKeyed (-30.0, 8.0, 12.0, 1.0, 1.0)], \c =>
+            succeeds (Compressors::gains (ch, c), \whole =>
+                forEachList (cutsList, \cuts => expect (pressStreamChunks (ch, cuts, c), whole)))))
+    bands = [synth::EqBand(shape = synth::HighPass, frequency = 120.0, gain = 0.0, q = 0.7071067811865476, slope = 24), synth::EqBand(shape = synth::Bell, frequency = 1200.0, gain = 6.0, q = 1.5, slope = 12), synth::EqBand(shape = synth::HighShelf, frequency = 6000.0, gain = -3.0, q = 0.7, slope = 12)]
+    forEachList ([stereo, quad], \ch =>
+        succeeds (synth::Equalisers::filtered (ch, rate, bands), \whole =>
+            forEachList (cutsList, \cuts => expect (eqStreamChunks (ch, cuts, rate, bands), whole))))
+    // Refusals: wrong channel count, negative square, positive reduction, wrong section count, NaN state.
+    c = pressConfig (-20.0, 4.0, 0.0, 0.0)
+    refusedWith (Compressors::block (stereo, Compressors::initial 1, c), pressWhy)
+    refusedWith (Compressors::block (stereo, { squares = [-0.1, 0.0], fast = 0.0, slow = 0.0 }, c), pressWhy)
+    refusedWith (Compressors::block (stereo, { squares = [0.0, 0.0], fast = 1.0, slow = 0.0 }, c), pressWhy)
+    refusedWith (Compressors::block ([[floatDiv (0.0, 0.0)], [0.5]], Compressors::initial 2, c), finiteWhy)
+    eqBlockWhy = "A streaming EQ block needs at least one aligned channel and one biquad state per channel and section."
+    refusedWith (synth::Equalisers::initial (0, rate, bands), eqBlockWhy)
+    succeeds (synth::Equalisers::initial (1, rate, bands), \oneSt => refusedWith (synth::Equalisers::block (stereo, oneSt, rate, bands), eqBlockWhy))
+    succeeds (synth::Equalisers::initial (2, rate, [synth::EqBand(shape = synth::Bell, frequency = 1000.0, gain = 0.0, q = 1.0, slope = 12)]), \wrongSec => refusedWith (synth::Equalisers::block (stereo, wrongSec, rate, bands), eqBlockWhy))
+    refusedWith (synth::Equalisers::block ([[floatDiv (0.0, 0.0)], [0.5]], [[{ first = 0.0, second = 0.0 }], [{ first = 0.0, second = 0.0 }]], rate, [synth::EqBand(shape = synth::Bell, frequency = 1000.0, gain = 0.0, q = 1.0, slope = 12)]), finiteWhy)

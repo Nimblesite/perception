@@ -194,3 +194,56 @@ module Equalisers
         true => match alike (from, to)
             false => Error(message = InvalidConfiguration(detail = glideWhy))
             true => Success(value = mapList (channels, \side => glidedSide (side, rate, from, to)))
+
+    blockWhy = "A streaming EQ block needs at least one aligned channel and one biquad state per channel and section."
+
+    validRun run = Ranges::within (run.first, -1.0 * pow (10.0, 30.0), pow (10.0, 30.0)) && Ranges::within (run.second, -1.0 * pow (10.0, 30.0), pow (10.0, 30.0))
+
+    validHeld (channels, held, sectionCount) = Channels::aligned channels && length held == length channels && foldList (held, true, \(ok, runs) => ok && length runs == sectionCount && foldList (runs, true, \(good, run) => good && validRun run))
+
+    sideBlock (side, runs, all) =
+        done = foldList (side, { runs = runs, out = [] }, \(acc, x) =>
+            moved = stepAll (acc.runs, all, x)
+            { runs = moved.runs, out = listPrepend acc.out moved.x })
+        { samples = listReverse done.out, runs = done.runs }
+
+    (** Silent initial streaming EQ state for `channelCount` channels at `rate` and `bands` [DAW-MIX-BUS-EQ].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    band = EqBand(shape = Bell, frequency = 1000.0, gain = 3.0, q = 1.0, slope = 12)
+    print "${arithmetic (\() => Outcomes::carried (Equalisers::initial (2, 48000.0, [band]), \st => Success(value = length st)))}"
+    ```
+    ```output
+    Success(2)
+    ```
+    *)
+    export initial (channelCount, rate, bands) = match channelCount >= 1
+        false => Error(message = InvalidConfiguration(detail = blockWhy))
+        true => Outcomes::carried (sections (rate, bands), \all => Success(value = mapList (toList (range (0, channelCount)), \_ => mapList (all, \_ => silent))))
+
+    runBlock (channels, held, all) = match validHeld (channels, held, length all)
+        false => Error(message = IncompatibleLayout(detail = blockWhy))
+        true =>
+            paired = mapList (toList (range (0, length channels)), \k => sideBlock (listGet channels k ?: [], listGet held k ?: [], all))
+            Success(value = { channels = mapList (paired, \p => p.samples), next = mapList (paired, \p => p.runs) })
+
+    (** Stream one multichannel block through `bands` from `held`, returning `{ channels, next }` bit-identical
+        across arbitrary block splits to `Equalisers::filtered` [DAW-MIX-BUS-EQ].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    band = EqBand(shape = Bell, frequency = 1000.0, gain = 0.0, q = 1.0, slope = 12)
+    print "${arithmetic (\() => Outcomes::carried (Equalisers::initial (1, 48000.0, [band]), \st => Outcomes::carried (Equalisers::block ([[1.0, 0.5]], st, 48000.0, [band]), \r => Success(value = r.channels))))}"
+    ```
+    ```output
+    Success([[1.0, 0.5]])
+    ```
+    *)
+    export block (channels, held, rate, bands) = Channels::finite (channels, \() => Outcomes::carried (sections (rate, bands), \all => runBlock (channels, held, all)))

@@ -28,11 +28,41 @@ module Compressors
 
     times c = { window = DynamicsMath::coefficient (c.window, c.sampleRate), attack = DynamicsMath::coefficient (c.attack, c.sampleRate), release = DynamicsMath::coefficient (c.release, c.sampleRate), slowAttack = DynamicsMath::coefficient (c.release, c.sampleRate), slowRelease = DynamicsMath::coefficient (c.release * slowness, c.sampleRate), makeup = DynamicsMath::makeup (c.threshold, c.ratio, c.knee, c.makeup) }
 
-    run (channels, c) =
+    runFrom (channels, held, c) =
         t = times c
-        start = { squares = mapList (channels, \_ => 0.0), fast = 0.0, slow = 0.0, gains = [] }
+        start = { squares = held.squares, fast = held.fast, slow = held.slow, gains = [] }
         last = foldList (toList (range (0, Channels::frames channels)), start, \(prior, index) => step (prior, channels, index, c, t))
-        listReverse last.gains
+        { gains = listReverse last.gains, next = { squares = last.squares, fast = last.fast, slow = last.slow } }
+
+    run (channels, c) = (runFrom (channels, initial (length channels), c)).gains
+
+    validHeld (channels, held) = length held.squares == length channels && foldList (held.squares, true, \(ok, s) => ok && Ranges::within (s, 0.0, pow (10.0, 30.0))) && Ranges::within (held.fast, -200.0, 0.0) && Ranges::within (held.slow, -200.0, 0.0)
+
+    (** Silent initial streaming compressor state for `count` channels [DAW-DYNAMICS].
+    # Examples
+    ```osprey
+    print "${Compressors::initial 2}"
+    ```
+    ```output
+    { fast: 0.0, slow: 0.0, squares: [0.0, 0.0] }
+    ```
+    *)
+    export initial count = { squares = mapList (toList (range (0, count)), \_ => 0.0), fast = 0.0, slow = 0.0 }
+
+    (** Stream one multichannel block from `held`, returning `{ gains, next }` bit-identical across arbitrary
+        block splits to running `gains` over the whole buffer [DAW-DYNAMICS].
+    # Examples
+    ```osprey
+    settings = CompressorConfig(sampleRate = 48000.0, threshold = -20.0, ratio = 4.0, knee = 0.0, attack = 0.0, release = 0.1, window = 0.0001, detector = 0.5, makeup = 0.0)
+    print "${Outcomes::carried (Compressors::block ([[0.001], [0.001]], Compressors::initial 2, settings), \r => Success(value = r.gains))}"
+    ```
+    ```output
+    Success([1.0])
+    ```
+    *)
+    export block (channels, held, c: CompressorConfig) = match valid (channels, c) && validHeld (channels, held)
+        false => Error(message = InvalidConfiguration(detail = why))
+        true => Channels::finite (channels, \() => Success(value = runFrom (channels, held, c)))
 
     valid (channels, c) = Channels::aligned channels && Ranges::audioRate c.sampleRate && Ranges::within (c.threshold, -96.0, 0.0) && Ranges::within (c.ratio, 1.0, 100.0) && Ranges::within (c.knee, 0.0, 48.0) && Ranges::within (c.attack, 0.0, 1.0) && Ranges::within (c.release, 0.001, 5.0) && Ranges::within (c.window, 0.0001, 1.0) && Ranges::within (c.detector, 0.0, 1.0) && Ranges::within (c.makeup, 0.0, 1.0)
 
