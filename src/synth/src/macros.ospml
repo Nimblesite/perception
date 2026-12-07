@@ -53,3 +53,50 @@ module Macros
     export apply (graph, macro, amount) = match valid (graph, macro) && Ranges::within (amount, 0.0, 1.0)
         false => Error(message = InvalidConfiguration(detail = "The macro has an invalid target or amount; the patch is unchanged."))
         true => Success(value = foldList (macro.targets, graph, \(g, t) => g(nodes = mapList (g.nodes, \n => retargeted (n, t.node, \p => valued (p, t, amount))))))
+
+    streamWhy = "A macro modulation source needs a non-negative frame count, amount and state in 0 to 1, and valid smoothing."
+
+    curveWhy = "A macro curve needs an exponent of 0.25 to 4.0, finite endpoints and control amounts in 0 to 1."
+
+    polarised (value, bipolar) = match bipolar
+        true => 2.0 * value - 1.0
+        false => value
+
+    stepStream (acc, target, smoothing, bipolar) =
+        moved = Smoothers::next (smoothing, acc.held, target)
+        { held = moved.next, control = listPrepend acc.control (polarised (moved.sample, bipolar)) }
+
+    (** Stream `count` smoothed modulation samples from a macro knob moving from `held` toward `target` (0–1),
+        unipolar (`0..1`) or bipolar (`-1..1`), carrying `SmootherState` across arbitrary block splits [DAW-MODULATORS].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    sm = SmootherConfig(sampleRate = 10000.0, time = 0.001, linear = true)
+    print "${arithmetic (\() => Outcomes::carried (Macros::stream (2, Smoothers::initial 0.0, 1.0, sm, false), \r => Success(value = r.control)))}"
+    ```
+    ```output
+    Success([0.1, 0.2])
+    ```
+    *)
+    export stream (count, held, target, smoothing, bipolar) = match count >= 0 && Ranges::within (held.value, 0.0, 1.0) && Ranges::within (target, 0.0, 1.0)
+        false => Error(message = InvalidConfiguration(detail = streamWhy))
+        true => Outcomes::carried (Smoothers::configure smoothing, \checked =>
+            done = foldList (toList (range (0, count)), { held = held, control = [] }, \(acc, _) => stepStream (acc, target, checked, bipolar))
+            Success(value = { control = listReverse done.control, next = done.held }))
+
+    (** Map a unipolar (0–1) macro control stream onto `[minimum, maximum]` (or inverted when `minimum > maximum`)
+        through the proved monotone `FitMath::macroValue` curve [DAW-MODULATORS].
+    # Examples
+    ```osprey
+    print "${Macros::curved ([0.0, 0.5, 1.0], 100.0, 500.0, 2.0)} ${Macros::curved ([0.5], 0.0, 1.0, 5.0)}"
+    ```
+    ```output
+    Success([100.0, 200.0, 500.0]) Error(InvalidConfiguration { detail: "A macro curve needs an exponent of 0.25 to 4.0, finite endpoints and control amounts in 0 to 1." })
+    ```
+    *)
+    export curved (control, minimum, maximum, exponent) = match Ranges::within (exponent, 0.25, 4.0) && Ranges::within (minimum, -1.0 * pow (10.0, 30.0), pow (10.0, 30.0)) && Ranges::within (maximum, -1.0 * pow (10.0, 30.0), pow (10.0, 30.0)) && foldList (control, true, \(ok, v) => ok && Ranges::within (v, 0.0, 1.0))
+        false => Error(message = InvalidConfiguration(detail = curveWhy))
+        true => Success(value = mapList (control, \v => FitMath::macroValue (v, minimum, maximum, exponent)))

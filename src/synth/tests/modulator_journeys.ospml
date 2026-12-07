@@ -3,7 +3,9 @@
 import synth::DynamicsMath
 import synth::EnvelopeFollowers
 import synth::LfoShapes
+import synth::Macros
 import synth::MultiEnvelopes
+import synth::Smoothers
 import synth::StepSequencers
 
 followerCfg (r, attack, release, window, detector, sensitivity) = { sampleRate = r, attack = attack, release = release, window = window, detector = detector, sensitivity = sensitivity }
@@ -239,3 +241,46 @@ multiEnvelopeJourney () =
     multiLoopAndRelease ()
     multiLegatoAndPartitions ()
     multiRefusals ()
+
+// [DAW-MODULATORS] Macro knobs as modulation sources: linear and one-pole smoothing across three rates,
+// unipolar and bipolar outputs, monotone forward and inverted curves, arbitrary block splits and refusals.
+macroStreamRates r =
+    lin = synth::SmootherConfig(sampleRate = r, time = 0.01, linear = true)
+    n = match floatToInt (floor (0.01 * r))
+        Error _ => 100
+        Success k => k
+    succeeds (Macros::stream (satAdd n 5, Smoothers::initial 0.0, 1.0, lin, false), \uni =>
+        near (listGet uni.control 0 ?: -1.0, floatDiv (1.0, 0.01 * r), 0.000001)
+        near (listGet uni.control (satSub n 1) ?: -1.0, 1.0, 0.00001)
+        expect (listGet uni.control (satAdd n 4) ?: -1.0, 1.0)
+        succeeds (Macros::curved (uni.control, 200.0, 2200.0, 2.0), \fwd =>
+            succeeds (Macros::curved (uni.control, 1.0, 0.0, 0.5), \inv =>
+                near (listGet fwd (satSub n 1) ?: -1.0, 2200.0, 0.01)
+                near (listGet inv (satSub n 1) ?: -1.0, 0.0, 0.001))))
+    succeeds (Macros::stream (satAdd n 5, Smoothers::initial 0.0, 1.0, lin, true), \bi =>
+        near (listGet bi.control (satSub n 1) ?: -2.0, 1.0, 0.00001)
+        expect ((listGet bi.control 0 ?: 0.0) < -0.9, true))
+
+macroPartitionsAndRefusals () =
+    sm = synth::SmootherConfig(sampleRate = rate, time = 0.005, linear = false)
+    succeeds (Macros::stream (512, Smoothers::initial 0.1, 0.9, sm, false), \whole =>
+        forEachList (modulatorCuts (), \cuts =>
+            done = foldList (cuts, { held = Smoothers::initial 0.1, out = [] }, \(acc, size) =>
+                match Macros::stream (size, acc.held, 0.9, sm, false)
+                    Error _ => acc
+                    Success res => { held = res.next, out = listConcat acc.out res.control })
+            expect (done.out, whole.control)))
+    streamWhy = "A macro modulation source needs a non-negative frame count, amount and state in 0 to 1, and valid smoothing."
+    curveWhy = "A macro curve needs an exponent of 0.25 to 4.0, finite endpoints and control amounts in 0 to 1."
+    refusedWith (Macros::stream (-1, Smoothers::initial 0.0, 0.5, sm, false), streamWhy)
+    refusedWith (Macros::stream (4, Smoothers::initial -0.1, 0.5, sm, false), streamWhy)
+    refusedWith (Macros::stream (4, Smoothers::initial 0.0, 1.1, sm, false), streamWhy)
+    refusedWith (Macros::stream (4, Smoothers::initial 0.0, 0.5, synth::SmootherConfig(sampleRate = rate, time = 0.0, linear = true), false), "Smoothing time must be 0.1 ms to 10 s at a valid rate.")
+    forEachList ([0.2, 4.5], \e => refusedWith (Macros::curved ([0.5], 0.0, 1.0, e), curveWhy))
+    refusedWith (Macros::curved ([-0.1], 0.0, 1.0, 1.0), curveWhy)
+    refusedWith (Macros::curved ([1.1], 0.0, 1.0, 1.0), curveWhy)
+    refusedWith (Macros::curved ([0.5], floatDiv (0.0, 0.0), 1.0, 1.0), curveWhy)
+
+macroSourceJourney () =
+    forEachList (modulatorRates (), macroStreamRates)
+    macroPartitionsAndRefusals ()
