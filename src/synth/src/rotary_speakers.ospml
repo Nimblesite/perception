@@ -25,15 +25,10 @@ module RotarySpeakers
     *)
     export leslie122 (sampleRate, speed) = RotaryConfig(sampleRate = sampleRate, speed = speed, drive = 0.6, hornDepth = 0.85, drumDepth = 0.7, stereoWidth = 1.0, mix = 1.0)
 
-    targetHornHz speed = match speed
-        RotaryBrake => 0.0
-        RotarySlow => 0.8
-        RotaryFast => 6.8
-
-    targetDrumHz speed = match speed
-        RotaryBrake => 0.0
-        RotarySlow => 0.65
-        RotaryFast => 5.8
+    targetSpeed speed = match speed
+        RotaryBrake => { horn = 0.0, drum = 0.0 }
+        RotarySlow => { horn = 0.8, drum = 0.65 }
+        RotaryFast => { horn = 6.8, drum = 5.8 }
 
     (** Allocate silent rotary cabinet state initialized at `c.speed`'s steady-state RPM [SYNTH-DSP].
     # Examples
@@ -52,7 +47,8 @@ module RotarySpeakers
         cap = satAdd (floatToInt (ceil (0.005 * c.sampleRate)) ?: 256) 8
         use hLine <- Outcomes::carried (DelayLines::prepare cap)
         use dLine <- Outcomes::carried (DelayLines::prepare cap)
-        Success(value = RotaryState(hornPhase = 0.0, drumPhase = 0.0, hornHz = targetHornHz c.speed, drumHz = targetDrumHz c.speed, lp1 = 0.0, lp2 = 0.0, hp1 = 0.0, hp2 = 0.0, hornLine = hLine, drumLine = dLine)))
+        tgt = targetSpeed c.speed
+        Success(value = RotaryState(hornPhase = 0.0, drumPhase = 0.0, hornHz = tgt.horn, drumHz = tgt.drum, lp1 = 0.0, lp2 = 0.0, hp1 = 0.0, hp2 = 0.0, hornLine = hLine, drumLine = dLine)))
 
     stepFrame (st: RotaryState, inL, inR, lpBq, hpBq, hInert, dInert, baseTap, hMax, dMax, tHorn, tDrum, c: RotaryConfig) =
         mono = 0.5 * (inL + inR)
@@ -69,16 +65,13 @@ module RotarySpeakers
         hR = (DelayLines::tap (st.hornLine, baseTap + hMax * cos hA) ?: 0.0) * (0.7 + 0.3 * c.hornDepth * sin hA)
         dL = (DelayLines::tap (st.drumLine, baseTap + dMax * sin dA) ?: 0.0) * (0.8 + 0.2 * c.drumDepth * cos dA)
         dR = (DelayLines::tap (st.drumLine, baseTap - dMax * cos dA) ?: 0.0) * (0.8 - 0.2 * c.drumDepth * sin dA)
-        rawL = hL + dL
-        rawR = hR + dR
-        mid = 0.5 * (rawL + rawR)
-        side = 0.5 * (rawL - rawR) * c.stereoWidth
+        wid = Channels::stereoWidth (hL + dL, hR + dR, c.stereoWidth)
         nHLine = DelayLines::push (st.hornLine, PhysicalMath::flushed hp.y)
         nDLine = DelayLines::push (st.drumLine, PhysicalMath::flushed lp.y)
         nHPh = Waves::wrap (st.hornPhase + floatDiv (nHornHz, c.sampleRate))
         nDPh = Waves::wrap (st.drumPhase + floatDiv (nDrumHz, c.sampleRate))
         nextSt = RotaryState(hornPhase = nHPh, drumPhase = nDPh, hornHz = nHornHz, drumHz = nDrumHz, lp1 = lp.first, lp2 = lp.second, hp1 = hp.first, hp2 = hp.second, hornLine = nHLine, drumLine = nDLine)
-        { next = nextSt, left = Interpolation::linear (inL, mid + side, c.mix), right = Interpolation::linear (inR, mid - side, c.mix) }
+        { next = nextSt, left = Interpolation::linear (inL, wid.left, c.mix), right = Interpolation::linear (inR, wid.right, c.mix) }
 
     runBlock (channels, prior, c) =
         w = EqMath::omega (800.0, c.sampleRate)
@@ -90,9 +83,8 @@ module RotarySpeakers
         baseTap = 0.0015 * c.sampleRate
         hMax = 0.0005 * c.sampleRate * c.hornDepth
         dMax = 0.0002 * c.sampleRate * c.drumDepth
-        tHorn = targetHornHz c.speed
-        tDrum = targetDrumHz c.speed
-        Channels::streamStereo (channels, prior, \(st, l, r) => stepFrame (st, l, r, lpBq, hpBq, hInert, dInert, baseTap, hMax, dMax, tHorn, tDrum, c))
+        tgt = targetSpeed c.speed
+        Channels::streamStereo (channels, prior, \(st, l, r) => stepFrame (st, l, r, lpBq, hpBq, hInert, dInert, baseTap, hMax, dMax, tgt.horn, tgt.drum, c))
 
     (** Stream one stereo `[left, right]` block through the dual-rotor Leslie 122 cabinet, bit-identical
         across arbitrary block splits [SYNTH-DSP].
