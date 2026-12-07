@@ -1,0 +1,82 @@
+// [SYNTH-DSP] ModDelays E2E journey: quadrature stereo BBD chorus widening a mono source, dry mix=0
+// bit-exact parity, stereo ping-pong alternating L->R->L echoes at exact sample offsets, tape HF
+// damping warming repeats, bit-identical block splits and refusals.
+import synth::ModDelays
+
+chorusChunks (channels, cuts, st0, cfg) =
+    done = foldList (cuts, { offset = 0, st = st0, ch = [[], []] }, \(acc, size) =>
+        match ModDelays::chorusBlock (sliceChannels (channels, acc.offset, size), acc.st, cfg)
+            Error _ => acc
+            Success res => { offset = satAdd acc.offset size, st = res.next, ch = joinChannels (acc.ch, res.channels) })
+    done.ch
+
+pingPongChunks (channels, cuts, st0, cfg) =
+    done = foldList (cuts, { offset = 0, st = st0, ch = [[], []] }, \(acc, size) =>
+        match ModDelays::pingPongBlock (sliceChannels (channels, acc.offset, size), acc.st, cfg)
+            Error _ => acc
+            Success res => { offset = satAdd acc.offset size, st = res.next, ch = joinChannels (acc.ch, res.channels) })
+    done.ch
+
+modDelayChorusCheck () =
+    mono = sines (1024, 0.6, 440.0)
+    stereo = [mono, mono]
+    // Dry mix=0 returns stereo bit-exact; quadrature chorus widens identical mono into stereo!
+    dryCfg = synth::ChorusConfig(sampleRate = rate, rateHz = 1.5, depthMs = 2.0, delayMs = 6.0, feedback = 0.2, mix = 0.0)
+    wetCfg = dryCfg(mix = 0.5)
+    succeeds (ModDelays::chorusInitial dryCfg, \st =>
+        succeeds (ModDelays::chorusBlock (stereo, st, dryCfg), \dry => expect (dry.channels, stereo))
+        succeeds (ModDelays::chorusBlock (stereo, st, wetCfg), \wet =>
+            l = listGet wet.channels 0 ?: []
+            r = listGet wet.channels 1 ?: []
+            diff = mapList (toList (range (512, 1024)), \i => (listGet l i ?: 0.0) - (listGet r i ?: 0.0))
+            expect (dynRms (diff, 0) > -25.0, true)
+            // Bit-identical across uneven block splits.
+            expect (chorusChunks (stereo, [1, 7, 31, 128, 257, 600], st, wetCfg), wet.channels)))
+
+modDelayPingPongCheck () =
+    // 1.0 ms @ 48 kHz = 48 samples. Left-only impulse pings L[48]=1.0, R[96]=0.5, L[144]=0.25!
+    impL = listPrepend (synth::Sequences::zeros 199) 1.0
+    zeros = synth::Sequences::zeros 200
+    ppCfg = synth::PingPongConfig(sampleRate = rate, leftMs = 1.0, rightMs = 1.0, feedback = 0.5, crossFeed = 1.0, dampHz = 0.0, mix = 1.0)
+    succeeds (ModDelays::pingPongInitial ppCfg, \st =>
+        succeeds (ModDelays::pingPongBlock ([impL, zeros], st, ppCfg), \res =>
+            l = listGet res.channels 0 ?: []
+            r = listGet res.channels 1 ?: []
+            nearAt (l, 48, 1.0, 0.0001)
+            nearAt (r, 48, 0.0, 0.0001)
+            nearAt (l, 96, 0.0, 0.0001)
+            nearAt (r, 96, 0.5, 0.0001)
+            nearAt (l, 144, 0.25, 0.0001)
+            nearAt (r, 144, 0.0, 0.0001)
+            expect (pingPongChunks ([impL, zeros], [1, 13, 47, 50, 89], st, ppCfg), res.channels)))
+    // Tape damping attenuates high-frequency repeats relative to undamped repeats.
+    hi = sines (512, 0.6, 10000.0)
+    dampedCfg = synth::PingPongConfig(sampleRate = rate, leftMs = 1.0, rightMs = 1.0, feedback = 0.7, crossFeed = 0.5, dampHz = 1200.0, mix = 1.0)
+    brightCfg = dampedCfg(dampHz = 0.0)
+    succeeds (ModDelays::pingPongInitial brightCfg, \stB =>
+        succeeds (ModDelays::pingPongBlock ([hi, hi], stB, brightCfg), \bright =>
+            succeeds (ModDelays::pingPongInitial dampedCfg, \stD =>
+                succeeds (ModDelays::pingPongBlock ([hi, hi], stD, dampedCfg), \warm =>
+                    expect (dynRms (listGet bright.channels 0 ?: [], 256) - dynRms (listGet warm.channels 0 ?: [], 256) > 3.0, true)))))
+
+modDelayRefusals () =
+    cWhy = "A stereo chorus needs rate 8 to 384 kHz, LFO 0.05 to 10 Hz, depth 0 to 15 ms, delay 0.5 to 30 ms (>= depth + 0.2 ms), feedback -0.95 to 0.95 and mix 0 to 1."
+    pWhy = "A ping-pong delay needs rate 8 to 384 kHz, left/right delays 1 to 2000 ms, feedback 0 to 0.95, crossFeed 0 to 1, dampHz 0 or 200 to 0.45 of rate and mix 0 to 1."
+    sWhy = "A stereo modulated delay requires two aligned finite channels."
+    cBase = synth::ChorusConfig(sampleRate = rate, rateHz = 1.0, depthMs = 2.0, delayMs = 5.0, feedback = 0.2, mix = 0.5)
+    forEachList ([cBase(sampleRate = 1000.0), cBase(rateHz = 0.01), cBase(depthMs = 5.0), cBase(feedback = 1.0), cBase(mix = 1.5)], \bad =>
+        refusedWith (ModDelays::chorusInitial bad, cWhy))
+    pBase = synth::PingPongConfig(sampleRate = rate, leftMs = 5.0, rightMs = 5.0, feedback = 0.5, crossFeed = 1.0, dampHz = 0.0, mix = 0.5)
+    forEachList ([pBase(sampleRate = 1000.0), pBase(leftMs = 0.2), pBase(rightMs = 3000.0), pBase(feedback = 0.99), pBase(crossFeed = 1.5), pBase(dampHz = 50.0)], \bad =>
+        refusedWith (ModDelays::pingPongInitial bad, pWhy))
+    succeeds (ModDelays::chorusInitial cBase, \st =>
+        refusedWith (ModDelays::chorusBlock ([[0.5]], st, cBase), sWhy)
+        refusedWith (ModDelays::chorusBlock ([[floatDiv (0.0, 0.0)], [0.5]], st, cBase), finiteWhy))
+    succeeds (ModDelays::pingPongInitial pBase, \st =>
+        refusedWith (ModDelays::pingPongBlock ([[0.5]], st, pBase), sWhy)
+        refusedWith (ModDelays::pingPongBlock ([[floatDiv (0.0, 0.0)], [0.5]], st, pBase), finiteWhy))
+
+modDelayJourney () =
+    modDelayChorusCheck ()
+    modDelayPingPongCheck ()
+    modDelayRefusals ()

@@ -1,0 +1,156 @@
+// [SYNTH-DSP] Quadrature stereo BBD chorus/flanger and warm damped stereo ping-pong tape delay,
+// built directly on DelayLines, Waves, NonlinearMath and Interpolation with bit-exact block splits.
+namespace synth
+
+(** Stereo quadrature BBD chorus/flanger and damped stereo ping-pong tape delay [SYNTH-DSP]. *)
+module ModDelays
+    msPerSec = 1000.0
+
+    chorusWhy = "A stereo chorus needs rate 8 to 384 kHz, LFO 0.05 to 10 Hz, depth 0 to 15 ms, delay 0.5 to 30 ms (>= depth + 0.2 ms), feedback -0.95 to 0.95 and mix 0 to 1."
+
+    pingPongWhy = "A ping-pong delay needs rate 8 to 384 kHz, left/right delays 1 to 2000 ms, feedback 0 to 0.95, crossFeed 0 to 1, dampHz 0 or 200 to 0.45 of rate and mix 0 to 1."
+
+    stereoWhy = "A stereo modulated delay requires two aligned finite channels."
+
+    chorusValid (c: ChorusConfig) = Ranges::audioRate c.sampleRate && Ranges::within (c.rateHz, 0.05, 10.0) && Ranges::within (c.depthMs, 0.0, 15.0) && Ranges::within (c.delayMs, 0.5, 30.0) && c.delayMs >= c.depthMs + 0.2 && Ranges::within (c.feedback, -0.95, 0.95) && Ranges::within (c.mix, 0.0, 1.0)
+
+    pingPongValid (c: PingPongConfig) = Ranges::audioRate c.sampleRate && Ranges::within (c.leftMs, 1.0, 2000.0) && Ranges::within (c.rightMs, 1.0, 2000.0) && Ranges::within (c.feedback, 0.0, 0.95) && Ranges::within (c.crossFeed, 0.0, 1.0) && (c.dampHz == 0.0 || Ranges::within (c.dampHz, 200.0, c.sampleRate * 0.45)) && Ranges::within (c.mix, 0.0, 1.0)
+
+    msToCap (ms, rate) = satAdd (floatToInt (ceil (floatDiv (ms * rate, msPerSec))) ?: 2) 4
+
+    (** Allocate silent initial quadrature stereo chorus/flanger delay lines [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = ChorusConfig(sampleRate = 48000.0, rateHz = 0.8, depthMs = 2.0, delayMs = 8.0, feedback = 0.2, mix = 0.5)
+    print "${arithmetic (\() => Outcomes::carried (ModDelays::chorusInitial cfg, \st => Success(value = st.phase)))}"
+    ```
+    ```output
+    Success(0.0)
+    ```
+    *)
+    export chorusInitial (c: ChorusConfig) = match chorusValid c
+        false => Error(message = InvalidConfiguration(detail = chorusWhy))
+        true =>
+            cap = msToCap (c.delayMs + c.depthMs, c.sampleRate)
+            Outcomes::carried (DelayLines::prepare cap, \left =>
+                Outcomes::carried (DelayLines::prepare cap, \right =>
+                    Success(value = ChorusState(leftLine = left, rightLine = right, phase = 0.0))))
+
+    readTap (line, samples) = match DelayLines::tap (line, TableMath::larger (1.0, samples))
+        Error _ => 0.0
+        Success v => v
+
+    stepChorus (acc, inL, inR, c, stepPhase) =
+        delL = floatDiv ((c.delayMs + c.depthMs * Waves::sine acc.phase) * c.sampleRate, msPerSec)
+        delR = floatDiv ((c.delayMs + c.depthMs * Waves::sine (Waves::wrap (acc.phase + 0.25))) * c.sampleRate, msPerSec)
+        wetL = readTap (acc.leftLine, delL)
+        wetR = readTap (acc.rightLine, delR)
+        nextL = DelayLines::push (acc.leftLine, inL + c.feedback * wetL)
+        nextR = DelayLines::push (acc.rightLine, inR + c.feedback * wetR)
+        outL = Interpolation::linear (inL, wetL, c.mix)
+        outR = Interpolation::linear (inR, wetR, c.mix)
+        { leftLine = nextL, rightLine = nextR, phase = Waves::wrap (acc.phase + stepPhase), outL = listPrepend acc.outL outL, outR = listPrepend acc.outR outR }
+
+    isStereo channels = length channels == 2 && Channels::aligned channels
+
+    (** Stream a stereo block `[left, right]` through quadrature BBD chorus/flanger state `prior`,
+        bit-identical across arbitrary block splits [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = ChorusConfig(sampleRate = 48000.0, rateHz = 0.8, depthMs = 2.0, delayMs = 8.0, feedback = 0.0, mix = 0.0)
+    print "${arithmetic (\() => Outcomes::carried (ModDelays::chorusInitial cfg, \st => Outcomes::carried (ModDelays::chorusBlock ([[0.5], [-0.25]], st, cfg), \r => Success(value = r.channels))))}"
+    ```
+    ```output
+    Success([[0.5], [-0.25]])
+    ```
+    *)
+    export chorusBlock (channels, prior: ChorusState, c: ChorusConfig) = match chorusValid c
+        false => Error(message = InvalidConfiguration(detail = chorusWhy))
+        true => match isStereo channels
+            false => Error(message = IncompatibleLayout(detail = stereoWhy))
+            true => Channels::finite (channels, \() =>
+                leftIn = listGet channels 0 ?: []
+                rightIn = listGet channels 1 ?: []
+                stepPhase = floatDiv (c.rateHz, c.sampleRate)
+                start = { leftLine = prior.leftLine, rightLine = prior.rightLine, phase = prior.phase, outL = [], outR = [] }
+                done = foldList (toList (range (0, length leftIn)), start, \(acc, i) =>
+                    stepChorus (acc, listGet leftIn i ?: 0.0, listGet rightIn i ?: 0.0, c, stepPhase))
+                Success(value = { channels = [listReverse done.outL, listReverse done.outR], next = ChorusState(leftLine = done.leftLine, rightLine = done.rightLine, phase = done.phase) }))
+
+    (** Allocate silent initial stereo ping-pong tape delay lines [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = PingPongConfig(sampleRate = 48000.0, leftMs = 5.0, rightMs = 5.0, feedback = 0.5, crossFeed = 1.0, dampHz = 4000.0, mix = 0.5)
+    print "${arithmetic (\() => Outcomes::carried (ModDelays::pingPongInitial cfg, \st => Success(value = st.dampLeft)))}"
+    ```
+    ```output
+    Success(0.0)
+    ```
+    *)
+    export pingPongInitial (c: PingPongConfig) = match pingPongValid c
+        false => Error(message = InvalidConfiguration(detail = pingPongWhy))
+        true =>
+            Outcomes::carried (DelayLines::prepare (msToCap (c.leftMs, c.sampleRate)), \left =>
+                Outcomes::carried (DelayLines::prepare (msToCap (c.rightMs, c.sampleRate)), \right =>
+                    Success(value = PingPongState(leftLine = left, rightLine = right, dampLeft = 0.0, dampRight = 0.0))))
+
+    damped (wet, prev, coeff) = match coeff <= 0.0
+        true => wet
+        false => NonlinearMath::damp (wet, prev, coeff)
+
+    stepPingPong (acc, inL, inR, c, delL, delR, dampCoeff) =
+        wetL = readTap (acc.leftLine, delL)
+        wetR = readTap (acc.rightLine, delR)
+        dL = damped (wetL, acc.dampLeft, dampCoeff)
+        dR = damped (wetR, acc.dampRight, dampCoeff)
+        fbL = c.feedback * ((1.0 - c.crossFeed) * dL + c.crossFeed * dR)
+        fbR = c.feedback * ((1.0 - c.crossFeed) * dR + c.crossFeed * dL)
+        nextL = DelayLines::push (acc.leftLine, inL + fbL)
+        nextR = DelayLines::push (acc.rightLine, inR + fbR)
+        outL = Interpolation::linear (inL, wetL, c.mix)
+        outR = Interpolation::linear (inR, wetR, c.mix)
+        { leftLine = nextL, rightLine = nextR, dampLeft = dL, dampRight = dR, outL = listPrepend acc.outL outL, outR = listPrepend acc.outR outR }
+
+    (** Stream a stereo block `[left, right]` through damped stereo ping-pong tape delay state `prior`,
+        bit-identical across arbitrary block splits [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = PingPongConfig(sampleRate = 48000.0, leftMs = 2.0, rightMs = 2.0, feedback = 0.5, crossFeed = 1.0, dampHz = 0.0, mix = 0.0)
+    print "${arithmetic (\() => Outcomes::carried (ModDelays::pingPongInitial cfg, \st => Outcomes::carried (ModDelays::pingPongBlock ([[0.5], [-0.25]], st, cfg), \r => Success(value = r.channels))))}"
+    ```
+    ```output
+    Success([[0.5], [-0.25]])
+    ```
+    *)
+    export pingPongBlock (channels, prior: PingPongState, c: PingPongConfig) = match pingPongValid c
+        false => Error(message = InvalidConfiguration(detail = pingPongWhy))
+        true => match isStereo channels
+            false => Error(message = IncompatibleLayout(detail = stereoWhy))
+            true => Channels::finite (channels, \() =>
+                leftIn = listGet channels 0 ?: []
+                rightIn = listGet channels 1 ?: []
+                delL = floatDiv (c.leftMs * c.sampleRate, msPerSec)
+                delR = floatDiv (c.rightMs * c.sampleRate, msPerSec)
+                dampCoeff = match c.dampHz > 0.0
+                    true => NonlinearMath::dcCoefficient (c.dampHz, c.sampleRate)
+                    false => 0.0
+                start = { leftLine = prior.leftLine, rightLine = prior.rightLine, dampLeft = prior.dampLeft, dampRight = prior.dampRight, outL = [], outR = [] }
+                done = foldList (toList (range (0, length leftIn)), start, \(acc, i) =>
+                    stepPingPong (acc, listGet leftIn i ?: 0.0, listGet rightIn i ?: 0.0, c, delL, delR, dampCoeff))
+                Success(value = { channels = [listReverse done.outL, listReverse done.outR], next = PingPongState(leftLine = done.leftLine, rightLine = done.rightLine, dampLeft = done.dampLeft, dampRight = done.dampRight) }))
