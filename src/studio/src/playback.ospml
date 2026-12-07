@@ -43,3 +43,60 @@ module Playback
         Outcomes::carried (heard (song, playing, seeded (song, frames), from, until), \tracked =>
             Outcomes::carried (BusMix::stepped (song, tracked.buses, playing.states), \master =>
                 ok (Played(playing = Playing(score = song, cursor = until, tracks = tracked.plays, states = master.states), left = master.buses.left, right = master.buses.right, levels = Meters::block (tracked.peaks, master.levels, master.buses.left, master.buses.right)))))
+
+(** [DAW-TRANSPORT-LOOP] Loop switched while the song plays. Studio writes what it wants beside the live controls
+    and the renderer reads it between blocks: with Loop on a pass ends at the end marker and starts again, with
+    Loop off the pass in flight runs on past the end marker and rings out. The renderer writes its fate back: still
+    looping, or the frames it had played when its last pass began, so the playhead follows what is heard. *)
+module Loops
+    on = "loop\n"
+
+    off = "once\n"
+
+    (** Where Studio says whether the playing song loops. *)
+    export wish path = "${path}.loop"
+
+    (** Where the renderer says whether it still loops, or when its last pass began. *)
+    export fate path = "${path}.pass"
+
+    export said looping = ui::Pick::either (looping, on, off)
+
+    (** What `text` asks for; a file missing, torn or foreign keeps `prior`. *)
+    export asked (text, prior) = match text == on
+        true => true
+        false => text != off && prior
+
+    (** What Studio wants now; a play with no control channel keeps the mode it started in. *)
+    export wanted (path, prior) = match path == ""
+        true => prior
+        false => asked (readFile (wish path) ?: "", prior)
+
+    (** The frame the pass in flight plays to: a loop stops at `span`, its end marker; without Loop, or once past
+        the end marker, it rings out to `whole`. *)
+    export target (looping, cursor, span, whole) = ui::Pick::either (looping && cursor <= span, span, whole)
+
+    (** Whether a pass that stopped at `cursor` starts again. *)
+    export repeats (looping, cursor, span) = looping && cursor == span
+
+    (** Whether the block of `frames` from `cursor` is the one that carries the play past its end marker. *)
+    export crosses (cursor, frames, span) = cursor <= span && satAdd cursor frames > span
+
+    (** The fate of a last pass: the frames played before it began, `pass` whole loops of `span`. *)
+    export sealed (pass, span) = "${satMul pass span}\n"
+
+    (** The frames played before the last pass began, where `text` is a sealed fate. *)
+    export last text = match endsWith text "\n"
+        false => Error(message = "No last pass yet.")
+        true => parseInt (trim text)
+
+    (** A play opens with both files saying the mode it starts in. *)
+    export opened (path, looping) = Outcomes::carried (writeFile (fate path) (said looping), \_ => writeFile (wish path) (said looping))
+
+    told (path, looping) = match looping
+        false => "Loop off: this pass runs to the end marker and rings out."
+        true => match last (readFile (fate path) ?: "")
+            Success _ => "Loop on for the next Play: this one is already past its end marker."
+            Error _ => "Loop on: the song repeats from the start marker to the end marker."
+
+    (** Loop switched while the song plays: the renderer is told, and what will be heard is said. *)
+    export switched (path, looping) = Outcomes::carried (writeFile (wish path) (said looping), \_ => Success(value = told (path, looping)))

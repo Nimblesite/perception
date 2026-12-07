@@ -190,7 +190,7 @@ module DawSession
 
     focus editor = ui::Pick::either (editor.page == PatchPage, editor.patchTrack, editor.track)
 
-    streamed editor = match daw::LiveControls::reset ("${live editor}/controls", focus editor)
+    streamed editor = match daw::LiveControls::reset (controls editor, focus editor)
         Error why => Runtime::step (editor(message = "Could not open live controls: ${why}"))
         Success _ => streaming editor
 
@@ -199,6 +199,7 @@ module DawSession
         ticket = "${liveTicket}${place}"
         _cleared = writeFile (fault place) ""
         _levels = writeFile (levels place) ""
+        _loop = daw::Loops::opened (controls editor, editor.looping)
         Runtime::asking (editor(meters = daw::Meters::rewound editor.meters, songTicket = ticket, playBeat = rangeStart editor, playClock = 0.0, message = "${ui::Pick::either (editor.looping, "Looping", "Playing")} ${span editor} of ${editor.song.title}."), [Requests::ask (ticket, ui::Run(executable = "/bin/sh", arguments = ["-c", pipeline, editor.workerPath, editor.renderer, snapshot place, place, "${rangeStart editor}", "${rangeEnd editor - rangeStart editor}", ui::Pick::either (editor.looping, "loop", "live")], timeout = 7200000, outputLimit = 4096, plist = false, runSlice = "")), clock true])
 
     rendering editor =
@@ -212,10 +213,10 @@ module DawSession
             true => "Playing"
             false => "Stopped"
 
-    // The beat sounding `seconds` into the play: a loop wraps to the start marker, one pass stops at the end.
-    sounding (editor, seconds) = match editor.looping
-        true => TimelineGeometry::loopBeat (rangeStart editor, rangeEnd editor - rangeStart editor, seconds, editor.song.tempo)
-        false => TimelineGeometry::passBeat (rangeStart editor, rangeEnd editor - rangeStart editor, seconds, editor.song.tempo)
+    controls editor = "${live editor}/controls"
+
+    // The beat sounding `seconds` into the play, as its renderer loops: a loop wraps to the start marker, the last pass stops at the end.
+    sounding (editor, seconds) = TimelineGeometry::fatedBeat (readFile (daw::Loops::fate (controls editor)) ?: "", editor.looping, rangeStart editor, rangeEnd editor - rangeStart editor, seconds, editor.song.tempo, toFloat editor.song.sampleRate)
 
     // The device's last receipt moves the clock; before the device runs, nothing has sounded.
     heard (editor, elapsed, doc) = match ui::Doc::flag (doc, "running")
@@ -230,10 +231,15 @@ module DawSession
         false => Runtime::step editor
         true => Runtime::step (metered (heard (editor, elapsed, ui::Doc::parse (readFile (receipt (live editor)) ?: ""))))
 
-    (** [DAW-TRANSPORT-LOOP] Turn Loop on or off; the stream in flight keeps the mode it started with. *)
-    export looped editor = match editor.songTicket == ""
-        false => Runtime::step (editor(message = "Stop first to change Loop."))
-        true => Runtime::step (editor(looping = editor.looping == false, message = ui::Pick::either (editor.looping, "Loop off: Play runs once to the end marker.", "Loop on: Play repeats from the start marker to the end marker.")))
+    (** [DAW-TRANSPORT-LOOP] Turn Loop on or off. A song that is playing takes it at once: its renderer repeats
+        the range from then on, or lets the pass in flight run past the end marker and ring out. *)
+    export looped editor =
+        next = editor(looping = editor.looping == false)
+        match startsWith editor.songTicket liveTicket
+            false => Runtime::step (next(message = ui::Pick::either (next.looping, "Loop on: Play repeats from the start marker to the end marker.", "Loop off: Play runs once to the end marker.")))
+            true => match daw::Loops::switched (controls editor, next.looping)
+                Error why => Runtime::step (editor(message = "Could not change Loop: ${why}"))
+                Success heard => Runtime::step (next(message = heard))
 
     (** [DAW-TRANSPORT-RANGE] Put the end marker on bar line `bar` (from 0); a bar at or before the start marker,
         or past the song, means the song's end. *)
@@ -416,7 +422,7 @@ module DawSession
     publishSong (before, after, song) =
         handle static Signal<daw::Arrangement>
             read => song
-        match daw::LiveControls::publish ("${live after}/controls", focus after)
+        match daw::LiveControls::publish (controls after, focus after)
             Error why => before(message = "Live controls: ${why}")
             Success _ => after
 

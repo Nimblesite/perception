@@ -43,7 +43,7 @@ type Heard { plays: List<TrackPlay> buses: Buses peaks: List<Float> }
 type BusState { name: String leftBand: BandState rightBand: BandState level: Float }
 type Mastering { buses: Buses states: List<BusState> levels: List<Level> }
 type Playing { score: Arrangement cursor: Int tracks: List<TrackPlay> states: List<BusState> }
-type LiveStream { playing: Playing controlVersion: Int controlScore: Arrangement noteFolders: List<String> meters: List<Meter> metered: Int }
+type LiveStream { playing: Playing controlVersion: Int controlScore: Arrangement noteFolders: List<String> meters: List<Meter> metered: Int looping: Bool pass: Int }
 type Played { playing: Playing left: List<Float> right: List<Float> levels: List<Level> }
 # [DAW-TRANSPORT-OVERLOAD] A block's peak on one track, bus or Master, and the meter that shows it: its loudest block since it was last written, the blocks past full scale so far, and whether it is held red.
 type Level { name: String peak: Float }

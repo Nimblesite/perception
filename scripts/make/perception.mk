@@ -21,6 +21,7 @@ canary:
 	$(BIN) test src/osprey/examples/pocket_orchestra/test
 	mkdir -p target/daw
 	$(BIN) build src/studio/render --memory=arc --quiet -o target/daw/daw
+	$(if $(filter Windows_NT,$(OS)),,node scripts/make/daw-loop-switch.mjs target/daw/daw src/studio/tracks/elise-motif.json 0 2)
 	$(if $(filter Darwin,$(UNAME_S)),OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --smoke)
 
 ## perception-lint: Every Perception project checked with warnings as errors (one check per core at once), and every Osprey source
