@@ -1,0 +1,132 @@
+// [SYNTH-DSP] Real-time stereo granular pitch-cloud delay: 4 overlapping Hann-windowed grains with
+// +/-12 semitone pitch shifting, reverse playback, deterministic spray scatter, stereo spread and freeze.
+namespace synth
+
+(** Stereo granular pitch-cloud delay streaming 4 overlapping Hann-windowed grains over a stereo ring
+    buffer with +/-12 semitone pitch shift, reverse mode, spray scatter, freeze and bit-exact splits [SYNTH-DSP]. *)
+module GranularDelays
+    tau = 6.283185307179586
+
+    grainCount = 4
+
+    why = "A granular delay needs rate 8 to 384 kHz, grainMs 10 to 120, pitchSemitones -12 to 12, sprayMs 0 to 40, feedback 0 to 0.9, stereoSpread 0 to 1 and mix 0 to 1."
+
+    stateWhy = "A granular delay block requires two aligned finite stereo channels and 4 active cloud grains."
+
+    validConfig (c: GranDelayConfig) = Ranges::audioRate c.sampleRate && Ranges::allWithin [[c.grainMs, 10.0, 120.0], [c.pitchSemitones, -12.0, 12.0], [c.sprayMs, 0.0, 40.0], [c.feedback, 0.0, 0.9], [c.stereoSpread, 0.0, 1.0], [c.mix, 0.0, 1.0]]
+
+    (** Dreamy +12 semitone octave-up stereo granular cloud preset [SYNTH-DSP].
+    # Examples
+    ```osprey
+    print "${(GranularDelays::cloud 48000.0).pitchSemitones}"
+    ```
+    ```output
+    12.0
+    ```
+    *)
+    export cloud sampleRate = GranDelayConfig(sampleRate = sampleRate, grainMs = 20.0, pitchSemitones = 12.0, reverse = false, sprayMs = 5.0, feedback = 0.35, stereoSpread = 0.8, freeze = false, mix = 0.5, seed = 1)
+
+    grainDur (c: GranDelayConfig) =
+        raw = floatToInt (floor (c.grainMs * 0.001 * c.sampleRate + 0.5)) ?: 256
+        match raw < 16
+            true => 16
+            false => raw
+
+    readDelta (c: GranDelayConfig) =
+        ratio = pow (2.0, floatDiv (c.pitchSemitones, 12.0))
+        writeAdvance = match c.freeze
+            true => 0.0
+            false => 1.0
+        match c.reverse
+            true => writeAdvance + ratio
+            false => writeAdvance - ratio
+
+    spawnGrain (c: GranDelayConfig, dur, initAge, idx) =
+        spray = Channels::unitHash (c.seed, 3, idx, 6151) * c.sprayMs * 0.001 * c.sampleRate
+        ratio = pow (2.0, floatDiv (c.pitchSemitones, 12.0))
+        travel = match c.freeze
+            true => ratio
+            false => TableMath::larger (ratio - 1.0, 0.0)
+        baseDelay = match c.reverse
+            true => 16.0 + spray
+            false => toFloat dur * travel + 16.0 + spray
+        panSign = match idx % 2 == 0
+            true => 1.0
+            false => -1.0
+        pan = 0.5 + 0.5 * panSign * c.stereoSpread * (0.4 + 0.6 * Channels::unitHash (c.seed, 4, idx, 3571))
+        CloudGrain(age = initAge, dur = dur, readPos = baseDelay, panL = 1.0 - 0.5 * c.stereoSpread + pan * c.stereoSpread * 0.5, panR = 1.0 - 0.5 * c.stereoSpread + (1.0 - pan) * c.stereoSpread * 0.5)
+
+    (** Allocate silent stereo ring buffers and 4 staggered cloud grains for `c` [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (GranularDelays::initial (GranularDelays::cloud 48000.0), \st => Success(value = length st.grains)))}"
+    ```
+    ```output
+    Success(4)
+    ```
+    *)
+    export initial (c: GranDelayConfig) = Ranges::guard (validConfig c, why, \() =>
+        dur = grainDur c
+        sprayCap = floatToInt (ceil (c.sprayMs * 0.001 * c.sampleRate)) ?: 256
+        cap = satAdd (satMul dur 4) (satAdd sprayCap 32)
+        use lineL <- Outcomes::carried (DelayLines::prepare cap)
+        use lineR <- Outcomes::carried (DelayLines::prepare cap)
+        step = intDiv dur grainCount
+        gs = mapList (toList (range (0, grainCount)), \k => spawnGrain (c, dur, satMul k step, k))
+        Success(value = GranDelayState(lineL = lineL, lineR = lineR, grains = gs, spawnCount = grainCount)))
+
+    hannWin (age, dur) = 0.5 - 0.5 * cos (floatDiv (tau * toFloat age, toFloat dur))
+
+    stepGrain (g: CloudGrain, lineL, lineR, maxDelay, delta, dur, nextSpawn, c) =
+        pos = FitMath::clip (g.readPos, 1.0, maxDelay)
+        w = hannWin (g.age, g.dur) * 0.5
+        sL = (DelayLines::tap (lineL, pos) ?: 0.0) * w * g.panL
+        sR = (DelayLines::tap (lineR, pos) ?: 0.0) * w * g.panR
+        nextAge = satAdd g.age 1
+        match nextAge >= g.dur
+            true => { grain = spawnGrain (c, dur, 0, nextSpawn), spawned = true, outL = sL, outR = sR }
+            false => { grain = g(age = nextAge, readPos = g.readPos + delta), spawned = false, outL = sL, outR = sR }
+
+    bumpSpawn (flag, sp) = match flag
+        true => satAdd sp 1
+        false => sp
+
+    stepFrame (st: GranDelayState, inL, inR, maxDelay, delta, dur, c: GranDelayConfig) =
+        done = foldList (st.grains, { gs = [], sp = st.spawnCount, sumL = 0.0, sumR = 0.0 }, \(acc, g) =>
+            r = stepGrain (g, st.lineL, st.lineR, maxDelay, delta, dur, acc.sp, c)
+            { gs = listPrepend acc.gs r.grain, sp = bumpSpawn (r.spawned, acc.sp), sumL = acc.sumL + r.outL, sumR = acc.sumR + r.outR })
+        nextLines = match c.freeze
+            true => { l = st.lineL, r = st.lineR }
+            false =>
+                fbL = PhysicalMath::flushed (inL + NonlinearMath::tanh done.sumL * c.feedback)
+                fbR = PhysicalMath::flushed (inR + NonlinearMath::tanh done.sumR * c.feedback)
+                { l = DelayLines::push (st.lineL, fbL), r = DelayLines::push (st.lineR, fbR) }
+        { next = GranDelayState(lineL = nextLines.l, lineR = nextLines.r, grains = listReverse done.gs, spawnCount = done.sp), left = Interpolation::linear (inL, done.sumL, c.mix), right = Interpolation::linear (inR, done.sumR, c.mix) }
+
+    runBlock (channels, prior: GranDelayState, c) =
+        dur = grainDur c
+        delta = readDelta c
+        maxDelay = toFloat (satSub (length prior.lineL.samples) 2)
+        Channels::streamStereo (channels, prior, \(st, l, r) => stepFrame (st, l, r, maxDelay, delta, dur, c))
+
+    (** Stream one stereo `[left, right]` block through the granular cloud delay, bit-identical across
+        arbitrary block splits [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = (GranularDelays::cloud 48000.0)(mix = 0.0)
+    print "${arithmetic (\() => Outcomes::carried (GranularDelays::initial cfg, \st => Outcomes::carried (GranularDelays::block ([[0.5], [-0.25]], st, cfg), \r => Success(value = r.channels))))}"
+    ```
+    ```output
+    Success([[0.5], [-0.25]])
+    ```
+    *)
+    export block (channels, prior: GranDelayState, c: GranDelayConfig) =
+        Channels::checkedBlock (validConfig c, why, Channels::aligned channels && length channels == 2 && length prior.grains == grainCount, stateWhy, channels, \() => runBlock (channels, prior, c))
