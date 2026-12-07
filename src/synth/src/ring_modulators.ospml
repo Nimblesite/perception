@@ -54,11 +54,9 @@ module RingModulators
         false => Error(message = InvalidConfiguration(detail = ringWhy))
         true => Channels::finite ([samples], \() =>
             step = floatDiv (c.carrierHz, c.sampleRate)
-            done = foldList (samples, { ph = prior.phase, out = [] }, \(acc, x) =>
-                wet = x * Waves::sine acc.ph
-                y = Interpolation::linear (x, wet, c.mix)
-                { ph = Waves::wrap (acc.ph + step), out = listPrepend acc.out y })
-            Success(value = { samples = listReverse done.out, next = RingModState(phase = done.ph) }))
+            Channels::streamMono (samples, prior, \(st, x) =>
+                y = Interpolation::linear (x, x * Waves::sine st.phase, c.mix)
+                { next = RingModState(phase = Waves::wrap (st.phase + step)), sample = y }))
 
     (** Silent initial 8-pole Hilbert single-sideband frequency shifter state [SYNTH-DSP].
     # Examples
@@ -84,15 +82,15 @@ module RingModulators
             { sig = res.out, sts = listPrepend acc.sts res.next })
         { sig = done.sig, stages = listReverse done.sts }
 
-    stepFreqShift (acc, x, stepPh, mix) =
-        iRes = runHilbertChain (acc.iStages, hilbertI, x)
-        qRes = runHilbertChain (acc.qStages, hilbertQ, x)
-        ang = twoPi * acc.phase
+    stepFreqShift (st: FreqShiftState, x, stepPh, mix) =
+        iRes = runHilbertChain (st.iStages, hilbertI, x)
+        qRes = runHilbertChain (st.qStages, hilbertQ, x)
+        ang = twoPi * st.phase
         // 1-sample delay on path I gives H_I/H_Q = -j (I=sin, Q=cos) within +/-0.5 deg across 40 Hz..18 kHz;
         // Q*cos(ws*t) - I*sin(ws*t) = cos((w + ws)*t) for exact single-sideband +shiftHz!
-        wet = qRes.sig * cos ang - acc.iPrev * sin ang
+        wet = qRes.sig * cos ang - st.iPrev * sin ang
         y = Interpolation::linear (x, wet, mix)
-        { iStages = iRes.stages, qStages = qRes.stages, iPrev = iRes.sig, phase = Waves::wrap (acc.phase + stepPh), out = listPrepend acc.out y }
+        { sample = y, next = FreqShiftState(iStages = iRes.stages, qStages = qRes.stages, iPrev = iRes.sig, phase = Waves::wrap (st.phase + stepPh)) }
 
     (** Stream mono `samples` through an 8-pole Hilbert single-sideband Bode frequency shifter,
         shifting every partial linearly by `cfg.shiftHz` Hz, bit-identical across splits [SYNTH-DSP].
@@ -109,15 +107,9 @@ module RingModulators
     Success([0.5, -0.25])
     ```
     *)
-    export freqShiftBlock (samples, prior: FreqShiftState, c: FreqShiftConfig) = match validShift c
-        false => Error(message = InvalidConfiguration(detail = shiftWhy))
-        true => match length prior.iStages == 4 && length prior.qStages == 4
-            false => Error(message = IncompatibleLayout(detail = shiftStWhy))
-            true => Channels::finite ([samples], \() =>
-                stepPh = floatDiv (c.shiftHz, c.sampleRate)
-                start = { iStages = prior.iStages, qStages = prior.qStages, iPrev = prior.iPrev, phase = prior.phase, out = [] }
-                done = foldList (samples, start, \(acc, x) => stepFreqShift (acc, x, stepPh, c.mix))
-                Success(value = { samples = listReverse done.out, next = FreqShiftState(iStages = done.iStages, qStages = done.qStages, iPrev = done.iPrev, phase = done.phase) }))
+    export freqShiftBlock (samples, prior: FreqShiftState, c: FreqShiftConfig) = Channels::checkedBlock (validShift c, shiftWhy, length prior.iStages == 4 && length prior.qStages == 4, shiftStWhy, [samples], \() =>
+        stepPh = floatDiv (c.shiftHz, c.sampleRate)
+        Channels::streamMono (samples, prior, \(st, x) => stepFreqShift (st, x, stepPh, c.mix)))
 
     (** Silent zero-phase initial stereo auto-panner / tremolo state [SYNTH-DSP].
     # Examples
@@ -149,16 +141,12 @@ module RingModulators
     Success([[0.5], [-0.25]])
     ```
     *)
-    export autoPanBlock (channels, prior: AutoPanState, c: AutoPanConfig) = match validAutoPan c
-        false => Error(message = InvalidConfiguration(detail = panWhy))
-        true => match length channels == 2 && Channels::aligned channels
-            false => Error(message = IncompatibleLayout(detail = stereoWhy))
-            true => Channels::finite (channels, \() =>
-                lIn = listGet channels 0 ?: []
-                rIn = listGet channels 1 ?: []
-                step = floatDiv (c.rateHz, c.sampleRate)
-                done = foldList (toList (range (0, length lIn)), { ph = prior.phase, outL = [], outR = [] }, \(acc, i) =>
-                    gL = lfoGain (acc.ph, c.depth)
-                    gR = lfoGain (Waves::wrap (acc.ph + c.stereoPhase), c.depth)
-                    { ph = Waves::wrap (acc.ph + step), outL = listPrepend acc.outL ((listGet lIn i ?: 0.0) * gL), outR = listPrepend acc.outR ((listGet rIn i ?: 0.0) * gR) })
-                Success(value = { channels = [listReverse done.outL, listReverse done.outR], next = AutoPanState(phase = done.ph) }))
+    export autoPanBlock (channels, prior: AutoPanState, c: AutoPanConfig) = Channels::checkedBlock (validAutoPan c, panWhy, length channels == 2 && Channels::aligned channels, stereoWhy, channels, \() =>
+        lIn = listGet channels 0 ?: []
+        rIn = listGet channels 1 ?: []
+        step = floatDiv (c.rateHz, c.sampleRate)
+        done = foldList (toList (range (0, length lIn)), { ph = prior.phase, outL = [], outR = [] }, \(acc, i) =>
+            gL = lfoGain (acc.ph, c.depth)
+            gR = lfoGain (Waves::wrap (acc.ph + c.stereoPhase), c.depth)
+            { ph = Waves::wrap (acc.ph + step), outL = listPrepend acc.outL ((listGet lIn i ?: 0.0) * gL), outR = listPrepend acc.outR ((listGet rIn i ?: 0.0) * gR) })
+        Success(value = { channels = [listReverse done.outL, listReverse done.outR], next = AutoPanState(phase = done.ph) }))
