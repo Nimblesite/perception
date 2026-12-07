@@ -1,0 +1,70 @@
+// [DAW-MIX-BUS] StereoImagers E2E journey: bit-exact unity bypass, width=0 mono collapse, width=1.8
+// Side boost, Side-only 24 dB/oct bass mono-maker verified by Loudness::lowEndCorrelation while
+// keeping high-frequency stereo width intact, equal-power balance, block splits and refusals.
+import synth::Loudness
+import synth::StereoImagers
+
+imagerCfg (width, monoHz, bal) = synth::ImagerConfig(sampleRate = rate, width = width, monoBelowHz = monoHz, balance = bal)
+
+imagerChunks (channels, cuts, cfg) = match StereoImagers::initial cfg
+    Error _ => []
+    Success st0 =>
+        done = foldList (cuts, { offset = 0, st = st0, ch = [[], []] }, \(acc, size) =>
+            match StereoImagers::block (sliceChannels (channels, acc.offset, size), acc.st, cfg)
+                Error _ => acc
+                Success res => { offset = satAdd acc.offset size, st = res.next, ch = joinChannels (acc.ch, res.channels) })
+        done.ch
+
+imagerWidthAndBalance () =
+    l = sines (256, 0.8, 440.0)
+    r = sines (256, 0.3, 997.0)
+    stereo = [l, r]
+    // Unity passes bit-exact; width=0 collapses to identical L==R; balance=-1/+1 isolates L or R.
+    succeeds (StereoImagers::process (stereo, imagerCfg (1.0, 0.0, 0.0)), \same => expect (same.channels, stereo))
+    succeeds (StereoImagers::process (stereo, imagerCfg (0.0, 0.0, 0.0)), \mono =>
+        expect (listGet mono.channels 0 ?: [], listGet mono.channels 1 ?: []))
+    succeeds (StereoImagers::process (stereo, imagerCfg (1.8, 0.0, 0.0)), \wide =>
+        sideIn = mapList (toList (range (0, 256)), \i => 0.5 * ((listGet l i ?: 0.0) - (listGet r i ?: 0.0)))
+        sideOut = mapList (toList (range (0, 256)), \i => 0.5 * ((listGet (listGet wide.channels 0 ?: []) i ?: 0.0) - (listGet (listGet wide.channels 1 ?: []) i ?: 0.0)))
+        near (dynRms (sideOut, 0) - dynRms (sideIn, 0), synth::DynamicsMath::decibels 1.8, 0.05))
+    succeeds (StereoImagers::process (stereo, imagerCfg (1.0, 0.0, -1.0)), \leftOnly =>
+        expect (listGet leftOnly.channels 1 ?: [], synth::Sequences::zeros 256))
+    succeeds (StereoImagers::process (stereo, imagerCfg (1.0, 0.0, 1.0)), \rightOnly =>
+        expect (listGet rightOnly.channels 0 ?: [], synth::Sequences::zeros 256))
+
+imagerBassMonoAndSplits () =
+    // Wide stereo 60 Hz bass (L only) + wide stereo 6 kHz air (R only).
+    n = 4096
+    bassL = sines (n, 0.6, 60.0)
+    airR = sines (n, 0.4, 6000.0)
+    cfg = imagerCfg (1.0, 150.0, 0.0)
+    succeeds (Loudness::lowEndCorrelation (bassL, airR, rate, 120.0), \beforeCorr =>
+        expect (beforeCorr < 0.2, true))
+    succeeds (StereoImagers::process ([bassL, airR], cfg), \fixed =>
+        outL = tailSlice (listGet fixed.channels 0 ?: [], 2048)
+        outR = tailSlice (listGet fixed.channels 1 ?: [], 2048)
+        // Low-end correlation jumps to > +0.98 (mono sub-bass!) while 6 kHz stereo side stays strong!
+        succeeds (Loudness::lowEndCorrelation (outL, outR, rate, 120.0), \afterCorr =>
+            expect (afterCorr > 0.98, true))
+        sideTail = mapList (toList (range (0, length outL)), \i => 0.5 * ((listGet outL i ?: 0.0) - (listGet outR i ?: 0.0)))
+        expect (dynRms (sideTail, 0) > -18.0, true))
+    // Bit-identical across arbitrary unequal block splits.
+    short = [sines (256, 0.6, 80.0), sines (256, 0.4, 4000.0)]
+    succeeds (StereoImagers::process (short, imagerCfg (1.3, 140.0, -0.2)), \whole =>
+        forEachList ([[1, 3, 7, 13, 31, 64, 137], [64, 64, 64, 64]], \cuts =>
+            expect (imagerChunks (short, cuts, imagerCfg (1.3, 140.0, -0.2)), whole.channels)))
+
+imagerRefusals () =
+    why = "A stereo imager needs rate 8 to 384 kHz, width 0 to 2, monoBelowHz 0 or 30 to 500 Hz and balance -1 to 1."
+    sWhy = "A stereo imager requires two aligned finite channels."
+    base = imagerCfg (1.0, 120.0, 0.0)
+    forEachList ([base(sampleRate = 1000.0), base(width = -0.1), base(width = 2.5), base(monoBelowHz = 10.0), base(monoBelowHz = 800.0), base(balance = 1.5)], \bad =>
+        refusedWith (StereoImagers::process ([[0.5], [0.5]], bad), why))
+    refusedWith (StereoImagers::process ([[0.5]], base), sWhy)
+    refusedWith (StereoImagers::process ([[0.5, 0.5], [0.5]], base), sWhy)
+    refusedWith (StereoImagers::process ([[floatDiv (0.0, 0.0)], [0.5]], base), finiteWhy)
+
+stereoImagerJourney () =
+    imagerWidthAndBalance ()
+    imagerBassMonoAndSplits ()
+    imagerRefusals ()

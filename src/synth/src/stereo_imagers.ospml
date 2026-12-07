@@ -1,0 +1,111 @@
+// [DAW-MIX-BUS] Mastering Mid/Side stereo imager with 24 dB/oct Side-only bass mono-maker,
+// equal-power stereo balance and streaming block state bit-identical across block splits.
+namespace synth
+
+(** Mastering stereo imager: Mid/Side width (0 mono to 2 wide), Side-only 24 dB/oct high-pass bass
+    mono-maker (keeps sub-bass phase-coherent while preserving high stereo width) and stereo balance [DAW-MIX-BUS]. *)
+module StereoImagers
+    halfPi = 1.5707963267948966
+
+    why = "A stereo imager needs rate 8 to 384 kHz, width 0 to 2, monoBelowHz 0 or 30 to 500 Hz and balance -1 to 1."
+
+    stereoWhy = "A stereo imager requires two aligned finite channels."
+
+    validConfig (c: ImagerConfig) = Ranges::audioRate c.sampleRate && Ranges::within (c.width, 0.0, 2.0) && (c.monoBelowHz == 0.0 || Ranges::within (c.monoBelowHz, 30.0, 500.0)) && Ranges::within (c.balance, -1.0, 1.0)
+
+    sideHpBand freq = EqBand(shape = HighPass, frequency = freq, gain = 0.0, q = 0.7071067811865476, slope = 24)
+
+    (** Silent initial streaming state for the Side-channel bass mono-maker filter [DAW-MIX-BUS].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = ImagerConfig(sampleRate = 48000.0, width = 1.0, monoBelowHz = 120.0, balance = 0.0)
+    print "${arithmetic (\() => Outcomes::carried (StereoImagers::initial cfg, \st => Success(value = length st)))}"
+    ```
+    ```output
+    Success(1)
+    ```
+    *)
+    export initial (c: ImagerConfig) = match validConfig c
+        false => Error(message = InvalidConfiguration(detail = why))
+        true => match c.monoBelowHz == 0.0
+            true => Success(value = [])
+            false => Equalisers::initial (1, c.sampleRate, [sideHpBand c.monoBelowHz])
+
+    balGainLeft bal = match bal > 0.0
+        true => match bal == 1.0
+            true => 0.0
+            false => cos (bal * halfPi)
+        false => 1.0
+
+    balGainRight bal = match bal < 0.0
+        true => match bal == -1.0
+            true => 0.0
+            false => cos (-1.0 * bal * halfPi)
+        false => 1.0
+
+    scaled (x, g) = match g == 0.0
+        true => 0.0
+        false => x * g
+
+    decodeStereo (mid, side, c: ImagerConfig) =
+        gL = balGainLeft c.balance
+        gR = balGainRight c.balance
+        outL = mapList (toList (range (0, length mid)), \i => scaled ((listGet mid i ?: 0.0) + c.width * (listGet side i ?: 0.0), gL))
+        outR = mapList (toList (range (0, length mid)), \i => scaled ((listGet mid i ?: 0.0) - c.width * (listGet side i ?: 0.0), gR))
+        [outL, outR]
+
+    filterSide (side, prior, c: ImagerConfig) = match c.monoBelowHz == 0.0
+        true => Success(value = { side = side, next = prior })
+        false => Outcomes::carried (Equalisers::block ([side], prior, c.sampleRate, [sideHpBand c.monoBelowHz]), \res =>
+            Success(value = { side = listGet res.channels 0 ?: [], next = res.next }))
+
+    runImager (channels, prior, c) = match c.width == 1.0 && c.monoBelowHz == 0.0 && c.balance == 0.0
+        true => Success(value = { channels = channels, next = prior })
+        false =>
+            inL = listGet channels 0 ?: []
+            inR = listGet channels 1 ?: []
+            mid = mapList (toList (range (0, length inL)), \i => 0.5 * ((listGet inL i ?: 0.0) + (listGet inR i ?: 0.0)))
+            side = mapList (toList (range (0, length inL)), \i => 0.5 * ((listGet inL i ?: 0.0) - (listGet inR i ?: 0.0)))
+            Outcomes::carried (filterSide (side, prior, c), \f =>
+                Success(value = { channels = decodeStereo (mid, f.side, c), next = f.next }))
+
+    (** Stream one stereo block `[left, right]` through Mid/Side width, Side-only bass mono-maker and
+        equal-power balance, bit-identical across arbitrary block splits [DAW-MIX-BUS].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = ImagerConfig(sampleRate = 48000.0, width = 1.0, monoBelowHz = 0.0, balance = 0.0)
+    print "${arithmetic (\() => Outcomes::carried (StereoImagers::initial cfg, \st => Outcomes::carried (StereoImagers::block ([[0.5], [-0.25]], st, cfg), \r => Success(value = r.channels))))}"
+    ```
+    ```output
+    Success([[0.5], [-0.25]])
+    ```
+    *)
+    export block (channels, prior, c: ImagerConfig) = match validConfig c
+        false => Error(message = InvalidConfiguration(detail = why))
+        true => match length channels == 2 && Channels::aligned channels
+            false => Error(message = IncompatibleLayout(detail = stereoWhy))
+            true => Channels::finite (channels, \() => runImager (channels, prior, c))
+
+    (** Process a whole stereo buffer `[left, right]` from silent filter state [DAW-MIX-BUS].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = ImagerConfig(sampleRate = 48000.0, width = 0.0, monoBelowHz = 0.0, balance = 0.0)
+    print "${arithmetic (\() => Outcomes::carried (StereoImagers::process ([[1.0], [0.0]], cfg), \r => Success(value = r.channels)))}"
+    ```
+    ```output
+    Success([[0.5], [0.5]])
+    ```
+    *)
+    export process (channels, c: ImagerConfig) = Outcomes::carried (initial c, \st => block (channels, st, c))
