@@ -1,0 +1,113 @@
+// [DAW-COMMANDS] One list of commands feeds the menu bar, every keymap and the command palette.
+
+import uitest::Drive
+import uitest::Views
+
+// Whether the command called `name` can run in `editor`.
+canRun (editor, name) = match synth::StudioCommands::doing (editor, name)
+    Success can => can.enabled
+    Error _ => false
+
+// The commands that can run in `editor`, by name, in menu order.
+runnable editor = filterList (mapList (synth::StudioCommands::all (), \c => c.commandName), \name => canRun (editor, name))
+
+// What the command called `name` does in `editor`.
+does (editor, name, action) = succeeds (synth::StudioCommands::doing (editor, name), \can => expect (can.action, action))
+
+backTrack () = "previousTrack"
+
+paletteTitle () = "Command Palette…"
+
+alwaysRunnable () = ["settings", "open", "save", "timeline", "patch", "routing", "modules", "controls", "palette"]
+
+// Every command is listed once with a title, a menu of the menu bar and its own keys; the Perception Studio keymap
+// is the list; what each does and when it can run follows the editor: no song, a song stopped, playing, on its
+// last track and bar, and off the Timeline; and a name that is no command is refused wherever it is asked for.
+commandListJourney () =
+    all = synth::StudioCommands::all ()
+    names = mapList (all, \c => c.commandName)
+    countOf (names, 23)
+    forEachList (names, \name => countOf (filterList (names, \other => other == name), 1))
+    expect (synth::Keymaps::commands (), names)
+    expect (mapList (synth::StudioCommands::menus, \menu => length (synth::StudioCommands::under menu)), [4, 2, 9, 8])
+    forEachList (all, \c =>
+        expect ([c.commandTitle != "", c.commandKeys != "", ui::Lists::any (synth::StudioCommands::menus, \menu => menu == c.commandMenu)], [true, true, true])
+        expect (synth::Keymaps::keys (synth::Keymaps::preset "Perception Studio", c.commandName), c.commandKeys)
+        succeeds (synth::StudioCommands::named c.commandName, \found => expect (found.commandTitle, c.commandTitle)))
+    blank = synth::EditorState::initial ()
+    expect (runnable blank, alwaysRunnable ())
+    stopped = blank(song = song (), page = synth::TimelinePage)
+    expect (runnable stopped, ["settings", "open", "save", "render", "timeline", "patch", "routing", "modules", "controls", "zoomIn", "zoomOut", "zoomFit", "palette", "start", "playSong", "loop", "nextTrack", "nextBar"])
+    expect (runnable (stopped(songTicket = "daw-song:live:x")), ["settings", "open", "save", "render", "timeline", "patch", "routing", "modules", "controls", "zoomIn", "zoomOut", "zoomFit", "palette", "start", "stopSong", "loop", "nextTrack", "nextBar"])
+    expect (runnable (stopped(track = 2, rollBar = 2, page = synth::MixPage)), ["settings", "open", "save", "render", "timeline", "patch", "routing", "modules", "controls", "palette", "start", "playSong", "loop", backTrack (), "previousBar", "nextBar"])
+    // Undo can run once there is an edit to undo, and Redo once one is undone.
+    path = "${outputFolder ()}/command-list.json"
+    succeeds (daw::Projects::saved (song (), path), \_ => expect (true, true))
+    opened = synth::DawSession::loaded (blank, path)
+    edited = (synth::DawSession::adjusted (opened, 0, 0.5, 0.25)).stepStore
+    undone = synth::EditorHistory::undo edited
+    expect (mapList ([opened, edited, undone], \editor => [canRun (editor, "undo"), canRun (editor, "redo")]), [[false, false], [true, false], [false, true]])
+    middle = stopped(track = 1, rollBar = 2)
+    does (middle, backTrack (), synth::PickTrack(index = 0, bar = 2))
+    does (middle, "nextTrack", synth::PickTrack(index = 2, bar = 2))
+    does (middle, "previousBar", synth::PickTrack(index = 1, bar = 1))
+    does (middle, "nextBar", synth::PickTrack(index = 1, bar = 3))
+    does (middle, "start", synth::MoveStart(bar = 0))
+    does (middle, "zoomIn", synth::ZoomLanes(factor = 1.25))
+    does (middle, "zoomOut", synth::ZoomLanes(factor = 0.8))
+    does (middle, "zoomFit", synth::ZoomLanes(factor = 0.0))
+    does (middle, "open", synth::OpenTrack(index = -2))
+    does (middle, "routing", synth::ShowPage(page = synth::MixPage))
+    does (middle, "palette", synth::ShowPalette)
+    does (middle, "loop", synth::ToggleLoop)
+    forEachList (["playPatch", "audition", "keyboard", "", "Loop", "loop "], \name =>
+        failsWith (synth::StudioCommands::doing (middle, name), "\"${name}\" is not a command.")
+        failsWith (synth::StudioCommands::named name, "\"${name}\" is not a command.")
+        failsWith (synth::Palette::chosen (middle, name), "\"${name}\" is not a command."))
+    failsWith (synth::Palette::chosen (middle, "stopSong"), "Stop Song cannot run now.")
+    failsWith (synth::Palette::chosen (blank, "render"), "Render Song cannot run now.")
+    succeeds (synth::Palette::chosen (middle, "playSong"), \action => expect (action, synth::PlaySong))
+    // The palette finds commands by any part of their title, whatever the case, in menu order.
+    readings (\query => mapList (synth::Palette::found query, \c => c.commandName), ["zo", "  SONG ", "loop", "…", "xyz", "Track"], [["zoomIn", "zoomOut", "zoomFit"], ["open", "render", "playSong", "stopSong"], ["loop"], ["settings", "open", "palette"], [], ["patch", backTrack (), "nextTrack"]])
+    countOf (synth::Palette::found "", 23)
+
+// The palette's rows, by title, as the window shows them.
+paletteShows (driven, titles, shown) = forEachList (titles, \title => viewShows (driven, title, shown))
+
+// In the window the palette opens from the View menu with every command and its keys, typing filters the rows,
+// a command that cannot run now is listed but not on offer, pressing a row runs the command and closes the
+// palette, and a query no title holds says so.
+commandPaletteJourney () =
+    path = "${outputFolder ()}/commands.json"
+    succeeds (daw::Projects::saved (song (), path), \_ => expect (true, true))
+    session = editorLaunched ["--song", path]
+    viewShows (session, "Commands", false)
+    opened = Drive::press (session, paletteTitle ())
+    expect ((Drive::holding opened).outputEdit, synth::CommandPalette(query = ""))
+    expect ((Views::control (opened.drivenSeen, "Commands")).controlKind, "dialog")
+    paletteShows (opened, mapList (synth::StudioCommands::all (), \c => c.commandTitle), true)
+    paletteShows (opened, ["Cmd+Shift+P", "Cmd+S", "Space", "L", "Cmd+OemPlus"], true)
+    expect (mapList (["Undo", "Redo", "Stop Song", "Previous Track", "Save", "Loop", "Zoom In"], \title => (Views::control (opened.drivenSeen, title)).controlEnabled), [false, false, false, false, true, true, true])
+    zooms = Drive::choose (opened, "Command", "zo")
+    expect ((Drive::holding zooms).outputEdit, synth::CommandPalette(query = "zo"))
+    paletteShows (zooms, ["Zoom In", "Zoom Out", "Zoom to Fit", "Cmd+OemPlus"], true)
+    paletteShows (zooms, ["Loop", "Save", "Undo", paletteTitle (), "Cmd+S"], false)
+    none = Drive::choose (zooms, "Command", "xyz")
+    paletteShows (none, ["No command has \"xyz\" in its name."], true)
+    paletteShows (none, ["Zoom In", "Loop"], false)
+    loops = Drive::choose (none, "Command", "LOOP")
+    paletteShows (loops, ["Loop", "L"], true)
+    ran = Drive::press (loops, "Loop")
+    expect ((Drive::holding ran).outputEdit, synth::OutputClosed)
+    expect ((Drive::holding ran).looping, true)
+    expect ((Drive::holding ran).message, "Loop on: Play repeats from the start marker to the end marker.")
+    viewShows (ran, "Commands", false)
+    // A command that cannot run now does nothing but say so, and the palette closes.
+    again = Drive::choose (Drive::press (ran, paletteTitle ()), "Command", "undo")
+    refused = Drive::press (again, "Undo")
+    expect ((Drive::holding refused).outputEdit, synth::OutputClosed)
+    expect ((Drive::holding refused).message, "Undo cannot run now.")
+    // The same command from its menu and from the palette leaves the same editor.
+    paged = Drive::press (Drive::choose (Drive::press (refused, paletteTitle ()), "Command", "bus"), "Bus Routing")
+    expect ((Drive::holding paged).page, synth::MixPage)
+    expect (structuralEquals (Drive::holding paged, Drive::holding (Drive::press (refused, "Bus Routing"))), true)

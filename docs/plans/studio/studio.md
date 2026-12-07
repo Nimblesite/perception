@@ -108,7 +108,8 @@ Four host-free journeys failed independently ([screenshots and review](../../des
 
 Spec: [DAW-COMMANDS], [DAW-KEYS], [DAW-ACCESS], [DAW-STORE] in [Perception](../../specs/studio/studio.md).
 
-- [ ] One command list feeding menus, shortcuts and a VS Code style palette [DAW-COMMANDS].
+- [x] One command list feeding menus, shortcuts and a VS Code style palette: `StudioCommands` is the menu bar and the Perception Studio keymap, `Palette` the box (View → Command Palette…, Cmd+Shift+P); the four keymap commands that did nothing (keyboard, playPatch, stopPatch, audition) are gone; journeys in `src/studio/test/commands.ospml` [DAW-COMMANDS].
+- [ ] The palette asks for a command's argument in the same box, and Return runs the highlighted row in the real window [DAW-COMMANDS].
 - [ ] Stacked commands: a named list of commands with its own parameters, one undo step, all or nothing, in an editable file; a shortcut runs a command or a stack with arguments from the keymap line [DAW-COMMANDS].
 - [ ] Commands for an AI agent: run a command by name with arguments from outside the window, one line in and one line out; list the commands and what can run now [DAW-COMMANDS].
 - [ ] Accessibility: focus and keyboard operation for every canvas control, role, name, value and state reported for each, contrast and colour independence checked, reduced motion and larger text followed [DAW-ACCESS].
