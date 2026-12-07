@@ -12,7 +12,18 @@ followerCfg (r, attack, release, window, detector, sensitivity) = { sampleRate =
 
 modulatorRates () = [44100.0, 48000.0, 96000.0]
 
-modulatorCuts () = [[1, 3, 7, 13, 31, 64, 127, 266], [64, 64, 64, 64, 64, 64, 64, 64], [511, 1]]
+modulatorCuts () = [cuts512, [64, 64, 64, 64, 64, 64, 64, 64], [511, 1]]
+
+controlChunks (cuts, st0, stepFn) =
+    done = foldList (cuts, { held = st0, out = [] }, \(acc, size) =>
+        match stepFn (size, acc.held)
+            Error _ => acc
+            Success res => { held = res.next, out = listConcat acc.out res.control })
+    done.out
+
+floorOr (x, fallback) = match floatToInt (floor x)
+    Error _ => fallback
+    Success k => k
 
 expectAt (xs, idx, val) = expect (listGet xs idx ?: -1.0, val)
 
@@ -141,12 +152,7 @@ seqGlideAndSizes () =
             want = 0.2 * pow (g, toFloat k) + 0.8 * (1.0 - pow (g, toFloat k))
             nearAt (out, satAdd 1999 k, want, 0.000000001)))
 
-seqChunks (cuts, s) =
-    done = foldList (cuts, { held = StepSequencers::initial (), out = [] }, \(acc, size) =>
-        match StepSequencers::block (size, acc.held, s)
-            Error _ => acc
-            Success res => { held = res.next, out = listConcat acc.out res.control })
-    done.out
+seqChunks (cuts, s) = controlChunks (cuts, StepSequencers::initial (), \(size, st) => StepSequencers::block (size, st, s))
 
 seqPartitions () =
     forEachList ([0.0, 0.02], \glide =>
@@ -182,14 +188,12 @@ multiCfg (r, segments, sustain, loopStart, loopEnd) = { sampleRate = r, segments
 multiExactCurve r =
     forEachList ([-1.0, 0.0, 1.0], \curve =>
         c = multiCfg (r, [seg (1.0, 0.01, curve), seg (0.4, 0.01, curve), seg (0.0, 0.01, curve)], 1, -1, -1)
-        n = match floatToInt (floor (0.01 * r))
-            Error _ => 100
-            Success k => k
+        n = floorOr (0.01 * r, 100)
         succeeds (MultiEnvelopes::block (satAdd n 10, MultiEnvelopes::noteOn (MultiEnvelopes::initial ()), c), \atk =>
             forEachList ([1, 20, 100, satSub n 1], \i =>
                 t = floatDiv (toFloat i, 0.01 * r)
-                near (listGet atk.control (satSub i 1) ?: -1.0, pow (t, pow (4.0, curve)), 0.000001))
-            near (listGet atk.control (satSub n 1) ?: -1.0, 1.0, 0.000001)))
+                nearAt (atk.control, satSub i 1, pow (t, pow (4.0, curve)), 0.000001))
+            nearAt (atk.control, satSub n 1, 1.0, 0.000001)))
 
 multiLoopAndRelease () =
     // Attack 2 ms -> 1.0, loop segment 1 (2 ms -> 0.2) and segment 2 (2 ms -> 0.8), release segment 3 (4 ms -> 0.0).
@@ -198,17 +202,17 @@ multiLoopAndRelease () =
     // Attack (96) + 3 full loop cycles (3 * 192 = 576) + half of segment 1 (48) = 720 samples.
     succeeds (MultiEnvelopes::block (720, MultiEnvelopes::noteOn (MultiEnvelopes::initial ()), c), \held =>
         // End of attack at sample 95 is 1.0; troughs at 191, 383, 575 are 0.2; peaks at 287, 479, 671 are 0.8.
-        near (listGet held.control 95 ?: -1.0, 1.0, 0.000001)
-        forEachList ([191, 383, 575], \i => near (listGet held.control i ?: -1.0, 0.2, 0.000001))
-        forEachList ([287, 479, 671], \i => near (listGet held.control i ?: -1.0, 0.8, 0.000001))
+        nearAt (held.control, 95, 1.0, 0.000001)
+        forEachList ([191, 383, 575], \i => nearAt (held.control, i, 0.2, 0.000001))
+        forEachList ([287, 479, 671], \i => nearAt (held.control, i, 0.8, 0.000001))
         // Mid-loop at sample 719 (halfway from 0.8 down to 0.2 = 0.5).
         near (held.next.level, 0.5, 0.00001)
         // Release from mid-loop starts smoothly at 0.5 (no click!) and reaches 0.0 after 192 samples.
         released = MultiEnvelopes::noteOff (c, held.next)
         succeeds (MultiEnvelopes::block (200, released, c), \tail =>
-            near (listGet tail.control 0 ?: -1.0, 0.5 * (1.0 - 1.0 / 192.0), 0.0001)
-            near (listGet tail.control 95 ?: -1.0, 0.25, 0.0001)
-            near (listGet tail.control 191 ?: -1.0, 0.0, 0.000001)
+            nearAt (tail.control, 0, 0.5 * (1.0 - 1.0 / 192.0), 0.0001)
+            nearAt (tail.control, 95, 0.25, 0.0001)
+            nearAt (tail.control, 191, 0.0, 0.000001)
             expect (tail.next.active, false)))
 
 multiLegatoAndPartitions () =
@@ -216,24 +220,21 @@ multiLegatoAndPartitions () =
     // Legato retrigger from 0.6 starts attack at 0.6, not 0.0.
     mid = { active = true, released = true, segment = 2, elapsed = 0.0, from = 0.6, level = 0.6 }
     succeeds (MultiEnvelopes::block (96, MultiEnvelopes::noteOn mid, c), \retrig =>
-        near (listGet retrig.control 0 ?: -1.0, 0.6 + 0.4 / 192.0, 0.0001)
-        near (listGet retrig.control 95 ?: -1.0, 0.8, 0.0001))
+        nearAt (retrig.control, 0, 0.6 + 0.4 / 192.0, 0.0001)
+        nearAt (retrig.control, 95, 0.8, 0.0001))
     // Arbitrary block splits are bit-identical across attack + loop.
     looped = multiCfg (rate, [seg (1.0, 0.002, -0.5), seg (0.3, 0.002, 0.5), seg (0.9, 0.002, 0.0), seg (0.0, 0.004, 0.0)], 2, 1, 2)
-    succeeds (MultiEnvelopes::block (512, MultiEnvelopes::noteOn (MultiEnvelopes::initial ()), looped), \whole =>
+    start = MultiEnvelopes::noteOn (MultiEnvelopes::initial ())
+    succeeds (MultiEnvelopes::block (512, start, looped), \whole =>
         forEachList (modulatorCuts (), \cuts =>
-            done = foldList (cuts, { held = MultiEnvelopes::noteOn (MultiEnvelopes::initial ()), out = [] }, \(acc, size) =>
-                match MultiEnvelopes::block (size, acc.held, looped)
-                    Error _ => acc
-                    Success res => { held = res.next, out = listConcat acc.out res.control })
-            expect (done.out, whole.control)))
+            expect (controlChunks (cuts, start, \(size, st) => MultiEnvelopes::block (size, st, looped)), whole.control)))
 
 multiRefusals () =
     why = "A multi-segment envelope needs 1 to 32 valid segments (target 0 to 1, duration 0 to 3600 s, curve -1 to 1), rate 8 to 384 kHz, valid sustain and positive-duration loop indices, and non-negative frames."
     okSeg = seg (0.5, 0.01, 0.0)
     good = multiCfg (rate, [okSeg, seg (0.0, 0.01, 0.0)], 0, -1, -1)
-    tooMany = mapList (toList (range (0, 33)), \_ => okSeg)
-    bad = [multiCfg (rate, [], 0, -1, -1), multiCfg (rate, tooMany, 0, -1, -1), multiCfg (4000.0, [okSeg], 0, -1, -1), multiCfg (rate, [seg (-0.1, 0.01, 0.0)], 0, -1, -1), multiCfg (rate, [seg (1.1, 0.01, 0.0)], 0, -1, -1), multiCfg (rate, [seg (0.5, -0.01, 0.0)], 0, -1, -1), multiCfg (rate, [seg (0.5, 0.01, 1.5)], 0, -1, -1), multiCfg (rate, [okSeg], 1, -1, -1), multiCfg (rate, [okSeg, okSeg], 1, 1, 0), multiCfg (rate, [okSeg, okSeg], 0, 0, 1), multiCfg (rate, [okSeg, okSeg], 1, 0, -1), multiCfg (rate, [seg (1.0, 0.0, 0.0), seg (0.5, 0.0, 0.0)], 1, 0, 1)]
+    tooMany = copies (33, okSeg)
+    bad = [good(segments = []), good(segments = tooMany), good(sampleRate = 4000.0), good(segments = [seg (-0.1, 0.01, 0.0)]), good(segments = [seg (1.1, 0.01, 0.0)]), good(segments = [seg (0.5, -0.01, 0.0)]), good(segments = [seg (0.5, 0.01, 1.5)]), good(segments = [okSeg], sustain = 1), good(sustain = 1, loopStart = 1, loopEnd = 0), good(loopStart = 0, loopEnd = 1), good(sustain = 1, loopStart = 0), good(segments = [seg (1.0, 0.0, 0.0), seg (0.5, 0.0, 0.0)], sustain = 1, loopStart = 0, loopEnd = 1)]
     forEachList (bad, \c => refusedWith (MultiEnvelopes::block (4, MultiEnvelopes::initial (), c), why))
     refusedWith (MultiEnvelopes::block (-1, MultiEnvelopes::initial (), good), why)
     refusedWith (MultiEnvelopes::block (4, { active = true, released = false, segment = 5, elapsed = 0.0, from = 0.0, level = 0.0 }, good), why)
@@ -248,30 +249,24 @@ multiEnvelopeJourney () =
 // unipolar and bipolar outputs, monotone forward and inverted curves, arbitrary block splits and refusals.
 macroStreamRates r =
     lin = synth::SmootherConfig(sampleRate = r, time = 0.01, linear = true)
-    n = match floatToInt (floor (0.01 * r))
-        Error _ => 100
-        Success k => k
+    n = floorOr (0.01 * r, 100)
     succeeds (Macros::stream (satAdd n 5, Smoothers::initial 0.0, 1.0, lin, false), \uni =>
-        near (listGet uni.control 0 ?: -1.0, floatDiv (1.0, 0.01 * r), 0.000001)
-        near (listGet uni.control (satSub n 1) ?: -1.0, 1.0, 0.00001)
-        expect (listGet uni.control (satAdd n 4) ?: -1.0, 1.0)
+        nearAt (uni.control, 0, floatDiv (1.0, 0.01 * r), 0.000001)
+        nearAt (uni.control, satSub n 1, 1.0, 0.00001)
+        expectAt (uni.control, satAdd n 4, 1.0)
         succeeds (Macros::curved (uni.control, 200.0, 2200.0, 2.0), \fwd =>
             succeeds (Macros::curved (uni.control, 1.0, 0.0, 0.5), \inv =>
-                near (listGet fwd (satSub n 1) ?: -1.0, 2200.0, 0.01)
-                near (listGet inv (satSub n 1) ?: -1.0, 0.0, 0.001))))
+                nearAt (fwd, satSub n 1, 2200.0, 0.01)
+                nearAt (inv, satSub n 1, 0.0, 0.001))))
     succeeds (Macros::stream (satAdd n 5, Smoothers::initial 0.0, 1.0, lin, true), \bi =>
-        near (listGet bi.control (satSub n 1) ?: -2.0, 1.0, 0.00001)
+        nearAt (bi.control, satSub n 1, 1.0, 0.00001)
         expect ((listGet bi.control 0 ?: 0.0) < -0.9, true))
 
 macroPartitionsAndRefusals () =
     sm = synth::SmootherConfig(sampleRate = rate, time = 0.005, linear = false)
     succeeds (Macros::stream (512, Smoothers::initial 0.1, 0.9, sm, false), \whole =>
         forEachList (modulatorCuts (), \cuts =>
-            done = foldList (cuts, { held = Smoothers::initial 0.1, out = [] }, \(acc, size) =>
-                match Macros::stream (size, acc.held, 0.9, sm, false)
-                    Error _ => acc
-                    Success res => { held = res.next, out = listConcat acc.out res.control })
-            expect (done.out, whole.control)))
+            expect (controlChunks (cuts, Smoothers::initial 0.1, \(size, st) => Macros::stream (size, st, 0.9, sm, false)), whole.control)))
     streamWhy = "A macro modulation source needs a non-negative frame count, amount and state in 0 to 1, and valid smoothing."
     curveWhy = "A macro curve needs an exponent of 0.25 to 4.0, finite endpoints and control amounts in 0 to 1."
     refusedWith (Macros::stream (-1, Smoothers::initial 0.0, 0.5, sm, false), streamWhy)

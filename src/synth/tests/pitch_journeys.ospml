@@ -9,20 +9,19 @@ pitchHarmonic (count, freq, r) = mapList (toList (range (0, count)), \i =>
     w = 6.283185307179586 * freq * toFloat i / r
     0.45 * sin w + 0.35 * sin (2.0 * w) + 0.2 * sin (3.0 * w) + 0.1 * sin (4.0 * w))
 
+expectTrackedCents (sig, r, freq, minConf) =
+    succeeds (PitchTrackers::detect (sig, r, 60.0, 2000.0, 0.15), \res =>
+        expect (res.voiced, true)
+        expect (res.confidence >= minConf, true)
+        cents = abs (PitchTrackers::hzToMidi res.frequency - PitchTrackers::hzToMidi freq) * 100.0
+        expect (cents < 1.0, true))
+
 pitchDetectionAccuracy () =
     forEachList ([44100.0, 48000.0], \r =>
         forEachList ([82.406889, 110.0, 220.0, 261.625565, 440.0, 587.329536, 880.0, 1318.510228], \freq =>
-            succeeds (PitchTrackers::detect (pitchSine (2048, freq, r), r, 60.0, 2000.0, 0.15), \res =>
-                expect (res.voiced, true)
-                expect (res.confidence > 0.95, true)
-                cents = abs (PitchTrackers::hzToMidi res.frequency - PitchTrackers::hzToMidi freq) * 100.0
-                expect (cents < 1.0, true))))
+            expectTrackedCents (pitchSine (2048, freq, r), r, freq, 0.95)))
     // Harmonic-rich signals at 110, 220 and 440 Hz detect the true fundamental, never the 2nd harmonic!
-    forEachList ([110.0, 220.0, 440.0], \freq =>
-        succeeds (PitchTrackers::detect (pitchHarmonic (2048, freq, rate), rate, 60.0, 2000.0, 0.15), \res =>
-            expect (res.voiced, true)
-            cents = abs (PitchTrackers::hzToMidi res.frequency - PitchTrackers::hzToMidi freq) * 100.0
-            expect (cents < 1.0, true)))
+    forEachList ([110.0, 220.0, 440.0], \freq => expectTrackedCents (pitchHarmonic (2048, freq, rate), rate, freq, 0.0))
     // Silence returns unvoiced.
     succeeds (PitchTrackers::detect (copies (2048, 0.0), rate, 60.0, 2000.0, 0.15), \res => expect (res.voiced, false))
 
@@ -50,33 +49,23 @@ pitchScalesAndAutotune () =
 
 pitchFitCheck () =
     // In-tune A4 (69), flat A4 -30 cents, sharp C4 (60) +42 cents.
-    succeeds (PitchTrackers::pitchFit (pitchSine (2048, 440.0, rate), rate, 69), \r =>
-        expect (r.voiced, true)
-        near (r.centsOff, 0.0, 1.0))
-    flatA4 = PitchTrackers::midiToHz 68.7
-    succeeds (PitchTrackers::pitchFit (pitchSine (2048, flatA4, rate), rate, 69), \r =>
-        expect (r.voiced, true)
-        near (r.centsOff, -30.0, 1.0))
-    sharpC4 = PitchTrackers::midiToHz 60.42
-    succeeds (PitchTrackers::pitchFit (pitchSine (2048, sharpC4, rate), rate, 60), \r =>
-        expect (r.voiced, true)
-        near (r.centsOff, 42.0, 1.0))
+    cases = [{ hz = 440.0, midi = 69, want = 0.0 }, { hz = PitchTrackers::midiToHz 68.7, midi = 69, want = -30.0 }, { hz = PitchTrackers::midiToHz 60.42, midi = 60, want = 42.0 }]
+    forEachList (cases, \row =>
+        succeeds (PitchTrackers::pitchFit (pitchSine (2048, row.hz, rate), rate, row.midi), \r =>
+            expect (r.voiced, true)
+            near (r.centsOff, row.want, 1.0)))
 
 pitchRefusals () =
     why = "Pitch detection needs a finite frame, rate 8 to 384 kHz, 20 <= minHz < maxHz <= rate/4, threshold 0.01 to 0.99 and at least 2*maxLag samples."
     quantWhy = "Quantization needs a finite MIDI pitch (0 to 127), root 0 to 11 and 1 to 12 scale intervals in 0 to 11."
     corrWhy = "Autotune correction needs MIDI pitches in 0 to 127, strength 0 to 1 and deadzone 0 to 100 cents."
     buf = copies (2048, 0.0)
-    refusedWith (PitchTrackers::detect (buf, 4000.0, 60.0, 1000.0, 0.15), why)
-    refusedWith (PitchTrackers::detect (buf, rate, 10.0, 1000.0, 0.15), why)
-    refusedWith (PitchTrackers::detect (buf, rate, 1000.0, 500.0, 0.15), why)
-    refusedWith (PitchTrackers::detect (buf, rate, 60.0, 1000.0, 0.0), why)
-    refusedWith (PitchTrackers::detect (copies (100, 0.0), rate, 60.0, 1000.0, 0.15), why)
+    badDet = [{ b = buf, r = 4000.0, lo = 60.0, hi = 1000.0, th = 0.15 }, { b = buf, r = rate, lo = 10.0, hi = 1000.0, th = 0.15 }, { b = buf, r = rate, lo = 1000.0, hi = 500.0, th = 0.15 }, { b = buf, r = rate, lo = 60.0, hi = 1000.0, th = 0.0 }, { b = copies (100, 0.0), r = rate, lo = 60.0, hi = 1000.0, th = 0.15 }]
+    forEachList (badDet, \c => refusedWith (PitchTrackers::detect (c.b, c.r, c.lo, c.hi, c.th), why))
     refusedWith (PitchTrackers::detect (listPrepend (copies (2047, 0.0)) (floatDiv (0.0, 0.0)), rate, 60.0, 1000.0, 0.15), finiteWhy)
     refusedWith (PitchTrackers::scaleIntervals "martian", "Unknown scale name.")
-    refusedWith (PitchTrackers::quantize (130.0, 0, [0, 4, 7]), quantWhy)
-    refusedWith (PitchTrackers::quantize (60.0, 12, [0, 4, 7]), quantWhy)
-    refusedWith (PitchTrackers::quantize (60.0, 0, []), quantWhy)
+    forEachList ([{ p = 130.0, rt = 0, iv = [0, 4, 7] }, { p = 60.0, rt = 12, iv = [0, 4, 7] }, { p = 60.0, rt = 0, iv = [] }], \c =>
+        refusedWith (PitchTrackers::quantize (c.p, c.rt, c.iv), quantWhy))
     refusedWith (PitchTrackers::nearestNote (60.0, []), quantWhy)
     refusedWith (PitchTrackers::correction (60.0, 60.0, 1.5, 10.0), corrWhy)
     refusedWith (PitchTrackers::correction (60.0, 60.0, 1.0, 150.0), corrWhy)
