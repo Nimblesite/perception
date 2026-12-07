@@ -1,12 +1,13 @@
 // The coverage gate: merges every `osprey test --coverage-json` report the test jobs wrote, keeps only the
 // files this repository tracks (so the registry packages in the gitignored src/osprey/packages never count), and
 // fails when the merged line coverage is below scripts/coverage-thresholds.json. Reports name files by absolute path
-// on whichever runner wrote them, so each is matched to the tracked file its path ends with. A line counts as covered
+// on whichever runner wrote them, through the suite's own folder (`tests/../src/x.ospml`), so each path is
+// normalized and matched to the tracked file it ends with. A line counts as covered
 // when any suite, under any memory backend, ran it. Reads reports only; runs nothing.
 // usage: node scripts/coverage.mjs <report.json...>
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, posix, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -18,7 +19,7 @@ if (reports.length === 0) {
 const tracked = new Set(execFileSync('git', ['-C', here, 'ls-files'], { encoding: 'utf8' }).split('\n').filter(Boolean))
 const { threshold } = JSON.parse(readFileSync(join(here, 'scripts', 'coverage-thresholds.json'), 'utf8'))
 const ours = (absolute) => {
-  const parts = absolute.split(/[\\/]/)
+  const parts = posix.normalize(absolute.replaceAll('\\', '/')).split('/')
   return parts.map((_, start) => parts.slice(start).join('/')).find((file) => tracked.has(file))
 }
 
