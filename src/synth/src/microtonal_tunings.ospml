@@ -1,0 +1,181 @@
+// [SYNTH-DSP] Microtonal tuning engine & Scala (.scl) parser: arbitrary EDOs (12/19/24/31/53-EDO),
+// 5-limit Just Intonation, Pythagorean, non-octave Bohlen-Pierce (3:1 tritave) and full .scl parsing.
+namespace synth
+
+(** Microtonal scale and Scala `.scl` tuning engine mapping MIDI notes to arbitrary EDOs, pure-ratio
+    Just Intonation, Pythagorean, Bohlen-Pierce tritave and custom `.scl` files [SYNTH-DSP]. *)
+module MicrotonalTunings
+    ln2 = 0.6931471805599453
+
+    tritaveCents = 1901.9550008653874
+
+    edoWhy = "An equal division needs 1 to 128 steps and a period of 100 to 4800 cents."
+
+    presetWhy = "Unknown tuning preset; use 12-edo, 19-edo, 24-edo, 31-edo, 53-edo, just-5limit, pythagorean or bohlen-pierce."
+
+    scalaWhy = "A Scala .scl file needs a description, 1 to 128 pitches and valid positive ascending cents or ratios."
+
+    noteWhy = "Tuning lookup needs a valid scale, MIDI notes 0 to 127 and rootHz 8 to 20000 Hz."
+
+    ratioToCents (num, den) = 1200.0 * floatDiv (ln (floatDiv (toFloat num, toFloat den)), ln2)
+
+    validScale (s: TuningScale) = length s.degreesCents >= 1 && length s.degreesCents <= 128 && Ranges::within (s.periodCents, 100.0, 4800.0)
+
+    (** Build an equal division of `periodCents` (e.g. `1200.0` for octaves, `1901.955` for Bohlen-Pierce)
+        into `steps` equal intervals [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (MicrotonalTunings::equalDivision (19, 1200.0), \s => Success(value = length s.degreesCents)))}"
+    ```
+    ```output
+    Success(19)
+    ```
+    *)
+    export equalDivision (steps, periodCents) = Ranges::guard (steps >= 1 && steps <= 128 && Ranges::within (periodCents, 100.0, 4800.0), edoWhy, \() =>
+        step = floatDiv (periodCents, toFloat steps)
+        degs = mapList (toList (range (0, steps)), \k => toFloat k * step)
+        Success(value = TuningScale(label = "${steps}-EDO", degreesCents = degs, periodCents = periodCents)))
+
+    fromRatios (label, pairs, periodCents) =
+        degs = listPrepend (mapList (pairs, \p => ratioToCents (listGet p 0 ?: 1, listGet p 1 ?: 1))) 0.0
+        TuningScale(label = label, degreesCents = degs, periodCents = periodCents)
+
+    justFive () = fromRatios ("5-limit Just Intonation", [[16, 15], [9, 8], [6, 5], [5, 4], [4, 3], [45, 32], [3, 2], [8, 5], [5, 3], [9, 5], [15, 8]], 1200.0)
+
+    pythag () = fromRatios ("Pythagorean 12-tone", [[256, 243], [9, 8], [32, 27], [81, 64], [4, 3], [729, 512], [3, 2], [128, 81], [27, 16], [16, 9], [243, 128]], 1200.0)
+
+    (** Named built-in tuning preset (`12-edo`, `19-edo`, `24-edo`, `31-edo`, `53-edo`, `just-5limit`,
+        `pythagorean`, `bohlen-pierce`) [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (MicrotonalTunings::preset "bohlen-pierce", \s => Success(value = length s.degreesCents)))}"
+    ```
+    ```output
+    Success(13)
+    ```
+    *)
+    export preset name = match name
+        "12-edo" => equalDivision (12, 1200.0)
+        "19-edo" => equalDivision (19, 1200.0)
+        "24-edo" => equalDivision (24, 1200.0)
+        "31-edo" => equalDivision (31, 1200.0)
+        "53-edo" => equalDivision (53, 1200.0)
+        "just-5limit" => Success(value = justFive ())
+        "pythagorean" => Success(value = pythag ())
+        "bohlen-pierce" => equalDivision (13, tritaveCents)
+        _ => Error(message = InvalidConfiguration(detail = presetWhy))
+
+    firstToken line =
+        cleaned = trim line
+        parts = split cleaned " " ?: [cleaned]
+        head = listGet parts 0 ?: ""
+        tabParts = split head "\t" ?: [head]
+        listGet tabParts 0 ?: ""
+
+    parseRatio tok = match split tok "/"
+        Error _ => Error(message = InvalidConfiguration(detail = scalaWhy))
+        Success parts => match parts
+            [nStr, dStr] => match parseInt nStr
+                Error _ => Error(message = InvalidConfiguration(detail = scalaWhy))
+                Success n => match parseInt dStr
+                    Error _ => Error(message = InvalidConfiguration(detail = scalaWhy))
+                    Success d => Ranges::guard (n > 0 && d > 0, scalaWhy, \() => Success(value = ratioToCents (n, d)))
+            _ => Error(message = InvalidConfiguration(detail = scalaWhy))
+
+    parsePitchLine line =
+        tok = firstToken line
+        match contains tok "."
+            true => match parseFloat tok
+                Error _ => Error(message = InvalidConfiguration(detail = scalaWhy))
+                Success c => Ranges::guard (c > 0.0 && c <= 4800.0, scalaWhy, \() => Success(value = c))
+            false => match contains tok "/"
+                true => parseRatio tok
+                false => match parseInt tok
+                    Error _ => Error(message = InvalidConfiguration(detail = scalaWhy))
+                    Success n => Ranges::guard (n > 0, scalaWhy, \() => Success(value = ratioToCents (n, 1)))
+
+    ascendingFromZero vals =
+        done = foldList (vals, { prev = 0.0, ok = true }, \(acc, v) => { prev = v, ok = acc.ok && v > acc.prev })
+        done.ok
+
+    parseEntries (label, count, pitchLines) = Ranges::guard (count >= 1 && count <= 128 && length pitchLines >= count, scalaWhy, \() =>
+        use vals <- Outcomes::carried (Outcomes::every (Sequences::take (pitchLines, count), parsePitchLine))
+        period = listGet vals (satSub count 1) ?: 0.0
+        Ranges::guard (ascendingFromZero vals && Ranges::within (period, 100.0, 4800.0), scalaWhy, \() =>
+            inner = Sequences::take (vals, satSub count 1)
+            Success(value = TuningScale(label = label, degreesCents = listPrepend inner 0.0, periodCents = period))))
+
+    (** Parse a Scala `.scl` tuning file (ignoring `!` comment lines; supporting decimal cents, integer
+        ratios `n/d` and non-octave periods) [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    scl = "! test.scl\nQuarter-comma meantone triad\n3\n!\n386.314\n3/2\n2/1"
+    print "${arithmetic (\() => Outcomes::carried (MicrotonalTunings::parseScala scl, \s => Success(value = length s.degreesCents)))}"
+    ```
+    ```output
+    Success(3)
+    ```
+    *)
+    export parseScala text =
+        rawLines = split text "\n" ?: []
+        nonComments = filterList (rawLines, \l => startsWith (trim l) "!" == false)
+        match nonComments
+            [desc, countLine, ...rest] =>
+                pitchLines = filterList (rest, \l => trim l != "")
+                match parseInt (trim countLine)
+                    Error _ => Error(message = InvalidConfiguration(detail = scalaWhy))
+                    Success count => parseEntries (trim desc, count, pitchLines)
+            _ => Error(message = InvalidConfiguration(detail = scalaWhy))
+
+    noteCents (s: TuningScale, rootMidi, midiNote) =
+        n = length s.degreesCents
+        rel = midiNote - rootMidi
+        deg = (rel % n + n) % n
+        periods = intDiv (rel - deg) n
+        toFloat periods * s.periodCents + (listGet s.degreesCents deg ?: 0.0)
+
+    (** Frequency in Hz of `midiNote` (0–127) under `scale` anchored at `(rootMidi, rootHz)` [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (MicrotonalTunings::preset "12-edo", \s => MicrotonalTunings::noteToHz (s, 69, 440.0, 81)))}"
+    ```
+    ```output
+    Success(880.0)
+    ```
+    *)
+    export noteToHz (scale: TuningScale, rootMidi, rootHz, midiNote) =
+        Ranges::guard (validScale scale && rootMidi >= 0 && rootMidi <= 127 && midiNote >= 0 && midiNote <= 127 && Ranges::within (rootHz, 8.0, 20000.0), noteWhy, \() =>
+            Success(value = rootHz * pow (2.0, floatDiv (noteCents (scale, rootMidi, midiNote), 1200.0))))
+
+    (** Deviation in cents of `midiNote` in `scale` relative to standard 12-EDO anchored at `rootMidi` [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (MicrotonalTunings::preset "12-edo", \s => MicrotonalTunings::centsFrom12Edo (s, 60, 67)))}"
+    ```
+    ```output
+    Success(0.0)
+    ```
+    *)
+    export centsFrom12Edo (scale: TuningScale, rootMidi, midiNote) =
+        Ranges::guard (validScale scale && rootMidi >= 0 && rootMidi <= 127 && midiNote >= 0 && midiNote <= 127, noteWhy, \() =>
+            Success(value = noteCents (scale, rootMidi, midiNote) - 100.0 * toFloat (midiNote - rootMidi)))
