@@ -405,4 +405,57 @@ theorem delayLineBlock {α : Type} : ∀ (xs line : List α),
     (congrArg (fun p => (p.1, h :: p.2)) (delayLineBlock xs (t ++ [x]))).trans
       (congrArg (fun l => (dropN xs.length l, h :: takeN xs.length l)) (appendAssoc t [x] xs))
 
+/-- [SYNTH-RENDER-BLOCK] Indexing a list at offset `n`, returning `none` past the end. -/
+def atN {α : Type} : List α → Nat → Option α
+  | [], _ => none
+  | x :: _, 0 => some x
+  | _ :: xs, n + 1 => atN xs n
+
+/-- One per-sample delay-line shift: discard the oldest sample and append the new write. -/
+def shiftOne {α : Type} : List α → α → List α
+  | [], _ => []
+  | _ :: t, w => t ++ [w]
+
+/-- `n` per-sample shifts in sequence, writing each sample of `ws` in order. -/
+def shiftMany {α : Type} : List α → List α → List α
+  | line, [] => line
+  | line, w :: ws => shiftMany (shiftOne line w) ws
+
+theorem dropNPrefix {α : Type} : ∀ (xs ys : List α), dropN xs.length (xs ++ ys) = ys
+  | [], _ => rfl
+  | _ :: xs, ys => dropNPrefix xs ys
+
+theorem atNPrefix {α : Type} : ∀ (xs : List α) (x : α) (ys : List α),
+    atN (xs ++ x :: ys) xs.length = some x
+  | [], _, _ => rfl
+  | _ :: xs, x, ys => atNPrefix xs x ys
+
+theorem shiftManyDrop {α : Type} : ∀ (ws line : List α),
+    shiftMany line ws = dropN ws.length (line ++ ws)
+  | [], line => (appendNil line).symm
+  | _ :: ws, [] => shiftManyDrop ws []
+  | w :: ws, _ :: t =>
+    (shiftManyDrop ws (t ++ [w])).trans (congrArg (dropN ws.length) (appendAssoc t [w] ws))
+
+/-- [SYNTH-RENDER-BLOCK] `BlockInstrumentKernels::shiftLine` is `ws.length` per-sample shifts: when a chunk
+    is no longer than the delay line (`line = dropped ++ kept` with `ws.length = dropped.length`), shifting
+    once at the end of the chunk gives the exact same line as shifting on every sample. -/
+theorem shiftLineBlock {α : Type} (dropped kept ws : List α) (same : ws.length = dropped.length) :
+    shiftMany (dropped ++ kept) ws = kept ++ ws := by
+  rw [shiftManyDrop, same, appendAssoc, dropNPrefix]
+
+/-- [SYNTH-RENDER-BLOCK] `BlockInstrumentKernels::tapAt` is the per-sample delay tap: after `ws.length`
+    shifts of `line = dropped ++ mid ++ x :: tail` (with `ws.length = dropped.length`), reading index
+    `mid.length` of the shifted line returns `some x` — the exact same sample as reading index
+    `(dropped ++ mid).length` of the unshifted line, for every chunk write sequence `ws`. That makes
+    chunked `Reverb`, `Waveguide`, `Bowed`, `FractionalDelay`, and `StrikeComb` bit-exact. -/
+theorem chunkedTapExact {α : Type} (dropped mid tail ws : List α) (x : α)
+    (same : ws.length = dropped.length) :
+    atN (shiftMany ((dropped ++ mid) ++ x :: tail) ws) mid.length =
+      atN ((dropped ++ mid) ++ x :: tail) (dropped ++ mid).length := by
+  have shifted : shiftMany ((dropped ++ mid) ++ x :: tail) ws = mid ++ x :: (tail ++ ws) := by
+    rw [appendAssoc, shiftLineBlock dropped (mid ++ x :: tail) ws same, appendAssoc]
+    rfl
+  rw [shifted, atNPrefix mid x (tail ++ ws), atNPrefix (dropped ++ mid) x tail]
+
 end Synthesis
