@@ -32,27 +32,12 @@ fn pattern(p: &Pattern, module: &str) -> Result<String, String> {
             Expr::Bool(b) => Ok(b.to_string()),
             _ => Err("unsupported literal pattern".into()),
         },
-        Pattern::Binding(name)
-            if matches!(
-                name.as_str(),
-                "TanhCurve" | "HardCurve" | "CubicCurve" | "FoldCurve"
-            ) =>
-        {
+        Pattern::Binding(name) if matches!(name.as_str(), "TanhCurve" | "HardCurve" | "CubicCurve" | "FoldCurve") => {
             Ok(format!("Curve.{name}"))
         }
-        Pattern::List {
-            elements,
-            rest: None,
-        } if elements.is_empty() => Ok("[]".into()),
-        Pattern::List {
-            elements,
-            rest: Some(tail),
-        } => match elements.as_slice() {
-            [Pattern::Binding(head)] => Ok(format!(
-                "{} :: {}",
-                binder(head, module)?,
-                binder(tail, module)?
-            )),
+        Pattern::List { elements, rest: None } if elements.is_empty() => Ok("[]".into()),
+        Pattern::List { elements, rest: Some(tail) } => match elements.as_slice() {
+            [Pattern::Binding(head)] => Ok(format!("{} :: {}", binder(head, module)?, binder(tail, module)?)),
             _ => Err("unsupported list head".into()),
         },
         Pattern::Constructor {
@@ -165,6 +150,7 @@ fn primitive(name: &str) -> Option<&'static str> {
         "pow" => "ops.pow",
         "sin" => "ops.sin",
         "cos" => "ops.cos",
+        "tan" => "ops.tan",
         "listGet" => "readBin",
         "listContains" => "List.contains",
         "intDiv" => "Nat.div",
@@ -214,6 +200,7 @@ fn constructor(
         "Complex" => "Bin",
         "ComplexHalves" => "Halves",
         "DelayLine" => "DelayLine",
+        "Biquad" => "Biquad",
         _ => return Err(format!("unsupported constructor {name}")),
     };
     let assignments = fields
@@ -240,6 +227,7 @@ fn constructor(
 fn binary_operator(op: &str, right: &Expr) -> Result<&'static str, String> {
     match op {
         "==" if matches!(right, Expr::Integer(_)) => Ok("BEq.beq (α := Nat)"),
+        "&&" => Ok("and"),
         "||" => Ok("or"),
         "<=" => Ok("ops.atMost"),
         ">=" => Ok("ops.atLeast"),

@@ -30,42 +30,69 @@ lean_path=$(cd "$tools" && lake env printenv LEAN_PATH)
 lean_bin=$(cd "$tools" && lake env which lean)
 exporter=$(cd "$tools" && lake env which lean4export)
 lean() { LEAN_PATH="$1:$lean_path" "$lean_bin" --root="$1" -DwarningAsError=true -o "$1/$2.olean" "$1/$2.lean"; }
-# Renderer::sooner as compiled (module and name hex-mangled), renamed @sooner, in its own LLVM module.
-function_ir() {
+
+# Extract one compiled function (module and name hex-mangled) into its own standalone LLVM module.
+extract_ir() {
+    local pattern=$1 symbol=$2 dest=$3
     { echo 'target triple = "arm64-apple-macosx15.0.0"'
-      awk '/^define .*_8x52656e6465726572_6x736f6f6e6572\$mono/ {on=1} on {print} on && /^}/ {exit}' "$out/program.ll" |
-        sed -E '1s/^define internal /define /; 1s/@[^(]+\(/@sooner(/; 1s/ #[0-9]+ \{/ {/'; } > "$1"
+      awk -v pat="$pattern" '/^define / && index($0, pat) > 0 {on=1} on {print} on && /^}/ {exit}' "$out/program.ll" |
+        sed -E "1s/^define internal /define /; 1s/@[^(]+\\(/@${symbol}(/; 1s/ #[0-9]+ \\{/ {/"; } > "$dest"
+    grep -q "define .* @${symbol}(" "$dest" || { echo "ir-lean: $symbol not found in the emitted IR" >&2; exit 1; }
 }
-# One version of the emitted code, through MLIR and ir_lean, to checked Lean modules in <dir>.
+
+# Translate one emitted LLVM IR function through MLIR and ir_lean to checked Lean modules in <dir>.
 translated() {
-    local ir=$1 dir=$2
+    local ir=$1 symbol=$2 proof_mod=$3 dir=$4
     mkdir -p "$dir"
     clang -Wno-override-module -c -x ir "$ir" -o /dev/null
     "$mlir/mlir-translate" --import-llvm "$ir" | "$mlir/mlir-opt" --mlir-print-op-generic > "$dir/emitted.mlir"
-    "$out/ir_lean" "$dir/emitted.mlir" Emitted sooner > "$dir/Emitted.lean"
+    "$out/ir_lean" "$dir/emitted.mlir" Emitted "$symbol" > "$dir/Emitted.lean"
     if grep -q 'IR-LEAN-FAILED\|REFUSED' "$dir/Emitted.lean"; then grep 'IR-LEAN-FAILED\|REFUSED' "$dir/Emitted.lean" >&2; return 1; fi
-    cp "$root/src/proofs/ir/EmittedSooner.lean" "$dir/"
+    cp "$root/src/proofs/ir/$proof_mod.lean" "$dir/"
     lean "$dir" Emitted
 }
-function_ir "$out/sooner.ll"
-grep -q 'define i64 @sooner' "$out/sooner.ll" || { echo "ir-lean: Renderer::sooner not found in the emitted IR" >&2; exit 1; }
-translated "$out/sooner.ll" "$out/emitted"
-lean "$out/emitted" EmittedSooner
-for theorem in inside atPosition atSoonest beforePosition afterSoonest nextFrame lastFrame negative extremes emptyWindow; do
-    name="EmittedSooner.$theorem"
-    LEAN_PATH="$out/emitted:$lean_path" "$exporter" EmittedSooner -- "$name" > "$out/emitted/$theorem.ndjson"
-    for backend in gc arc wasm; do
-        if [ "$backend" = wasm ]; then
-            result=$(printf '%s\t%s\n' "$theorem.ndjson" "$name" | node --stack-size=4096 "$checker" "$out/kernel/check-batch.wasm" "$out/emitted")
-        else
-            result=$(printf '%s\t%s\n' "$out/emitted/$theorem.ndjson" "$name" | "$out/kernel/check-batch.$backend")
-        fi
-        echo "$backend $result"
-        test "$result" = "PASS $name | axioms: none"
+
+verify_ir_function() {
+    local pattern=$1 symbol=$2 proof_mod=$3 mutant_sed=$4 mutant_theorem=$5
+    shift 5
+    local work="$out/$symbol"
+    mkdir -p "$work"
+    extract_ir "$pattern" "$symbol" "$work/$symbol.ll"
+    translated "$work/$symbol.ll" "$symbol" "$proof_mod" "$work/emitted"
+    lean "$work/emitted" "$proof_mod"
+    for theorem in "$@"; do
+        local name="$proof_mod.$theorem"
+        LEAN_PATH="$work/emitted:$lean_path" "$exporter" "$proof_mod" -- "$name" > "$work/emitted/$theorem.ndjson"
+        for backend in gc arc wasm; do
+            local result
+            if [ "$backend" = wasm ]; then
+                result=$(printf '%s\t%s\n' "$theorem.ndjson" "$name" | node --stack-size=4096 "$checker" "$out/kernel/check-batch.wasm" "$work/emitted")
+            else
+                result=$(printf '%s\t%s\n' "$work/emitted/$theorem.ndjson" "$name" | "$out/kernel/check-batch.$backend")
+            fi
+            echo "$backend $result"
+            test "$result" = "PASS $name | axioms: none"
+        done
     done
-done
-# A compiled `frame >= position` instead of `frame > position` must lose atPosition.
-sed 's/icmp sgt i64/icmp sge i64/' "$out/sooner.ll" > "$out/mutant.ll"
-translated "$out/mutant.ll" "$out/mutant"
-if lean "$out/mutant" EmittedSooner > "$out/mutant/proof.log" 2>&1; then echo "ir-lean: accepted a broken sooner" >&2; exit 1; fi
-grep -q 'atPosition' "$out/mutant/proof.log" && echo "REJECT atPosition on sgt -> sge"
+    sed "$mutant_sed" "$work/$symbol.ll" > "$work/mutant.ll"
+    if cmp -s "$work/$symbol.ll" "$work/mutant.ll"; then echo "ir-lean: mutation did not change $symbol" >&2; exit 1; fi
+    translated "$work/mutant.ll" "$symbol" "$proof_mod" "$work/mutant"
+    if lean "$work/mutant" "$proof_mod" > "$work/mutant/proof.log" 2>&1; then echo "ir-lean: accepted broken $symbol" >&2; exit 1; fi
+    grep -q "$mutant_theorem" "$work/mutant/proof.log" && echo "REJECT $proof_mod.$mutant_theorem on $mutant_sed"
+}
+
+verify_ir_function "_8x52656e6465726572_6x736f6f6e6572\$mono" sooner EmittedSooner \
+    's/icmp sgt i64/icmp sge i64/' atPosition \
+    inside atPosition atSoonest beforePosition afterSoonest nextFrame lastFrame negative extremes emptyWindow
+
+verify_ir_function '_6x477261706873_12x6368616e6e656c436f756e74' channelCount EmittedChannelCount \
+    's/icmp sle i64/icmp slt i64/' maxChannel \
+    minChannel stereoChannel maxChannel zeroRejected negativeRejected overMaxRejected minInt64Rejected maxInt64Rejected
+
+verify_ir_function '_6x52616e676573_9x76616c696453656564' validSeed EmittedValidSeed \
+    's/icmp sge i64/icmp sgt i64/' minSeed \
+    minSeed typicalSeed maxSeed zeroSeedRejected negativeSeedRejected modulusRejected minInt64SeedRejected maxInt64SeedRejected
+
+verify_ir_function '_6x52616e676573_10x736d616c6c6572496e74' smallerInt EmittedSmallerInt \
+    's/icmp slt i64/icmp sgt i64/' firstSmaller \
+    firstSmaller secondSmaller equalValues negativeFirst bothNegative extremeMin extremeMax
