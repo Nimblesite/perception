@@ -458,4 +458,22 @@ theorem chunkedTapExact {α : Type} (dropped mid tail ws : List α) (x : α)
     rfl
   rw [shifted, atNPrefix mid x (tail ++ ws), atNPrefix (dropped ++ mid) x tail]
 
+-- [SYNTH-RENDER-BLOCK] An anchored ramp: frame k of a block that starts `frames` into the ramp sits at
+-- `pos (frames + k)`, so blocks of any sizes play the same positions as one block.
+def rampRun {α : Type} (pos : Nat → α) : Nat → Nat → List α
+  | _, 0 => []
+  | s, n + 1 => pos s :: rampRun pos (s + 1) n
+
+theorem anchoredRampPartition {α : Type} (pos : Nat → α) (frames a k : Nat) :
+    pos ((frames + a) + k) = pos (frames + (a + k)) :=
+  congrArg pos (Nat.add_assoc frames a k)
+
+theorem rampRunSplit {α : Type} (pos : Nat → α) :
+    ∀ (a b s : Nat), rampRun pos s (a + b) = rampRun pos s a ++ rampRun pos (s + a) b
+  | 0, b, s => by rw [Nat.zero_add, Nat.add_zero]; rfl
+  | a + 1, b, s => by
+    rw [Nat.add_right_comm a 1 b]
+    show pos s :: rampRun pos (s + 1) (a + b) = pos s :: (rampRun pos (s + 1) a ++ rampRun pos (s + (a + 1)) b)
+    rw [rampRunSplit pos a b (s + 1), Nat.add_assoc s 1 a, Nat.add_comm 1 a]
+
 end Synthesis
