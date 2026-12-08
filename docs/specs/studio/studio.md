@@ -309,6 +309,16 @@ flowchart LR
 
 Selecting a module shows it in the patch panel docked beside the canvas, never on the canvas itself: its name and a dial for each parameter with its value and unit. The panel's Close puts it away and lets go of the module. Connect and disconnect cables on the canvas. Right-click a node and choose **Delete node** to remove it. File → Settings stores the VST3 folder and the adjustable synthesis lookahead ([DAW-TRANSPORT-LOOKAHEAD]). Perception discovers its plug-ins in the background on launch and when the folder changes. A press or a drag on a slider sets the parameter, as one undoable edit. This is the same for a module the skin draws and for one it does not.
 
+## Zoom and pan controls [DAW-ZOOM-PAN-CONTROLS]
+
+Every zoomable surface has zoom and pan controls you can see. The patch canvas, the Timeline lanes and the piano roll all have them, and none depend on a gesture alone.
+
+- **On-canvas zoom bar.** A corner of the surface holds Zoom Out (−), the zoom percentage (press it to return to 100%), Zoom In (+) and Zoom to Fit. On the patch canvas, Fit shows every module and cable; on the Timeline it shows the whole song.
+- **Pan.** Scrollbars on both axes show where the view sits in the whole patch or song, and dragging them pans. Dragging empty canvas pans, and so do Space-drag and arrow-key nudges.
+- **Gestures add to the controls; they never replace them.** Pinch, Cmd-wheel and two-finger scroll do the same as the bar ([DAW-TIMELINE-ZOOM], [DAW-LAYOUT-FILL]).
+- **Nothing is out of reach.** A module or note past the edge of the view is always reachable by a control. A patch window that cuts modules off at its right edge with no way to scroll to them is a defect: the Airlock hatch patch window of 2026-12-08 is one.
+- **Zoom is a view, not an edit.** It stays out of the undo history, it is kept per project and per patch, and resizing the window never changes it ([DAW-LAYOUT-FIXED-SCALE]).
+
 ## Pages [DAW-PAGES]
 
 **Resizing the window never resizes a control ([DAW-LAYOUT-FIXED-SCALE]).** This is a hard rule. Every control, label, card, cable and key keeps its size at every window size. Resizing only frees up canvas space or reduces it: a larger window shows more canvas, more lanes and more rows, and a smaller one shows fewer and scrolls. The patch canvas has its own zoom and pan ([DAW-LAYOUT-FILL]), set by the user; the window's size never changes them. A list that holds more rows than fit scrolls row by row, by its scrollbar and by the wheel.

@@ -66,6 +66,13 @@ The project is one graph of cables and a patch is a subgraph of it: tracks, buse
 - [ ] **Resizing never changes the zoom**: one scene unit is one point at 100% zoom on every page, the scene drawn unscaled by the host (or the region's size in points given to the app) and every page laid out from the region's width and height instead of 1440 × 940; only the user's zoom commands change the scale.
 - [ ] **Song pages use the whole window**: the Timeline and Bus routing pages lay out to the region's real width and height (more lanes, a taller roll and routing table), replacing the fixed widths and heights in `timeline_view.ospml`, `header_view.ospml`, `timeline_geometry.ospml` and `mix_view.ospml` with values measured from the viewport; a window smaller than the page scrolls instead of cutting it off.
 - [ ] **The patch canvas pans and zooms**: drag on empty canvas or two-finger scroll pans, pinch or Cmd-wheel zooms, Zoom to Fit shows the whole patch; needs the wheel and pinch events the host does not send yet.
+- [ ] **Visible zoom and pan controls ([DAW-ZOOM-PAN-CONTROLS])**. The patch canvas, the Timeline lanes and the piano roll each need:
+  - an on-surface zoom bar: −, the zoom percentage, + and Fit;
+  - scrollbars on both axes;
+  - panning by dragging empty canvas;
+  - the zoom kept per project and per patch.
+
+  None of this exists today: the Airlock hatch patch window of 2026-12-08 cuts its modules off at the right edge with no way to reach them. A journey test must zoom, fit and pan each surface with the controls alone and assert that the modules and notes that were off-screen come into view.
 - [ ] **Lists and lanes scroll**: lanes one row at a time with the wheel (the scrollbar already does), and the track list, lanes and routing table scroll with the wheel when they hold more rows than fit.
 - [ ] **Timeline zoom**: pinch, Cmd-wheel, Zoom to Selection, dragging the song strip's frame, row height with Alt, the piano roll's own zoom, zoom kept per project (Zoom In, Out and Fit with keys in all three keymaps are built) [DAW-TIMELINE-ZOOM].
 - [ ] A journey test at three window shapes (wide, square, tall) asserts each page's body reaches the bottom of its region and a module dragged to the bottom edge lands there.
