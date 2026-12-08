@@ -275,4 +275,45 @@ theorem binHomogeneous {α ι : Type} (add mul : α → α → α) (zero z gain 
     simp only [bin, ih, dist]
     rw [← assoc z gain, comm z gain, assoc]
 
+/-- [SYNTH-RENDER-BLOCK] `n` copies of a per-step error bound `u`, summed. -/
+def copies {α : Type} (add : α → α → α) (zero u : α) : Nat → α
+  | 0 => zero
+  | n + 1 => add (copies add zero u n) u
+
+/-- The total error after `n` steps, each adding its own rounding error `δ k`. -/
+def drift {α : Type} (add : α → α → α) (zero : α) (δ : Nat → α) : Nat → α
+  | 0 => zero
+  | n + 1 => add (drift add zero δ n) (δ n)
+
+/-- [SYNTH-RENDER-BLOCK] Rounding drift of the per-sample phase accumulator `phase := wrap (phase + step)`
+    (Higham, Accuracy and Stability of Numerical Algorithms, 2nd ed., §2.2 and §4.2: recursive summation).
+    The wrap subtracts an integer exactly (Sterbenz), so each sample adds exactly one rounding error
+    `δ k` with `size (δ k) ≤ u`. After `n` samples the phase can be up to `n` copies of `u` off: the bound grows
+    with the length of the song. -/
+theorem accumulatedPhaseDrift {α : Type} (add : α → α → α) (zero u : α) (size : α → α)
+    (le : α → α → Prop) (trans : ∀ a b c, le a b → le b c → le a c)
+    (triangle : ∀ a b, le (size (add a b)) (add (size a) (size b)))
+    (monotone : ∀ a b c d, le a b → le c d → le (add a c) (add b d))
+    (sizeZero : le (size zero) zero) (δ : Nat → α) (rounding : ∀ k, le (size (δ k)) u) (n : Nat) :
+    le (size (drift add zero δ n)) (copies add zero u n) := by
+  induction n with
+  | zero => exact sizeZero
+  | succ n ih => exact trans _ _ _ (triangle _ _) (monotone _ _ _ _ ih (rounding n))
+
+/-- [SYNTH-RENDER-BLOCK] Rounding error of the block renderer's closed-form phase `wrap (start + i * step)`.
+    Sample `i` of block `j` is off by the drift its block start carried in (one rounding `carry k` per earlier
+    block, each at most `c`), plus this sample's own rounded product (at most `m`) and rounded sum (at most `r`).
+    Nothing depends on `i`: inside a block the error never builds up, and between blocks it grows once per
+    block, not once per sample. -/
+theorem blockPhaseDrift {α : Type} (add : α → α → α) (zero c m r : α) (size : α → α)
+    (le : α → α → Prop) (trans : ∀ a b c, le a b → le b c → le a c)
+    (triangle : ∀ a b, le (size (add a b)) (add (size a) (size b)))
+    (monotone : ∀ a b c d, le a b → le c d → le (add a c) (add b d))
+    (sizeZero : le (size zero) zero) (carry : Nat → α) (carried : ∀ k, le (size (carry k)) c)
+    (product sum : α) (multiplied : le (size product) m) (added : le (size sum) r) (block : Nat) :
+    le (size (add (drift add zero carry block) (add product sum))) (add (copies add zero c block) (add m r)) :=
+  trans _ _ _ (triangle _ _)
+    (monotone _ _ _ _ (accumulatedPhaseDrift add zero c size le trans triangle monotone sizeZero carry carried block)
+      (trans _ _ _ (triangle _ _) (monotone _ _ _ _ multiplied added)))
+
 end Synthesis
