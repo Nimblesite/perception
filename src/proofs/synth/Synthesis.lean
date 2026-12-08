@@ -316,4 +316,65 @@ theorem blockPhaseDrift {α : Type} (add : α → α → α) (zero c m r : α) (
     (monotone _ _ _ _ (accumulatedPhaseDrift add zero c size le trans triangle monotone sizeZero carry carried block)
       (trans _ _ _ (triangle _ _) (monotone _ _ _ _ multiplied added)))
 
+/-- The per-sample phase accumulator before rounding: `n` additions of `step` to `start`. -/
+def accumulate {α : Type} (add : α → α → α) (step start : α) : Nat → α
+  | 0 => start
+  | n + 1 => add (accumulate add step start n) step
+
+/-- [SYNTH-RENDER-BLOCK] In exact arithmetic the accumulator is the closed form: adding `step` `n` times
+    to `start` is `start + n * step`. The per-sample renderer and the block renderer aim at one ideal phase,
+    so every difference between their outputs is rounding (bounded by the two drift theorems above). -/
+theorem accumulatorClosedForm {α : Type} (add : α → α → α) (zero step start : α)
+    (rightZero : ∀ a, add a zero = a) (assoc : ∀ a b c, add (add a b) c = add a (add b c)) (n : Nat) :
+    accumulate add step start n = add start (copies add zero step n) := by
+  induction n with
+  | zero => exact (rightZero start).symm
+  | succ n ih => exact (congrArg (fun q => add q step) ih).trans (assoc start (copies add zero step n) step)
+
+/-- `B + i` steps are `B` steps followed by `i` steps. -/
+theorem copiesSplit {α : Type} (add : α → α → α) (zero step : α)
+    (rightZero : ∀ a, add a zero = a) (assoc : ∀ a b c, add (add a b) c = add a (add b c)) (B i : Nat) :
+    copies add zero step (B + i) = add (copies add zero step B) (copies add zero step i) := by
+  induction i with
+  | zero => exact (rightZero _).symm
+  | succ i ih => exact (congrArg (fun q => add q step) ih).trans (assoc _ _ step)
+
+/-- [SYNTH-RENDER-BLOCK] Block size never changes the ideal signal: sample `i` of the block that starts
+    `B` samples in, `(start + B * step) + i * step`, is sample `B + i` of one long block. -/
+theorem blockPartitionExact {α : Type} (add : α → α → α) (zero step start : α)
+    (rightZero : ∀ a, add a zero = a) (assoc : ∀ a b c, add (add a b) c = add a (add b c)) (B i : Nat) :
+    add (add start (copies add zero step B)) (copies add zero step i) =
+      add start (copies add zero step (B + i)) :=
+  (assoc start _ _).trans (congrArg (add start) (copiesSplit add zero step rightZero assoc B i).symm)
+
+/-- The reference renderer's view of a stateful kernel: one `step` per sample, each output in order. -/
+def scan {σ β γ : Type} (step : σ → β → σ × γ) : σ → List β → σ × List γ
+  | held, [] => (held, [])
+  | held, x :: xs => ((scan step (step held x).1 xs).1, (step held x).2 :: (scan step (step held x).1 xs).2)
+
+/-- The block renderer's loop: thread the state through the block, appending each output. -/
+def blockLoop {σ β γ : Type} (step : σ → β → σ × γ) : σ → List γ → List β → σ × List γ
+  | held, done, [] => (held, done)
+  | held, done, x :: xs => blockLoop step (step held x).1 (done ++ [(step held x).2]) xs
+
+theorem appendNil {γ : Type} : ∀ (xs : List γ), xs ++ [] = xs
+  | [] => rfl
+  | x :: xs => congrArg (List.cons x) (appendNil xs)
+
+theorem appendAssoc {γ : Type} : ∀ (xs ys zs : List γ), (xs ++ ys) ++ zs = xs ++ (ys ++ zs)
+  | [], _, _ => rfl
+  | x :: xs, ys, zs => congrArg (List.cons x) (appendAssoc xs ys zs)
+
+/-- [SYNTH-RENDER-BLOCK] The block loop is the per-sample scan, for ANY step and any arithmetic: same state
+    out, same samples in the same order. A block kernel that calls the reference's own per-sample operations
+    in the reference's order (the filter's `VoiceMath` integrators, the modal bank's coupled form) is
+    therefore bit-identical to the per-sample renderer, IEEE rounding included. -/
+theorem blockLoopIsScan {σ β γ : Type} (step : σ → β → σ × γ) :
+    ∀ (xs : List β) (held : σ) (done : List γ),
+      blockLoop step held done xs = ((scan step held xs).1, done ++ (scan step held xs).2)
+  | [], held, done => congrArg (Prod.mk held) (appendNil done).symm
+  | x :: xs, held, done =>
+    (blockLoopIsScan step xs (step held x).1 (done ++ [(step held x).2])).trans
+      (congrArg (Prod.mk _) (appendAssoc done [(step held x).2] _))
+
 end Synthesis
