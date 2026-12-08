@@ -16,14 +16,6 @@ module BlockRenderer
             false => Error(message = NumericalFailure(detail = "Non-finite or excessive graph output."))
             true => checkSamples (xs, satAdd i 1, n)
 
-    checkControl (xs, i, n, detail) = match i >= n
-        true => Success(value = xs)
-        false =>
-            v = at (xs, i)
-            match v >= 0.0 && v <= 1.0
-                false => Error(message = InvalidConfiguration(detail = detail))
-                true => checkControl (xs, satAdd i 1, n, detail)
-
     orderOf (order, id, i) = match listGet order i
         Error _ => -1
         Success current => match current == id
@@ -34,17 +26,9 @@ module BlockRenderer
         Error _ => -1
         Success cable => orderOf (plan.order, cable.source, 0)
 
-    inletAt (outs, idx) = match listGet outs idx
-        Error _ => Error(message = MissingResource(detail = "An input was read before its source was rendered."))
-        Success samples => Success(value = samples)
+    requireInlet (outs, idx) = BlockKernels::requireInlet (outs, idx)
 
-    requireInlet (outs, idx) = match idx < 0
-        true => Error(message = MissingResource(detail = "An audio input is not connected."))
-        false => inletAt (outs, idx)
-
-    optionalInlet (outs, idx, count) = match idx < 0
-        true => Success(value = Sequences::zeros count)
-        false => inletAt (outs, idx)
+    optionalInlet (outs, idx, count) = BlockKernels::optionalInlet (outs, idx, count)
 
     withInlet (outs, idx, next) = Outcomes::carried (requireInlet (outs, idx), next)
 
@@ -152,6 +136,10 @@ module BlockRenderer
             nextRe = PhysicalMath::flushed (PhysicalMath::coupledReal (re, im, c.cosine, c.sine, c.input * at (input, i)))
             modeLoop (c, input, satAdd i 1, count, nextRe, nextIm, listPrepend acc nextIm)
 
+    sumSamples (a, b, i, count, acc) = match i >= count
+        true => acc
+        false => sumSamples (a, b, satAdd i 1, count, listAppend acc (at (a, i) + at (b, i)))
+
     runModes (modes, states, input, idx, count, sum, nextStates) = match listGet modes idx
         Error _ => Success(value = { modes = nextStates, samples = sum })
         Success c => match listGet states idx
@@ -160,7 +148,7 @@ module BlockRenderer
                 true => runModes (modes, states, input, satAdd idx 1, count, sum, listAppend nextStates (ResonatorState(real = 0.0, imag = 0.0)))
                 false =>
                     done = modeLoop (c, input, 0, count, st.real, st.imag, [])
-                    added = toList (map (range (0, count), \i => at (sum, i) + at (done.samples, i)))
+                    added = sumSamples (sum, done.samples, 0, count, [])
                     runModes (modes, states, input, satAdd idx 1, count, added, listAppend nextStates done.mode)
 
     loadModal (config, memory) = match memory
@@ -229,29 +217,24 @@ module BlockRenderer
                 Success(value = { held = held(phase = rampAt (r, step, count), memory = ramped (r, step, count)), samples = samples })
             _ => missingParam
 
-    // Pre-wired inlet values for a single-node fallback step, avoiding whole-graph scans.
+    // Pre-wired inlet values for a modulated node step (when not specialized in BlockKernels::modulated).
     nodeValues (inlets, outs, i) = mapList (inlets, \entry => NodeSample(identity = entry.sourceId, value = at (listGet outs entry.orderIdx ?: [], i)))
-
-    // [SYNTH-RENDER-BLOCK] A recurrence with no block kernel yet: an exact scan, scheduled once for the block.
-    fallbackLoop (plan, rate, snapshot, single, inlets, outs, held, i, count, acc) = match i >= count
-        true => Success(value = { held = held, samples = listReverse acc })
-        false =>
-            frame = SampleFrame(states = [held], values = nodeValues (inlets, outs, i))
-            Outcomes::carried (RenderKernels::resolved (plan, rate, snapshot, frame, single), \nextFrame =>
-                nextHeld = listGet nextFrame.states 0 ?: held
-                sample = match Seek::first (nextFrame.values, \v => v.identity == held.identity)
-                    Success ns => ns.value
-                    Error _ => 0.0
-                fallbackLoop (plan, rate, snapshot, single, inlets, outs, nextHeld, satAdd i 1, count, listPrepend acc sample))
 
     // [DAW-MODULATORS] Every source a node reads: its cables, then its modulators.
     inletEntries (plan, id) =
         sources = listConcat (mapList (filterList (plan.graph.cables, \c => c.destination == id), \c => c.source)) (mapList (filterList (plan.graph.modulations, \m => m.destination == id), \m => m.source))
         mapList (sources, \source => { sourceId = source, orderIdx = orderOf (plan.order, source, 0) })
 
-    fallbackBlock (plan, rate, snapshot, scheduled, held, outs, entries, count) =
-        single = Valid(value = scheduled(slot = 0))
-        fallbackLoop (plan, rate, snapshot, single, entries, outs, held, 0, count, [])
+    // [SYNTH-RENDER-BLOCK] [DAW-MODULATORS] Generic modulated processors advance one-sample blocks through the same native engine.
+    modulatedScan (plan, rate, snapshot, scheduled, held, outs, in0, in1, entries, i, count, acc) = match i >= count
+        true => Success(value = { held = held, samples = acc })
+        false =>
+            frame = SampleFrame(states = [held], values = nodeValues (entries, outs, i))
+            use snapI <- Outcomes::carried (Modulations::applied (plan.graph, snapshot, frame, scheduled.node))
+            oneOuts = mapList (outs, \lane => [at (lane, i)])
+            live = scheduled(controls = snapI, filter = LiveFilter, phase = LiveOperator, physical = LivePhysical, spectrum = LiveSpectrum, bank = DynamicPartials)
+            Outcomes::carried (native (plan, rate, snapI, live, held, oneOuts, in0, in1, entries, 1), \step =>
+                modulatedScan (plan, rate, snapshot, scheduled, step.held, outs, in0, in1, entries, satAdd i 1, count, listAppend acc (at (step.samples, 0))))
 
     bypassBlock (n, outs, in0, count) = match n.processor
         Filter => requireInlet (outs, in0)
@@ -269,33 +252,44 @@ module BlockRenderer
         Ranges::guard (Ranges::within (amount, 0.0, 8.0), "Invalid gain.", \() =>
             withInlet (outs, in0, \xs => Success(value = { held = held, samples = mapList (xs, \v => v * amount) })))
 
+    mixLoop (xs, ys, a, b, i, count, acc) = match i >= count
+        true => acc
+        false => mixLoop (xs, ys, a, b, satAdd i 1, count, listAppend acc (WaveMath::mixed (at (xs, i), a, at (ys, i), b)))
+
     mixerBlock (snapshot, held, outs, in0, in1, count) =
         use values <- Outcomes::carried (RenderInputs::settings (snapshot, held.identity, ["firstGain", "secondGain"]))
         match values
             [a, b] => Ranges::guard (Ranges::within (a, 0.0, 1.0) && Ranges::within (b, 0.0, 1.0), "Mixer input gains must be between zero and one.", \() =>
-                withPair (outs, in0, in1, \(xs, ys) =>
-                    mixed = toList (map (range (0, count), \i => WaveMath::mixed (at (xs, i), a, at (ys, i), b)))
-                    Success(value = { held = held, samples = mixed })))
+                withPair (outs, in0, in1, \(xs, ys) => Success(value = { held = held, samples = mixLoop (xs, ys, a, b, 0, count, []) })))
             _ => missingParam
+
+    modGainLoop (xs, cs, amount, i, count, acc) = match i >= count
+        true => Success(value = acc)
+        false =>
+            c = at (cs, i)
+            match c >= 0.0 && c <= 1.0
+                false => Error(message = InvalidConfiguration(detail = "Gain modulation must stay between zero and one."))
+                true => modGainLoop (xs, cs, amount, satAdd i 1, count, listAppend acc (Waves::controlledGain (at (xs, i), amount, c)))
 
     modGainBlock (snapshot, held, outs, in0, in1, count) =
         use amount <- read (snapshot, held, "gain")
         Ranges::guard (Ranges::within (amount, 0.0, 8.0), "Invalid gain.", \() =>
-            withPair (outs, in0, in1, \(xs, cs) =>
-                use _ok <- Outcomes::carried (checkControl (cs, 0, count, "Gain modulation must stay between zero and one."))
-                gained = toList (map (range (0, count), \i => Waves::controlledGain (at (xs, i), amount, at (cs, i))))
-                Success(value = { held = held, samples = gained })))
+            withPair (outs, in0, in1, \(xs, cs) => Outcomes::carried (modGainLoop (xs, cs, amount, 0, count, []), \gained => Success(value = { held = held, samples = gained }))))
 
     passthroughBlock (held, outs, in0) = withInlet (outs, in0, \xs => Success(value = { held = held, samples = xs }))
 
-    // [SYNTH-RENDER-BLOCK] [DAW-MODULATORS] Every processor runs natively in blocks, including modulated Osc/Filter/Amp and 4-inlet TableOscillator.
-    dispatchNode (plan, rate, snapshot, scheduled, held, outs, in0, in1, entries, count) =
-        fb = \() => fallbackBlock (plan, rate, snapshot, scheduled, held, outs, entries, count)
-        match scheduled.fixed
-            false => BlockKernels::modulated (plan, rate, snapshot, scheduled, held, outs, in0, in1, mapList (entries, \e => e.sourceId), mapList (entries, \e => e.orderIdx), count, fb)
-            true => native (plan, rate, snapshot, scheduled, held, outs, in0, in1, entries, count, fb)
+    spectralAt (config, held, outs, in0, in1, count) = withInlet (outs, in0, \xs =>
+        use side <- Outcomes::carried (optionalInlet (outs, in1, count))
+        spectralBlock (config, held, xs, side, count))
 
-    native (plan, rate, snapshot, scheduled, held, outs, in0, in1, entries, count, fb) = match scheduled.node.processor
+    unsupported () = Error(message = IncompatibleLayout(detail = "Unsupported block processor."))
+
+    // [SYNTH-RENDER-BLOCK] [DAW-MODULATORS] One engine: every processor runs natively in blocks; modulated nodes scan via BlockKernels::modulated or 1-frame native blocks.
+    dispatchNode (plan, rate, snapshot, scheduled, held, outs, in0, in1, entries, count) = match scheduled.fixed
+        false => BlockKernels::modulated (plan, rate, snapshot, scheduled, held, outs, in0, in1, mapList (entries, \e => e.sourceId), mapList (entries, \e => e.orderIdx), count, \() => modulatedScan (plan, rate, snapshot, scheduled, held, outs, in0, in1, entries, 0, count, []))
+        true => native (plan, rate, snapshot, scheduled, held, outs, in0, in1, entries, count)
+
+    native (plan, rate, snapshot, scheduled, held, outs, in0, in1, entries, count) = match scheduled.node.processor
         Sink | Split | Join | Panner => passthroughBlock (held, outs, in0)
         Route channelMap => Outcomes::carried (routedBlock (channelMap, outs, in0, count), \xs => Success(value = { held = held, samples = xs }))
         Amplifier => gainBlock (snapshot, held, outs, in0)
@@ -307,19 +301,17 @@ module BlockRenderer
         TableOscillator wavetable => BlockKernels::table (plan, rate, snapshot, held, outs, mapList (entries, \e => e.sourceId), mapList (entries, \e => e.orderIdx), wavetable, count)
         Filter => match scheduled.filter
             FixedFilter c => withInlet (outs, in0, \xs => filterBlock (c, held, xs, count))
-            LiveFilter => BlockKernels::run (rate, scheduled, held, outs, in0, in1, count, fb)
-        Spectral _ _ => match scheduled.spectrum
-            FixedSpectrum config => withInlet (outs, in0, \xs =>
-                use side <- Outcomes::carried (optionalInlet (outs, in1, count))
-                spectralBlock (config, held, xs, side, count))
-            LiveSpectrum => fb ()
+            LiveFilter => BlockKernels::run (rate, scheduled, held, outs, in0, in1, count, unsupported)
+        Spectral size hop => match scheduled.spectrum
+            FixedSpectrum config => spectralAt (config, held, outs, in0, in1, count)
+            LiveSpectrum => Outcomes::carried (SpectralKernels::configure (rate, snapshot, held.identity, size, hop), \config => spectralAt (config, held, outs, in0, in1, count))
         Additive => match scheduled.bank
             FixedPartials settings coeffs => additiveBlock (settings, coeffs, held, count)
-            DynamicPartials => fb ()
+            DynamicPartials => Outcomes::carried (TableKernels::configure (rate, snapshot, held.identity), \settings => additiveBlock (settings, [], held, count))
         Modal => match scheduled.physical
             FixedModal config => withInlet (outs, in0, \xs => modalBlock (config, held, xs, count))
-            _ => fb ()
-        _ => BlockKernels::run (rate, scheduled, held, outs, in0, in1, count, fb)
+            _ => Outcomes::carried (PhysicalKernels::configureModal (rate, snapshot, held.identity), \config => withInlet (outs, in0, \xs => modalBlock (config, held, xs, count)))
+        _ => BlockKernels::run (rate, scheduled, held, outs, in0, in1, count, unsupported)
 
     runSwitchable (plan, rate, scheduled, held, outs, entry, count, enabled) = match enabled
         1.0 => dispatchNode (plan, rate, scheduled.controls, scheduled, held, outs, entry.in0, entry.in1, entry.entries, count)

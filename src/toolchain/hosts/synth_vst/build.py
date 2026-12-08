@@ -390,11 +390,21 @@ def stationary_control(record, identity):
     return b"".join(blocks)
 
 
-def check_studio_audio(destination):
-    transactions = sorted(
-        (json.loads(path.read_text()) for path in destination.glob("audio-*.json")),
+def load_ordered_json(destination, pattern):
+    return sorted(
+        (json.loads(path.read_text()) for path in destination.glob(pattern)),
         key=lambda r: r["order"],
     )
+
+
+def validation_dir(headless, headless_name, windowed_name):
+    folder = ROOT / "target/pr-validation" / (headless_name if headless else windowed_name)
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def check_studio_audio(destination):
+    transactions = load_ordered_json(destination, "audio-*.json")
     sessions = {}
     for record in transactions:
         sessions.setdefault(record["session"], []).append(record)
@@ -460,10 +470,7 @@ def check_studio_audio(destination):
     assert samples[2] == [0.0, 0.0] + samples[1][:-2], (
         "Second effect did not receive first effect PCM"
     )
-    device = sorted(
-        (json.loads(path.read_text()) for path in destination.glob("device-*.json")),
-        key=lambda r: r["order"],
-    )
+    device = load_ordered_json(destination, "device-*.json")
     assert len(device) == 7 and len({r["session"] for r in device}) == 1, (
         "One retained device must receive six blocks and a drain"
     )
@@ -491,16 +498,9 @@ def check_studio_audio(destination):
 
 
 def studio_test(host, headless):
-    destination = (
-        ROOT
-        / "target/pr-validation"
-        / (
-            "perception-modular-ui-headless"
-            if headless
-            else "perception-modular-ui-windowed"
-        )
+    destination = validation_dir(
+        headless, "perception-modular-ui-headless", "perception-modular-ui-windowed"
     )
-    destination.mkdir(parents=True, exist_ok=True)
     class_id = "0CDBB66985D548A9BFD8371909D24BB3"
     steps = [
         {"wait": "ADelay"},
@@ -745,12 +745,7 @@ def device_tests():
 
 def studio_design(host, headless):
     """[STUDIO-ROUTING-PRESENTATION] Real module insertion, cables and independently docked keys."""
-    folder = (
-        ROOT
-        / "target/pr-validation"
-        / ("studio-design-headless" if headless else "studio-design-window")
-    )
-    folder.mkdir(parents=True, exist_ok=True)
+    folder = validation_dir(headless, "studio-design-headless", "studio-design-window")
     script = ROOT / "src/studio/self-test.json"
     run(
         str(host),

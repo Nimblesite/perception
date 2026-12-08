@@ -17,24 +17,6 @@ module RenderInputs
         Valid n => Success(value = n)
         Invalid _ => Error(message = MissingResource(detail = "Render schedule names an absent component."))
 
-    (** Find persistent kernel state by identity.
-    # Examples
-    ```osprey
-    frame = SampleFrame(states = [KernelState(identity = 1, phase = 0.0, integratorOne = 0.0, integratorTwo = 0.0, delay = [], memory = KernelIdle)], values = [])
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => RenderInputs::held (frame, 1))} ${arithmetic (\() => RenderInputs::held (frame, 2))}"
-    ```
-    ```output
-    Success({ identity: 1, phase: 0.0, integratorOne: 0.0, integratorTwo: 0.0, delay: [], memory: KernelIdle }) Error(MissingResource { detail: "index out of bounds" })
-    ```
-    *)
-    export held (frame, identity) = match Seek::first (frame.states, \s => s.identity == identity)
-        Error _ => Error(message = Outcomes::indexOutOfBounds)
-        Success found => Success(value = found)
-
     (** Read a required parameter without substituting a fake value.
     # Examples
     ```osprey
@@ -107,91 +89,6 @@ module RenderInputs
     *)
     export settings (snapshot, identity, keys) = foldList (keys, Success(value = []), \(found, key) => Outcomes::carried (found, \values => setting (snapshot, identity, key, \value => Success(value = listAppend values value))))
 
-    connection (plan, identity, inlet) = Seek::first (plan.graph.cables, \c => c.destination == identity && c.inlet == inlet)
-
-    fromCable (frame, cable) = match Seek::first (frame.values, \v => v.identity == cable.source)
-        Error _ => Error(message = MissingResource(detail = "An input was read before its source was rendered."))
-        Success value => Success(value = value.value)
-
-    (** An optional normalised control inlet: unplugged keeps `base`; plugged values must lie in [0, 1] and are
-        combined with `base` by the caller's declared rule.
-    # Examples
-    ```osprey
-    plan = Prepared(graph = Graph(modulations = [], nodes = [Components::sine (1, 440.0), Components::gain (2, 1.0)], cables = [Cable(source = 1, outlet = 0, destination = 2, inlet = 0)]), order = [1, 2], feedback = [])
-    rendered = SampleFrame(states = [], values = [NodeSample(identity = 1, value = 2.0)])
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => RenderInputs::controlled (plan, SampleFrame(states = [KernelState(identity = 1, phase = 0.0, integratorOne = 0.0, integratorTwo = 0.0, delay = [], memory = KernelIdle)], values = []), 2, 1, 0.5, \(base, control) => base * control))} ${arithmetic (\() => RenderInputs::controlled (plan, rendered, 2, 0, 0.5, \(base, control) => base * control))} ${arithmetic (\() => RenderInputs::controlled (plan, SampleFrame(states = [], values = [NodeSample(identity = 1, value = 0.25)]), 2, 0, 0.5, \(base, control) => base * control))}"
-    ```
-    ```output
-    Success(0.5) Error(InvalidConfiguration { detail: "Control inputs must stay between zero and one." }) Success(0.125)
-    ```
-    *)
-    export controlled (plan, frame, identity, inlet, base, combine) = controlledWith (plan, frame, identity, inlet, base, combine, "Control inputs must stay between zero and one.")
-
-    (** Read an optional normalised control with the processor's error detail.
-    # Examples
-    ```osprey
-    plan = Prepared(graph = Graph(modulations = [], nodes = [Components::sine (1, 440.0), Components::gain (2, 1.0)], cables = [Cable(source = 1, outlet = 0, destination = 2, inlet = 0)]), order = [1, 2], feedback = [])
-    rendered = SampleFrame(states = [], values = [NodeSample(identity = 1, value = 2.0)])
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => RenderInputs::controlledWith (plan, rendered, 2, 0, 0.5, \(base, control) => base * control, "My detail."))}"
-    ```
-    ```output
-    Error(InvalidConfiguration { detail: "My detail." })
-    ```
-    *)
-    export controlledWith (plan, frame, identity, inlet, base, combine, detail) = match connection (plan, identity, inlet)
-        Error _ => Success(value = base)
-        Success cable => match fromCable (frame, cable)
-            Error why => Error(message = why)
-            Success control => match control >= 0.0 && control <= 1.0
-                false => Error(message = InvalidConfiguration(detail = detail))
-                true => Success(value = combine (base, control))
-
-    (** An unplugged optional audio inlet is silent. A routed source must already be rendered.
-    # Examples
-    ```osprey
-    plan = Prepared(graph = Graph(modulations = [], nodes = [Components::sine (1, 440.0), Components::gain (2, 1.0)], cables = [Cable(source = 1, outlet = 0, destination = 2, inlet = 0)]), order = [1, 2], feedback = [])
-    rendered = SampleFrame(states = [], values = [NodeSample(identity = 1, value = 2.0)])
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => RenderInputs::optional (plan, SampleFrame(states = [KernelState(identity = 1, phase = 0.0, integratorOne = 0.0, integratorTwo = 0.0, delay = [], memory = KernelIdle)], values = []), 2, 1))} ${arithmetic (\() => RenderInputs::optional (plan, SampleFrame(states = [KernelState(identity = 1, phase = 0.0, integratorOne = 0.0, integratorTwo = 0.0, delay = [], memory = KernelIdle)], values = []), 2, 0))} ${arithmetic (\() => RenderInputs::optional (plan, rendered, 2, 0))}"
-    ```
-    ```output
-    Success(0.0) Error(MissingResource { detail: "An input was read before its source was rendered." }) Success(2.0)
-    ```
-    *)
-    export optional (plan, frame, identity, inlet) = match connection (plan, identity, inlet)
-        Error _ => Success(value = 0.0)
-        Success cable => fromCable (frame, cable)
-
-    (** Resolve a routed mono input from an already rendered source.
-    # Examples
-    ```osprey
-    plan = Prepared(graph = Graph(modulations = [], nodes = [Components::sine (1, 440.0), Components::gain (2, 1.0)], cables = [Cable(source = 1, outlet = 0, destination = 2, inlet = 0)]), order = [1, 2], feedback = [])
-    rendered = SampleFrame(states = [], values = [NodeSample(identity = 1, value = 2.0)])
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => RenderInputs::input (plan, SampleFrame(states = [KernelState(identity = 1, phase = 0.0, integratorOne = 0.0, integratorTwo = 0.0, delay = [], memory = KernelIdle)], values = []), 2, 1))} ${arithmetic (\() => RenderInputs::input (plan, rendered, 2, 0))}"
-    ```
-    ```output
-    Error(MissingResource { detail: "An audio input is not connected." }) Success(2.0)
-    ```
-    *)
-    export input (plan, frame, identity, inlet) = match connection (plan, identity, inlet)
-        Error _ => Error(message = MissingResource(detail = "An audio input is not connected."))
-        Success cable => fromCable (frame, cable)
-
     (** Read one produced sample and reject invalid numeric output before publication.
     # Examples
     ```osprey
@@ -217,17 +114,6 @@ module RenderInputs
         false => held
 
     sampled (frame, identity, sample) = listAppend frame.values (NodeSample(identity = identity, value = sample))
-
-    (** Publish the output of a node whose state is unchanged.
-    # Examples
-    ```osprey
-    print "${RenderInputs::output (SampleFrame(states = [KernelState(identity = 1, phase = 0.0, integratorOne = 0.0, integratorTwo = 0.0, delay = [], memory = KernelIdle)], values = []), 1, 0.5)}"
-    ```
-    ```output
-    { states: [{ identity: 1, phase: 0.0, integratorOne: 0.0, integratorTwo: 0.0, delay: [], memory: KernelIdle }], values: [{ identity: 1, value: 0.5 }] }
-    ```
-    *)
-    export output (frame, identity, sample) = frame(values = sampled (frame, identity, sample))
 
     (** Publish one sample and its updated persistent state.
     # Examples

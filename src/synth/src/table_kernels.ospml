@@ -1,74 +1,28 @@
-// [SYNTH-ADVANCED-TABLES] Graph adapters for wavetable and additive sources over the shared kernel state.
+// [SYNTH-ADVANCED-TABLES] [SYNTH-RENDER-BLOCK] Block-level configuration for additive partial banks.
 namespace synth
 
-(** Sources read declared parameters each sample; state lives in the kernel's phase and storage. *)
+(** Decode and prepare additive partial banks once per block. *)
 module TableKernels
-    tabled (table, frame, held, configured) =
-        use config <- Outcomes::carried (configured)
-        use step <- Outcomes::carried (Wavetables::next (table, config, WavetableState(phase = held.phase)))
-        Success(value = RenderInputs::emitted (frame, held(phase = step.next.phase), step.sample))
-
-    replaced (_base, control) = control
-
-    scaled (base, control) = base * control
-
-    pitched (base, control) = base * TableMath::octaveScale (control, 2.0)
-
-    // The optional inlets in index order, each with its base value and its combination rule.
-    inlets (position, amplitude, frequency) = [{ inlet = 0, base = position, rule = replaced }, { inlet = 1, base = amplitude, rule = scaled }, { inlet = 2, base = frequency, rule = pitched }, { inlet = 3, base = 0.0, rule = replaced }]
-
-    controlled (plan, frame, held, requests) = foldList (requests, Success(value = []), \(found, request) => Outcomes::carried (found, \values => Outcomes::carried (RenderInputs::controlled (plan, frame, held.identity, request.inlet, request.base, request.rule), \value => Success(value = listAppend values value))))
-
-    modulatedTable (rate, plan, frame, held, table, frequency, position, amplitude) =
-        use values <- Outcomes::carried (controlled (plan, frame, held, inlets (position, amplitude, frequency)))
-        match values
-            [place, level, pitch, offset] => tabled (table, frame, held, Wavetables::configure (WavetableConfig(sampleRate = rate, frequency = pitch, position = place, amplitude = level, phase = offset)))
-            _ => Error(message = IncompatibleLayout(detail = "Incomplete wavetable controls."))
-
-    (** A wavetable source: phase is the cycle position. Optional inlets: `position` replaces the position,
-        `amplitude` multiplies the level, `pitch` scales frequency by ±2 octaves (0.5 unchanged) and
-        `phase` offsets the read point by 0–1 cycles.
-    # Examples
-    ```osprey
-    held = KernelState(identity = 1, phase = 0.0, integratorOne = 0.0, integratorTwo = 0.0, delay = [], memory = KernelIdle)
-    table = Wavetable(size = 4, harmonics = 1, frames = [TableFrame(levels = [TableLevel(harmonics = 1, samples = [0.0, 1.0, 0.0, -1.0])])])
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => TableKernels::wavetable (48000.0, Prepared(graph = Graphs::empty, order = [], feedback = []), Parameters::initial Graphs::empty, SampleFrame(states = [], values = []), held, table))}"
-    ```
-    ```output
-    Error(MissingResource { detail: "Required render parameter is missing." })
-    ```
-    *)
-    export wavetable (rate, plan, snapshot, frame, held, table) =
-        use values <- Outcomes::carried (RenderInputs::settings (snapshot, held.identity, ["frequency", "position", "amplitude"]))
-        match values
-            [frequency, position, amplitude] => modulatedTable (rate, plan, frame, held, table, frequency, position, amplitude)
-            _ => Error(message = MissingResource(detail = "Incomplete wavetable controls."))
-
-    // A positive interval restarts every partial envelope at that exact sample period.
-    restarted (held, interval) = match interval > 0.0 && held.integratorOne + 1.0 >= interval
-        true => 0.0
-        false => held.integratorOne + 1.0
-
-    played (frame, held, bank, coefficients) =
-        use step <- Outcomes::carried (PartialBanks::withCoefficients (bank.config, coefficients, PartialState(phases = held.delay, age = held.phase)))
-        interval = bank.interval
-        cycle = restarted (held, interval)
-        age = match cycle == 0.0 && interval > 0.0
-            true => 0.0
-            false => step.next.age
-        Success(value = RenderInputs::emitted (frame, held(delay = step.next.phases, phase = age, integratorOne = cycle), step.sample))
-
     shaped (rate, frequency, count, tilt, parity, decay, damping, amplitude, inharmonicity, stretch) = PartialBanks::configure (PartialConfig(sampleRate = rate, frequency = frequency, count = count, tilt = tilt, parity = parity, decay = decay, damping = damping, amplitude = amplitude, layout = StiffLayout(inharmonicity = inharmonicity, stretch = stretch)))
 
     bank (interval, configured) = match Ranges::within (interval, 0.0, 1048576.0)
         false => Error(message = InvalidConfiguration(detail = "Retrigger interval must be 0 to 1048576 samples."))
         true => Outcomes::carried (configured, \config => Success(value = PartialSettings(interval = interval, config = config)))
 
-    settings (rate, snapshot, identity) =
+    (** Decode and validate additive partial bank controls for a block.
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => TableKernels::configure (48000.0, Parameters::initial Graphs::empty, 1))}"
+    ```
+    ```output
+    Error(MissingResource { detail: "Required render parameter is missing." })
+    ```
+    *)
+    export configure (rate, snapshot, identity) =
         use values <- Outcomes::carried (RenderInputs::settings (snapshot, identity, ["frequency", "partials", "tilt", "parity", "decay", "damping", "amplitude", "inharmonicity", "stretch", "interval"]))
         match values
             [frequency, count, tilt, parity, decay, damping, amplitude, inharmonicity, stretch, interval] => bank (interval, shaped (rate, frequency, count, tilt, parity, decay, damping, amplitude, inharmonicity, stretch))
@@ -91,42 +45,8 @@ module TableKernels
     DynamicPartials
     ```
     *)
-    export prepare (rate, snapshot, identity) = match settings (rate, snapshot, identity)
+    export prepare (rate, snapshot, identity) = match configure (rate, snapshot, identity)
         Error _ => DynamicPartials
-        Success bank => match bank.config.layout
-            StiffLayout stiffness stretch => FixedPartials(settings = bank, coefficients = PartialBanks::stiffCoefficients (bank.config, stiffness, stretch))
+        Success settings => match settings.config.layout
+            StiffLayout stiffness stretch => FixedPartials(settings = settings, coefficients = PartialBanks::stiffCoefficients (settings.config, stiffness, stretch))
             _ => DynamicPartials
-
-    (** An additive source: storage holds partial phases, phase the envelope age, integratorOne the retrigger clock.
-    # Examples
-    ```osprey
-    held = KernelState(identity = 1, phase = 0.0, integratorOne = 0.0, integratorTwo = 0.0, delay = [], memory = KernelIdle)
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => TableKernels::additive (48000.0, Parameters::initial Graphs::empty, SampleFrame(states = [], values = []), held))}"
-    ```
-    ```output
-    Error(MissingResource { detail: "Required render parameter is missing." })
-    ```
-    *)
-    export additive (rate, snapshot, frame, held) = Outcomes::carried (settings (rate, snapshot, held.identity), \bank => played (frame, held, bank, []))
-
-    (** Fixed snapshots reuse the prepared bank; automation resolves settings at its exact sample.
-    # Examples
-    ```osprey
-    held = KernelState(identity = 1, phase = 0.0, integratorOne = 0.0, integratorTwo = 0.0, delay = [], memory = KernelIdle)
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => TableKernels::scheduled (48000.0, Parameters::initial Graphs::empty, SampleFrame(states = [], values = []), held, FixedPartials(settings = PartialSettings(interval = 0.0, config = PartialConfig(sampleRate = 48000.0, frequency = 220.0, count = 4.0, tilt = 1.0, parity = 0.0, decay = 1.0, damping = 0.0, amplitude = 0.5, layout = StiffLayout(inharmonicity = 0.0, stretch = 1.0))), coefficients = [])))}"
-    ```
-    ```output
-    Error(IncompatibleLayout { detail: "Partial state does not have one phase per partial." })
-    ```
-    *)
-    export scheduled (rate, snapshot, frame, held, prepared) = match prepared
-        DynamicPartials => additive (rate, snapshot, frame, held)
-        FixedPartials settings coefficients => played (frame, held, settings, coefficients)

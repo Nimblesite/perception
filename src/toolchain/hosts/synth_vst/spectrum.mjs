@@ -45,6 +45,10 @@ function edit(node, label, value) {
     press(node + ' ' + label);
     type(label, value);
 }
+function editModule(id, name, params) {
+    type('Module', id);
+    params.forEach(([label, value]) => edit(name + ' ' + id, label, value));
+}
 function playAndStop(frames) {
     press('Play Patch');
     wait('Playing the patch.');
@@ -72,9 +76,7 @@ if (scenario === 'latency') {
     connect(1, 4, 1);
     connect(4, 5);
     connect(5, 6);
-    type('Module', 4);
-    edit('Mixer 4', 'First input gain', 0.25);
-    edit('Mixer 4', 'Second input gain', 0.25);
+    editModule(4, 'Mixer', [['First input gain', 0.25], ['Second input gain', 0.25]]);
     audition();
 } else if (scenario === 'dragonfly') {
     const name = reverbName;
@@ -83,10 +85,7 @@ if (scenario === 'latency') {
     connect(1, 2);
     connect(2, 0);
     connect(0, 3);
-    type('Module', 0);
-    edit(name + ' 0', 'Early Level', 0);
-    edit(name + ' 0', 'Late Level', 0);
-    edit(name + ' 0', 'Dry Level', 1);
+    editModule(0, name, [['Early Level', 0], ['Late Level', 0], ['Dry Level', 1]]);
     audition();
     edit(name + ' 0', 'Dry Level', 0);
     audition();
@@ -129,10 +128,7 @@ if (scenario === 'latency') {
     connect(1, 0, 1);
     if (paired) {
         insert(reverbName, reverbId, 5);
-        type('Module', 5);
-        edit(reverbName + ' 5', 'Dry Level', 0.55);
-        edit(reverbName + ' 5', 'Late Level', 0.65);
-        edit(reverbName + ' 5', 'Decay', 0.45);
+        editModule(5, reverbName, [['Dry Level', 0.55], ['Late Level', 0.65], ['Decay', 0.45]]);
         connect(0, 5);
         connect(5, 4);
         wait('Cable 5:0 to 4:0');
