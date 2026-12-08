@@ -7,7 +7,7 @@ import ui::Requests
 (** Loading a song, picking a track, opening its patch in Perception Studio and playing the whole song. *)
 module DawSession
     (** No song loaded: the timeline asks for one. *)
-    export blank () = daw::Arrangement(title = "", tempo = 120.0, meterTop = 4, meterBottom = 4, sampleRate = 48000, buses = [], tracks = [])
+    export blank () = daw::Arrangement(title = "", tempo = 120.0, meterTop = 4, meterBottom = 4, sampleRate = 48000, playhead = 0.0, endBeat = 0.0, loops = false, buses = [], tracks = [])
 
     (** The bar (from 0, four beats each) a beat falls in. *)
     export measure song = TimelineGeometry::measure (toFloat song.meterTop, toFloat song.meterBottom)
@@ -64,7 +64,7 @@ module DawSession
         Error why => editor(message = "Could not read ${path}: ${why}")
         Success source => match daw::SongFiles::decode source
             Error why => editor(message = "${path}: ${why}")
-            Success song => picked (editor(song = song, past = [], future = [], gesture = [], laneZoom = 1.0, laneStart = 0.0, laneTop = 0, laneTraces = TimelineView::traces (song, 1.0, 0.0, 0), overview = Header::overview song, songPath = path, track = 0, patchTrack = -1, rollBar = 0, page = TimelinePage), 0)
+            Success song => Markers::opened (editor(song = song, past = [], future = [], gesture = [], laneZoom = 1.0, laneStart = 0.0, laneTop = 0, laneTraces = TimelineView::traces (song, 1.0, 0.0, 0), overview = Header::overview song, songPath = path, track = 0, patchTrack = -1, rollBar = 0, page = TimelinePage))
 
     stem path =
         name = daw::PatchVoices::fileName path
@@ -88,6 +88,12 @@ module DawSession
     receipt place = "${place}/played.json"
 
     fault place = "${place}/fault.txt"
+
+    // [DAW-TRANSPORT-OVERLOAD] Where the live renderer writes its meters: beside the controls it reads.
+    levels place = daw::Meters::file "${place}/controls"
+
+    // The meters as the renderer last wrote them; red ones stay red.
+    metered editor = editor(meters = daw::Meters::seen (editor.meters, daw::Meters::read (readFile (levels (live editor)) ?: "")))
 
     // The whole song is `song.wav`.
     mastered place = "${place}/song.wav"
@@ -124,7 +130,7 @@ module DawSession
             true => Runtime::step (editor(message = "Launch Perception Studio with its audio worker to play the song."))
             false => match rangeEnd editor > rangeStart editor
                 false => Runtime::step (editor(message = "The start marker is at the song's end; move it back to play."))
-                true => match daw::SongFiles::encode editor.song
+                true => match daw::SongFiles::snapshot editor.song
                     Error why => Runtime::step (editor(message = why))
                     Success text => prepared (editor, text, live editor, receipt (live editor), streamed)
 
@@ -141,7 +147,7 @@ module DawSession
         unchanged project keeps the audio it already rendered. *)
     export renderSong editor = match busy editor
         true => refused editor
-        false => match daw::SongFiles::encode editor.song
+        false => match daw::SongFiles::snapshot editor.song
             Error why => Runtime::step (editor(message = why))
             Success text => match fresh (whole editor, mastered (whole editor), text)
                 true => Runtime::step (editor(message = "${mastered (whole editor)} is already this project."))
@@ -184,7 +190,7 @@ module DawSession
 
     focus editor = ui::Pick::either (editor.page == PatchPage, editor.patchTrack, editor.track)
 
-    streamed editor = match daw::LiveControls::reset ("${live editor}/controls", focus editor)
+    streamed editor = match daw::LiveControls::reset (controls editor, focus editor)
         Error why => Runtime::step (editor(message = "Could not open live controls: ${why}"))
         Success _ => streaming editor
 
@@ -192,7 +198,9 @@ module DawSession
         place = live editor
         ticket = "${liveTicket}${place}"
         _cleared = writeFile (fault place) ""
-        Runtime::asking (editor(songTicket = ticket, playBeat = rangeStart editor, playClock = 0.0, message = "${ui::Pick::either (editor.looping, "Looping", "Playing")} ${span editor} of ${editor.song.title}."), [Requests::ask (ticket, ui::Run(executable = "/bin/sh", arguments = ["-c", pipeline, editor.workerPath, editor.renderer, snapshot place, place, "${rangeStart editor}", "${rangeEnd editor - rangeStart editor}", ui::Pick::either (editor.looping, "loop", "live")], timeout = 7200000, outputLimit = 4096, plist = false, runSlice = "")), clock true])
+        _levels = writeFile (levels place) ""
+        _loop = daw::Loops::opened (controls editor, editor.looping)
+        Runtime::asking (editor(meters = daw::Meters::rewound editor.meters, songTicket = ticket, playBeat = rangeStart editor, playClock = 0.0, message = "${ui::Pick::either (editor.looping, "Looping", "Playing")} ${span editor} of ${editor.song.title}."), [Requests::ask (ticket, ui::Run(executable = "/bin/sh", arguments = ["-c", pipeline, editor.workerPath, editor.renderer, snapshot place, place, "${rangeStart editor}", "${rangeEnd editor - rangeStart editor}", ui::Pick::either (editor.looping, "loop", "live")], timeout = 7200000, outputLimit = 4096, plist = false, runSlice = "")), clock true])
 
     rendering editor =
         ticket = "${renderTicket}${whole editor}"
@@ -205,10 +213,10 @@ module DawSession
             true => "Playing"
             false => "Stopped"
 
-    // The beat sounding `seconds` into the play: a loop wraps to the start marker, one pass stops at the end.
-    sounding (editor, seconds) = match editor.looping
-        true => TimelineGeometry::loopBeat (rangeStart editor, rangeEnd editor - rangeStart editor, seconds, editor.song.tempo)
-        false => TimelineGeometry::passBeat (rangeStart editor, rangeEnd editor - rangeStart editor, seconds, editor.song.tempo)
+    controls editor = "${live editor}/controls"
+
+    // The beat sounding `seconds` into the play, as its renderer loops: a loop wraps to the start marker, the last pass stops at the end.
+    sounding (editor, seconds) = TimelineGeometry::fatedBeat (readFile (daw::Loops::fate (controls editor)) ?: "", editor.looping, rangeStart editor, rangeEnd editor - rangeStart editor, seconds, editor.song.tempo, toFloat editor.song.sampleRate)
 
     // The device's last receipt moves the clock; before the device runs, nothing has sounded.
     heard (editor, elapsed, doc) = match ui::Doc::flag (doc, "running")
@@ -217,16 +225,21 @@ module DawSession
             seconds = TimelineGeometry::heardSeconds (editor.playClock, elapsed, toFloat (ui::Doc::number (doc, "returnedFrames")), toFloat (ui::Doc::number (doc, "acceptedFrames")), toFloat editor.song.sampleRate)
             TimelineView::following (editor(playClock = seconds, playBeat = sounding (editor, seconds)))
 
-    (** [DAW-TRANSPORT-FOLLOW] A display frame while the song plays: the playhead moves to the beat the device
-        has sounded, and the lanes keep it in view. *)
+    (** [DAW-TRANSPORT-FOLLOW] [DAW-TRANSPORT-OVERLOAD] A display frame while the song plays: the playhead moves
+        to the beat the device has sounded, the lanes keep it in view, and the meters show the renderer's levels. *)
     export framed (editor, elapsed) = match startsWith editor.songTicket liveTicket
         false => Runtime::step editor
-        true => Runtime::step (heard (editor, elapsed, ui::Doc::parse (readFile (receipt (live editor)) ?: "")))
+        true => Runtime::step (metered (heard (editor, elapsed, ui::Doc::parse (readFile (receipt (live editor)) ?: ""))))
 
-    (** [DAW-TRANSPORT-LOOP] Turn Loop on or off; the stream in flight keeps the mode it started with. *)
-    export looped editor = match editor.songTicket == ""
-        false => Runtime::step (editor(message = "Stop first to change Loop."))
-        true => Runtime::step (editor(looping = editor.looping == false, message = ui::Pick::either (editor.looping, "Loop off: Play runs once to the end marker.", "Loop on: Play repeats from the start marker to the end marker.")))
+    (** [DAW-TRANSPORT-LOOP] Turn Loop on or off. A song that is playing takes it at once: its renderer repeats
+        the range from then on, or lets the pass in flight run past the end marker and ring out. *)
+    export looped editor =
+        next = editor(looping = editor.looping == false)
+        match startsWith editor.songTicket liveTicket
+            false => Runtime::step (next(message = ui::Pick::either (next.looping, "Loop on: Play repeats from the start marker to the end marker.", "Loop off: Play runs once to the end marker.")))
+            true => match daw::Loops::switched (controls editor, next.looping)
+                Error why => Runtime::step (editor(message = "Could not change Loop: ${why}"))
+                Success heard => Runtime::step (next(message = heard))
 
     (** [DAW-TRANSPORT-RANGE] Put the end marker on bar line `bar` (from 0); a bar at or before the start marker,
         or past the song, means the song's end. *)
@@ -234,6 +247,12 @@ module DawSession
 
     (** [DAW-TRANSPORT-RANGE] Put the start marker on bar `bar` (from 0); the end marker stays where it is. *)
     export started (editor, bar) = marked (editor, bar, true)
+
+    (** [DAW-HEADER] The song overview scrubbed to bar `bar` (from 0): the start marker and the piano roll go
+        there, and zoomed lanes move to keep that bar in view. *)
+    export scrubbed (editor, bar) =
+        step = started (editor, bar)
+        step(stepStore = TimelineView::following step.stepStore)
 
     marked (editor, bar, start) = match editor.songTicket == ""
         false =>
@@ -266,9 +285,13 @@ module DawSession
     rested (editor, message) = Runtime::asking (editor(songTicket = "", playBeat = -1.0, playClock = 0.0, message = message), [clock false])
 
     // The renderer says why it refused in `fault.txt`; an empty one is a song that played to its end.
+    // The song's last blocks are metered too: the renderer writes its meters once more as it ends.
     finished (editor, place) = match trim (readFile (fault place) ?: "")
-        "" => rested (editor, "${editor.song.title} finished.")
-        why => rested (editor, "Playback failed: ${why}")
+        "" => rested (metered editor, "${editor.song.title} finished.")
+        why => rested (metered editor, "Playback failed: ${why}")
+
+    (** [DAW-TRANSPORT-OVERLOAD] A click on a meter clears its red. *)
+    export unlit (editor, name) = editor(meters = daw::Meters::cleared (editor.meters, name))
 
     (** Stop the render or the playback in flight; the playhead returns to the start marker. *)
     export stop editor = match editor.songTicket == ""
@@ -297,9 +320,9 @@ module DawSession
                     Success place => exported (editor, place, outcome)
                     Error _ => rested (editor, "${editor.song.title} finished.")
 
-    written (editor, song) = match daw::Projects::saved (song, editor.songPath)
+    written (editor, song) = match daw::Projects::saved (Markers::onto (editor, song), editor.songPath)
         Error why => Error(message = "Could not save ${editor.songPath}: ${why}")
-        Success _ => Success(value = editor(song = song, message = "Saved ${stem editor.songPath}.json."))
+        Success _ => Success(value = editor(song = Markers::onto (editor, song), message = "Saved ${stem editor.songPath}.json."))
 
     committed (editor, song) = match written (editor, song)
         Error why => Error(message = why)
@@ -399,7 +422,7 @@ module DawSession
     publishSong (before, after, song) =
         handle static Signal<daw::Arrangement>
             read => song
-        match daw::LiveControls::publish ("${live after}/controls", focus after)
+        match daw::LiveControls::publish (controls after, focus after)
             Error why => before(message = "Live controls: ${why}")
             Success _ => after
 
@@ -431,7 +454,7 @@ module DawSession
     (** Write a changed patch before switching away or starting transport. *)
     export synced editor = match draft editor
         Error why => Error(message = why)
-        Success song => match structuralEquals (song, editor.song)
+        Success song => match structuralEquals (Markers::onto (editor, song), editor.song)
             true => Success(value = editor)
             false => written (editor, song)
 
@@ -462,7 +485,9 @@ module DawSession
     workspaceAt (editor, x, y) =
         index = EditorView::areaAt (TimelineView::headerAreas editor, x, y)
         match index < 0
-            true => pageAt (editor, x - Header::shift editor, y)
+            true => match Header::overviewAt (editor, x - Header::shift editor, y)
+                Success scrub => Success(value = scrub)
+                Error _ => pageAt (editor, x - Header::shift editor, y)
             false => Success(value = Header::songAction (editor, index))
 
     pageAt (editor, x, y) = match editor.page

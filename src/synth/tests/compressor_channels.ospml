@@ -24,8 +24,10 @@ pressAt (r, times) = pressTimed (r, -20.0, 4.0, 0.0, 0.0, 1.0, times)
 
 pressGains (channels, c, check) = successOr (Compressors::gains (channels, c), check)
 
+pressMakeup c = DynamicsMath::makeup (c.threshold, c.ratio, c.knee, c.makeup)
+
 // The static curve's gain at `level` dB: its reduction plus make-up.
-pressCurve (level, c) = DynamicsMath::reduction (level, c.threshold, c.ratio, c.knee) + DynamicsMath::makeup (c.threshold, c.ratio, c.knee, c.makeup)
+pressCurve (level, c) = DynamicsMath::reduction (level, c.threshold, c.ratio, c.knee) + pressMakeup c
 
 // The settled gain of a sine of `amplitude` sits on the curve at its RMS level.
 pressSettled (amplitude, frequency, c) = pressSettledTo ([pressTone (amplitude, frequency)], c, pressCurve (DynamicsMath::decibels (amplitude * 0.7071067811865476), c), 0.01)
@@ -43,7 +45,7 @@ pressCurveJourney () = forEachList (pressCurves (), \c => forEachList ([0.01, 0.
 
 pressNoHigher (fewer, more) = forEachList (toList (range (0, length fewer)), \i => expect ((listGet more i ?: 9.0) <= (listGet fewer i ?: 0.0), true))
 
-pressBounded (gains, c) = gainsWithin (gains, pressFrames, DynamicsMath::linear (DynamicsMath::makeup (c.threshold, c.ratio, c.knee, c.makeup)) * 1.000000001)
+pressBounded (gains, c) = gainsWithin (gains, pressFrames, DynamicsMath::linear (pressMakeup c) * 1.000000001)
 
 pressLinked c =
     channels = [pressTone (0.2, 997.0), pressTone (0.9, 220.0), pressTone (0.05, 3001.0)]
@@ -63,16 +65,20 @@ pressUnity () =
 
 pressWhy = "A compressor needs at least one channel, every channel the same length, a rate of 8 to 384 kHz, a threshold of -96 to 0 dB, a ratio of 1 to 100, a knee of 0 to 48 dB, an attack of 0 to 1 s, a release of 1 ms to 5 s, an RMS window of 0.1 ms to 1 s, a detector of 0 (peak) to 1 (RMS) and make-up of 0 to 1."
 
+finiteWhy = "Every sample must be a finite number."
+
 pressBad () = listConcat [pressAt (7999.0, pressTimes), pressAt (384001.0, pressTimes),
 pressConfig (-96.5, 4.0, 0.0, 0.0), pressConfig (0.5, 4.0, 0.0, 0.0), pressConfig (-20.0, 0.99, 0.0, 0.0), pressConfig (-20.0, 100.5, 0.0, 0.0),
 pressConfig (-20.0, 4.0, -0.1, 0.0), pressConfig (-20.0, 4.0, 48.5, 0.0), pressConfig (-20.0, 4.0, 0.0, -0.1), pressConfig (-20.0, 4.0, 0.0, 1.1),
 pressKeyed (-20.0, 4.0, 0.0, 0.0, -0.1), pressKeyed (-20.0, 4.0, 0.0, 0.0, 1.1)] (mapList ([[-0.001, 0.05, 0.05], [1.5, 0.05, 0.05], [0.01, 0.0005, 0.05], [0.01, 6.0, 0.05], [0.01, 0.05, 0.00005], [0.01, 0.05, 1.5]], \times => pressAt (rate, times)))
 
+defaultPress () = pressConfig (-20.0, 4.0, 0.0, 0.0)
+
 pressRefusals () =
     one = [0.5, -0.5]
     forEachList (pressBad (), \c => refusedWith (Compressors::gains ([one, one], c), pressWhy))
-    forEachList ([[], [one, [0.5]], [[0.5], one], [one, [], one]], \channels => refusedWith (Compressors::gains (channels, pressConfig (-20.0, 4.0, 0.0, 0.0)), pressWhy))
-    succeeds (Compressors::gains ([[], []], pressConfig (-20.0, 4.0, 0.0, 0.0)), \gains => expect (length gains, 0))
+    forEachList ([[], [one, [0.5]], [[0.5], one], [one, [], one]], \channels => refusedWith (Compressors::gains (channels, defaultPress ()), pressWhy))
+    succeeds (Compressors::gains ([[], []], defaultPress ()), \gains => expect (length gains, 0))
 
 compressChannelsJourney () =
     pressCurveJourney ()
@@ -89,12 +95,13 @@ pressDirect () = forEachList ([0.0, 0.25, 0.5, 1.0], \detector => forEachList ([
     c = pressKeyed (-24.0, 3.0, 6.0, 0.5, detector)
     pressSettledTo ([pressLevel (amplitude, pressFrames), pressLevel (-1.0 * amplitude, pressFrames)], c, pressCurve (DynamicsMath::decibels amplitude, c), 0.001)))
 
-// Loud for `loud` frames, then silence to the end.
-pressBurstAt (loud, i) = match i < loud
-    true => 0.9
-    false => 0.0
+// `amp` for `onFrames`, then silence to `count`.
+stepPulse (count, onFrames, amp) = mapList (toList (range (0, count)), \i =>
+    match i < onFrames
+        true => amp
+        false => 0.0)
 
-pressBurst loud = mapList (toList (range (0, pressFrames)), \i => pressBurstAt (loud, i))
+pressBurst loud = stepPulse (pressFrames, loud, 0.9)
 
 // Program-dependent release: 50 ms after a 10 ms burst the gain is nearer unity than 50 ms after 400 ms of the same level.
 // With an instant attack the slow detector still falls only at the release time, so a lone burst still recovers at
@@ -111,3 +118,305 @@ pressProgram () = forEachList ([0.0, 1.0], \detector =>
     pressLoneAndDense (pressKeyed (-30.0, 6.0, 0.0, 0.0, detector), \lone dense =>
         expect (lone > dense, true)
         expect (dense < 1.0, true)))
+
+// [DAW-DYNAMICS-COMPRESSOR] Sidechain high-pass through the EQ's biquads: 0 Hz matches `gains` bit for bit,
+// sub-bass below cutoff stops pumping the compressor, steeper slopes reject more low end, tones above cutoff
+// still compress on the static curve, results match manual EQ + compressor across rates/slopes, and bad
+// cutoffs, slopes, configs and non-finite samples are refused.
+pressSidechainLast (channels, c, cutoff, slope) = match Compressors::sidechainGains (channels, c, cutoff, slope)
+    Error _ => -1.0
+    Success gains => listGet gains (satSub (length gains) 1) ?: -1.0
+
+pressSidechainMatchesEq (channels, c, cutoff, slope) =
+    band = synth::EqBand(shape = synth::HighPass, frequency = cutoff, gain = 0.0, q = 0.7071067811865476, slope = slope)
+    succeeds (Compressors::sidechainGains (channels, c, cutoff, slope), \got =>
+        succeeds (synth::Equalisers::filtered (channels, c.sampleRate, [band]), \key =>
+            succeeds (Compressors::gains (key, c), \want => expect (got, want))))
+
+pressSidechainMix () =
+    c = pressConfig (-18.0, 6.0, 0.0, 0.0)
+    mix = twoSines (pressFrames, 0.9, 50.0, 0.08, 2000.0)
+    unfiltered = pressSidechainLast ([mix, mix], c, 0.0, 12)
+    filtered = pressSidechainLast ([mix, mix], c, 250.0, 24)
+    expect (DynamicsMath::decibels unfiltered < -8.0, true)
+    expect (filtered, 1.0)
+
+pressSidechainSlopes () =
+    c = defaultPress ()
+    sub = [pressTone (1.0, 40.0)]
+    expect (DynamicsMath::decibels (pressSidechainLast (sub, c, 0.0, 12)) < -10.0, true)
+    expect (DynamicsMath::decibels (pressSidechainLast (sub, c, 200.0, 12)) > -0.05, true)
+    forEachList ([24, 48], \slope => expect (pressSidechainLast (sub, c, 200.0, slope), 1.0))
+    low = [pressTone (1.0, 80.0)]
+    g6 = pressSidechainLast (low, c, 200.0, 6)
+    g12 = pressSidechainLast (low, c, 200.0, 12)
+    g24 = pressSidechainLast (low, c, 200.0, 24)
+    expect (g6 < g12 && g12 <= g24, true)
+    high = [pressTone (0.8, 2000.0)]
+    wanted = pressCurve (DynamicsMath::decibels (0.8 * 0.7071067811865476), c)
+    forEachList ([6, 12, 24, 48], \slope => near (DynamicsMath::decibels (pressSidechainLast (high, c, 120.0, slope)), wanted, 0.05))
+
+pressSidechainRefusals () =
+    one = [0.5, -0.5]
+    c = defaultPress ()
+    eqWhy = "An EQ needs a rate of 8 to 384 kHz and at most 8 bands, each at 10 Hz to 0.49 of the rate, a gain of -24 to 24 dB, a Q of 0.1 to 40 and a slope of 6 to 48 dB/oct in steps of 6."
+    forEachList ([{ f = -10.0, s = 12 }, { f = 5.0, s = 12 }, { f = 24000.0, s = 12 }, { f = 120.0, s = 0 }, { f = 120.0, s = 5 }, { f = 120.0, s = 10 }, { f = 120.0, s = 54 }], \bad => refusedWith (Compressors::sidechainGains ([one, one], c, bad.f, bad.s), eqWhy))
+    forEachList (pressBad (), \bad => refusedWith (Compressors::sidechainGains ([one, one], bad, 120.0, 12), pressWhy))
+    refusedWith (Compressors::sidechainGains ([], c, 120.0, 12), pressWhy)
+    refusedWith (Compressors::sidechainGains ([[floatDiv (0.0, 0.0), 0.5], one], c, 120.0, 12), finiteWhy)
+
+pressSidechainHighPass () =
+    c = pressConfig (-20.0, 4.0, 6.0, 0.0)
+    pair = [pressTone (0.8, 120.0), pressTone (0.4, 997.0)]
+    forEachList ([0, 6, 12, 24], \slope => succeeds (Compressors::gains (pair, c), \want => succeeds (Compressors::sidechainGains (pair, c, 0.0, slope), \got => expect (got, want))))
+    pressSidechainSlopes ()
+    pressSidechainMix ()
+    short = [sines (256, 0.8, 120.0), sines (256, 0.6, 1500.0)]
+    forEachList ([44100.0, 48000.0, 96000.0], \r => forEachList ([80.0, 150.0, 300.0], \cutoff => forEachList ([6, 12, 18, 24, 36, 48], \slope => pressSidechainMatchesEq (short, pressAt (r, pressTimes), cutoff, slope))))
+    pressSidechainRefusals ()
+
+// [DAW-DYNAMICS] [DAW-MIX-BUS-EQ] Streaming compressor and streaming EQ state across arbitrary block splits:
+// splitting multichannel audio into unequal blocks produces bit-identical gains and samples to whole-buffer runs,
+// and mismatched channel counts, section counts, bad states and non-finite samples are refused.
+sliceChannels (channels, offset, size) = mapList (channels, \side => synth::Channels::slice (side, offset, size))
+
+foldChunks (cuts, st0, acc0, stepFn, combine) =
+    done = foldList (cuts, { offset = 0, st = st0, acc = acc0 }, \(cur, size) =>
+        match stepFn (cur.offset, size, cur.st)
+            Error _ => cur
+            Success res => { offset = satAdd cur.offset size, st = res.next, acc = combine (cur.acc, res) })
+    done.acc
+
+pressStreamChunks (channels, cuts, c) =
+    foldChunks (cuts, Compressors::initial (length channels), [], \(off, sz, st) => Compressors::block (sliceChannels (channels, off, sz), st, c), \(out, res) => listConcat out res.gains)
+
+eqStreamChunks (channels, cuts, r, bands) = match synth::Equalisers::initial (length channels, r, bands)
+    Error _ => []
+    Success start => streamChunks (channels, cuts, start, \(blk, st) => synth::Equalisers::block (blk, st, r, bands))
+
+streamingDynamicsJourney () =
+    cutsList = [cuts512, [64, 64, 64, 64, 64, 64, 64, 64], [511, 1]]
+    stereo = [sines (512, 0.9, 220.0), sines (512, 0.5, 1100.0)]
+    quad = [sines (512, 0.8, 180.0), sines (512, 0.4, 700.0), sines (512, 0.95, 1600.0), sines (512, 0.2, 3200.0)]
+    forEachList ([stereo, quad], \ch =>
+        forEachList ([pressKeyed (-24.0, 6.0, 6.0, 0.5, 0.0), pressKeyed (-18.0, 4.0, 3.0, 0.0, 0.5), pressKeyed (-30.0, 8.0, 12.0, 1.0, 1.0)], \c =>
+            succeeds (Compressors::gains (ch, c), \whole =>
+                forEachList (cutsList, \cuts => expect (pressStreamChunks (ch, cuts, c), whole)))))
+    bands = [eqBand (synth::HighPass, 120.0, 0.0, 0.7071067811865476, 24), band12 (synth::Bell, 1200.0, 6.0, 1.5), band12 (synth::HighShelf, 6000.0, -3.0, 0.7)]
+    forEachList ([stereo, quad], \ch =>
+        succeeds (synth::Equalisers::filtered (ch, rate, bands), \whole =>
+            forEachList (cutsList, \cuts => expect (eqStreamChunks (ch, cuts, rate, bands), whole))))
+    // Refusals: wrong channel count, negative square, positive reduction, wrong section count, NaN state.
+    c = defaultPress ()
+    refusedWith (Compressors::block (stereo, Compressors::initial 1, c), pressWhy)
+    refusedWith (Compressors::block (stereo, { squares = [-0.1, 0.0], fast = 0.0, slow = 0.0 }, c), pressWhy)
+    refusedWith (Compressors::block (stereo, { squares = [0.0, 0.0], fast = 1.0, slow = 0.0 }, c), pressWhy)
+    refusedWith (Compressors::block (nanStereo (), Compressors::initial 2, c), finiteWhy)
+    eqBlockWhy = "A streaming EQ block needs at least one aligned channel and one biquad state per channel and section."
+    refusedWith (synth::Equalisers::initial (0, rate, bands), eqBlockWhy)
+    succeeds (synth::Equalisers::initial (1, rate, bands), \oneSt => refusedWith (synth::Equalisers::block (stereo, oneSt, rate, bands), eqBlockWhy))
+    unitBell = [band12 (synth::Bell, 1000.0, 0.0, 1.0)]
+    succeeds (synth::Equalisers::initial (2, rate, unitBell), \wrongSec => refusedWith (synth::Equalisers::block (stereo, wrongSec, rate, bands), eqBlockWhy))
+    refusedWith (synth::Equalisers::block (nanStereo (), [[{ first = 0.0, second = 0.0 }], [{ first = 0.0, second = 0.0 }]], rate, unitBell), finiteWhy)
+
+// [DAW-DYNAMICS] [SYNTH-DYNAMICS-LIMITER] Causal streaming 16× true-peak lookahead limiter E2E journey:
+// exact declared latency, brick-wall ceiling with smooth pre-peak ramp, 16× inter-sample true-peak catching,
+// bit-identical chunking across stereo/3ch layouts, stereo linking and refusals.
+limStreamChunks (channels, cuts, start) = streamGainChunks (channels, cuts, start, \(blk, st) => synth::Limiters::streamBlock (blk, st))
+
+impulseSample (at, peak, i) = match i == at
+    true => peak
+    false => 0.0
+
+impulseAtOffset (count, at, peak) = mapList (toList (range (0, count)), \i => impulseSample (at, peak, i))
+
+limImpulse (count, peak) = impulseAtOffset (count, 0, peak)
+
+ispAt i = match i >= 16 && i < 40
+    false => 0.0
+    true => match intDiv (i - 16) 2 % 2 == 0
+        true => 0.9
+        false => -0.9
+
+smallerGain (lo, g) = match g < lo
+    true => g
+    false => lo
+
+limLatencyAndRamp () =
+    succeeds (synth::Limiters::streamLatency (rate, 5.0), \lat => expect (lat, 251))
+    succeeds (synth::Limiters::streamLatency (96000.0, 1.0), \lat => expect (lat, 107))
+    succeeds (synth::Limiters::streamLatency (rate, 0.25), \lat =>
+        expect (lat, 23)
+        succeeds (synth::Limiters::streamInitial (1, rate, 0.9, 0.25, 0.05), \st =>
+            succeeds (synth::Limiters::streamBlock ([limImpulse (64, 0.5)], st), \quiet =>
+                side = listGet quiet.channels 0 ?: []
+                expectAt (side, lat, 0.5)
+                expectAt (side, lat - 1, 0.0)
+                expectAt (side, lat + 1, 0.0))
+            succeeds (synth::Limiters::streamBlock ([limImpulse (80, 2.0)], st), \hot =>
+                side = listGet hot.channels 0 ?: []
+                expectBounded (side, 0.9000001)
+                nearAt (side, lat, 0.9, 0.0001)
+                gMid = listGet hot.gains 15 ?: 1.0
+                gPeak = listGet hot.gains lat ?: 1.0
+                gRel = listGet hot.gains 60 ?: 0.0
+                expect (gMid < 1.0 && gMid > gPeak && gPeak <= 0.4501 && gRel > gPeak, true))))
+
+limTruePeakAndChunks () =
+    // Inter-sample peak wave: every sample <= 0.9, true peak > 1.0.
+    isp = mapList (toList (range (0, 64)), ispAt)
+    succeeds (synth::Limiters::streamInitial (1, rate, 0.9, 0.25, 0.05), \st =>
+        succeeds (synth::Limiters::streamBlock ([isp], st), \res =>
+            minGain = foldList (res.gains, 1.0, smallerGain)
+            expect (minGain < 0.85, true)
+            succeeds (synth::Limiters::peak res.channels, \tp => expect (tp <= 0.91, true))))
+    // Bit-identical across arbitrary block splits on stereo and 3-channel hot audio + linked stereo gain.
+    hotA = sines (128, 1.6, 440.0)
+    quietB = sines (128, 0.3, 997.0)
+    cutsList = [[1, 3, 7, 13, 31, 73], [32, 32, 32, 32], [127, 1]]
+    forEachList ([[hotA, quietB], [hotA, quietB, sines (128, 1.2, 1500.0)]], \ch =>
+        succeeds (synth::Limiters::streamInitial (length ch, rate, 0.85, 0.25, 0.05), \st =>
+            succeeds (synth::Limiters::streamBlock (ch, st), \whole =>
+                expectBounded (listGet whole.channels 0 ?: [], 0.8500001)
+                expectGainSplits (cutsList, whole, \cuts => limStreamChunks (ch, cuts, st)))))
+
+limStreamRefusals () =
+    latWhy = "Limiter latency needs a rate of 8 to 384 kHz and a lookahead of 0.1 to 20 ms."
+    initWhy = "A streaming limiter needs at least one channel, a rate of 8 to 384 kHz, a ceiling above 0 up to 1, a lookahead of 0.1 to 20 ms and a release of 1 ms to 2 s."
+    blkWhy = "A streaming limiter block needs aligned finite channels matching the stream channel count."
+    forEachList ([{ r = 1000.0, la = 5.0 }, { r = rate, la = 0.0 }, { r = rate, la = 25.0 }], \c =>
+        refusedWith (synth::Limiters::streamLatency (c.r, c.la), latWhy))
+    badInit = [{ n = 0, c = 0.9, la = 1.0, rel = 0.1 }, { n = 1, c = 0.0, la = 1.0, rel = 0.1 }, { n = 1, c = 1.5, la = 1.0, rel = 0.1 }, { n = 1, c = 0.9, la = 0.05, rel = 0.1 }, { n = 1, c = 0.9, la = 1.0, rel = 3.0 }]
+    forEachList (badInit, \b => refusedWith (synth::Limiters::streamInitial (b.n, rate, b.c, b.la, b.rel), initWhy))
+    succeeds (synth::Limiters::streamInitial (1, rate, 0.9, 0.25, 0.05), \monoSt =>
+        refusedWith (synth::Limiters::streamBlock ([[0.5], [0.5]], monoSt), blkWhy)
+        refusedWith (synth::Limiters::streamBlock ([], monoSt), blkWhy)
+        refusedWith (synth::Limiters::streamBlock ([[floatDiv (0.0, 0.0)]], monoSt), finiteWhy))
+
+streamingLimiterJourney () =
+    limLatencyAndRamp ()
+    limTruePeakAndChunks ()
+    limStreamRefusals ()
+
+// [DAW-DYNAMICS-MULTIBAND] Streaming Linkwitz-Riley crossovers and multiband compressor E2E journey:
+// bit-identical band splits and multiband compression across arbitrary block partitions on stereo/3ch
+// layouts, live per-band gain reduction readouts and refusals.
+twoSines (n, a1, f1, a2, f2) = mapList (toList (range (0, n)), \i => sineAt (a1, f1, i) + sineAt (a2, f2, i))
+
+bin16Tone (n, amp) = mapList (toList (range (0, n)), \i => amp * sin (floatDiv (6.283185307179586 * 16.0 * toFloat i, 1024.0)))
+
+expectBounded (samples, limit) = expect (foldList (samples, true, \(ok, x) => ok && abs x <= limit), true)
+
+cuts256 = [1, 3, 7, 13, 31, 64, 137]
+
+cuts256Pair = [cuts256, [64, 64, 64, 64]]
+
+cuts512 = [1, 3, 7, 13, 31, 64, 127, 266]
+
+cuts1024 = [1, 7, 31, 128, 257, 600]
+
+joinChannels (a, b) = mapList (toList (range (0, length a)), \k => listConcat (listGet a k ?: []) (listGet b k ?: []))
+
+channelDiff (channels, from) =
+    l = listGet channels 0 ?: []
+    r = listGet channels 1 ?: []
+    mapList (toList (range (from, length l)), \i => (listGet l i ?: 0.0) - (listGet r i ?: 0.0))
+
+expectStereoWide (channels, from, minDb) = expect (dynRms (channelDiff (channels, from), 0) > minDb, true)
+
+expectMonoEqual channels = expect (listGet channels 0 ?: [], listGet channels 1 ?: [])
+
+nanStereo () = [[floatDiv (0.0, 0.0)], [0.5]]
+
+expectCh0DbGap (loudCh, quietCh, from, minDb) = expect (dynRms (listGet loudCh 0 ?: [], from) - dynRms (listGet quietCh 0 ?: [], from) > minDb, true)
+
+refuseBadMonoBlock (runFn, stWhy) =
+    refusedWith (runFn [[0.5], [0.5]], stWhy)
+    refusedWith (runFn [[floatDiv (0.0, 0.0)]], finiteWhy)
+
+refuseBadStereoBlock (runFn, stWhy) =
+    refusedWith (runFn [[0.5]], stWhy)
+    refusedWith (runFn (nanStereo ()), finiteWhy)
+
+refuseStereoEngine (initFn, blkFn, cfg, badCfgs, badStateFn, cfgWhy, stWhy) =
+    forEachList (badCfgs, \bad => refusedWith (initFn bad, cfgWhy))
+    succeeds (initFn cfg, \st =>
+        refuseBadStereoBlock (\ch => blkFn (ch, st, cfg), stWhy)
+        refusedWith (blkFn ([[0.5], [0.5]], badStateFn st, cfg), stWhy))
+
+refuseEmptyAndNan (runFn, emptyWhy) =
+    refusedWith (runFn [], emptyWhy)
+    refusedWith (runFn [[floatDiv (0.0, 0.0)]], finiteWhy)
+
+expectNearPairs (xs, pairs, tol) = forEachList (pairs, \p => nearAt (xs, p.i, p.v, tol))
+
+refuseMonoProcessor (initRes, runFn, badCfgs, cfgWhy, goodCfg, stWhy) =
+    succeeds (initRes, \st =>
+        forEachList (badCfgs, \bad => refusedWith (runFn ([[0.5]], st, bad), cfgWhy))
+        refuseBadMonoBlock (\ch => runFn (ch, st, goodCfg), stWhy))
+
+expectGainSplits (cutsList, whole, runCuts) =
+    forEachList (cutsList, \cuts =>
+        got = runCuts cuts
+        expect (got.channels, whole.channels)
+        expect (got.gains, whole.gains))
+
+stereo256 f2 = [sines (256, 0.5, 440.0), sines (256, 0.4, f2)]
+
+expectStereoDry (blkFn, sig, st, dryCfg) = succeeds (blkFn ([sig, sig], st, dryCfg), \dry => expect (dry.channels, [sig, sig]))
+
+expectStereoEngineSplit (f2, initFn, blkFn, cfg) = expectStereoSplit (stereo256 f2, cuts256Pair, initFn cfg, \(blk, st) => blkFn (blk, st, cfg))
+
+sidebandTriple (samples, cBin, loBin, hiBin) = { mid = binMagAt (samples, cBin), lo = binMagAt (samples, loBin), hi = binMagAt (samples, hiBin) }
+
+expectStereoSplit (stereo, cutsList, initRes, stepFn) =
+    succeeds (initRes, \st =>
+        succeeds (stepFn (stereo, st), \whole =>
+            forEachList (cutsList, \cuts =>
+                expect (streamChunks (stereo, cuts, st, stepFn), whole.channels))))
+
+streamMonoChunks (samples, cuts, st0, stepFn) =
+    foldChunks (cuts, st0, [], \(off, sz, st) => stepFn (synth::Channels::slice (samples, off, sz), st), \(out, res) => listConcat out res.samples)
+
+streamChunks (channels, cuts, st0, stepFn) =
+    foldChunks (cuts, st0, mapList (channels, \_ => []), \(off, sz, st) => stepFn (sliceChannels (channels, off, sz), st), \(ch, res) => joinChannels (ch, res.channels))
+
+streamGainChunks (channels, cuts, st0, stepFn) =
+    foldChunks (cuts, st0, { channels = mapList (channels, \_ => []), gains = [] }, \(off, sz, st) => stepFn (sliceChannels (channels, off, sz), st), \(cur, res) => { channels = joinChannels (cur.channels, res.channels), gains = listConcat cur.gains res.gains })
+
+xoverStreamChunks (channels, cuts, start) =
+    foldChunks (cuts, start, mapList (start.bands, \_ => mapList (channels, \_ => [])), \(off, sz, st) => synth::Crossovers::streamBlock (sliceChannels (channels, off, sz), st), \(bands, res) => mapList (toList (range (0, length bands)), \b => joinChannels (listGet bands b ?: [], listGet res.bands b ?: [])))
+
+mbStreamChunks (channels, cuts, start) =
+    foldChunks (cuts, start, { channels = mapList (channels, \_ => []), gains = mapList (start.configs, \_ => []) }, \(off, sz, st) => synth::Multibands::streamBlock (sliceChannels (channels, off, sz), st), \(cur, res) => { channels = joinChannels (cur.channels, res.channels), gains = joinChannels (cur.gains, res.bandGains) })
+
+streamingMultibandJourney () =
+    n = 256
+    rich = mapList (toList (range (0, n)), \i => sineAt (0.7, 80.0, i) + sineAt (0.4, 1000.0, i) + sineAt (0.3, 6000.0, i))
+    stereo = [rich, sines (n, 0.5, 500.0)]
+    cutsList = cuts256Pair
+    // 3-band and 4-band streaming crossovers match Crossovers::split bit-for-bit across uneven cuts.
+    forEachList ([[250.0, 2500.0], [150.0, 800.0, 4000.0]], \freqs =>
+        succeeds (synth::Crossovers::split (stereo, rate, freqs), \whole =>
+            succeeds (synth::Crossovers::streamInitial (2, rate, freqs), \st =>
+                forEachList (cutsList, \cuts => expect (xoverStreamChunks (stereo, cuts, st), whole)))))
+    // 3-band streaming multiband compressor matches Multibands::compressed bit-for-bit + reports per-band gains.
+    cfgs = [pressKeyed (-24.0, 6.0, 6.0, 0.5, 0.0), pressKeyed (-18.0, 3.0, 3.0, 0.0, 0.0), pressKeyed (-12.0, 4.0, 0.0, 1.0, 0.0)]
+    freqs = [250.0, 2500.0]
+    succeeds (synth::Multibands::compressed (stereo, rate, freqs, cfgs), \whole =>
+        succeeds (synth::Multibands::streamInitial (2, rate, freqs, cfgs), \st =>
+            forEachList (cutsList, \cuts =>
+                got = mbStreamChunks (stereo, cuts, st)
+                expect (got.channels, whole)
+                expect (length got.gains, 3)
+                expect (length (listGet got.gains 0 ?: []), n))))
+    // Refusals: 0 channels, mismatched config count, wrong channel count on block, NaN sample.
+    mbWhy = "A multiband compressor or limiter needs one setting per band, each at the buffer's rate."
+    xoWhy = "A streaming crossover needs at least one aligned channel and valid Linkwitz-Riley state."
+    eqBlkWhy = "A streaming EQ block needs at least one aligned channel and one biquad state per channel and section."
+    refusedWith (synth::Crossovers::streamInitial (0, rate, freqs), xoWhy)
+    refusedWith (synth::Multibands::streamInitial (0, rate, freqs, cfgs), mbWhy)
+    refusedWith (synth::Multibands::streamInitial (2, rate, freqs, [pressKeyed (-20.0, 4.0, 0.0, 0.5, 0.0)]), mbWhy)
+    succeeds (synth::Multibands::streamInitial (1, rate, freqs, cfgs), \monoSt =>
+        refusedWith (synth::Multibands::streamBlock (stereo, monoSt), eqBlkWhy)
+        refusedWith (synth::Multibands::streamBlock ([[floatDiv (0.0, 0.0)]], monoSt), finiteWhy))

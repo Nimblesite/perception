@@ -1,0 +1,190 @@
+// [DAW-MODULATORS] Harmonic chord generator, Drop-2/Drop-3/Open voicing engine, minimum-motion
+// voice-leading solver and diatonic scale harmonizer built alongside Arpeggiators & PitchTrackers.
+namespace synth
+
+(** Harmonic chord builder, Drop-2/3 voicing engine, voice-leader and diatonic harmonizer [DAW-MODULATORS]. *)
+module ChordEngines
+    specWhy = "A chord needs rootMidi 24 to 96 and inversion 0 to 4."
+
+    leadWhy = "Voice leading needs at least one valid MIDI note in prevNotes (0 to 127) and a valid ChordSpec."
+
+    diatonicWhy = "Diatonic harmonization needs rootMidi 24 to 96, a known 7-note scale and degree 1 to 7."
+
+    triadIntervals quality = match quality
+        MajorTriad => [0, 4, 7]
+        MinorTriad => [0, 3, 7]
+        DiminishedTriad => [0, 3, 6]
+        AugmentedTriad => [0, 4, 8]
+        Sus2 => [0, 2, 7]
+        _ => [0, 5, 7]
+
+    extendedIntervals quality = match quality
+        Major7 => [0, 4, 7, 11]
+        Minor7 => [0, 3, 7, 10]
+        Dominant7 => [0, 4, 7, 10]
+        HalfDim7 => [0, 3, 6, 10]
+        Dim7 => [0, 3, 6, 9]
+        Major9 => [0, 4, 7, 11, 14]
+        Minor9 => [0, 3, 7, 10, 14]
+        _ => [0, 4, 7, 10, 14]
+
+    (** Semitone interval offsets from root for any `ChordQuality` [DAW-MODULATORS].
+    # Examples
+    ```osprey
+    print "${ChordEngines::intervals Major7}"
+    ```
+    ```output
+    [0, 4, 7, 11]
+    ```
+    *)
+    export intervals quality = match quality
+        MajorTriad => triadIntervals quality
+        MinorTriad => triadIntervals quality
+        DiminishedTriad => triadIntervals quality
+        AugmentedTriad => triadIntervals quality
+        Sus2 => triadIntervals quality
+        Sus4 => triadIntervals quality
+        _ => extendedIntervals quality
+
+    clampMidi p = match p < 0
+        true => 0
+        false => Ranges::smallerInt (p, 127)
+
+    voiceShift (notes, minN, idx, delta) = match length notes >= minN
+        true => PitchTrackers::sortUniqueMidi (shiftAt (notes, idx, delta))
+        false => notes
+
+    invertNotes (notes, inv) =
+        n = length notes
+        k = inv % n
+        lower = Sequences::drop (notes, k)
+        raised = mapList (Sequences::take (notes, k), \p => clampMidi (satAdd p 12))
+        PitchTrackers::sortUniqueMidi (listConcat lower raised)
+
+    shiftOne (notes, i, targetIdx, delta) =
+        p = listGet notes i ?: 60
+        match i == targetIdx
+            true => clampMidi (p + delta)
+            false => p
+
+    shiftAt (notes, targetIdx, delta) =
+        mapList (toList (range (0, length notes)), \i => shiftOne (notes, i, targetIdx, delta))
+
+    applyVoicing (notes, style) =
+        n = length notes
+        match style
+            CloseVoicing => notes
+            Drop2Voicing => voiceShift (notes, 3, satSub n 2, -12)
+            Drop3Voicing => voiceShift (notes, 4, satSub n 3, -12)
+            OpenSpreadVoicing => voiceShift (notes, 3, 1, 12)
+
+    validSpec (s: ChordSpec) = s.rootMidi >= 24 && s.rootMidi <= 96 && s.inversion >= 0 && s.inversion <= 4
+
+    buildRaw (s: ChordSpec) =
+        base = mapList (intervals s.quality, \iv => clampMidi (satAdd s.rootMidi iv))
+        applyVoicing (invertNotes (base, s.inversion), s.voicing)
+
+    (** Build sorted MIDI pitches for `spec`, applying inversion and Drop-2/Drop-3/Open voicing [DAW-MODULATORS].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    spec = ChordSpec(rootMidi = 60, quality = MajorTriad, inversion = 1, voicing = CloseVoicing)
+    print "${arithmetic (\() => ChordEngines::build spec)}"
+    ```
+    ```output
+    Success([64, 67, 72])
+    ```
+    *)
+    export build (s: ChordSpec) = Ranges::guard (validSpec s, specWhy, \() => Success(value = buildRaw s))
+
+    absIntDiff (a, b) = match a >= b
+        true => satSub a b
+        false => satSub b a
+
+    nearestDist (p, refs) = foldList (refs, 127, \(best, r) => Ranges::smallerInt (absIntDiff (p, r), best))
+
+    pairedCost (prev, cand) = foldList (toList (range (0, length prev)), 0, \(acc, i) => satAdd acc (absIntDiff (listGet prev i ?: 0, listGet cand i ?: 0)))
+
+    motionCost (prev, cand) = match length prev == length cand
+        true => pairedCost (prev, cand)
+        false =>
+            fwd = foldList (cand, 0, \(acc, p) => satAdd acc (nearestDist (p, prev)))
+            bwd = foldList (prev, 0, \(acc, p) => satAdd acc (nearestDist (p, cand)))
+            satAdd fwd bwd
+
+    octCandidates (s, invs, oct) =
+        r = s.rootMidi + oct
+        match r >= 24 && r <= 96
+            false => []
+            true => mapList (invs, \inv => buildRaw (s(rootMidi = r, inversion = inv)))
+
+    candidates s =
+        invs = toList (range (0, length (intervals s.quality)))
+        foldList ([-12, 0, 12], [], \(acc, oct) => listConcat acc (octCandidates (s, invs, oct)))
+
+    pickBetter (prev, best, cand) =
+        c = motionCost (prev, cand)
+        match c < best.cost
+            true => { cost = c, notes = cand }
+            false => best
+
+    validMidiList notes = length notes >= 1 && foldList (notes, true, \(ok, p) => ok && p >= 0 && p <= 127)
+
+    (** Solve minimum-motion voice leading from `prevNotes` into `target`, selecting the inversion and
+        octave placement that minimizes total semitone voice motion [DAW-MODULATORS].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    target = ChordSpec(rootMidi = 67, quality = Dominant7, inversion = 0, voicing = CloseVoicing)
+    print "${arithmetic (\() => Outcomes::carried (ChordEngines::voiceLead ([60, 64, 67, 71], target), \ns => Success(value = length ns)))}"
+    ```
+    ```output
+    Success(4)
+    ```
+    *)
+    export voiceLead (prevNotes, target: ChordSpec) = match validMidiList prevNotes && validSpec target
+        false => Error(message = InvalidConfiguration(detail = leadWhy))
+        true =>
+            cands = candidates target
+            seed = listGet cands 0 ?: buildRaw target
+            best = foldList (cands, { cost = 999999, notes = seed }, \(acc, cand) => pickBetter (prevNotes, acc, cand))
+            Success(value = best.notes)
+
+    scaleDegreeAt (ivs, idx) =
+        n = length ivs
+        oct = intDiv idx n
+        base = listGet ivs (idx % n) ?: 0
+        satAdd (oct * 12) base
+
+    (** Build the diatonic triad (`seventh = false`) or 7th chord (`seventh = true`) on scale degree
+        `1..7` of `scaleName` rooted at `rootMidi` [DAW-MODULATORS].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => ChordEngines::diatonic (60, "major", 2, true))}"
+    ```
+    ```output
+    Success([62, 65, 69, 72])
+    ```
+    *)
+    export diatonic (rootMidi, scaleName, degree, seventh) = match rootMidi >= 24 && rootMidi <= 96 && degree >= 1 && degree <= 7
+        false => Error(message = InvalidConfiguration(detail = diatonicWhy))
+        true => match PitchTrackers::scaleIntervals scaleName
+            Error _ => Error(message = InvalidConfiguration(detail = diatonicWhy))
+            Success ivs => match length ivs == 7
+                false => Error(message = InvalidConfiguration(detail = diatonicWhy))
+                true =>
+                    d0 = satSub degree 1
+                    steps = match seventh
+                        true => [0, 2, 4, 6]
+                        false => [0, 2, 4]
+                    Success(value = mapList (steps, \s => clampMidi (satAdd rootMidi (scaleDegreeAt (ivs, satAdd d0 s)))))

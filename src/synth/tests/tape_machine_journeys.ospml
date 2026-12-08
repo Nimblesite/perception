@@ -1,0 +1,49 @@
+// [DAW-MIX-BUS] TapeMachines E2E journey: bit-exact neutral bypass, reproduce-head low-frequency
+// head bump boosting 80 Hz without coloring 1 kHz, spacing-loss HF rolloff warming 12 kHz, asymmetric
+// flux saturation generating 2nd/3rd harmonics via FFT, wow/flutter pitch modulation, block splits & refusals.
+import synth::TapeMachines
+
+tapeNeutral () = synth::TapeConfig(sampleRate = rate, drive = 0.0, bias = 0.0, headBumpDb = 0.0, headBumpHz = 80.0, hfRolloffHz = 0.0, wowDepthMs = 0.0, flutterDepthMs = 0.0, hissLevel = 0.0, mix = 1.0, seed = 7)
+
+tapeToneAndSaturation () =
+    base = tapeNeutral ()
+    // Neutral settings pass bit-exact!
+    sig = [sines (256, 0.7, 440.0), sines (256, 0.5, 880.0)]
+    succeeds (TapeMachines::initial (2, base), \st =>
+        succeeds (TapeMachines::block (sig, st, base), \flat => expect (flat.channels, sig)))
+    // Head bump +6 dB @ 80 Hz lifts 80 Hz > 4 dB while keeping 1 kHz within 0.5 dB!
+    bumpCfg = base(headBumpDb = 6.0, headBumpHz = 80.0)
+    sub = [sines (4096, 0.4, 80.0)]
+    mid = [sines (2048, 0.4, 1000.0)]
+    succeeds (TapeMachines::initial (1, bumpCfg), \st =>
+        succeeds (TapeMachines::block (sub, st, bumpCfg), \bSub => expectCh0DbGap (bSub.channels, sub, 2048, 4.0))
+        succeeds (TapeMachines::block (mid, st, bumpCfg), \bMid =>
+            near (dynRms (listGet bMid.channels 0 ?: [], 1024), dynRms (listGet mid 0 ?: [], 1024), 0.5)))
+    // Spacing-loss HF rolloff at 4 kHz warms a 12 kHz air tone by > 6 dB!
+    hfCfg = base(hfRolloffHz = 4000.0)
+    air = [sines (1024, 0.5, 12000.0)]
+    succeeds (TapeMachines::initial (1, hfCfg), \st =>
+        succeeds (TapeMachines::block (air, st, hfCfg), \warm => expectCh0DbGap (air, warm.channels, 256, 6.0)))
+    // Asymmetric flux saturation (drive=4, bias=0.25) creates strong 2nd (bin 32) & 3rd (bin 48) harmonics on 750 Hz (bin 16)!
+    satCfg = base(drive = 4.0, bias = 0.25)
+    tone = [sines (1024, 0.8, 750.0)]
+    succeeds (TapeMachines::initial (1, satCfg), \st =>
+        succeeds (TapeMachines::block (tone, st, satCfg), \sat =>
+            s = listGet sat.channels 0 ?: []
+            expect (binMagAt (s, 32) > 5.0 && binMagAt (s, 48) > 5.0, true)))
+
+tapeWowSplitsAndRefusals () =
+    base = tapeNeutral ()
+    fullCfg = base(drive = 2.5, bias = 0.12, headBumpDb = 2.5, hfRolloffHz = 9000.0, wowDepthMs = 1.2, flutterDepthMs = 0.4, hissLevel = 0.002)
+    stereo = [sines (256, 0.7, 440.0), sines (256, 0.5, 997.0)]
+    expectStereoSplit (stereo, [cuts256], TapeMachines::initial (2, fullCfg), \(blk, s) => TapeMachines::block (blk, s, fullCfg))
+    cWhy = "A tape machine needs rate 8 to 384 kHz, drive 0 to 8, bias -0.3 to 0.3, headBumpDb 0 to 6, headBumpHz 40 to 150, hfRolloffHz 0 or 2000 to 0.45 of rate, wow 0 to 4 ms, flutter 0 to 1.5 ms, hiss 0 to 0.02 and mix 0 to 1."
+    sWhy = "A tape machine block needs aligned finite channels matching the tape state channel count."
+    forEachList ([base(sampleRate = 1000.0), base(drive = 10.0), base(bias = 0.5), base(headBumpDb = 9.0), base(headBumpHz = 20.0), base(hfRolloffHz = 500.0), base(wowDepthMs = 6.0), base(flutterDepthMs = 3.0), base(hissLevel = 0.1), base(mix = 1.5)], \bad =>
+        refusedWith (TapeMachines::initial (1, bad), cWhy))
+    refusedWith (TapeMachines::initial (0, base), cWhy)
+    succeeds (TapeMachines::initial (1, base), \st1 => refuseBadMonoBlock (\ch => TapeMachines::block (ch, st1, base), sWhy))
+
+tapeMachineJourney () =
+    tapeToneAndSaturation ()
+    tapeWowSplitsAndRefusals ()

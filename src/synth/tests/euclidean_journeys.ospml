@@ -1,0 +1,60 @@
+// [SYNTH-DSP] EuclideanRhythms E2E journey: classic Bjorklund world rhythms (Tresillo, Cinquillo,
+// Bossa-Nova, Samba), cyclic rotation, polymetric LCM alignment, MPC swing frame offsets, downbeat
+// accents, deterministic humanization jitter, probability gating and typed refusals.
+import synth::EuclideanRhythms
+
+fourOn () = [true, true, true, true]
+
+grooveBase () = synth::GrooveConfig(sampleRate = rate, bpm = 120.0, stepsPerBeat = 4.0, midiNote = 36, accentVelocity = 1.0, normalVelocity = 0.65, swing = 0.0, humanizeMs = 0.0, probability = 1.0, seed = 7)
+
+eucPatternsAndPoly () =
+    // Exact Bjorklund world rhythms!
+    cases = [
+    { k = 3, n = 8, rot = 0, want = [true, false, false, true, false, false, true, false] },
+    { k = 5, n = 8, rot = 0, want = [true, false, true, true, false, true, true, false] },
+    { k = 3, n = 8, rot = 1, want = [false, true, false, false, true, false, false, true] },
+    { k = 5, n = 16, rot = 0, want = [true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, false] },
+    { k = 0, n = 4, rot = 0, want = [false, false, false, false] },
+    { k = 4, n = 4, rot = 0, want = fourOn () }
+    ]
+    forEachList (cases, \row =>
+        succeeds (EuclideanRhythms::pattern (row.k, row.n, row.rot), \got => expect (got, row.want)))
+    // Polymetric LCM: [3, 4, 5] -> 60, [8, 12, 16] -> 48!
+    succeeds (EuclideanRhythms::polyrhythmLength [3, 4, 5], \n => expect (n, 60))
+    succeeds (EuclideanRhythms::polyrhythmLength [8, 12, 16], \n => expect (n, 48))
+
+eucGrooveAndRefusals () =
+    // 120 BPM, 4 steps/beat @ 48 kHz => 6000 samples per 16th note.
+    // Pattern [true, true, true, true]: step 0 = 0 (accent 1.0), step 1 with 0.25 swing = 6000 + 1500 = 7500 (vel 0.65)!
+    base = grooveBase ()
+    succeeds (EuclideanRhythms::schedule (fourOn (), 1, base(swing = 0.25)), \evs =>
+        expect (length evs, 4)
+        e0 = listGet evs 0 ?: synth::OscNoteOut(frame = -1, kind = synth::OscNoteOn, pitch = 0, velocity = 0.0)
+        e1 = listGet evs 1 ?: e0
+        e2 = listGet evs 2 ?: e0
+        expect ({ f0 = e0.frame, v0 = e0.velocity, f1 = e1.frame, v1 = e1.velocity, f2 = e2.frame }, { f0 = 0, v0 = 1.0, f1 = 7500, v1 = 0.65, f2 = 12000 }))
+    // Humanization deterministically offsets frames within +/- humanizeMs (10 ms = 480 samples).
+    succeeds (EuclideanRhythms::schedule (fourOn (), 2, base(humanizeMs = 10.0)), \hum =>
+        succeeds (EuclideanRhythms::schedule (fourOn (), 2, base(humanizeMs = 10.0)), \again =>
+            expect (hum, again)
+            f3 = (listGet hum 3 ?: synth::OscNoteOut(frame = 0, kind = synth::OscNoteOn, pitch = 0, velocity = 0.0)).frame
+            expect (abs (f3 - 18000) <= 481 && f3 != 18000, true)))
+    // Probability 0.0 emits zero events; 0.5 thins a 32-step pattern cleanly!
+    allOn = mapList (toList (range (0, 32)), \_ => true)
+    succeeds (EuclideanRhythms::schedule (allOn, 1, base(probability = 0.0)), \none => expect (length none, 0))
+    succeeds (EuclideanRhythms::schedule (allOn, 1, base(probability = 0.5)), \some => expect (length some > 5 && length some < 27, true))
+    // Refusals.
+    pWhy = "A Euclidean rhythm needs 1 to 64 steps and 0 <= pulses <= steps."
+    forEachList ([{ k = -1, n = 8 }, { k = 9, n = 8 }, { k = 1, n = 0 }, { k = 1, n = 65 }], \b =>
+        refusedWith (EuclideanRhythms::pattern (b.k, b.n, 0), pWhy))
+    forEachList ([[], [0, 4], [65]], \badL =>
+        refusedWith (EuclideanRhythms::polyrhythmLength badL, "Polyrhythm LCM needs 1 to 16 positive step lengths (1 to 64)."))
+    gWhy = "Groove scheduling needs a non-empty pattern (<= 64 steps), 1 to 32 bars, rate 8 to 384 kHz, BPM 20 to 400, stepsPerBeat 1 to 16, MIDI note 0 to 127, velocities 0 to 1, swing 0 to 0.75, humanize 0 to 50 ms and probability 0 to 1."
+    refusedWith (EuclideanRhythms::schedule ([], 1, base), gWhy)
+    refusedWith (EuclideanRhythms::schedule ([true], 0, base), gWhy)
+    forEachList ([base(sampleRate = 1000.0), base(bpm = 10.0), base(midiNote = 128), base(swing = 0.9), base(humanizeMs = 80.0), base(probability = 1.5)], \bad =>
+        refusedWith (EuclideanRhythms::schedule ([true], 1, bad), gWhy))
+
+euclideanJourney () =
+    eucPatternsAndPoly ()
+    eucGrooveAndRefusals ()

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # [SYNTH-DSP-PROOFS] Replay the Synthesis theorems, then derive the production FFT, spectral-frame and
 # waveshaper theorems from src/synth and src/studio, in the Osprey kernel built for gc, arc and wasm32.
-# Run from the Osprey workspace root (make _synth_proofs); every theorem must PASS with no axioms.
+# Run by `make _synth-proofs` with the released compiler in OSPREY_BIN; every theorem must PASS with no axioms.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 out="$root/target/proof/production-fft"
-tools="$root/src/toolchain/benchmarks/proof/tools"
+tools="$root/src/proofs/synth"
 source="$root/src/synth/src/ffts.ospml"
 math="${source%/*}/spectral_math.ospml"
 arrange="$root/src/studio/src/arrange_math.ospml"
@@ -21,9 +21,13 @@ phase_math="${source%/*}/phase_math.ospml"
 grain="${source%/*}/grain_windows.ospml"
 grain_math="${source%/*}/grain_math.ospml"
 streams="${source%/*}/spectral_streams.ospml"
-checker="$root/target/proof/openai/check-batch"
-: "${SYNTHESIS_THEOREMS:?set by _synth_proofs in scripts/make/perception.mk}"
+checker="$out/kernel/check-batch"
+: "${SYNTHESIS_THEOREMS:?set by synth-proofs in scripts/make/perception.mk}"
+: "${OSPREY_BIN:?the released compiler, set by synth-proofs in scripts/make/perception.mk}"
 mkdir -p "$out"
+wasm_runner=$(bash "$root/scripts/proof/proof-kernel.sh" "$OSPREY_BIN" "$out/kernel")
+reflector="$out/reflect/release/synth-proof-reflect"
+cargo build --quiet --release --locked --manifest-path "$tools/reflect/Cargo.toml" --target-dir "$out/reflect"
 reflect() {
     local file
     local bodies=()
@@ -31,7 +35,7 @@ reflect() {
         if [[ "$file" == "${1:-}" ]]; then file="$out/mutant.ospml"; fi
         bodies+=("$file")
     done
-    cargo run --quiet --manifest-path "$root/src/toolchain/Cargo.toml" -p osprey-syntax --example synth_proof -- "${bodies[@]}" > "$out/bodies"
+    "$reflector" "${bodies[@]}" > "$out/bodies"
     awk -v body="$out/bodies" '/^-- INSERT PRODUCTION BODIES$/ {while ((getline line < body) > 0) print line; next} {print}' \
         "$tools/ProductionFft.lean.in" > "$out/ProductionFft.lean"
     cat "$tools/ProductionSpectral.lean.in" "$tools/ProductionTransform.lean.in" "$tools/ProductionWaveshaper.lean.in" >> "$out/ProductionFft.lean"
@@ -41,7 +45,6 @@ lake build lean4export
 lean_path=$(lake env printenv LEAN_PATH)
 exporter=$(lake env which lean4export)
 lean_bin=$(lake env which lean)
-# Synthesis is compiled here, not by the tools' lakefile, which belongs to ospreylang.
 lean() { LEAN_PATH="$out:$lean_path" "$lean_bin" --root="$out" "$@"; }
 cp "$tools/Synthesis.lean" "$out/Synthesis.lean"
 lean -o "$out/Synthesis.olean" "$out/Synthesis.lean"
@@ -51,7 +54,7 @@ check_export() {
     local backend=$1 file=$2 name=$3
     if [[ "$backend" == wasm ]]; then
         # The division lemma for the supported FFT sizes exceeds Node's default Wasm call stack.
-        printf '%s\t%s\n' "$file" "$name" | node --stack-size=4096 "$root/scripts/proof/proof-batch-wasm.mjs" "$checker.wasm" "$out"
+        printf '%s\t%s\n' "$file" "$name" | node --stack-size=4096 "$wasm_runner" "$checker.wasm" "$out"
     else
         printf '%s\t%s\n' "$out/$file" "$name" | "$checker.$backend"
     fi
@@ -153,7 +156,7 @@ reject_edit overlapReconstructs 's/sum + value [*] scale/sum - value * scale/' "
 # similarly named function from another module.
 reject_binding() {
     local expected=$1
-    if cargo run --quiet --manifest-path "$root/src/toolchain/Cargo.toml" -p osprey-syntax --example synth_proof -- "$out/mutant.ospml" >"$out/scope.log" 2>&1; then
+    if "$reflector" "$out/mutant.ospml" >"$out/scope.log" 2>&1; then
         echo "accepted invalid proof mapping: $expected" >&2
         return 1
     fi

@@ -1,0 +1,96 @@
+// [DAW-ANALYSIS] [DAW-ANALYSIS-GATE] [DAW-ANALYSIS-GENRE] MixAnalysis E2E journey: genre targets,
+// inter-track masking detection, tonal EQ advice, full mix-gate audit (clean, clipped, out-of-phase
+// bass, quiet) and refusals.
+import synth::MixAnalysis
+
+mixMaskingCheck () =
+    // Two tracks loud at 250 Hz clash at 250 Hz.
+    succeeds (MixAnalysis::masking (["bass", "pad"], [sines (8192, 0.5, 250.0), sines (8192, 0.45, 250.0)], rate, 2048, 1024, 6.0), \hits =>
+        expect (length hits >= 1, true)
+        hit = listGet hits 0 ?: { trackA = "", trackB = "", centre = 0.0, levelA = 0.0, levelB = 0.0, gapDb = 99.0 }
+        expect (hit.trackA, "bass")
+        expect (hit.trackB, "pad")
+        expect (hit.centre, 250.0))
+    // Separated bands (125 Hz vs 4000 Hz) and large level gap (0.6 vs 0.002) produce zero masking.
+    succeeds (MixAnalysis::masking (["sub", "hat"], [sines (8192, 0.5, 125.0), sines (8192, 0.5, 4000.0)], rate, 2048, 1024, 6.0), \hits => expect (length hits, 0))
+    succeeds (MixAnalysis::masking (["lead", "ghost"], [sines (8192, 0.6, 1000.0), sines (8192, 0.002, 1000.0)], rate, 2048, 1024, 6.0), \hits => expect (length hits, 0))
+
+mixAdviceCheck () =
+    succeeds (MixAnalysis::genreTarget "electronic", \target =>
+        // Synthetic balanced spectrum matching target offsets exactly produces zero EQ advice.
+        balanced = mapList (toList (range (0, 10)), \i =>
+            c = listGet synth::Spectra::centres i ?: 1000.0
+            off = listGet target.bandOffsets i ?: 0.0
+            synth::SpectrumBand(centre = c, level = -14.0 + off, peak = -12.0 + off))
+        expect (length (MixAnalysis::eqAdvice (balanced, target)), 0)
+        // Excess +15 dB mud at 250 Hz (index 3) triggers a negative cut recommendation at 250 Hz.
+        muddy = mapList (toList (range (0, 10)), \i =>
+            b = listGet balanced i ?: synth::SpectrumBand(centre = 0.0, level = -120.0, peak = -120.0)
+            match i == 3
+                true => b(level = b.level + 15.0)
+                false => b)
+        recs = MixAnalysis::eqAdvice (muddy, target)
+        expect (length recs >= 1, true)
+        mudRec = listGet (filterList (recs, \r => r.centre == 250.0)) 0
+        match mudRec
+            Error _ => expect (true, false)
+            Success rec => expect (rec.deltaDb < 0.0, true))
+
+auditElec (ch, check) = succeeds (MixAnalysis::audit (ch, rate, "electronic"), check)
+
+mixAuditCheck () =
+    // Clean stereo electronic-level mix (~ -9 LUFS, under -1 dBTP, mono bass): passes all mix checks!
+    n = 24000
+    cleanSide = twoSines (n, 0.28, 80.0, 0.28, 1000.0)
+    auditElec ([cleanSide, cleanSide], \res =>
+        expect (res.passed, true)
+        expect (res.clipped, false)
+        expect (res.truePeakDb <= -1.0, true)
+        expect (res.lowEndCorr > 0.99, true))
+    // Clipping, out-of-phase 80 Hz bass, and quiet -30 LUFS mixes each fail electronic audit.
+    hot = sines (n, 1.2, 1000.0)
+    invSide = mapList (cleanSide, \x => -1.0 * x)
+    quiet = sines (n, 0.03, 1000.0)
+    forEachList ([{ ch = [hot, hot], check = \r => r.clipped }, { ch = [cleanSide, invSide], check = \r => r.lowEndCorr < -0.9 }, { ch = [quiet, quiet], check = \r => r.lufs < -25.0 }], \row =>
+        auditElec (row.ch, \res =>
+            expect (res.passed, false)
+            expect (row.check res, true)))
+
+mixGenresAndRefusals () =
+    forEachList (["electronic", "pop", "rock", "hip-hop", "ambient", "classical"], \g =>
+        succeeds (MixAnalysis::genreTarget g, \t => expect (length t.bandOffsets, 10)))
+    refusedWith (MixAnalysis::genreTarget "polka", "Unknown genre target; use electronic, pop, rock, ambient, classical or hip-hop.")
+    maskWhy = "Masking analysis needs valid FFT size/hop, rate 8 to 384 kHz and margin 0 to 24 dB."
+    auditWhy = "Mix audit needs at least one aligned finite channel and a rate of 8 to 384 kHz."
+    forEachList ([{ names = ["a"], sz = 1024, hop = 512, m = 6.0 }, { names = [], sz = 100, hop = 512, m = 6.0 }, { names = [], sz = 1024, hop = 0, m = 6.0 }, { names = [], sz = 1024, hop = 512, m = -1.0 }], \b =>
+        refusedWith (MixAnalysis::masking (b.names, [], rate, b.sz, b.hop, b.m), maskWhy))
+    forEachList ([[], [[0.5], [0.5, 0.5]]], \badCh => refusedWith (MixAnalysis::audit (badCh, rate, "electronic"), auditWhy))
+    refusedWith (MixAnalysis::audit ([[floatDiv (0.0, 0.0)]], rate, "electronic"), finiteWhy)
+
+mixTrackVerdictCheck () =
+    forEachList (["sub", "bass", "kick", "snare", "pad", "lead", "vocal", "hats"], \role =>
+        succeeds (MixAnalysis::roleRange role, \span => expect (span.lowHz > 0.0 && span.highHz > span.lowHz, true)))
+    refusedWith (MixAnalysis::roleRange "kazoo", "Unknown track role; use sub, bass, kick, snare, pad, lead, vocal or hats.")
+    // Healthy bass at 100 Hz passes; thin bass at 4000 Hz fails (above); muddy hats at 125 Hz fail (below); silence fails.
+    verdictCases = [
+    { role = "bass", lo = 36, hi = 48, sig = sines (4096, 0.5, 100.0), ok = true, phrase = "balanced" },
+    { role = "bass", lo = 36, hi = 48, sig = sines (4096, 0.5, 4000.0), ok = false, phrase = "most energy above" },
+    { role = "hats", lo = 72, hi = 84, sig = sines (4096, 0.5, 125.0), ok = false, phrase = "most energy below" },
+    { role = "lead", lo = 60, hi = 72, sig = synth::Sequences::zeros 4096, ok = false, phrase = "silent" }
+    ]
+    forEachList (verdictCases, \row =>
+        succeeds (MixAnalysis::trackVerdict (row.role, row.lo, row.hi, row.sig, rate), \v =>
+            expect (v.passed, row.ok)
+            expect (contains v.summary row.phrase, true)))
+    vWhy = "Track verdict needs a valid role, MIDI range 0 to 127 (min <= max), at least 2048 finite samples and a rate of 8 to 384 kHz."
+    bass4k = sines (4096, 0.5, 100.0)
+    forEachList ([{ lo = 60, hi = 48, sig = bass4k }, { lo = -1, hi = 48, sig = bass4k }, { lo = 36, hi = 128, sig = bass4k }, { lo = 36, hi = 48, sig = [0.5] }], \b =>
+        refusedWith (MixAnalysis::trackVerdict ("bass", b.lo, b.hi, b.sig, rate), vWhy))
+    refusedWith (MixAnalysis::trackVerdict ("bass", 36, 48, listPrepend (synth::Sequences::zeros 2047) (floatDiv (0.0, 0.0)), rate), finiteWhy)
+
+mixAnalysisJourney () =
+    mixMaskingCheck ()
+    mixAdviceCheck ()
+    mixAuditCheck ()
+    mixGenresAndRefusals ()
+    mixTrackVerdictCheck ()

@@ -69,7 +69,10 @@ module BusMix
         left = equalised (rate, bus.equaliser, group.left, held.leftBand)
         right = equalised (rate, bus.equaliser, group.right, held.rightBand)
         next = BusState(name = bus.name, leftBand = left.held, rightBand = right.held, level = gain.held.level)
-        Mastering(buses = destined (mastering.buses, bus, applied (left.samples, gain.samples), applied (right.samples, gain.samples)), states = listAppend (filterList (mastering.states, \s => s.name != bus.name)) next)
+        outLeft = applied (left.samples, gain.samples)
+        outRight = applied (right.samples, gain.samples)
+        heard = [Level(name = Meters::busName bus.name, peak = Meters::pair (outLeft, outRight) * bus.gain), Level(name = Meters::reductionName bus.name, peak = 1.0 - synth::DynamicsMath::linear next.level)]
+        Mastering(buses = destined (mastering.buses, bus, outLeft, outRight), states = listAppend (filterList (mastering.states, \s => s.name != bus.name)) next, levels = listConcat mastering.levels heard)
 
     processed (rate, mastering, bus) = match listGet (filterList (mastering.buses.groups, \g => g.name == bus.name)) 0
         Error _ => Success(value = mastering)
@@ -79,10 +82,90 @@ module BusMix
 
     (** One block of every group, from its inputs to Master: each group's EQ, compressor and gain run once,
         continuing from `states` (the last block's), and the result carries this block's states on. *)
-    export stepped (arrangement, buses, states) = synth::Outcomes::carried (BusPaths::order arrangement.buses, \groups => foldList (groups, Success(value = Mastering(buses = buses, states = states)), \(outcome, bus) => synth::Outcomes::carried (outcome, \held => processed (toFloat arrangement.sampleRate, held, bus))))
+    export stepped (arrangement, buses, states) = synth::Outcomes::carried (BusPaths::order arrangement.buses, \groups => foldList (groups, Success(value = Mastering(buses = buses, states = states, levels = [])), \(outcome, bus) => synth::Outcomes::carried (outcome, \held => processed (toFloat arrangement.sampleRate, held, bus))))
 
     (** One buffer of every group into Master, every processor starting at rest. *)
     export mastered (arrangement, buses) = synth::Outcomes::carried (stepped (arrangement, buses, []), \done => Success(value = done.buses))
+
+(** [DAW-TRANSPORT-OVERLOAD] Level meters. Level never stops Play: each block's peak on every track, bus and
+    Master is measured as it is made, the live renderer writes the meters to a file beside its controls, and
+    Studio shows them, holding a meter red from the block that passed full scale until it is clicked. *)
+module Meters
+    (** The largest magnitude in `side`. *)
+    export peak side = foldList (side, 0.0, \(most, sample) => synth::DynamicsMath::truePeak (most, sample))
+
+    (** The louder side's peak of a stereo pair. *)
+    export pair (left, right) = synth::TableMath::larger (peak left, peak right)
+
+    (** The meter of track `index` (from 0). *)
+    export trackName index = "track:${index}"
+
+    (** The meter of the bus called `name`. *)
+    export busName name = "bus:${name}"
+
+    (** [DAW-DYNAMICS] How far the compressor of the bus called `name` holds it down as a block ends: 0 for no
+        reduction, toward 1 as its gain falls toward nothing. It never passes full scale, so it is never red. *)
+    export reductionName name = "reduction:${name}"
+
+    (** Master's meter. *)
+    export master = "master"
+
+    (** The levels file beside the live controls at `path`. *)
+    export file path = "${path}.levels"
+
+    // Full scale is 0 dBFS: a sample beyond 1 either way.
+    past level = level > 1.0
+
+    quiet name = Meter(name = name, level = 0.0, over = 0, red = false)
+
+    (** The meter called `name`, at rest until it has been heard. *)
+    export of (meters, name) = listGet (filterList (meters, \m => m.name == name)) 0 ?: quiet name
+
+    counted (meter, level) = meter(level = synth::TableMath::larger (meter.level, level.peak), over = satAdd meter.over (ui::Pick::either (past level.peak, 1, 0)))
+
+    joined (meters, level) = match ui::Lists::any (meters, \m => m.name == level.name)
+        false => listAppend meters (counted (quiet level.name, level))
+        true => mapList (meters, \m => ui::Pick::either (m.name == level.name, counted (m, level), m))
+
+    (** The meters after one more block: each keeps its loudest block and counts every block past full scale. *)
+    export heard (meters, levels) = foldList (levels, meters, joined)
+
+    (** One block's levels in mix order: each track's, each bus's with its compressor's reduction, then Master's two sides. *)
+    export block (peaks, groups, left, right) = listConcat (synth::Sequences::mapIndexed (peaks, \(index, value) => Level(name = trackName index, peak = value))) (listAppend groups (Level(name = master, peak = pair (left, right))))
+
+    (** The meters once written: each starts its next loudest block afresh and keeps its count. *)
+    export rested meters = mapList (meters, \m => m(level = 0.0))
+
+    line m = "${floatToInt (m.level * 1000.0 + 0.5) ?: 0}\t${m.over}\t${m.name}"
+
+    (** The levels file's text: a line per meter (level to the nearest thousandth, blocks past full scale, name), then
+        `end`, so a file caught half written is never taken for a reading. *)
+    export text meters = "${join (mapList (meters, line), "\n")}\nend\n"
+
+    reading row = match split row "\t" ?: []
+        [level, over, name] => [Meter(name = name, level = toFloat (parseInt level ?: 0) / 1000.0, over = parseInt over ?: 0, red = false)]
+        _ => []
+
+    (** The meters a whole levels file holds; none from a file that is empty or caught half written. *)
+    export read text = match endsWith text "\nend\n"
+        false => []
+        true => ui::Lists::flatten (mapList (split (substring text 0 (satSub (length text) 5) ?: "") "\n" ?: [], reading))
+
+    shown (meters, reading) =
+        prior = of (meters, reading.name)
+        reading(red = prior.red || reading.over > prior.over)
+
+    (** Studio's meters after a reading: a meter with more blocks past full scale than it last showed turns red,
+        and a red one stays red. No reading changes nothing. *)
+    export seen (meters, readings) = match readings
+        [] => meters
+        _ => listConcat (mapList (readings, \r => shown (meters, r))) (filterList (meters, \m => ui::Lists::any (readings, \r => r.name == m.name) == false))
+
+    (** A click on the meter called `name` clears its red. *)
+    export cleared (meters, name) = mapList (meters, \m => ui::Pick::either (m.name == name, m(red = false), m))
+
+    (** A new play counts from nothing; a meter left red stays red. *)
+    export rewound meters = mapList (meters, \m => m(level = 0.0, over = 0))
 
 (** [DAW-MIX-BUS-OUTPUT] A group has a single stereo output. Upstream groups finish before their destinations. *)
 module BusPaths

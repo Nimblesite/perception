@@ -1,0 +1,113 @@
+// [DAW-COMMANDS] One list of commands feeds the menu bar, every keymap and the command palette.
+namespace synth
+
+(** Everything Perception Studio does from a menu is a command: a stable name, a title, the menu it sits in and
+    its Perception Studio keys. This list is the only one. The menu bar, the keymaps and the command palette are
+    built from it, so a command added here appears in all three. *)
+module StudioCommands
+    entry (name, title, menu, keys) = Command(commandName = name, commandTitle = title, commandMenu = menu, commandKeys = keys)
+
+    file () = [entry ("settings", "Settings…", "File", "Cmd+OemComma"), entry ("open", "Open Song…", "File", "Cmd+O"), entry ("save", "Save", "File", "Cmd+S"), entry ("render", "Render Song", "File", "Cmd+R"), entry ("undo", "Undo", "Edit", "Cmd+Z"), entry ("redo", "Redo", "Edit", "Cmd+Shift+Z")]
+
+    view () = [entry ("timeline", "Timeline", "View", "Cmd+D1"), entry ("patch", "Track Patch", "View", "Cmd+D2"), entry ("routing", "Bus Routing", "View", "Cmd+D3"), entry ("modules", "Modules", "View", "Cmd+L"), entry ("controls", "Patch Controls", "View", "Cmd+I"), entry ("zoomIn", "Zoom In", "View", "Cmd+OemPlus"), entry ("zoomOut", "Zoom Out", "View", "Cmd+OemMinus"), entry ("zoomFit", "Zoom to Fit", "View", "Cmd+D0"), entry ("palette", "Command Palette…", "View", "Cmd+Shift+P")]
+
+    transport () = [entry ("start", "Return to Start", "Transport", "Enter"), entry ("playSong", "Play Song", "Transport", "Space"), entry ("stopSong", "Stop Song", "Transport", "Space"), entry ("loop", "Loop", "Transport", "L"), entry ("previousTrack", "Previous Track", "Transport", "Cmd+Up"), entry ("nextTrack", "Next Track", "Transport", "Cmd+Down"), entry ("previousBar", "Previous Bar", "Transport", "Cmd+Left"), entry ("nextBar", "Next Bar", "Transport", "Cmd+Right")]
+
+    (** Every command, in menu order. *)
+    export all () = ui::Lists::flatten [file (), view (), transport ()]
+
+    (** The menus, in menu-bar order. *)
+    export menus = ["File", "Edit", "View", "Transport"]
+
+    (** The commands under `menu`, in order. *)
+    export under menu = filterList (all (), \c => c.commandMenu == menu)
+
+    offer (enabled, action) = Success(value = { enabled = enabled, action = action })
+
+    hasSong editor = length editor.song.tracks > 0
+
+    filed (editor, name) = match name
+        "settings" => offer (true, ShowSettings)
+        "open" => offer (true, OpenTrack(index = -2))
+        "save" => offer (true, SaveProject)
+        "render" => offer (hasSong editor, RenderSong)
+        "undo" => offer (length editor.past > 0, Undo)
+        "redo" => offer (length editor.future > 0, Redo)
+        _ => Error(message = "\"${name}\" is not a command.")
+
+    // Zooming the lanes needs a song on the Timeline page.
+    zoom (editor, factor) = offer (hasSong editor && editor.page == TimelinePage, ZoomLanes(factor = factor))
+
+    viewed (editor, name) = match name
+        "timeline" => offer (true, ShowPage(page = TimelinePage))
+        "patch" => offer (true, ShowPage(page = PatchPage))
+        "routing" => offer (true, ShowPage(page = MixPage))
+        "modules" => offer (true, ShowModules)
+        "controls" => offer (true, ShowDetails)
+        "zoomIn" => zoom (editor, 1.25)
+        "zoomOut" => zoom (editor, 0.8)
+        "zoomFit" => zoom (editor, 0.0)
+        "palette" => offer (true, ShowPalette)
+        _ => filed (editor, name)
+
+    stepped (editor, can, track, bar) = offer (hasSong editor && can, PickTrack(index = track, bar = bar))
+
+    moved (editor, name) = match name
+        "previousTrack" => stepped (editor, editor.track > 0, satSub editor.track 1, editor.rollBar)
+        "nextTrack" => stepped (editor, editor.track < satSub (length editor.song.tracks) 1, satAdd editor.track 1, editor.rollBar)
+        "previousBar" => stepped (editor, editor.rollBar > 0, editor.track, satSub editor.rollBar 1)
+        "nextBar" => stepped (editor, true, editor.track, satAdd editor.rollBar 1)
+        _ => viewed (editor, name)
+
+    (** Whether the command called `name` can run now and what it does; a name that is no command is refused.
+        A command that cannot run now is disabled wherever it shows, which also frees its keys for its counterpart. *)
+    export doing (editor, name) = match name
+        "start" => offer (hasSong editor, MoveStart(bar = 0))
+        "playSong" => offer (hasSong editor && editor.songTicket == "", PlaySong)
+        "stopSong" => offer (editor.songTicket != "", StopSong)
+        "loop" => offer (hasSong editor, ToggleLoop)
+        _ => moved (editor, name)
+
+    (** The command called `name`; a name that is no command is refused. *)
+    export named name = match listGet (filterList (all (), \c => c.commandName == name)) 0
+        Success c => Success(value = c)
+        Error _ => Error(message = "\"${name}\" is not a command.")
+
+    // [DAW-MENU] [DAW-KEYS] A menu's command: its title, the keys the keymap in use gives it, on offer only
+    // while it can run.
+    item (editor, c) = match doing (editor, c.commandName)
+        Success can => [ui::Ui::action (c.commandTitle, Keymaps::keys (editor.keymap, c.commandName), ui::Plain, can.enabled, can.action)]
+        Error _ => []
+
+    (** The menu bar's command menus: every command under its menu. *)
+    export sections editor = mapList (menus, \menu => ui::Ui::section (menu, "", ui::Lists::flatten (mapList (under menu, \c => item (editor, c)))))
+
+(** [DAW-COMMANDS] The command palette: a box in the middle of the window, as in VS Code. Typing filters the
+    commands by any part of their title, whatever the case; each row shows the command's keys; the first match is
+    the highlighted one; a command that cannot run now is listed but not on offer. Running one closes the box. *)
+module Palette
+    export open editor = ui::Runtime::step (editor(outputEdit = CommandPalette(query = ""), message = ""))
+
+    export typed (editor, value) = ui::Runtime::step (editor(outputEdit = CommandPalette(query = value)))
+
+    (** The commands whose title holds `query`, in menu order; an empty query finds them all. *)
+    export found query = filterList (StudioCommands::all (), \c => contains (toLowerCase c.commandTitle) (toLowerCase (trim query)))
+
+    // A row: the command's title, pressed to run it, and its keys beside it. The first row is the highlighted one.
+    row (editor, c, index) = match StudioCommands::doing (editor, c.commandName)
+        Error _ => []
+        Success can => [ui::Ui::row [ui::Ui::action (c.commandTitle, "", ui::Pick::either (index == 0, ui::Prominent, ui::Plain), can.enabled, RunCommand(commandName = c.commandName)), ui::Spacer, ui::Ui::caption (Keymaps::keys (editor.keymap, c.commandName))]]
+
+    rows (editor, query) = match found query
+        [] => [ui::Ui::caption "No command has \"${trim query}\" in its name."]
+        some => ui::Lists::flatten (Sequences::mapIndexed (some, \(index, c) => row (editor, c, index)))
+
+    export form (editor, query) = ui::Ui::dialog ("Commands", ui::Ui::column (listConcat [ui::Ui::field ("Command", query, "Type part of a command's name", PaletteText)] (rows (editor, query))), CloseOutput)
+
+    ready (can, c) = match can.enabled
+        true => Success(value = can.action)
+        false => Error(message = "${c.commandTitle} cannot run now.")
+
+    (** What running the command called `name` does now, or why it does nothing: no such command, or one that
+        cannot run now. *)
+    export chosen (editor, name) = Outcomes::carried (StudioCommands::named name, \c => Outcomes::carried (StudioCommands::doing (editor, name), \can => ready (can, c)))

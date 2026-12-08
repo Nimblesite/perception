@@ -1,0 +1,269 @@
+// [DAW-MODULATORS] Envelope follower E2E journey: closed-form step and decay curves, RMS settling,
+// sensitivity clipping, arbitrary block-split invariance, multichannel linking and refusals.
+import synth::DynamicsMath
+import synth::EnvelopeFollowers
+import synth::LfoShapes
+import synth::Macros
+import synth::MultiEnvelopes
+import synth::Smoothers
+import synth::StepSequencers
+
+followerCfg (r, attack, release, window, detector, sensitivity) = { sampleRate = r, attack = attack, release = release, window = window, detector = detector, sensitivity = sensitivity }
+
+modulatorRates () = [44100.0, 48000.0, 96000.0]
+
+modulatorCuts () = [cuts512, [64, 64, 64, 64, 64, 64, 64, 64], [511, 1]]
+
+controlChunks (cuts, st0, stepFn) =
+    foldChunks (cuts, st0, [], \(_, sz, st) => stepFn (sz, st), \(out, res) => listConcat out res.control)
+
+floorOr (x, fallback) = match floatToInt (floor x)
+    Error _ => fallback
+    Success k => k
+
+expectAt (xs, idx, val) = expect (listGet xs idx ?: -1.0, val)
+
+nearAt (xs, idx, val, tol) = near (listGet xs idx ?: -1.0, val, tol)
+
+followerStepExact r =
+    s = followerCfg (r, 0.01, 0.05, 0.01, 0.0, 1.0)
+    a = DynamicsMath::coefficient (0.01, r)
+    rel = DynamicsMath::coefficient (0.05, r)
+    stepIn = copies (600, 0.8)
+    succeeds (EnvelopeFollowers::follow (stepIn, s), \out =>
+        forEachList ([0, 1, 10, 100, 479, 599], \i => nearAt (out, i, 0.8 * (1.0 - pow (a, toFloat (i + 1))), 0.000000001)))
+    // Instant attack on unit impulse decays at exact r^n.
+    imp = listPrepend (copies (500, 0.0)) 1.0
+    instant = followerCfg (r, 0.0, 0.05, 0.01, 0.0, 1.0)
+    succeeds (EnvelopeFollowers::follow (imp, instant), \out =>
+        expectAt (out, 0, 1.0)
+        forEachList ([1, 10, 50, 200, 500], \i => nearAt (out, i, pow (rel, toFloat i), 0.000000001)))
+
+followerRmsAndSensitivity () =
+    s = followerCfg (rate, 0.005, 0.02, 0.02, 1.0, 1.0)
+    tone = sines (16000, 0.6, 440.0)
+    succeeds (EnvelopeFollowers::follow (tone, s), \out =>
+        nearAt (out, 15999, 0.6 * 0.7071067811865476, 0.01))
+    boosted = followerCfg (rate, 0.0, 0.05, 0.01, 0.0, 4.0)
+    succeeds (EnvelopeFollowers::follow ([0.1, 0.25, 0.5, -0.9], boosted), \out =>
+        nearAt (out, 0, 0.4, 0.000000001)
+        forEachList ([1, 2, 3], \i => expectAt (out, i, 1.0)))
+
+followerChunks (samples, cuts, s) =
+    foldChunks (cuts, EnvelopeFollowers::initial (), [], \(off, sz, st) => EnvelopeFollowers::block (synth::Channels::slice (samples, off, sz), st, s), \(out, res) => listConcat out res.control)
+
+followerPartitions () =
+    samples = twoSines (512, 0.7, 330.0, 0.25, 1100.0)
+    forEachList ([0.0, 0.5, 1.0], \det =>
+        s = followerCfg (rate, 0.003, 0.04, 0.01, det, 1.25)
+        succeeds (EnvelopeFollowers::follow (samples, s), \whole =>
+            forEachList (modulatorCuts (), \cuts =>
+                expect (followerChunks (samples, cuts, s), whole))))
+
+followerLinked () =
+    s = followerCfg (rate, 0.002, 0.05, 0.01, 0.0, 1.0)
+    quiet = sines (1024, 0.2, 440.0)
+    loud = sines (1024, 0.8, 220.0)
+    silent = copies (1024, 0.0)
+    succeeds (EnvelopeFollowers::linked ([quiet, loud], s), \ab =>
+        succeeds (EnvelopeFollowers::linked ([loud, quiet], s), \ba => expect (ba, ab))
+        succeeds (EnvelopeFollowers::linked ([quiet, loud, silent], s), \abc => expect (abc, ab))
+        succeeds (EnvelopeFollowers::follow (quiet, s), \q =>
+            forEachList (toList (range (0, length ab)), \i => expect ((listGet ab i ?: 0.0) >= (listGet q i ?: 1.0), true))))
+
+followerRefusals () =
+    why = "An envelope follower needs a rate of 8 to 384 kHz, attack 0 to 5 s, release 1 ms to 10 s, RMS window 0.1 ms to 1 s, detector 0 (peak) to 1 (RMS) and sensitivity 0 to 16."
+    good = followerCfg (rate, 0.01, 0.05, 0.01, 0.5, 1.0)
+    badConfigs = [good(sampleRate = 4000.0), good(sampleRate = 400000.0), good(attack = -0.01), good(attack = 6.0), good(release = 0.0005), good(release = 11.0), good(window = 0.00005), good(window = 1.5), good(detector = -0.1), good(detector = 1.1), good(sensitivity = -0.1), good(sensitivity = 17.0)]
+    forEachList (badConfigs, \bad => refusedWith (EnvelopeFollowers::follow ([0.5], bad), why))
+    forEachList ([{ level = -0.1, meanSquare = 0.0 }, { level = 0.0, meanSquare = -0.1 }], \badSt =>
+        refusedWith (EnvelopeFollowers::block ([0.5], badSt, good), why))
+    forEachList ([[], [[0.5], [0.5, 0.5]]], \badCh => refusedWith (EnvelopeFollowers::linked (badCh, good), why))
+    refusedWith (EnvelopeFollowers::follow ([floatDiv (0.0, 0.0)], good), finiteWhy)
+    refusedWith (EnvelopeFollowers::linked ([[0.5], [floatDiv (1.0, 0.0)]], good), finiteWhy)
+
+envelopeFollowerJourney () =
+    forEachList (modulatorRates (), followerStepExact)
+    followerRmsAndSensitivity ()
+    followerPartitions ()
+    followerLinked ()
+    followerRefusals ()
+
+// [DAW-MODULATORS] Step sequencer E2E journey: 1 to 64 steps, all 18 note divisions, zero drift at
+// 1000 bars, retrigger vs free-running, exact glide curve, arbitrary block splits and refusals.
+seqCfg (steps, r, tempo, division, glide, origin, retrigger) = { steps = steps, sampleRate = r, tempo = tempo, division = division, glide = glide, origin = origin, retrigger = retrigger }
+
+seqDivisions r =
+    steps = [0.2, 0.8]
+    notes = LfoShapes::noteValues ()
+    forEachList (toList (range (0, length notes)), \div =>
+        note = listGet notes div ?: [1.0, 1.0]
+        num = listGet note 0 ?: 1.0
+        den = listGet note 1 ?: 1.0
+        stepFrames = floatDiv (60.0 * r * num, 120.0 * den)
+        at = match floatToInt (floor stepFrames)
+            Error _ => 2
+            Success n => n
+        before = floatDiv (toFloat (satSub at 2), r)
+        s = seqCfg (steps, r, 120.0, div, 0.0, before, false)
+        succeeds (StepSequencers::run (5, s), \out =>
+            expectAt (out, 0, 0.2)
+            expectAt (out, 1, 0.2)
+            expectAt (out, 3, 0.8)))
+
+seqZeroDriftAndOrigin () =
+    // 1000 bars of 4/4 at 120 BPM = 2000.0 s = exactly 16000 sixteenth notes (division 12: 6000 frames/step at 48 kHz).
+    steps = [0.1, 0.4, 0.7, 1.0]
+    base = seqCfg (steps, rate, 120.0, 12, 0.0, 2000.0, false)
+    succeeds (StepSequencers::run (6002, base), \out =>
+        expectAt (out, 0, 0.1)
+        expectAt (out, 5999, 0.1)
+        expectAt (out, 6000, 0.4))
+    // Retrigger ignores origin and starts on step 0, whereas free-running starts on step 2 at 0.25 s (2 sixteenth steps).
+    offsetFree = base(origin = 0.25)
+    forEachList ([{ cfg = offsetFree, want = 0.7 }, { cfg = offsetFree(retrigger = true), want = 0.1 }], \row =>
+        succeeds (StepSequencers::run (4, row.cfg), \out => expectAt (out, 0, row.want)))
+
+seqGlideAndSizes () =
+    // 64 steps and 1 step both work cleanly.
+    s64 = mapList (toList (range (0, 64)), \i => toFloat i / 63.0)
+    succeeds (StepSequencers::run (64, seqCfg (s64, rate, 120.0, 12, 0.0, 0.0, true)), \out => expectAt (out, 0, 0.0))
+    succeeds (StepSequencers::run (32, seqCfg ([0.6], rate, 120.0, 12, 0.01, 0.0, true)), \out => forEachList (out, \v => near (v, 0.6, 0.000000001)))
+    // Exact exponential glide across step boundary: 120 BPM 32nd-triplet (div 17 = 1/12 beat = 2000 frames at 48 kHz).
+    glide = 0.01
+    g = DynamicsMath::coefficient (glide, rate)
+    s = seqCfg ([0.2, 0.8], rate, 120.0, 17, glide, 0.0, true)
+    succeeds (StepSequencers::run (2200, s), \out =>
+        // Frame 0 starts cleanly at step 0 without ramping from 0.
+        expectAt (out, 0, 0.2)
+        expectAt (out, 1999, 0.2)
+        forEachList ([1, 10, 50, 199], \k =>
+            want = 0.2 * pow (g, toFloat k) + 0.8 * (1.0 - pow (g, toFloat k))
+            nearAt (out, satAdd 1999 k, want, 0.000000001)))
+
+seqChunks (cuts, s) = controlChunks (cuts, StepSequencers::initial (), \(size, st) => StepSequencers::block (size, st, s))
+
+seqPartitions () =
+    forEachList ([0.0, 0.02], \glide =>
+        s = seqCfg ([0.1, 0.9, 0.3, 0.7], rate, 150.0, 17, glide, 0.0, true)
+        succeeds (StepSequencers::run (2500, s), \whole =>
+            forEachList ([[1, 3, 7, 13, 31, 64, 127, 2254], [500, 500, 500, 500, 500], [2499, 1]], \cuts =>
+                expect (seqChunks (cuts, s), whole))))
+
+seqRefusals () =
+    why = "A step sequencer needs 1 to 64 steps in 0 to 1, a rate of 8 to 384 kHz, tempo 20 to 400 BPM, division 0 to 17, glide 0 to 5 s, origin 0 to 86400 s and a non-negative frame count."
+    good = seqCfg ([0.2, 0.8], rate, 120.0, 6, 0.0, 0.0, true)
+    s65 = mapList (toList (range (0, 65)), \_ => 0.5)
+    bad = [good(steps = []), good(steps = s65), good(steps = [-0.1]), good(steps = [1.1]), good(steps = [floatDiv (0.0, 0.0)]), good(sampleRate = 4000.0), good(tempo = 19.0), good(tempo = 401.0), good(division = -1), good(division = 18), good(glide = -0.01), good(glide = 6.0), good(origin = -1.0), good(origin = 90000.0)]
+    forEachList (bad, \c => refusedWith (StepSequencers::run (8, c), why))
+    refusedWith (StepSequencers::run (-1, good), why)
+    refusedWith (StepSequencers::block (4, { value = -0.1, frames = 0, started = false }, good), why)
+    refusedWith (StepSequencers::block (4, { value = 0.5, frames = -1, started = true }, good), why)
+
+stepSequencerJourney () =
+    forEachList (modulatorRates (), seqDivisions)
+    seqZeroDriftAndOrigin ()
+    seqGlideAndSizes ()
+    seqPartitions ()
+    seqRefusals ()
+
+// [DAW-MODULATORS] Multi-segment envelope E2E journey: closed-form curved segments across three rates,
+// forward sustain looping over multiple cycles, click-free mid-loop release, legato retrigger,
+// arbitrary block-split invariance and refusals.
+seg (target, duration, curve) = { target = target, duration = duration, curve = curve }
+
+multiCfg (r, segments, sustain, loopStart, loopEnd) = { sampleRate = r, segments = segments, sustain = sustain, loopStart = loopStart, loopEnd = loopEnd }
+
+multiExactCurve r =
+    forEachList ([-1.0, 0.0, 1.0], \curve =>
+        c = multiCfg (r, [seg (1.0, 0.01, curve), seg (0.4, 0.01, curve), seg (0.0, 0.01, curve)], 1, -1, -1)
+        n = floorOr (0.01 * r, 100)
+        succeeds (MultiEnvelopes::block (satAdd n 10, MultiEnvelopes::noteOn (MultiEnvelopes::initial ()), c), \atk =>
+            forEachList ([1, 20, 100, satSub n 1], \i =>
+                t = floatDiv (toFloat i, 0.01 * r)
+                nearAt (atk.control, satSub i 1, pow (t, pow (4.0, curve)), 0.000001))
+            nearAt (atk.control, satSub n 1, 1.0, 0.000001)))
+
+multiLoopAndRelease () =
+    // Attack 2 ms -> 1.0, loop segment 1 (2 ms -> 0.2) and segment 2 (2 ms -> 0.8), release segment 3 (4 ms -> 0.0).
+    // At 48 kHz: 2 ms = 96 samples, 4 ms = 192 samples.
+    c = multiCfg (rate, [seg (1.0, 0.002, 0.0), seg (0.2, 0.002, 0.0), seg (0.8, 0.002, 0.0), seg (0.0, 0.004, 0.0)], 2, 1, 2)
+    // Attack (96) + 3 full loop cycles (3 * 192 = 576) + half of segment 1 (48) = 720 samples.
+    succeeds (MultiEnvelopes::block (720, MultiEnvelopes::noteOn (MultiEnvelopes::initial ()), c), \held =>
+        // End of attack at sample 95 is 1.0; troughs at 191, 383, 575 are 0.2; peaks at 287, 479, 671 are 0.8.
+        nearAt (held.control, 95, 1.0, 0.000001)
+        forEachList ([191, 383, 575], \i => nearAt (held.control, i, 0.2, 0.000001))
+        forEachList ([287, 479, 671], \i => nearAt (held.control, i, 0.8, 0.000001))
+        // Mid-loop at sample 719 (halfway from 0.8 down to 0.2 = 0.5).
+        near (held.next.level, 0.5, 0.00001)
+        // Release from mid-loop starts smoothly at 0.5 (no click!) and reaches 0.0 after 192 samples.
+        released = MultiEnvelopes::noteOff (c, held.next)
+        succeeds (MultiEnvelopes::block (200, released, c), \tail =>
+            nearAt (tail.control, 0, 0.5 * (1.0 - 1.0 / 192.0), 0.0001)
+            nearAt (tail.control, 95, 0.25, 0.0001)
+            nearAt (tail.control, 191, 0.0, 0.000001)
+            expect (tail.next.active, false)))
+
+multiLegatoAndPartitions () =
+    c = multiCfg (rate, [seg (1.0, 0.004, 0.0), seg (0.5, 0.004, 0.0), seg (0.0, 0.004, 0.0)], 1, -1, -1)
+    // Legato retrigger from 0.6 starts attack at 0.6, not 0.0.
+    mid = { active = true, released = true, segment = 2, elapsed = 0.0, from = 0.6, level = 0.6 }
+    succeeds (MultiEnvelopes::block (96, MultiEnvelopes::noteOn mid, c), \retrig =>
+        nearAt (retrig.control, 0, 0.6 + 0.4 / 192.0, 0.0001)
+        nearAt (retrig.control, 95, 0.8, 0.0001))
+    // Arbitrary block splits are bit-identical across attack + loop.
+    looped = multiCfg (rate, [seg (1.0, 0.002, -0.5), seg (0.3, 0.002, 0.5), seg (0.9, 0.002, 0.0), seg (0.0, 0.004, 0.0)], 2, 1, 2)
+    start = MultiEnvelopes::noteOn (MultiEnvelopes::initial ())
+    succeeds (MultiEnvelopes::block (512, start, looped), \whole =>
+        forEachList (modulatorCuts (), \cuts =>
+            expect (controlChunks (cuts, start, \(size, st) => MultiEnvelopes::block (size, st, looped)), whole.control)))
+
+multiRefusals () =
+    why = "A multi-segment envelope needs 1 to 32 valid segments (target 0 to 1, duration 0 to 3600 s, curve -1 to 1), rate 8 to 384 kHz, valid sustain and positive-duration loop indices, and non-negative frames."
+    okSeg = seg (0.5, 0.01, 0.0)
+    good = multiCfg (rate, [okSeg, seg (0.0, 0.01, 0.0)], 0, -1, -1)
+    tooMany = copies (33, okSeg)
+    bad = [good(segments = []), good(segments = tooMany), good(sampleRate = 4000.0), good(segments = [seg (-0.1, 0.01, 0.0)]), good(segments = [seg (1.1, 0.01, 0.0)]), good(segments = [seg (0.5, -0.01, 0.0)]), good(segments = [seg (0.5, 0.01, 1.5)]), good(segments = [okSeg], sustain = 1), good(sustain = 1, loopStart = 1, loopEnd = 0), good(loopStart = 0, loopEnd = 1), good(sustain = 1, loopStart = 0), good(segments = [seg (1.0, 0.0, 0.0), seg (0.5, 0.0, 0.0)], sustain = 1, loopStart = 0, loopEnd = 1)]
+    forEachList (bad, \c => refusedWith (MultiEnvelopes::block (4, MultiEnvelopes::initial (), c), why))
+    refusedWith (MultiEnvelopes::block (-1, MultiEnvelopes::initial (), good), why)
+    refusedWith (MultiEnvelopes::block (4, { active = true, released = false, segment = 5, elapsed = 0.0, from = 0.0, level = 0.0 }, good), why)
+
+multiEnvelopeJourney () =
+    forEachList (modulatorRates (), multiExactCurve)
+    multiLoopAndRelease ()
+    multiLegatoAndPartitions ()
+    multiRefusals ()
+
+// [DAW-MODULATORS] Macro knobs as modulation sources: linear and one-pole smoothing across three rates,
+// unipolar and bipolar outputs, monotone forward and inverted curves, arbitrary block splits and refusals.
+macroStreamRates r =
+    lin = synth::SmootherConfig(sampleRate = r, time = 0.01, linear = true)
+    n = floorOr (0.01 * r, 100)
+    succeeds (Macros::stream (satAdd n 5, Smoothers::initial 0.0, 1.0, lin, false), \uni =>
+        nearAt (uni.control, 0, floatDiv (1.0, 0.01 * r), 0.000001)
+        nearAt (uni.control, satSub n 1, 1.0, 0.00001)
+        expectAt (uni.control, satAdd n 4, 1.0)
+        succeeds (Macros::curved (uni.control, 200.0, 2200.0, 2.0), \fwd =>
+            succeeds (Macros::curved (uni.control, 1.0, 0.0, 0.5), \inv =>
+                nearAt (fwd, satSub n 1, 2200.0, 0.01)
+                nearAt (inv, satSub n 1, 0.0, 0.001))))
+    succeeds (Macros::stream (satAdd n 5, Smoothers::initial 0.0, 1.0, lin, true), \bi =>
+        nearAt (bi.control, satSub n 1, 1.0, 0.00001)
+        expect ((listGet bi.control 0 ?: 0.0) < -0.9, true))
+
+macroPartitionsAndRefusals () =
+    sm = synth::SmootherConfig(sampleRate = rate, time = 0.005, linear = false)
+    succeeds (Macros::stream (512, Smoothers::initial 0.1, 0.9, sm, false), \whole =>
+        forEachList (modulatorCuts (), \cuts =>
+            expect (controlChunks (cuts, Smoothers::initial 0.1, \(size, st) => Macros::stream (size, st, 0.9, sm, false)), whole.control)))
+    streamWhy = "A macro modulation source needs a non-negative frame count, amount and state in 0 to 1, and valid smoothing."
+    curveWhy = "A macro curve needs an exponent of 0.25 to 4.0, finite endpoints and control amounts in 0 to 1."
+    forEachList ([{ n = -1, s = 0.0, a = 0.5 }, { n = 4, s = -0.1, a = 0.5 }, { n = 4, s = 0.0, a = 1.1 }], \b =>
+        refusedWith (Macros::stream (b.n, Smoothers::initial b.s, b.a, sm, false), streamWhy))
+    refusedWith (Macros::stream (4, Smoothers::initial 0.0, 0.5, synth::SmootherConfig(sampleRate = rate, time = 0.0, linear = true), false), "Smoothing time must be 0.1 ms to 10 s at a valid rate.")
+    forEachList ([{ xs = [0.5], lo = 0.0, e = 0.2 }, { xs = [0.5], lo = 0.0, e = 4.5 }, { xs = [-0.1], lo = 0.0, e = 1.0 }, { xs = [1.1], lo = 0.0, e = 1.0 }, { xs = [0.5], lo = floatDiv (0.0, 0.0), e = 1.0 }], \b =>
+        refusedWith (Macros::curved (b.xs, b.lo, 1.0, b.e), curveWhy))
+
+macroSourceJourney () =
+    forEachList (modulatorRates (), macroStreamRates)
+    macroPartitionsAndRefusals ()

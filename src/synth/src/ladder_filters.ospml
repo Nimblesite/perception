@@ -1,0 +1,128 @@
+// [SYNTH-DSP] Zero-Delay Feedback (ZDF / TPT) 4-pole nonlinear transistor ladder filter
+// (Zavalishin VA Filter Design): 4 cascaded TPT 1-pole integrators with algebraic zero-delay
+// feedback, tanh drive & feedback saturation for bounded self-oscillation, passband bass
+// compensation, Oberheim pole-mix modes (LP24/LP12/BP24/HP24) and audio-rate FM stability.
+namespace synth
+
+(** Zero-Delay Feedback 4-pole nonlinear transistor ladder filter with self-oscillation,
+    passband bass compensation, four pole-mix modes and audio-rate cutoff modulation [SYNTH-DSP]. *)
+module LadderFilters
+    why = "A ladder filter needs rate 8 to 384 kHz, cutoff 10 Hz to 0.45 of rate, resonance 0 to 4.5, drive 0.1 to 10 and bassComp 0 to 1."
+
+    modWhy = "Modulated ladder block needs equal-length finite input and valid cutoff lists."
+
+    (** Zero initial energy across all four integrator stages [SYNTH-DSP].
+    # Examples
+    ```osprey
+    print "${LadderFilters::initial}"
+    ```
+    ```output
+    { s1: 0.0, s2: 0.0, s3: 0.0, s4: 0.0 }
+    ```
+    *)
+    export initial = LadderState(s1 = 0.0, s2 = 0.0, s3 = 0.0, s4 = 0.0)
+
+    validCutoff (cutoff, rate) = cutoff >= 10.0 && cutoff <= rate * 0.45
+
+    validConfig (c: LadderConfig) = Ranges::audioRate c.sampleRate && validCutoff (c.cutoff, c.sampleRate) && Ranges::allWithin [[c.resonance, 0.0, 4.5], [c.drive, 0.1, 10.0], [c.bassComp, 0.0, 1.0]]
+
+    (** Validate a `LadderConfig` before streaming [SYNTH-DSP].
+    # Examples
+    ```osprey
+    cfg = LadderConfig(sampleRate = 48000.0, cutoff = 1000.0, resonance = 1.0, drive = 1.0, bassComp = 0.5, mode = LadderLp24)
+    print "${Outcomes::carried (LadderFilters::configure cfg, \c => Success(value = c.cutoff))} ${LadderFilters::configure (cfg(resonance = 6.0))}"
+    ```
+    ```output
+    Success(1000.0) Error(InvalidConfiguration { detail: "A ladder filter needs rate 8 to 384 kHz, cutoff 10 Hz to 0.45 of rate, resonance 0 to 4.5, drive 0.1 to 10 and bassComp 0 to 1." })
+    ```
+    *)
+    export configure (c: LadderConfig) = Outcomes::requiring (validConfig c, \() => c, InvalidConfiguration(detail = why))
+
+    poleMix (mode, u, y1, y2, y3, y4) = match mode
+        LadderLp24 => y4
+        LadderLp12 => y2
+        LadderBp24 => 4.0 * (y2 - 2.0 * y3 + y4)
+        LadderHp24 => u - 4.0 * y1 + 6.0 * y2 - 4.0 * y3 + y4
+
+    stepCore (held, x, c, gGain) =
+        g2 = gGain * gGain
+        g3 = g2 * gGain
+        g4 = g2 * g2
+        fb = g3 * held.s1 + g2 * held.s2 + gGain * held.s3 + held.s4
+        comp = 1.0 + c.bassComp * 0.5 * c.resonance
+        driven = NonlinearMath::tanh (c.drive * comp * x)
+        u = floatDiv (driven - c.resonance * NonlinearMath::tanh fb, 1.0 + c.resonance * g4)
+        v1 = (u - held.s1) * gGain
+        y1 = v1 + held.s1
+        v2 = (y1 - held.s2) * gGain
+        y2 = v2 + held.s2
+        v3 = (y2 - held.s3) * gGain
+        y3 = v3 + held.s3
+        v4 = (y3 - held.s4) * gGain
+        y4 = v4 + held.s4
+        out = floatDiv (poleMix (c.mode, u, y1, y2, y3, y4), c.drive)
+        LadderSample(sample = out, next = LadderState(s1 = y1 + v1, s2 = y2 + v2, s3 = y3 + v3, s4 = y4 + v4))
+
+    gFor (cutoff, rate) =
+        g = VoiceMath::warped (cutoff, rate)
+        floatDiv (g, 1.0 + g)
+
+    (** Advance one sample through the validated ZDF 4-pole ladder filter [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = LadderConfig(sampleRate = 48000.0, cutoff = 1000.0, resonance = 0.0, drive = 1.0, bassComp = 0.0, mode = LadderLp24)
+    print "${arithmetic (\() => (LadderFilters::next (cfg, LadderFilters::initial, 0.0)).sample)}"
+    ```
+    ```output
+    0.0
+    ```
+    *)
+    export next (c: LadderConfig, held: LadderState, input) = stepCore (held, input, c, gFor (c.cutoff, c.sampleRate))
+
+    validState (held: LadderState) =
+        bound = pow (10.0, 30.0)
+        lo = -1.0 * bound
+        Ranges::allWithin [[held.s1, lo, bound], [held.s2, lo, bound], [held.s3, lo, bound], [held.s4, lo, bound]]
+
+    (** Stream a block of samples through the ZDF ladder filter with constant cutoff, bit-identical
+        across arbitrary block splits [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = LadderConfig(sampleRate = 48000.0, cutoff = 1000.0, resonance = 0.0, drive = 1.0, bassComp = 0.0, mode = LadderLp24)
+    print "${arithmetic (\() => Outcomes::carried (LadderFilters::block ([0.0, 0.0], LadderFilters::initial, cfg), \r => Success(value = r.samples)))}"
+    ```
+    ```output
+    Success([0.0, 0.0])
+    ```
+    *)
+    export block (samples, held: LadderState, c: LadderConfig) = Ranges::guard (validConfig c && validState held, why, \() =>
+        Channels::finite ([samples], \() =>
+            gGain = gFor (c.cutoff, c.sampleRate)
+            Channels::streamMono (samples, held, \(st, x) => stepCore (st, x, c, gGain))))
+
+    (** Stream a block with per-sample audio-rate cutoff modulation `cutoffs` (Hz), unconditionally
+        stable even under extreme audio-rate FM sweeps [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = LadderConfig(sampleRate = 48000.0, cutoff = 1000.0, resonance = 2.0, drive = 1.0, bassComp = 0.5, mode = LadderLp24)
+    print "${arithmetic (\() => Outcomes::carried (LadderFilters::blockModulated ([0.0, 0.0], [500.0, 4000.0], LadderFilters::initial, cfg), \r => Success(value = r.samples)))}"
+    ```
+    ```output
+    Success([0.0, 0.0])
+    ```
+    *)
+    export blockModulated (samples, cutoffs, held: LadderState, c: LadderConfig) = Ranges::guard (validConfig c && validState held && length samples == length cutoffs && Ranges::every (cutoffs, \f => validCutoff (f, c.sampleRate)), modWhy, \() =>
+        Channels::finite ([samples], \() =>
+            Channels::streamIndexed (length samples, held, \(st, i) => stepCore (st, listGet samples i ?: 0.0, c, gFor (listGet cutoffs i ?: c.cutoff, c.sampleRate)))))

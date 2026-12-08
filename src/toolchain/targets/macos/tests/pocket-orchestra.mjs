@@ -462,7 +462,7 @@ function runNativeFixture(fixture, audioSource, timeout) {
   const host = 'src/toolchain/hosts/swift/orchestra'
   execFileSync('swiftc', ['-O', '-warnings-as-errors', '-import-objc-header', `${out}/bridge.h`,
     `${host}/AudioModels.swift`, `${host}/Effects.swift`, audioSource, `${fixture}/main.swift`,
-    `${out}/audio_ring.o`, `${out}/libOrchestraKernel.a`, 'src/toolchain/compiler/bin/libosprey_runtime_macos_arc.a',
+    `${out}/audio_ring.o`, `${out}/libOrchestraKernel.a`, `${out}/libosprey_runtime_macos_arc.a`,
     '-framework', 'AVFoundation', '-framework', 'Metal', '-framework', 'CoreGraphics', '-framework', 'AppKit',
     '-o', `${fixture}/verify`], { stdio: 'inherit', timeout: 60000 })
   execFileSync(`${fixture}/verify`, [], { stdio: 'inherit', timeout })

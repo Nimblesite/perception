@@ -1,0 +1,170 @@
+// [DAW-MIX-BUS] Zero-latency uniformly partitioned FFT overlap-add stereo convolution engine
+// for impulse-response reverbs and guitar-cabinet IRs, built directly on Ffts and SpectralMath.
+namespace synth
+
+(** Zero-latency partitioned FFT overlap-add stereo IR convolver [DAW-MIX-BUS]. *)
+module Convolvers
+    blockSizes = [64, 128, 256, 512, 1024, 2048]
+
+    cfgWhy = "A convolver needs rate 8 to 384 kHz, blockSize power-of-two 64 to 2048, preDelayMs 0 to 250 and mix 0 to 1."
+
+    irWhy = "An impulse response needs 1 or 2 aligned finite channels of 1 to 16384 samples."
+
+    audioWhy = "Convolution requires 1 or 2 aligned finite audio channels compatible with the prepared IR."
+
+    hallWhy = "A synthetic hall IR needs rate 8 to 384 kHz, decaySec 0.05 to 2.0 and damping 0 to 1."
+
+    zeroComplex () = Complex(re = 0.0, im = 0.0)
+
+    validConfig (c: ConvolverConfig) = Ranges::audioRate c.sampleRate && listContains blockSizes c.blockSize && Ranges::allWithin [[c.preDelayMs, 0.0, 250.0], [c.mix, 0.0, 1.0]]
+
+    validIr irChannels =
+        n = length irChannels
+        frames = Channels::frames irChannels
+        (n == 1 || n == 2) && Channels::aligned irChannels && frames >= 1 && frames <= 16384
+
+    channelEnergy xs = foldList (xs, 0.0, \(acc, x) => acc + (x + 0.0) * (x + 0.0))
+
+    normalizeIr (irChannels, enabled) = match enabled
+        false => irChannels
+        true =>
+            total = foldList (irChannels, 0.0, \(acc, ch) => acc + channelEnergy ch)
+            meanE = floatDiv (total, toFloat (length irChannels))
+            match meanE <= 0.000000000001
+                true => irChannels
+                false =>
+                    scale = floatDiv (1.0, sqrt meanE)
+                    mapList (irChannels, \ch => mapList (ch, \x => x * scale))
+
+    padTo (xs, target) = listConcat xs (Sequences::zeros (satSub target (length xs)))
+
+    partitionCount (total, block) = intDiv (satAdd total (satSub block 1)) block
+
+    fftChannel (samples, blockSize) =
+        fftSize = satAdd blockSize blockSize
+        count = partitionCount (length samples, blockSize)
+        Outcomes::every (toList (range (0, count)), \p => Ffts::forward (padTo (Channels::slice (samples, p * blockSize, blockSize), fftSize)))
+
+    (** Prepare a mono or stereo impulse response for partitioned FFT convolution: applies optional
+        energy normalization and pre-delay, then transforms each partition via `Ffts::forward` [DAW-MIX-BUS].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = ConvolverConfig(sampleRate = 48000.0, blockSize = 64, preDelayMs = 0.0, normalize = false, mix = 1.0)
+    print "${arithmetic (\() => Outcomes::carried (Convolvers::prepare ([[1.0]], cfg), \ir => Success(value = ir.irFrames)))}"
+    ```
+    ```output
+    Success(1)
+    ```
+    *)
+    export prepare (irChannels, c: ConvolverConfig) = match validConfig c
+        false => Error(message = InvalidConfiguration(detail = cfgWhy))
+        true => match validIr irChannels
+            false => Error(message = IncompatibleLayout(detail = irWhy))
+            true => Channels::finite (irChannels, \() =>
+                normed = normalizeIr (irChannels, c.normalize)
+                preSamples = floatToInt (floor (floatDiv (c.preDelayMs * c.sampleRate, 1000.0) + 0.5)) ?: 0
+                lead = Sequences::zeros preSamples
+                delayed = mapList (normed, \ch => listConcat lead ch)
+                irFrames = Channels::frames delayed
+                Outcomes::carried (Outcomes::every (delayed, \ch => fftChannel (ch, c.blockSize)), \parts =>
+                    Success(value = ConvolverIr(blockSize = c.blockSize, irFrames = irFrames, partitions = parts))))
+
+    mulAccBin (acc, x, h) =
+        Complex(re = acc.re + SpectralMath::productRe (x.re, x.im, h.re, h.im), im = acc.im + SpectralMath::productIm (x.re, x.im, h.re, h.im))
+
+    mulAddSpectrum (accSpec, xSpec, hSpec) =
+        z = zeroComplex ()
+        mapList (toList (range (0, length accSpec)), \k =>
+            mulAccBin (listGet accSpec k ?: z, listGet xSpec k ?: z, listGet hSpec k ?: z))
+
+    accPartition (acc, xSpecs, hSpecs, blockIdx, p) = match blockIdx >= p && satSub blockIdx p < length xSpecs
+        false => acc
+        true => mulAddSpectrum (acc, listGet xSpecs (satSub blockIdx p) ?: [], listGet hSpecs p ?: [])
+
+    convolveBlock (xSpecs, hSpecs, blockIdx, binsCount) =
+        z = zeroComplex ()
+        zeroSpec = mapList (toList (range (0, binsCount)), \_ => z)
+        foldList (toList (range (0, length hSpecs)), zeroSpec, \(acc, p) => accPartition (acc, xSpecs, hSpecs, blockIdx, p))
+
+    addLists (a, b) = mapList (toList (range (0, length a)), \i => (listGet a i ?: 0.0) + (listGet b i ?: 0.0))
+
+    convolveOne (dry, hSpecs, blockSize, totalOut, mix) =
+        fftSize = satAdd blockSize blockSize
+        binsCount = satAdd blockSize 1
+        outBlocks = partitionCount (totalOut, blockSize)
+        Outcomes::carried (fftChannel (dry, blockSize), \xSpecs =>
+            Outcomes::carried (Outcomes::every (toList (range (0, outBlocks)), \m => Ffts::inverse (convolveBlock (xSpecs, hSpecs, m, binsCount), fftSize)), \timeBlocks =>
+                done = foldList (timeBlocks, { overlap = Sequences::zeros blockSize, out = [] }, \(acc, blk) =>
+                    head = addLists (Sequences::take (blk, blockSize), acc.overlap)
+                    { overlap = Sequences::drop (blk, blockSize), out = listConcat acc.out head })
+                wetFull = Sequences::take (done.out, totalOut)
+                nDry = length dry
+                mixed = mapList (toList (range (0, nDry)), \i => Interpolation::linear (listGet dry i ?: 0.0, listGet wetFull i ?: 0.0, mix))
+                tail = mapList (Sequences::drop (wetFull, nDry), \w => w * mix)
+                Success(value = { main = mixed, tail = tail })))
+
+    irForChannel (parts, idx) = match length parts == 1
+        true => listGet parts 0 ?: []
+        false => listGet parts idx ?: []
+
+    (** Convolve 1 or 2 aligned audio channels with a prepared mono or stereo `ConvolverIr`,
+        returning wet/dry blended `channels` and the full unclipped reverb `tail` [DAW-MIX-BUS].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = ConvolverConfig(sampleRate = 48000.0, blockSize = 64, preDelayMs = 0.0, normalize = false, mix = 1.0)
+    print "${arithmetic (\() => Outcomes::carried (Convolvers::prepare ([[1.0]], cfg), \ir => Outcomes::carried (Convolvers::convolve ([[0.5, -0.25]], ir, cfg), \r => Success(value = length (listGet r.channels 0 ?: [])))))}"
+    ```
+    ```output
+    Success(2)
+    ```
+    *)
+    export convolve (channels, ir: ConvolverIr, c: ConvolverConfig) = match validConfig c
+        false => Error(message = InvalidConfiguration(detail = cfgWhy))
+        true =>
+            nCh = length channels
+            nIr = length ir.partitions
+            compatible = (nCh == 1 || nCh == 2) && Channels::aligned channels && (nIr == 1 || nIr == nCh) && ir.irFrames >= 1 && ir.blockSize == c.blockSize
+            match compatible
+                false => Error(message = IncompatibleLayout(detail = audioWhy))
+                true => Channels::finite (channels, \() =>
+                    nDry = Channels::frames channels
+                    totalOut = satAdd nDry (satSub ir.irFrames 1)
+                    Outcomes::carried (Outcomes::every (toList (range (0, nCh)), \k => convolveOne (listGet channels k ?: [], irForChannel (ir.partitions, k), ir.blockSize, totalOut, c.mix)), \rows =>
+                        Success(value = ConvolverResult(channels = mapList (rows, \r => r.main), tail = mapList (rows, \r => r.tail)))))
+
+    hallChannel (frames, tau, damp, seed, ch) =
+        done = foldList (toList (range (0, frames)), { lp = 0.0, out = [] }, \(acc, i) =>
+            env = exp (-6.907755278982137 * floatDiv (toFloat i, tau))
+            raw = Channels::signedNoise (seed, ch, i) * env
+            y = (1.0 - damp) * raw + damp * acc.lp
+            { lp = y, out = listPrepend acc.out y })
+        listReverse done.out
+
+    (** Synthesize a deterministic decorrelated stereo exponentially-decaying hall impulse response
+        (`[leftIr, rightIr]`) with RT60 `decaySec` and HF `damping` [DAW-MIX-BUS].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (Convolvers::syntheticHall (8000.0, 0.05, 0.3, 1), \ir => Success(value = length ir)))}"
+    ```
+    ```output
+    Success(2)
+    ```
+    *)
+    export syntheticHall (sampleRate, decaySec, damping, seed) = match Ranges::audioRate sampleRate && Ranges::within (decaySec, 0.05, 2.0) && Ranges::within (damping, 0.0, 1.0)
+        false => Error(message = InvalidConfiguration(detail = hallWhy))
+        true =>
+            frames = floatToInt (floor (FitMath::clip (decaySec * sampleRate, 64.0, 16384.0))) ?: 64
+            tau = decaySec * sampleRate
+            Success(value = [hallChannel (frames, tau, damping, seed, 0), hallChannel (frames, tau, damping, seed, 1)])

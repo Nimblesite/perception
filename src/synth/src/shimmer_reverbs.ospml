@@ -1,0 +1,112 @@
+// [SYNTH-DSP] Stereo 4-line Householder FDN shimmer reverb with dual-tap Hann-windowed pitch
+// shifting inside the feedback tank (octave-up / fifth / sub-octave shimmer) and streaming stereo state.
+namespace synth
+
+(** Stereo shimmer reverb pairing a 4-line Householder FDN tank with a click-free dual-tap Hann
+    pitch shifter inside the feedback loop, mathematically guaranteed stable across all settings [SYNTH-DSP]. *)
+module ShimmerReverbs
+    tau = 6.283185307179586
+
+    baseLengths = [251, 353, 467, 587]
+
+    shifterWindow = 512
+
+    why = "A shimmer reverb needs rate 8 to 384 kHz, size 0.5 to 2, decay 0.1 to 30 s, damping 0 to 0.95, shimmer 0 to 1, shiftSemitones -12 to 12, width 0 to 1 and mix 0 to 1."
+
+    stateWhy = "A shimmer reverb block requires two aligned finite stereo channels and a 4-line shimmer state."
+
+    validConfig (c: ShimmerConfig) = Ranges::audioRate c.sampleRate && Ranges::allWithin [[c.size, 0.5, 2.0], [c.decay, 0.1, 30.0], [c.damping, 0.0, 0.95], [c.shimmer, 0.0, 1.0], [c.shiftSemitones, -12.0, 12.0], [c.width, 0.0, 1.0], [c.mix, 0.0, 1.0]]
+
+    (** Lush +12 semitone octave-up stereo shimmer preset [SYNTH-DSP].
+    # Examples
+    ```osprey
+    print "${(ShimmerReverbs::cathedral 48000.0).shiftSemitones}"
+    ```
+    ```output
+    12.0
+    ```
+    *)
+    export cathedral sampleRate = ShimmerConfig(sampleRate = sampleRate, size = 1.0, decay = 4.0, damping = 0.25, shimmer = 0.5, shiftSemitones = 12.0, width = 1.0, mix = 0.5)
+
+    lineDelay (c: ShimmerConfig, base) = FitMath::clip (toFloat base * c.size * floatDiv (c.sampleRate, 48000.0), 4.0, 48000.0)
+
+    lineCap (c: ShimmerConfig, base) = satAdd (floatToInt (ceil (toFloat base * 2.0 * floatDiv (c.sampleRate, 48000.0))) ?: 1024) 4
+
+    (** Allocate silent initial 4-line FDN + pitch-shifter state for `c` [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (ShimmerReverbs::initial (ShimmerReverbs::cathedral 48000.0), \st => Success(value = length st.lines)))}"
+    ```
+    ```output
+    Success(4)
+    ```
+    *)
+    export initial (c: ShimmerConfig) = Ranges::guard (validConfig c, why, \() =>
+        Outcomes::carried (Outcomes::every (baseLengths, \b => DelayLines::prepare (lineCap (c, b))), \lines =>
+            Outcomes::carried (DelayLines::prepare (satAdd shifterWindow 4), \sLine =>
+                Success(value = ShimmerState(lines = lines, damped = [0.0, 0.0, 0.0, 0.0], shifterLine = sLine, shifterPhase = 0.0)))))
+
+    wrapUnit x = x - floor x
+
+    hannAt p = 0.5 - 0.5 * cos (tau * p)
+
+    stepShifter (line, phase, x, phaseStep) =
+        span = toFloat (satSub shifterWindow 2)
+        pA = phase
+        pB = wrapUnit (phase + 0.5)
+        a = DelayLines::tap (line, 1.0 + pA * span) ?: 0.0
+        b = DelayLines::tap (line, 1.0 + pB * span) ?: 0.0
+        sig = a * hannAt pA + b * hannAt pB
+        { line = DelayLines::push (line, PhysicalMath::flushed x), phase = wrapUnit (phase + phaseStep), sig = sig }
+
+    emptyLine () = DelayLine(samples = [0.0, 0.0])
+
+    tapAll (lines, delays) = mapList (toList (range (0, 4)), \k =>
+        DelayLines::tap (listGet lines k ?: emptyLine (), listGet delays k ?: 4.0) ?: 0.0)
+
+    stepFrame (st: ShimmerState, inL, inR, delays, gains, phaseStep, c: ShimmerConfig) =
+        vs = tapAll (st.lines, delays)
+        v0 = listGet vs 0 ?: 0.0
+        v1 = listGet vs 1 ?: 0.0
+        v2 = listGet vs 2 ?: 0.0
+        v3 = listGet vs 3 ?: 0.0
+        wid = Channels::stereoWidth (0.5 * (v0 + v2 - v1 - v3), 0.5 * (v0 - v2 + v1 - v3), c.width)
+        sh = stepShifter (st.shifterLine, st.shifterPhase, 0.25 * (v0 + v1 + v2 + v3), phaseStep)
+        damped = Sequences::combined (vs, st.damped, \(v, prev) => NonlinearMath::damp (v, prev, c.damping))
+        fb = Sequences::combined (damped, gains, \(d, g) => Interpolation::linear (d, sh.sig, c.shimmer) * g)
+        mixed = FeedbackMatrices::householder fb
+        inj = [0.5 * inL, 0.5 * inR, 0.5 * inL, -0.5 * inR]
+        nextLines = mapList (toList (range (0, 4)), \k =>
+            line = listGet st.lines k ?: emptyLine ()
+            DelayLines::push (line, PhysicalMath::flushed ((listGet inj k ?: 0.0) + (listGet mixed k ?: 0.0))))
+        { next = ShimmerState(lines = nextLines, damped = damped, shifterLine = sh.line, shifterPhase = sh.phase), left = Interpolation::linear (inL, wid.left, c.mix), right = Interpolation::linear (inR, wid.right, c.mix) }
+
+    runBlock (channels, prior, c) =
+        delays = mapList (baseLengths, \b => lineDelay (c, b))
+        gains = mapList (delays, \d => PhysicalMath::decayGain (c.decay, d, c.sampleRate))
+        ratio = pow (2.0, floatDiv (c.shiftSemitones, 12.0))
+        phaseStep = floatDiv (1.0 - ratio, toFloat shifterWindow)
+        Channels::streamStereo (channels, prior, \(st, l, r) => stepFrame (st, l, r, delays, gains, phaseStep, c))
+
+    (** Stream one stereo `[left, right]` block through the shimmer reverb, bit-identical across arbitrary
+        block splits [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    base = ShimmerReverbs::cathedral 48000.0
+    cfg = base(mix = 0.0)
+    print "${arithmetic (\() => Outcomes::carried (ShimmerReverbs::initial cfg, \st => Outcomes::carried (ShimmerReverbs::block ([[0.5], [-0.25]], st, cfg), \r => Success(value = r.channels))))}"
+    ```
+    ```output
+    Success([[0.5], [-0.25]])
+    ```
+    *)
+    export block (channels, prior: ShimmerState, c: ShimmerConfig) =
+        Channels::checkedBlock (validConfig c, why, Channels::aligned channels && length channels == 2 && length prior.lines == 4 && length prior.damped == 4, stateWhy, channels, \() => runBlock (channels, prior, c))

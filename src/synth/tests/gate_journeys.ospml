@@ -1,0 +1,63 @@
+// [DAW-DYNAMICS] Gates E2E journey: threshold opening, hysteresis preventing chatter, hold window,
+// floor attenuation cap, gentle downward expansion ratio, sidechain HPF rejecting sub-bass rumble,
+// multichannel stereo linking, bit-identical block splitting and refusals.
+import synth::Gates
+
+gateConfig (thresh, hyst, ratio, floorDb, hold, hp) = synth::GateConfig(sampleRate = rate, threshold = thresh, hysteresis = hyst, ratio = ratio, floorDb = floorDb, attack = 0.0, hold = hold, release = 0.001, highPass = hp)
+
+gateStreamChunks (channels, cuts, cfg) = match Gates::initial (length channels, cfg)
+    Error _ => { channels = [], gains = [] }
+    Success start => streamGainChunks (channels, cuts, start, \(blk, st) => Gates::block (blk, st, cfg))
+
+gateHysteresisHoldSample i = match i < 10
+    true => 0.05
+    false => match i < 30
+        true => 0.5
+        false => match i < 50
+            true => 0.12
+            false => 0.0
+
+gateHysteresisAndHold () =
+    // Threshold -12 dB (0.251), hysteresis 8 dB => close threshold -20 dB (0.10).
+    // Frames 0..9: 0.05 (-26 dB) stays closed; 10..29: 0.5 (-6 dB) opens to 1.0;
+    // 30..49: 0.12 (-18.4 dB, inside hysteresis band!) stays open at 1.0;
+    // 50..69: 0.0 silence holds open for 10 frames (0.00021 s @ 48 kHz), then closes toward floorDb (-24 dB).
+    cfg = gateConfig (-12.0, 8.0, 20.0, -24.0, 0.00021, 0.0)
+    wave = mapList (toList (range (0, 320)), gateHysteresisHoldSample)
+    succeeds (Gates::process ([wave], cfg), \res =>
+        expect ((listGet res.gains 5 ?: 1.0) < 0.1, true)
+        nearAt (res.gains, 15, 1.0, 0.001)
+        nearAt (res.gains, 45, 1.0, 0.001)
+        nearAt (res.gains, 58, 1.0, 0.001)
+        // After hold expires and release settles, floor caps attenuation at -24 dB (~0.0631).
+        nearAt (res.gains, 319, synth::DynamicsMath::linear (-24.0), 0.005))
+
+gateSidechainAndSplits () =
+    // Sub-bass 35 Hz at 0.5 opens wideband gate, but 300 Hz sidechain HPF keeps gate closed!
+    sub = sines (512, 0.5, 35.0)
+    wideCfg = gateConfig (-14.0, 0.0, 20.0, -60.0, 0.0, 0.0)
+    hpCfg = gateConfig (-14.0, 0.0, 20.0, -60.0, 0.0, 300.0)
+    succeeds (Gates::process ([sub], wideCfg), \wide =>
+        succeeds (Gates::process ([sub], hpCfg), \hp =>
+            expect ((listGet wide.gains 250 ?: 0.0) > 0.5, true)
+            expect ((listGet hp.gains 250 ?: 1.0) < 0.05, true)))
+    // Stereo linking + bit-identical arbitrary block splits.
+    burst = mapList (toList (range (0, 256)), \i => gateHysteresisHoldSample (intDiv i 2))
+    stereo = [burst, sines (256, 0.02, 1000.0)]
+    cfg = gateConfig (-12.0, 6.0, 8.0, -30.0, 0.0005, 120.0)
+    succeeds (Gates::process (stereo, cfg), \whole => expectGainSplits (cuts256Pair, whole, \cuts => gateStreamChunks (stereo, cuts, cfg)))
+
+gateRefusals () =
+    why = "A gate needs at least one aligned channel, rate 8 to 384 kHz, threshold -80 to 0 dB, hysteresis 0 to 24 dB, ratio 1 to 100, floor -120 to 0 dB, attack 0 to 1 s, hold 0 to 2 s, release 1 ms to 5 s and high-pass 0 or 20 Hz to 0.45 of rate."
+    stWhy = "A streaming gate needs aligned finite channels matching the gate state channel count."
+    base = gateConfig (-20.0, 4.0, 10.0, -60.0, 0.01, 0.0)
+    bad = [base(sampleRate = 1000.0), base(threshold = 5.0), base(hysteresis = -1.0), base(ratio = 0.5), base(floorDb = 1.0), base(attack = -0.1), base(hold = 5.0), base(release = 0.0), base(highPass = 10.0)]
+    forEachList (bad, \c => refusedWith (Gates::process ([[0.5]], c), why))
+    refusedWith (Gates::initial (0, base), why)
+    refuseEmptyAndNan (\ch => Gates::process (ch, base), why)
+    succeeds (Gates::initial (1, base), \monoSt => refusedWith (Gates::block ([[0.5], [0.5]], monoSt, base), stWhy))
+
+gateJourney () =
+    gateHysteresisAndHold ()
+    gateSidechainAndSplits ()
+    gateRefusals ()

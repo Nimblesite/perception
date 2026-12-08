@@ -1,0 +1,61 @@
+// [DAW-ANALYSIS] BeatSlicers E2E journey: multi-hit 4-beat percussive loop transient detection at
+// exact sample offsets, minimum inter-onset gap suppression, sensitivity discrimination between loud
+// and ghost hits, click-free zero-crossing snap & micro-fade slicing, chromatic sliceToMidi and refusals.
+import synth::BeatSlicers
+
+sliceHit (offset, amp, i) = match i < offset
+    true => 0.0
+    false =>
+        t = toFloat (satSub i offset)
+        amp * exp (-1.0 * floatDiv (t, 240.0)) * sin (floatDiv (6.283185307179586 * 400.0 * t, rate))
+
+beatLoop () = mapList (toList (range (0, 24000)), \i =>
+    sliceHit (1000, 0.9, i) + sliceHit (7000, 0.8, i) + sliceHit (13000, 0.85, i) + sliceHit (19000, 0.75, i))
+
+beatDetectAndSliceCheck () =
+    loop = beatLoop ()
+    cfg = synth::SliceConfig(sampleRate = rate, sensitivity = 0.65, minGapMs = 60.0, snapZeroCrossing = false)
+    succeeds (BeatSlicers::detect (loop, cfg), \markers =>
+        expect (length markers, 4)
+        forEachList ([{ k = 0, want = 1000 }, { k = 1, want = 7000 }, { k = 2, want = 13000 }, { k = 3, want = 19000 }], \row =>
+            m = listGet markers row.k ?: synth::SliceMarker(frame = -1, strength = 0.0)
+            expect (abs (toFloat (m.frame - row.want)) <= 160.0, true))
+        // Slicing with 1 ms micro-fade creates 4 click-free regions starting & ending at 0.0!
+        succeeds (BeatSlicers::slice (loop, markers, 1.0, rate), \regions =>
+            expect (length regions, 4)
+            r0 = listGet regions 0 ?: []
+            expect (length r0 > 5000, true)
+            nearAt (r0, 0, 0.0, 0.0001)
+            nearAt (r0, satSub (length r0) 1, 0.0, 0.0001))
+        // Chromatic slice-to-MIDI maps hits onto consecutive drum-rack pads (36, 37, 38, 39).
+        succeeds (BeatSlicers::sliceToMidi (markers, 36, 1.0), \evs =>
+            expect (length evs, 4)
+            expect ((listGet evs 0 ?: synth::OscNoteOut(frame = 0, kind = synth::OscNoteOff, pitch = 0, velocity = 0.0)).pitch, 36)
+            expect ((listGet evs 3 ?: synth::OscNoteOut(frame = 0, kind = synth::OscNoteOff, pitch = 0, velocity = 0.0)).pitch, 39)))
+    // Silence returns zero markers; large minGapMs merges close hits.
+    succeeds (BeatSlicers::detect (synth::Sequences::zeros 2048, cfg), \none => expect (length none, 0))
+    succeeds (BeatSlicers::detect (loop, cfg(minGapMs = 200.0)), \merged => expect (length merged <= 2, true))
+
+beatZeroCrossAndRefusals () =
+    // Zero-crossing snap ensures snapped marker sits right on a sign transition.
+    hit = mapList (toList (range (0, 2048)), \i => sliceHit (500, 0.9, i))
+    cfg = synth::SliceConfig(sampleRate = rate, sensitivity = 0.7, minGapMs = 20.0, snapZeroCrossing = true)
+    succeeds (BeatSlicers::detect (hit, cfg), \ms =>
+        expect (length ms, 1)
+        f = (listGet ms 0 ?: synth::SliceMarker(frame = 0, strength = 0.0)).frame
+        expect (f >= 400 && f <= 600, true))
+    cWhy = "A beat slicer needs rate 8 to 384 kHz, sensitivity 0 to 1 and minGapMs 10 to 500."
+    sWhy = "Slicing needs a rate 8 to 384 kHz, fadeMs 0 to 20 and valid sorted markers within the buffer."
+    mWhy = "Slice-to-MIDI needs baseNote 0 to 127 and velocityScale 0.1 to 4."
+    forEachList ([cfg(sampleRate = 1000.0), cfg(sensitivity = -0.1), cfg(sensitivity = 1.5), cfg(minGapMs = 5.0), cfg(minGapMs = 600.0)], \bad =>
+        refusedWith (BeatSlicers::detect ([0.5], bad), cWhy))
+    refusedWith (BeatSlicers::detect ([floatDiv (0.0, 0.0)], cfg), finiteWhy)
+    refusedWith (BeatSlicers::slice ([0.5, 0.5], [synth::SliceMarker(frame = 1, strength = 1.0), synth::SliceMarker(frame = 0, strength = 1.0)], 0.0, rate), sWhy)
+    refusedWith (BeatSlicers::slice ([0.5, 0.5], [synth::SliceMarker(frame = 5, strength = 1.0)], 0.0, rate), sWhy)
+    refusedWith (BeatSlicers::slice ([0.5, 0.5], [synth::SliceMarker(frame = 0, strength = 1.0)], 25.0, rate), sWhy)
+    refusedWith (BeatSlicers::sliceToMidi ([], 128, 1.0), mWhy)
+    refusedWith (BeatSlicers::sliceToMidi ([], 36, 5.0), mWhy)
+
+beatSlicerJourney () =
+    beatDetectAndSliceCheck ()
+    beatZeroCrossAndRefusals ()

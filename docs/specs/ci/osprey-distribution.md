@@ -14,7 +14,7 @@ Perception is fully decoupled from the ospreylang and osprey-native repositories
 
 - 🚫 **Packages from anywhere but the package manager.** That bans the package registry the compiler tarball bundles (`osprey-<v>-<platform>/registry/@osprey/...`), osprey-native's `packages` kit, a sparse checkout or copy of `src/osprey/packages` from ospreylang, and any vendored copy.
 - 🚫 **Hosts from anywhere but brew and scoop.** That bans building a host from source, and taking a host from the package registry.
-- 🚫 **Any checkout, overlay, fetch or copy of the ospreylang or osprey-native source.** That includes `scripts/workspace.sh`, `scripts/osprey-packages.sh` and the `paths` overlay.
+- 🚫 **Any checkout, overlay, fetch or copy of the ospreylang or osprey-native source.** That includes the deleted `scripts/workspace.sh` and `paths` overlay. Sole exception until ospreylang ships a released proof kit: `make _synth-proofs` fetches the proof kernel's own files (`scripts/proof/proof-kernel.sh`) and `osprey-syntax` (`src/proofs/synth/reflect/Cargo.toml`), both at the pinned tag.
 - 🚫 **Building the compiler or its runtimes from source.**
 - 🚫 **GPUI** is banned, in any form ([DAW-HOST-FERROUI]).
 

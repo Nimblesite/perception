@@ -1,0 +1,121 @@
+// [SYNTH-DSP] Classic 4–24 band channel vocoder: log-spaced analysis/synthesis bandpass filterbanks,
+// per-band peak envelope extraction, octave formant shifting, sibilance HPF pass-through and streaming state.
+namespace synth
+
+(** Multi-band channel vocoder imprinting a modulator's spectral envelope onto a carrier signal with
+    octave formant shifting, consonant sibilance pass-through and bit-identical streaming blocks [SYNTH-DSP]. *)
+module Vocoders
+    why = "A vocoder needs rate 8 to 384 kHz, 4 to 24 bands, 40 <= lowHz < highHz <= 0.45 of rate, Q 2 to 20, attack 1 to 100 ms, release 5 to 500 ms, formantShift -1 to 1, sibilanceMix 0 to 1 and mix 0 to 1."
+
+    stateWhy = "A vocoder block needs equal-length finite carrier and modulator buffers and state matching the band count."
+
+    zeroBand () = VocoderBandState(m1 = 0.0, m2 = 0.0, c1 = 0.0, c2 = 0.0, env = 0.0)
+
+    validConfig (c: VocoderConfig) = Ranges::audioRate c.sampleRate && c.bands >= 4 && c.bands <= 24 && c.lowHz >= 40.0 && c.lowHz < c.highHz && c.highHz <= c.sampleRate * 0.45 && Ranges::allWithin [[c.q, 2.0, 20.0], [c.attack, 0.001, 0.1], [c.release, 0.005, 0.5], [c.formantShift, -1.0, 1.0], [c.sibilanceMix, 0.0, 1.0], [c.mix, 0.0, 1.0]]
+
+    (** Classic 16-band studio vocoder preset (100 Hz – 8 kHz, Q 6, 5 ms attack, 25 ms release) [SYNTH-DSP].
+    # Examples
+    ```osprey
+    print "${(Vocoders::classic 48000.0).bands}"
+    ```
+    ```output
+    16
+    ```
+    *)
+    export classic sampleRate = VocoderConfig(sampleRate = sampleRate, bands = 16, lowHz = 100.0, highHz = 8000.0, q = 6.0, attack = 0.005, release = 0.025, formantShift = 0.0, sibilanceMix = 0.15, mix = 1.0)
+
+    bandFreq (lowHz, ratio, denom, k) = lowHz * pow (ratio, floatDiv (toFloat k, denom))
+
+    (** Logarithmically spaced centre frequencies (Hz) for `bands` channels from `lowHz` to `highHz` [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (Vocoders::frequencies (4, 100.0, 800.0), \fs => Success(value = mapList (fs, \f => floatToInt (f + 0.5) ?: 0))))}"
+    ```
+    ```output
+    Success([100, 200, 400, 800])
+    ```
+    *)
+    export frequencies (bands, lowHz, highHz) = Ranges::guard (bands >= 4 && bands <= 24 && lowHz >= 40.0 && lowHz < highHz, why, \() =>
+        ratio = floatDiv (highHz, lowHz)
+        denom = toFloat (satSub bands 1)
+        Success(value = mapList (toList (range (0, bands)), \k => bandFreq (lowHz, ratio, denom, k))))
+
+    (** Silent initial vocoder filterbank state for `bands` channels (4 to 24) [SYNTH-DSP].
+    # Examples
+    ```osprey
+    print "${Outcomes::carried (Vocoders::initial 16, \st => Success(value = length st.bandStates))}"
+    ```
+    ```output
+    Success(16)
+    ```
+    *)
+    export initial bands = Ranges::guard (bands >= 4 && bands <= 24, why, \() =>
+        Success(value = VocoderState(bandStates = mapList (toList (range (0, bands)), \_ => zeroBand ()), sib1 = 0.0, sib2 = 0.0)))
+
+    bpFor (hz, q, rate) =
+        w = EqMath::omega (FitMath::clip (hz, 20.0, rate * 0.45), rate)
+        EqMath::bandPass (w, EqMath::alpha (w, q))
+
+    bankPairs (c: VocoderConfig) =
+        shift = pow (2.0, c.formantShift)
+        ratio = floatDiv (c.highHz, c.lowHz)
+        denom = toFloat (satSub c.bands 1)
+        mapList (toList (range (0, c.bands)), \k =>
+            f = bandFreq (c.lowHz, ratio, denom, k)
+            { mBq = bpFor (f, c.q, c.sampleRate), cBq = bpFor (f * shift, c.q, c.sampleRate) })
+
+    stepBand (bs: VocoderBandState, pair, modX, carX, atkC, relC) =
+        m = EqMath::step (pair.mBq, modX, bs.m1, bs.m2)
+        rect = abs m.y * 1.5707963267948966
+        coeff = match rect > bs.env
+            true => atkC
+            false => relC
+        nEnv = coeff * bs.env + (1.0 - coeff) * rect
+        c = EqMath::step (pair.cBq, carX, bs.c1, bs.c2)
+        { next = VocoderBandState(m1 = m.first, m2 = m.second, c1 = c.first, c2 = c.second, env = nEnv), sig = c.y * nEnv }
+
+    stepAllBands (states, pairs, modX, carX, atkC, relC) =
+        done = foldList (toList (range (0, length states)), { nexts = [], sum = 0.0 }, \(acc, k) =>
+            bs = listGet states k ?: zeroBand ()
+            pair = listGet pairs k ?: { mBq = EqMath::unity (), cBq = EqMath::unity () }
+            r = stepBand (bs, pair, modX, carX, atkC, relC)
+            { nexts = listPrepend acc.nexts r.next, sum = acc.sum + r.sig })
+        { nexts = listReverse done.nexts, sum = done.sum }
+
+    stepFrame (st: VocoderState, modX, carX, pairs, sibBq, atkC, relC, c: VocoderConfig) =
+        bank = stepAllBands (st.bandStates, pairs, modX, carX, atkC, relC)
+        sib = EqMath::step (sibBq, modX, st.sib1, st.sib2)
+        wet = bank.sum + c.sibilanceMix * sib.y
+        { next = VocoderState(bandStates = bank.nexts, sib1 = sib.first, sib2 = sib.second), sample = Interpolation::linear (carX, wet, c.mix) }
+
+    runBlock (carrier, modulator, prior, c) =
+        pairs = bankPairs c
+        sibW = EqMath::omega (FitMath::clip (6000.0, 200.0, c.sampleRate * 0.45), c.sampleRate)
+        sibBq = EqMath::highPass (sibW, EqMath::alpha (sibW, 0.7071067811865476))
+        atkC = DynamicsMath::coefficient (c.attack, c.sampleRate)
+        relC = DynamicsMath::coefficient (c.release, c.sampleRate)
+        Channels::streamIndexed (length carrier, prior, \(st, i) => stepFrame (st, listGet modulator i ?: 0.0, listGet carrier i ?: 0.0, pairs, sibBq, atkC, relC, c))
+
+    (** Stream one mono carrier/modulator block through the channel vocoder, bit-identical across arbitrary
+        block splits [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = Vocoders::classic 48000.0
+    print "${arithmetic (\() => Outcomes::carried (Vocoders::initial 16, \st => Outcomes::carried (Vocoders::block ([0.5, -0.5], [0.0, 0.0], st, cfg), \r => Success(value = r.samples))))}"
+    ```
+    ```output
+    Success([0.0, 0.0])
+    ```
+    *)
+    export block (carrier, modulator, prior: VocoderState, c: VocoderConfig) =
+        Ranges::guard (validConfig c, why, \() =>
+            Ranges::guard (length carrier == length modulator && length prior.bandStates == c.bands, stateWhy, \() =>
+                Channels::finite ([carrier, modulator], \() => runBlock (carrier, modulator, prior, c))))

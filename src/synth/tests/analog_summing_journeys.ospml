@@ -1,0 +1,77 @@
+// [SYNTH-ARRANGEMENT-EFFECTS] AnalogSumming E2E journey: bit-exact plain sum at zero drive,
+// sat(a) + sat(b) != sat(a + b), noise RMS scaling as sqrt(N) with channel count, gain tolerance,
+// stereo crosstalk bleed, DC/HF band limits, supply rail clipping, slew-rate limiting and refusals.
+import synth::AnalogSumming
+
+analogTransparentAndSat () =
+    base = AnalogSumming::transparent rate
+    a = sines (128, 0.7, 330.0)
+    b = sines (128, 0.6, 550.0)
+    plain = mapList (toList (range (0, 128)), \i => (listGet a i ?: 0.0) + (listGet b i ?: 0.0))
+    // Zero drive equals plain sum bit-for-bit!
+    succeeds (AnalogSumming::sum ([a, b], base), \got => expect (got, plain))
+    // sat(a) + sat(b) strictly differs from sat(a + b)!
+    succeeds (AnalogSumming::sum ([a, b], base(channelDrive = 2.5)), \chanSat =>
+        succeeds (AnalogSumming::sum ([a, b], base(busDrive = 2.5)), \busSat =>
+            diff = foldList (toList (range (0, 128)), 0.0, \(hi, i) => synth::TableMath::larger (hi, abs ((listGet chanSat i ?: 0.0) - (listGet busSat i ?: 0.0))))
+            expect (diff > 0.05, true)))
+    // Odd symmetry and unity-slope-at-zero on saturate.
+    near (AnalogSumming::saturate (-0.8, 2.0), -1.0 * AnalogSumming::saturate (0.8, 2.0), 0.000000000001)
+    near (floatDiv (AnalogSumming::saturate (0.0001, 2.0), 0.0001), 1.0, 0.0001)
+
+analogNoiseAndTolerance () =
+    base = AnalogSumming::transparent rate
+    silence = synth::Sequences::zeros 1024
+    // Noise RMS rises with channel count (4ch ~ 2x of 1ch, 16ch ~ 4x of 1ch).
+    noisy = base(noiseFloor = 0.01, seed = 42)
+    succeeds (AnalogSumming::sum ([silence], noisy), \n1 =>
+        succeeds (AnalogSumming::sum ([silence, silence, silence, silence], noisy), \n4 =>
+            r1 = dynRms (n1, 0)
+            r4 = dynRms (n4, 0)
+            expect (r1 > -50.0 && r4 - r1 > 4.0 && r4 - r1 < 8.0, true)))
+    // Gain tolerance shifts channel gain deterministically within +/- tolerance.
+    dc = mapList (toList (range (0, 8)), \_ => 1.0)
+    succeeds (AnalogSumming::sum ([dc], base(gainTolerance = 0.1, seed = 7)), \tol =>
+        v = listGet tol 0 ?: 0.0
+        expect (abs (v - 1.0) <= 0.1000001 && v != 1.0, true))
+    // Stereo crosstalk bleeds right signal into silent left bus at exact factor.
+    succeeds (AnalogSumming::sumStereo ([synth::Sequences::zeros 16], [mapList (toList (range (0, 16)), \_ => 0.8)], base(crosstalk = 0.05)), \st =>
+        nearAt (listGet st 0 ?: [], 4, 0.04, 0.000000000001)
+        expectAt (listGet st 1 ?: [], 4, 0.8))
+
+analogBandRailSlew () =
+    base = AnalogSumming::transparent rate
+    // Low-cut blocks DC offset after settling; high-cut attenuates 16 kHz much more than 100 Hz.
+    dc = mapList (toList (range (0, 1024)), \_ => 0.8)
+    succeeds (AnalogSumming::sum ([dc], base(lowCutHz = 80.0)), \hp =>
+        expect (abs (listGet hp 1023 ?: 1.0) < 0.05, true))
+    loTone = sines (512, 0.8, 100.0)
+    hiTone = sines (512, 0.8, 16000.0)
+    succeeds (AnalogSumming::sum ([loTone], base(highCutHz = 2000.0)), \loOut =>
+        succeeds (AnalogSumming::sum ([hiTone], base(highCutHz = 2000.0)), \hiOut =>
+            expect (dynRms (loOut, 0) - dynRms (hiOut, 0) > 8.0, true)))
+    // Rail clipping strictly caps samples at +/- railLimit.
+    hot = sines (128, 3.0, 440.0)
+    succeeds (AnalogSumming::sum ([hot], base(railLimit = 0.9)), \railed =>
+        expect (foldList (railed, true, \(ok, x) => ok && abs x <= 0.9000001), true))
+    // Slew limiting (4.8 FS/ms @ 48 kHz => 0.1 per sample) ramps a 1.0 step linearly at 0.1/sample.
+    step = mapList (toList (range (0, 16)), \_ => 1.0)
+    succeeds (AnalogSumming::sum ([step], base(slewRate = 4.8)), \sl =>
+        nearAt (sl, 0, 0.1, 0.0001)
+        nearAt (sl, 4, 0.5, 0.0001)
+        nearAt (sl, 12, 1.0, 0.0001))
+
+analogRefusals () =
+    base = AnalogSumming::transparent rate
+    why = "Analog summing needs aligned finite channels, a rate of 8 to 384 kHz, drives 0 to 10, cutoffs under 0.49 of rate, noise 0 to 0.05, tolerance 0 to 0.2, crosstalk 0 to 0.25, rail 0 to 10 and slew 0 to 1000."
+    stWhy = "Stereo analog summing needs aligned non-empty left and right stem lists of equal frame length."
+    badConfigs = [base(sampleRate = 1000.0), base(channelDrive = -0.1), base(busDrive = 12.0), base(lowCutHz = 24000.0), base(highCutHz = -1.0), base(noiseFloor = 0.2), base(gainTolerance = 0.5), base(crosstalk = 0.5), base(railLimit = -1.0), base(slewRate = 2000.0)]
+    forEachList (badConfigs, \bad => refusedWith (AnalogSumming::sum ([[0.5]], bad), why))
+    refuseEmptyAndNan (\ch => AnalogSumming::sum (ch, base), why)
+    refusedWith (AnalogSumming::sumStereo ([[0.5, 0.5]], [[0.5]], base), stWhy)
+
+analogSummingJourney () =
+    analogTransparentAndSat ()
+    analogNoiseAndTolerance ()
+    analogBandRailSlew ()
+    analogRefusals ()

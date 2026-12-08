@@ -1,0 +1,186 @@
+// [DAW-ANALYSIS] [DAW-ANALYSIS-GATE] ITU-R BS.1770-4 / EBU R128 loudness (LUFS), 16× true peak (dBTP)
+// and low-end stereo phase correlation for mix metering and mix-gate checks.
+namespace synth
+
+(** ITU-R BS.1770-4 K-weighted gated loudness (integrated and momentary LUFS), 16× oversampled true peak
+    in dBTP, and Butterworth low-pass stereo correlation for checking mono low end. *)
+module Loudness
+    pi = 3.141592653589793
+
+    floorLufs = -120.0
+
+    why = "Loudness analysis needs at least one aligned channel and a sample rate of 8 to 384 kHz."
+
+    corrWhy = "Low-end correlation needs two equal-length channels, a rate of 8 to 384 kHz and a cutoff of 10 Hz to 0.49 of the rate."
+
+    // ITU-R BS.1770-4 stage 1 (high shelf) and stage 2 (RLB high-pass) at arbitrary sample rate.
+    shelfSection rate =
+        k = tan (floatDiv (pi * 1681.974450955533, rate))
+        vh = pow (10.0, 3.999843853973347 / 20.0)
+        vb = pow (vh, 0.4996667741545416)
+        q = 0.7071752369554196
+        k2 = k * k
+        kq = floatDiv (k, q)
+        EqMath::normalised (vh + vb * kq + k2, 2.0 * (k2 - vh), vh - vb * kq + k2, 1.0 + kq + k2, 2.0 * (k2 - 1.0), 1.0 - kq + k2)
+
+    rlbSection rate =
+        k = tan (floatDiv (pi * 38.13547087602444, rate))
+        q = 0.5003270373238773
+        k2 = k * k
+        a0 = 1.0 + floatDiv (k, q) + k2
+        Biquad(b0 = 1.0, b1 = -2.0, b2 = 1.0, a1 = floatDiv (2.0 * (k2 - 1.0), a0), a2 = floatDiv (1.0 - floatDiv (k, q) + k2, a0))
+
+    (** The two ITU-R BS.1770-4 K-weighting biquad sections at `rate` [DAW-ANALYSIS].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (Loudness::kWeight 48000.0, \s => Success(value = length s)))}"
+    ```
+    ```output
+    Success(2)
+    ```
+    *)
+    export kWeight rate = match Ranges::audioRate rate
+        false => Error(message = InvalidConfiguration(detail = why))
+        true => Success(value = [shelfSection rate, rlbSection rate])
+
+    channelWeight index = match index >= 3
+        true => 1.41
+        false => 1.0
+
+    prefixSquares side =
+        done = foldList (side, { sum = 0.0, sums = [0.0] }, \(acc, x) =>
+            next = acc.sum + (x + 0.0) * x
+            { sum = next, sums = listPrepend acc.sums next })
+        listReverse done.sums
+
+    blockEnergy (prefixes, start, size) =
+        end = satAdd start size
+        inv = floatDiv (1.0, toFloat size)
+        foldList (toList (range (0, length prefixes)), 0.0, \(sum, c) =>
+            p = listGet prefixes c ?: []
+            energy = ((listGet p end ?: 0.0) - (listGet p start ?: 0.0)) * inv
+            sum + channelWeight c * TableMath::larger (energy, 0.0))
+
+    toLufs energy = match energy <= 0.0
+        true => floorLufs
+        false => TableMath::larger (floorLufs, -0.691 + 4.342944819032518 * ln energy)
+
+    windowEnergies (weighted, total, size, hop) =
+        prefixes = mapList (weighted, prefixSquares)
+        match total < size
+            true => match total == 0
+                true => []
+                false => [blockEnergy (prefixes, 0, total)]
+            false =>
+                count = satAdd (intDiv (satSub total size) hop) 1
+                mapList (toList (range (0, count)), \j => blockEnergy (prefixes, j * hop, size))
+
+    meanOf values = match length values == 0
+        true => 0.0
+        false => floatDiv (foldList (values, 0.0, \(s, x) => s + x), toFloat (length values))
+
+    gatedLufs energies =
+        aboveAbs = filterList (energies, \e => toLufs e > -70.0)
+        match length aboveAbs == 0
+            true => floorLufs
+            false =>
+                relGate = toLufs (meanOf aboveAbs) - 10.0
+                aboveRel = filterList (aboveAbs, \e => toLufs e > relGate)
+                toLufs (meanOf aboveRel)
+
+    wholeInt x = floatToInt (TableMath::larger (1.0, floor x)) ?: 1
+
+    measureWeighted (channels, rate, next) =
+        sections = [shelfSection rate, rlbSection rate]
+        weighted = mapList (channels, \side => Equalisers::through (side, sections))
+        size = wholeInt (0.4 * rate)
+        hop = wholeInt (0.1 * rate)
+        energies = windowEnergies (weighted, Channels::frames channels, size, hop)
+        val = next energies
+        Success(value = val)
+
+    measureBlocks (channels, rate, next) = match Channels::aligned channels && Ranges::audioRate rate
+        false => Error(message = InvalidConfiguration(detail = why))
+        true => Channels::finite (channels, \() => measureWeighted (channels, rate, next))
+
+    (** ITU-R BS.1770-4 gated integrated loudness in LUFS (400 ms blocks, 75% overlap, −70 LUFS absolute
+        gate, −10 LU relative gate; −120.0 on silence) [DAW-ANALYSIS] [DAW-ANALYSIS-GATE].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Loudness::integrated ([[0.0, 0.0], [0.0, 0.0]], 48000.0))}"
+    ```
+    ```output
+    Success(-120.0)
+    ```
+    *)
+    export integrated (channels, rate) = measureBlocks (channels, rate, gatedLufs)
+
+    (** Peak 400 ms momentary loudness in LUFS across `channels` (−120.0 on silence) [DAW-ANALYSIS].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Loudness::momentary ([[0.0, 0.0]], 48000.0))}"
+    ```
+    ```output
+    Success(-120.0)
+    ```
+    *)
+    export momentary (channels, rate) = measureBlocks (channels, rate, \energies => foldList (energies, floorLufs, \(high, e) => TableMath::larger (high, toLufs e)))
+
+    (** Highest 16× oversampled true peak across `channels` in dBTP (−180.0 on silence) [DAW-ANALYSIS-GATE].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Loudness::truePeakDb [[0.0, 1.0, 0.0]])}"
+    ```
+    ```output
+    Success(0.0)
+    ```
+    *)
+    export truePeakDb channels = Outcomes::carried (Limiters::peak channels, \linear => Success(value = DynamicsMath::decibels linear))
+
+    dotSums (left, right) = foldList (toList (range (0, length left)), { lr = 0.0, ll = 0.0, rr = 0.0 }, \(acc, i) =>
+        l = listGet left i ?: 0.0
+        r = listGet right i ?: 0.0
+        { lr = acc.lr + l * r, ll = acc.ll + l * l, rr = acc.rr + r * r })
+
+    correlation (left, right) =
+        sums = dotSums (left, right)
+        denom = sqrt (sums.ll * sums.rr)
+        match denom <= pow (10.0, -18.0)
+            true => 1.0
+            false => FitMath::clip (floatDiv (sums.lr, denom), -1.0, 1.0)
+
+    (** Stereo phase correlation (−1 out-of-phase to +1 mono) below `cutoff` Hz through a 24 dB/oct
+        Butterworth low-pass filter; silent low end returns +1.0 [DAW-ANALYSIS-GATE].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Loudness::lowEndCorrelation ([0.0, 0.0], [0.0, 0.0], 48000.0, 120.0))}"
+    ```
+    ```output
+    Success(1.0)
+    ```
+    *)
+    export lowEndCorrelation (left, right, rate, cutoff) = match length left == length right && Ranges::audioRate rate && Ranges::within (cutoff, 10.0, 0.49 * rate)
+        false => Error(message = InvalidConfiguration(detail = corrWhy))
+        true =>
+            band = EqBand(shape = LowPass, frequency = cutoff, gain = 0.0, q = 0.7071067811865476, slope = 24)
+            Outcomes::carried (Equalisers::filtered ([left, right], rate, [band]), \low => Success(value = correlation (listGet low 0 ?: [], listGet low 1 ?: [])))

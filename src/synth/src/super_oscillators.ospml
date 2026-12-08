@@ -1,0 +1,111 @@
+// [SYNTH-DSP] Multi-voice stereo PolyBLEP unison oscillator (1–9 voices) with detune spread,
+// equal-power stereo panning, constant-power voice normalization, deterministic phase scatter
+// and mono sub-octave sine anchor.
+namespace synth
+
+(** Anti-aliased 1–9 voice stereo unison oscillator (`Saw`, `Pulse`, `Triangle`, `Sine`) with
+    equal-power stereo width, detune spread, seeded phase scatter and mono sub-octave sine [SYNTH-DSP]. *)
+module SuperOscillators
+    invSqrt2 = 0.7071067811865476
+
+    why = "A unison oscillator needs rate 8 to 384 kHz, sub-Nyquist frequency, pulseWidth 0.01 to 0.99, 1 to 9 voices, detune 0 to 100 cents, stereoWidth 0 to 1 and subLevel 0 to 1."
+
+    blockWhy = "A unison oscillator block needs a non-negative frame count and state matching the voice count."
+
+    seedPhase (seed, k) = match seed == 0
+        true => 0.0
+        false => Channels::unitHash (seed, k, 0, 12345)
+
+    (** Initial phase state for `voices` (1–9); `seed == 0` phase-locks all voices to 0.0 for punchy
+        transients, `seed != 0` scatters phases deterministically for lush free-running unison [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (SuperOscillators::initial (7, 0), \st => Success(value = length st.phases)))}"
+    ```
+    ```output
+    Success(7)
+    ```
+    *)
+    export initial (voices, seed) = match voices >= 1 && voices <= 9
+        false => Error(message = InvalidConfiguration(detail = why))
+        true => Success(value = SuperOscState(phases = mapList (toList (range (0, voices)), \k => seedPhase (seed, k)), subPhase = 0.0))
+
+    voicePos (k, voices) = match voices <= 1
+        true => 0.0
+        false => floatDiv (2.0 * toFloat k, toFloat (voices - 1)) - 1.0
+
+    validConfig (c: SuperOscConfig) = Ranges::audioRate c.sampleRate && c.frequency > 0.0 && c.frequency * pow (2.0, floatDiv (c.detuneCents, 1200.0)) < c.sampleRate * 0.49 && Ranges::within (c.pulseWidth, 0.01, 0.99) && c.voices >= 1 && c.voices <= 9 && Ranges::within (c.detuneCents, 0.0, 100.0) && Ranges::within (c.stereoWidth, 0.0, 1.0) && Ranges::within (c.subLevel, 0.0, 1.0)
+
+    (** Validate a `SuperOscConfig` before rendering [SYNTH-DSP].
+    # Examples
+    ```osprey
+    cfg = SuperOscConfig(sampleRate = 48000.0, frequency = 220.0, waveform = Saw, pulseWidth = 0.5, voices = 7, detuneCents = 25.0, stereoWidth = 0.8, subLevel = 0.3, seed = 1)
+    print "${Outcomes::carried (SuperOscillators::configure cfg, \c => Success(value = c.voices))} ${SuperOscillators::configure (cfg(voices = 12))}"
+    ```
+    ```output
+    Success(7) Error(InvalidConfiguration { detail: "A unison oscillator needs rate 8 to 384 kHz, sub-Nyquist frequency, pulseWidth 0.01 to 0.99, 1 to 9 voices, detune 0 to 100 cents, stereoWidth 0 to 1 and subLevel 0 to 1." })
+    ```
+    *)
+    export configure (c: SuperOscConfig) = Outcomes::requiring (validConfig c, \() => c, InvalidConfiguration(detail = why))
+
+    waveSample (waveform, pw, phase, step) = match waveform
+        Sine => Waves::sine phase
+        Saw => Waves::saw (phase, step)
+        Pulse => Waves::pulse (phase, step, pw)
+        Triangle => Waves::triangle (phase, step)
+
+    panGains (pan, norm) = match pan == 0.0
+        true => { gainL = invSqrt2 * norm, gainR = invSqrt2 * norm }
+        false =>
+            angle = (pan + 1.0) * 0.7853981633974483
+            { gainL = cos angle * norm, gainR = sin angle * norm }
+
+    voiceTable (c: SuperOscConfig) =
+        norm = floatDiv (1.0, sqrt (toFloat c.voices))
+        mapList (toList (range (0, c.voices)), \k =>
+            u = voicePos (k, c.voices)
+            freq = c.frequency * pow (2.0, floatDiv (u * c.detuneCents, 1200.0))
+            step = floatDiv (freq, c.sampleRate)
+            g = panGains (u * c.stereoWidth, norm)
+            { step = step, gainL = g.gainL, gainR = g.gainR })
+
+    stepFrame (acc, c, table, subStep) =
+        summed = foldList (toList (range (0, c.voices)), { left = 0.0, right = 0.0, phases = [] }, \(v, k) =>
+            vt = listGet table k ?: { step = 0.0, gainL = 0.0, gainR = 0.0 }
+            ph = listGet acc.phases k ?: 0.0
+            s = waveSample (c.waveform, c.pulseWidth, ph, vt.step)
+            { left = v.left + s * vt.gainL, right = v.right + s * vt.gainR, phases = listAppend v.phases (Waves::wrap (ph + vt.step)) })
+        sub = c.subLevel * Waves::sine acc.subPhase * invSqrt2
+        { phases = summed.phases, subPhase = Waves::wrap (acc.subPhase + subStep), left = listPrepend acc.left (summed.left + sub), right = listPrepend acc.right (summed.right + sub) }
+
+    validPhases (st: SuperOscState, voices) = length st.phases == voices && Ranges::within (st.subPhase, 0.0, 1.0) && foldList (st.phases, true, \(ok, p) => ok && Ranges::within (p, 0.0, 1.0))
+
+    (** Render `count` stereo frames `[left, right]` from `prior` with continuous phase state,
+        bit-identical across arbitrary block splits [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = SuperOscConfig(sampleRate = 48000.0, frequency = 440.0, waveform = Saw, pulseWidth = 0.5, voices = 5, detuneCents = 20.0, stereoWidth = 0.8, subLevel = 0.0, seed = 1)
+    print "${arithmetic (\() => Outcomes::carried (SuperOscillators::initial (5, 1), \st => Outcomes::carried (SuperOscillators::block (4, st, cfg), \r => Success(value = length (listGet r.channels 0 ?: [])))))}"
+    ```
+    ```output
+    Success(4)
+    ```
+    *)
+    export block (count, prior: SuperOscState, c: SuperOscConfig) = match validConfig c
+        false => Error(message = InvalidConfiguration(detail = why))
+        true => match count >= 0 && validPhases (prior, c.voices)
+            false => Error(message = IncompatibleLayout(detail = blockWhy))
+            true =>
+                table = voiceTable c
+                subStep = floatDiv (c.frequency * 0.5, c.sampleRate)
+                start = { phases = prior.phases, subPhase = prior.subPhase, left = [], right = [] }
+                done = foldList (toList (range (0, count)), start, \(acc, _) => stepFrame (acc, c, table, subStep))
+                Success(value = { channels = [listReverse done.left, listReverse done.right], next = SuperOscState(phases = done.phases, subPhase = done.subPhase) })

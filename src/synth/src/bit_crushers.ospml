@@ -1,0 +1,124 @@
+// [SYNTH-DSP] Mastering TPDF dither (4–24 bit), fractional zero-order-hold sample-rate reducer,
+// bit-depth crusher and asymmetric vacuum-tube even-harmonic saturator with DC blocking.
+namespace synth
+
+(** Bit-depth quantizer with mastering TPDF dither, sample-rate reducer and asymmetric triode tube
+    even-harmonic saturator, streaming bit-identically across arbitrary block splits [SYNTH-DSP]. *)
+module BitCrushers
+    crushWhy = "A bit crusher needs bits 0 or 2 to 24, downsample 1 to 64 and mix 0 to 1."
+
+    tubeWhy = "A tube saturator needs rate 8 to 384 kHz, drive 0 to 12, bias -0.8 to 0.8 and mix 0 to 1."
+
+    stateWhy = "Block state must match the aligned finite channel count."
+
+    validCrush (c: CrushConfig) = (c.bits == 0.0 || Ranges::within (c.bits, 2.0, 24.0)) && Ranges::within (c.downsample, 1.0, 64.0) && Ranges::within (c.mix, 0.0, 1.0)
+
+    validTube (c: TubeConfig) = Ranges::audioRate c.sampleRate && Ranges::allWithin [[c.drive, 0.0, 12.0], [c.bias, -0.8, 0.8], [c.mix, 0.0, 1.0]]
+
+    tpdf (seed, ch, frame) = Channels::unitHash (seed, ch, frame, 12345) - Channels::unitHash (seed, ch, frame, 98765)
+
+    quantize (x, bits, dith) = match bits == 0.0
+        true => x
+        false =>
+            levels = pow (2.0, bits - 1.0)
+            q = floatDiv (floor (x * levels + dith + 0.5), levels)
+            FitMath::clip (q, -1.0, 1.0)
+
+    (** Silent initial bit-crusher / sample-rate reducer state for `channelCount` channels [SYNTH-DSP].
+    # Examples
+    ```osprey
+    print "${Outcomes::carried (BitCrushers::crushInitial 2, \st => Success(value = length st.held))}"
+    ```
+    ```output
+    Success(2)
+    ```
+    *)
+    export crushInitial channelCount = Ranges::guard (channelCount >= 1, stateWhy, \() => Success(value = CrushState(held = Sequences::zeros channelCount, accum = 0.0, frameCount = 0)))
+
+    ditherValue (c: CrushConfig, ch, frame) = match c.dither
+        true => tpdf (c.seed, ch, frame)
+        false => 0.0
+
+    stepCrush (acc, samples, c) =
+        latch = acc.frameCount == 0 || acc.accum >= c.downsample
+        nextHeld = match latch
+            false => acc.held
+            true => mapList (toList (range (0, length samples)), \k => quantize (listGet samples k ?: 0.0, c.bits, ditherValue (c, k, acc.frameCount)))
+        nextAccum = match latch
+            true => match acc.frameCount == 0
+                true => 1.0
+                false => acc.accum - c.downsample + 1.0
+            false => acc.accum + 1.0
+        frameOut = mapList (toList (range (0, length samples)), \k => Interpolation::linear (listGet samples k ?: 0.0, listGet nextHeld k ?: 0.0, c.mix))
+        { held = nextHeld, accum = nextAccum, frameCount = satAdd acc.frameCount 1, cols = Channels::prependFrame (acc.cols, frameOut) }
+
+    runCrush (channels, prior, c) = match c.mix == 0.0 || (c.bits == 0.0 && c.downsample == 1.0)
+        true => Success(value = { channels = channels, next = prior })
+        false =>
+            start = { held = prior.held, accum = prior.accum, frameCount = prior.frameCount, cols = mapList (channels, \_ => []) }
+            done = foldList (toList (range (0, Channels::frames channels)), start, \(acc, i) => stepCrush (acc, Channels::frameAt (channels, i), c))
+            Success(value = { channels = mapList (done.cols, listReverse), next = CrushState(held = done.held, accum = done.accum, frameCount = done.frameCount) })
+
+    (** Stream one multichannel block through TPDF-dithered bit quantization and ZOH sample-rate
+        reduction, bit-identical across arbitrary block splits [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = CrushConfig(bits = 8.0, downsample = 1.0, dither = false, mix = 0.0, seed = 1)
+    print "${arithmetic (\() => Outcomes::carried (BitCrushers::crushInitial 1, \st => Outcomes::carried (BitCrushers::crushBlock ([[0.5, -0.25]], st, cfg), \r => Success(value = r.channels))))}"
+    ```
+    ```output
+    Success([[0.5, -0.25]])
+    ```
+    *)
+    export crushBlock (channels, prior: CrushState, c: CrushConfig) = Channels::checkedBlock (validCrush c, crushWhy, Channels::aligned channels && length prior.held == length channels && prior.frameCount >= 0, stateWhy, channels, \() => runCrush (channels, prior, c))
+
+    (** Silent initial asymmetric tube saturator DC-blocker state for `channelCount` channels [SYNTH-DSP].
+    # Examples
+    ```osprey
+    print "${Outcomes::carried (BitCrushers::tubeInitial 2, \st => Success(value = length st.prevIn))}"
+    ```
+    ```output
+    Success(2)
+    ```
+    *)
+    export tubeInitial channelCount = Ranges::guard (channelCount >= 1, stateWhy, \() => Success(value = TubeState(prevIn = Sequences::zeros channelCount, prevOut = Sequences::zeros channelCount)))
+
+    tubeSide (side, pIn0, pOut0, c, dcCoeff, offset) =
+        start = { pIn = pIn0, pOut = pOut0, out = [] }
+        done = foldList (side, start, \(acc, x) =>
+            raw = floatDiv (NonlinearMath::tanh ((c.drive + 0.0) * (x + 0.0 + c.bias)) - offset, c.drive)
+            blocked = NonlinearMath::dcBlock (raw, acc.pIn, acc.pOut, dcCoeff)
+            y = Interpolation::linear (x, blocked, c.mix)
+            { pIn = raw, pOut = blocked, out = listPrepend acc.out y })
+        { samples = listReverse done.out, pIn = done.pIn, pOut = done.pOut }
+
+    runTube (channels, prior, c) = match c.drive == 0.0 || c.mix == 0.0
+        true => Success(value = { channels = channels, next = prior })
+        false =>
+            dcCoeff = NonlinearMath::dcCoefficient (20.0, c.sampleRate)
+            offset = NonlinearMath::tanh (c.drive * c.bias)
+            done = mapList (toList (range (0, length channels)), \k =>
+                tubeSide (listGet channels k ?: [], listGet prior.prevIn k ?: 0.0, listGet prior.prevOut k ?: 0.0, c, dcCoeff, offset))
+            next = TubeState(prevIn = mapList (done, \d => d.pIn), prevOut = mapList (done, \d => d.pOut))
+            Success(value = { channels = mapList (done, \d => d.samples), next = next })
+
+    (** Stream one multichannel block through asymmetric vacuum-tube triode saturation (2nd-order even
+        harmonics when `bias != 0`) with 20 Hz DC blocking, bit-identical across block splits [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = TubeConfig(sampleRate = 48000.0, drive = 0.0, bias = 0.0, mix = 1.0)
+    print "${arithmetic (\() => Outcomes::carried (BitCrushers::tubeInitial 1, \st => Outcomes::carried (BitCrushers::tubeBlock ([[0.5, -0.25]], st, cfg), \r => Success(value = r.channels))))}"
+    ```
+    ```output
+    Success([[0.5, -0.25]])
+    ```
+    *)
+    export tubeBlock (channels, prior: TubeState, c: TubeConfig) = Channels::checkedBlock (validTube c, tubeWhy, Channels::aligned channels && length prior.prevIn == length channels && length prior.prevOut == length channels, stateWhy, channels, \() => runTube (channels, prior, c))

@@ -48,7 +48,9 @@ The app and renderer use one JSON project. The field readers and writer are gene
 | --- | --- |
 | `title` | The song's name |
 | `tempo` | Beats per minute, 20–400 |
+| `meterTop`, `meterBottom` | The time signature; 4/4 when absent |
 | `sampleRate` | Frames per second, 8,000–192,000 |
+| `playhead`, `endBeat`, `loops` | Where the markers were left, in beats: the start marker, the end marker (0 is the song's end) and whether Play loops. Absent, the song opens at its start with Loop off. They never change what is heard |
 | `buses` | Named stereo groups with gain, three-band EQ, a compressor and an `output` group. An empty output feeds Master |
 | `tracks` | The tracks, below |
 

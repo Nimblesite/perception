@@ -1,0 +1,108 @@
+// [SYNTH-DSP] Leslie 122 dual-rotor rotary speaker cabinet simulator: 800 Hz horn/drum crossover,
+// independent mechanical rotor inertia (Brake/Slow/Fast), stereo Doppler delay modulation,
+// directional microphone AM and 6550 tube cabinet overdrive.
+namespace synth
+
+(** Dual-rotor Leslie 122 rotary speaker cabinet simulator with 800 Hz crossover, independent horn
+    and bass-drum spin-up/down inertia, stereo Doppler modulation and tube overdrive [SYNTH-DSP]. *)
+module RotarySpeakers
+    tau = 6.283185307179586
+
+    why = "A rotary speaker needs rate 8 to 384 kHz, drive 0 to 4, hornDepth 0 to 1, drumDepth 0 to 1, stereoWidth 0 to 1 and mix 0 to 1."
+
+    stateWhy = "A rotary speaker block requires two aligned finite stereo channels and valid rotor delay lines."
+
+    validConfig (c: RotaryConfig) = Ranges::audioRate c.sampleRate && Ranges::allWithin [[c.drive, 0.0, 4.0], [c.hornDepth, 0.0, 1.0], [c.drumDepth, 0.0, 1.0], [c.stereoWidth, 0.0, 1.0], [c.mix, 0.0, 1.0]]
+
+    (** Classic Leslie 122 rotary cabinet preset at `speed` (`RotarySlow`, `RotaryFast`, `RotaryBrake`) [SYNTH-DSP].
+    # Examples
+    ```osprey
+    print "${(RotarySpeakers::leslie122 (48000.0, RotaryFast)).speed}"
+    ```
+    ```output
+    RotaryFast
+    ```
+    *)
+    export leslie122 (sampleRate, speed) = RotaryConfig(sampleRate = sampleRate, speed = speed, drive = 0.6, hornDepth = 0.85, drumDepth = 0.7, stereoWidth = 1.0, mix = 1.0)
+
+    targetSpeed speed = match speed
+        RotaryBrake => { horn = 0.0, drum = 0.0 }
+        RotarySlow => { horn = 0.8, drum = 0.65 }
+        RotaryFast => { horn = 6.8, drum = 5.8 }
+
+    (** Allocate silent rotary cabinet state initialized at `c.speed`'s steady-state RPM [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (RotarySpeakers::initial (RotarySpeakers::leslie122 (48000.0, RotarySlow)), \st => Success(value = st.hornHz)))}"
+    ```
+    ```output
+    Success(0.8)
+    ```
+    *)
+    export initial (c: RotaryConfig) = Ranges::guard (validConfig c, why, \() =>
+        cap = satAdd (floatToInt (ceil (0.005 * c.sampleRate)) ?: 256) 8
+        use hLine <- Outcomes::carried (DelayLines::prepare cap)
+        use dLine <- Outcomes::carried (DelayLines::prepare cap)
+        tgt = targetSpeed c.speed
+        Success(value = RotaryState(hornPhase = 0.0, drumPhase = 0.0, hornHz = tgt.horn, drumHz = tgt.drum, lp1 = 0.0, lp2 = 0.0, hp1 = 0.0, hp2 = 0.0, hornLine = hLine, drumLine = dLine)))
+
+    rotorTap (line, base, delayMod, gainBase, gainMod) = (DelayLines::tap (line, base + delayMod) ?: 0.0) * (gainBase + gainMod)
+
+    stepFrame (st: RotaryState, inL, inR, lpBq, hpBq, hInert, dInert, baseTap, hMax, dMax, tHorn, tDrum, c: RotaryConfig) =
+        mono = 0.5 * (inL + inR)
+        driven = match c.drive > 0.0
+            true => floatDiv (NonlinearMath::tanh ((1.0 + c.drive) * mono), 1.0 + c.drive * 0.5)
+            false => mono
+        lp = EqMath::step (lpBq, driven, st.lp1, st.lp2)
+        hp = EqMath::step (hpBq, driven, st.hp1, st.hp2)
+        nHornHz = hInert * st.hornHz + (1.0 - hInert) * tHorn
+        nDrumHz = dInert * st.drumHz + (1.0 - dInert) * tDrum
+        hA = tau * st.hornPhase
+        dA = tau * st.drumPhase
+        hL = rotorTap (st.hornLine, baseTap, hMax * sin hA, 0.7, 0.3 * c.hornDepth * cos hA)
+        hR = rotorTap (st.hornLine, baseTap, hMax * cos hA, 0.7, 0.3 * c.hornDepth * sin hA)
+        dL = rotorTap (st.drumLine, baseTap, dMax * sin dA, 0.8, 0.2 * c.drumDepth * cos dA)
+        dR = rotorTap (st.drumLine, baseTap, -1.0 * dMax * cos dA, 0.8, -0.2 * c.drumDepth * sin dA)
+        wid = Channels::stereoWidth (hL + dL, hR + dR, c.stereoWidth)
+        nHLine = DelayLines::push (st.hornLine, PhysicalMath::flushed hp.y)
+        nDLine = DelayLines::push (st.drumLine, PhysicalMath::flushed lp.y)
+        nHPh = Waves::wrap (st.hornPhase + floatDiv (nHornHz, c.sampleRate))
+        nDPh = Waves::wrap (st.drumPhase + floatDiv (nDrumHz, c.sampleRate))
+        nextSt = RotaryState(hornPhase = nHPh, drumPhase = nDPh, hornHz = nHornHz, drumHz = nDrumHz, lp1 = lp.first, lp2 = lp.second, hp1 = hp.first, hp2 = hp.second, hornLine = nHLine, drumLine = nDLine)
+        { next = nextSt, left = Interpolation::linear (inL, wid.left, c.mix), right = Interpolation::linear (inR, wid.right, c.mix) }
+
+    runBlock (channels, prior, c) =
+        w = EqMath::omega (800.0, c.sampleRate)
+        al = EqMath::alpha (w, 0.7071067811865476)
+        lpBq = EqMath::lowPass (w, al)
+        hpBq = EqMath::highPass (w, al)
+        hInert = DynamicsMath::coefficient (0.7, c.sampleRate)
+        dInert = DynamicsMath::coefficient (1.8, c.sampleRate)
+        baseTap = 0.0015 * c.sampleRate
+        hMax = 0.0005 * c.sampleRate * c.hornDepth
+        dMax = 0.0002 * c.sampleRate * c.drumDepth
+        tgt = targetSpeed c.speed
+        Channels::streamStereo (channels, prior, \(st, l, r) => stepFrame (st, l, r, lpBq, hpBq, hInert, dInert, baseTap, hMax, dMax, tgt.horn, tgt.drum, c))
+
+    (** Stream one stereo `[left, right]` block through the dual-rotor Leslie 122 cabinet, bit-identical
+        across arbitrary block splits [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    base = RotarySpeakers::leslie122 (48000.0, RotarySlow)
+    cfg = base(mix = 0.0)
+    print "${arithmetic (\() => Outcomes::carried (RotarySpeakers::initial cfg, \st => Outcomes::carried (RotarySpeakers::block ([[0.5], [-0.25]], st, cfg), \r => Success(value = r.channels))))}"
+    ```
+    ```output
+    Success([[0.5], [-0.25]])
+    ```
+    *)
+    export block (channels, prior: RotaryState, c: RotaryConfig) =
+        Channels::checkedBlock (validConfig c, why, Channels::aligned channels && length channels == 2 && length prior.hornLine.samples >= 4 && length prior.drumLine.samples >= 4, stateWhy, channels, \() => runBlock (channels, prior, c))

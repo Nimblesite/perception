@@ -17,12 +17,8 @@ module Crossovers
 
     band (ws, k) =
         below = over (ws, 0, k, \w => pair (w, EqMath::highPass))
-        own = over (ws, k, smaller (k + 1, length ws), \w => pair (w, EqMath::lowPass))
+        own = over (ws, k, Ranges::smallerInt (k + 1, length ws), \w => pair (w, EqMath::lowPass))
         listConcat (listConcat below own) (over (ws, k + 1, length ws, turned))
-
-    smaller (one: int, other) = match one < other
-        true => one
-        false => other
 
     rising frequencies = foldList (toList (range (1, length frequencies)), true, \(ok, i) => ok && (listGet frequencies (i - 1) ?: 0.0) < (listGet frequencies i ?: 0.0))
 
@@ -46,11 +42,9 @@ module Crossovers
     [3, 4, 4]: A crossover needs a rate of 8 to 384 kHz and 2 to 4 rising split frequencies (3 to 5 bands), each 20 Hz to 0.45 of the rate.
     ```
     *)
-    export chains (rate, frequencies) = match valid (rate, frequencies)
-        false => Error(message = InvalidConfiguration(detail = why))
-        true =>
-            ws = mapList (frequencies, \f => EqMath::omega (f, rate))
-            Success(value = mapList (toList (range (0, length ws + 1)), \k => band (ws, k)))
+    export chains (rate, frequencies) = Ranges::guard (valid (rate, frequencies), why, \() =>
+        ws = mapList (frequencies, \f => EqMath::omega (f, rate))
+        Success(value = mapList (toList (range (0, length ws + 1)), \k => band (ws, k))))
 
     (** Every channel split into its bands, lowest first: one list of channels per band.
     # Examples
@@ -66,3 +60,44 @@ module Crossovers
     ```
     *)
     export split (channels, rate, frequencies) = Channels::finite (channels, \() => Outcomes::carried (chains (rate, frequencies), \bands => Success(value = mapList (bands, \chain => mapList (channels, \side => Equalisers::through (side, chain))))))
+
+    streamWhy = "A streaming crossover needs at least one aligned channel and valid Linkwitz-Riley state."
+
+    (** Silent initial streaming Linkwitz–Riley crossover state for `channelCount` channels at `rate` and `frequencies` [DAW-DYNAMICS-MULTIBAND].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (Crossovers::streamInitial (2, 48000.0, [200.0, 2000.0]), \st => Success(value = length st.bands)))}"
+    ```
+    ```output
+    Success(3)
+    ```
+    *)
+    export streamInitial (channelCount, rate, frequencies) = Ranges::guard (channelCount >= 1, streamWhy, \() =>
+        Outcomes::carried (chains (rate, frequencies), \bandChains =>
+            Outcomes::carried (Outcomes::every (bandChains, \chain => Equalisers::initialSections (channelCount, chain)), \states =>
+                Success(value = { bands = bandChains, states = states }))))
+
+    stepBand (channels, held, k) = Equalisers::blockSections (channels, listGet held.states k ?: [], listGet held.bands k ?: [])
+
+    (** Stream one multichannel block through Linkwitz–Riley crossover state `held`, returning `{ bands, next }`
+        bit-identical across arbitrary block splits to `Crossovers::split` [DAW-DYNAMICS-MULTIBAND].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (Crossovers::streamInitial (1, 48000.0, [200.0, 2000.0]), \st => Outcomes::carried (Crossovers::streamBlock ([[0.0, 0.0]], st), \r => Success(value = length r.bands))))}"
+    ```
+    ```output
+    Success(3)
+    ```
+    *)
+    export streamBlock (channels, held) = match length held.bands >= 3 && length held.states == length held.bands
+        false => Error(message = IncompatibleLayout(detail = streamWhy))
+        true => Outcomes::carried (Outcomes::every (toList (range (0, length held.bands)), \k => stepBand (channels, held, k)), \done =>
+            Success(value = { bands = mapList (done, \d => d.channels), next = { bands = held.bands, states = mapList (done, \d => d.next) } }))

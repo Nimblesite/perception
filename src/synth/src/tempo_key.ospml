@@ -1,0 +1,219 @@
+// [SYNTH-ARRANGEMENT] [DAW-ANALYSIS] Automatic tempo (BPM) and musical key detection from audio:
+// energy-flux onset autocorrelation with harmonic octave disambiguation + parabolic lag refinement,
+// and STFT chroma correlation against Krumhansl-Schmuckler major/minor key profiles.
+namespace synth
+
+(** Automatic tempo (BPM) and musical key detector for intros and stems [SYNTH-ARRANGEMENT]. *)
+module TempoKey
+    hopSize = 256
+
+    fftSize = 4096
+
+    maxFrames = 6
+
+    minSamples = 4096
+
+    minBpm = 60.0
+
+    maxBpm = 200.0
+
+    pitchCount = 12
+
+    eps = 0.000000000001
+
+    why = "Tempo and key detection need at least 4096 finite samples and a rate of 8 to 384 kHz."
+
+    pitchNames = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+
+    majorProfile = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
+
+    minorProfile = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17]
+
+    frameRms (samples, start) =
+        energy = foldList (toList (range (start, satAdd start hopSize)), 0.0, \(sum, i) =>
+            x = listGet samples i ?: 0.0
+            sum + x * x)
+        sqrt (floatDiv (energy, toFloat hopSize))
+
+    onsetStep (acc, rms) =
+        flux = TableMath::larger (0.0, rms - acc.prev)
+        { prev = rms, out = listPrepend acc.out flux }
+
+    onsetEnvelope samples =
+        frames = intDiv (length samples) hopSize
+        energies = mapList (toList (range (0, frames)), \k => frameRms (samples, k * hopSize))
+        done = foldList (energies, { prev = 0.0, out = [] }, onsetStep)
+        listReverse done.out
+
+    lagCorr (onset, norm, lag) =
+        limit = length onset - lag
+        match limit <= 0 || norm <= 0.0
+            true => 0.0
+            false =>
+                dot = foldList (toList (range (0, limit)), 0.0, \(sum, i) => sum + (listGet onset i ?: 0.0) * (listGet onset (satAdd i lag) ?: 0.0))
+                floatDiv (dot, norm)
+
+    tempoPrior bpm =
+        ratio = floatDiv (ln (floatDiv (bpm, 120.0)), 0.5)
+        1.0 + 0.08 * exp (-0.5 * ratio * ratio)
+
+    lagScore (onset, norm, fps, lag) =
+        c1 = lagCorr (onset, norm, lag)
+        c2 = lagCorr (onset, norm, lag * 2)
+        bpm = floatDiv (minBpm * fps, toFloat lag)
+        tempoPrior bpm * (c1 + 0.25 * c2)
+
+    pickBetterLag (best, lag, score, corr) = match score > best.score
+        true => { lag = lag, score = score, corr = corr }
+        false => best
+
+    parabolicShift (prev, cur, next) =
+        denom = prev - 2.0 * cur + next
+        match abs denom <= 0.000000001
+            true => 0.0
+            false => FitMath::clip (floatDiv (0.5 * (prev - next), denom), -0.5, 0.5)
+
+    clampInt (v, lo, hi) = floatToInt (FitMath::clip (toFloat v, toFloat lo, toFloat hi)) ?: lo
+
+    runTempo (samples, rate) =
+        onset = onsetEnvelope samples
+        norm = foldList (onset, 0.0, \(s, x) => s + x * x)
+        fps = floatDiv (rate, toFloat hopSize)
+        lo = clampInt (floatToInt (floor (floatDiv (minBpm * fps, maxBpm))) ?: 1, 1, length onset)
+        hi = clampInt (floatToInt (ceil (floatDiv (minBpm * fps, minBpm))) ?: 1, lo, intDiv (length onset) 2)
+        match norm <= 0.0000000001 || hi <= lo
+            true => TempoEstimate(bpm = 0.0, confidence = 0.0)
+            false =>
+                best = foldList (toList (range (lo, satAdd hi 1)), { lag = lo, score = -1.0, corr = 0.0 }, \(acc, lag) =>
+                    pickBetterLag (acc, lag, lagScore (onset, norm, fps, lag), lagCorr (onset, norm, lag)))
+                shift = parabolicShift (lagCorr (onset, norm, best.lag - 1), best.corr, lagCorr (onset, norm, satAdd best.lag 1))
+                refined = toFloat best.lag + shift
+                TempoEstimate(bpm = floatDiv (minBpm * fps, refined), confidence = FitMath::clip (best.corr, 0.0, 1.0))
+
+    checkedRun (samples, rate, build) = Ranges::guard (length samples >= minSamples && Ranges::audioRate rate, why, \() => Channels::finite ([samples], \() => Success(value = build (samples, rate))))
+
+    (** Estimate tempo in BPM (60–200 BPM) and confidence (0–1) from an audio buffer [SYNTH-ARRANGEMENT].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (TempoKey::detectTempo (Sequences::zeros 4096, 48000.0), \t => Success(value = t.bpm)))}"
+    ```
+    ```output
+    Success(0.0)
+    ```
+    *)
+    export detectTempo (samples, rate) = checkedRun (samples, rate, runTempo)
+
+    hannWindowed (samples, start) =
+        last = toFloat (fftSize - 1)
+        mapList (toList (range (0, fftSize)), \i =>
+            w = 0.5 - 0.5 * cos (floatDiv (6.283185307179586 * toFloat i, last))
+            w * (listGet samples (satAdd start i) ?: 0.0))
+
+    addIf (vec, idx, delta, i) = match i == idx
+        true => (listGet vec i ?: 0.0) + delta
+        false => listGet vec i ?: 0.0
+
+    addAt (vec, idx, delta) = mapList (toList (range (0, length vec)), \i => addIf (vec, idx, delta, i))
+
+    pitchClassOf freq =
+        midi = 69.0 + 17.312340490667562 * ln (floatDiv (freq, 440.0))
+        rounded = floatToInt (floor (midi + 0.5)) ?: 0
+        ((rounded % pitchCount) + pitchCount) % pitchCount
+
+    accumulateBin (chroma, bins, rate, k) =
+        freq = floatDiv (toFloat k * rate, toFloat fftSize)
+        match freq >= 50.0 && freq <= 4200.0
+            false => chroma
+            true =>
+                bin = listGet bins k ?: Complex(re = 0.0, im = 0.0)
+                mag = sqrt (bin.re * bin.re + bin.im * bin.im)
+                addAt (chroma, pitchClassOf freq, mag)
+
+    frameChroma (samples, rate, start, chroma) = match Ffts::forward (hannWindowed (samples, start))
+        Error _ => chroma
+        Success bins => foldList (toList (range (1, intDiv fftSize 2)), chroma, \(acc, k) => accumulateBin (acc, bins, rate, k))
+
+    positiveDiv n = match n > 1
+        true => n - 1
+        false => 1
+
+    frameStarts count =
+        avail = count - fftSize
+        match avail <= 0
+            true => [0]
+            false =>
+                n = match intDiv count fftSize < maxFrames
+                    true => intDiv count fftSize
+                    false => maxFrames
+                step = intDiv avail (positiveDiv n)
+                mapList (toList (range (0, n)), \i => i * step)
+
+    pearson (xs, ys) =
+        n = toFloat (length xs)
+        mx = floatDiv (foldList (xs, 0.0, \(s, x) => s + x), n)
+        my = floatDiv (foldList (ys, 0.0, \(s, y) => s + y), n)
+        num = foldList (toList (range (0, length xs)), 0.0, \(s, i) => s + ((listGet xs i ?: 0.0) - mx) * ((listGet ys i ?: 0.0) - my))
+        dx = foldList (xs, 0.0, \(s, x) => s + (x - mx) * (x - mx))
+        dy = foldList (ys, 0.0, \(s, y) => s + (y - my) * (y - my))
+        denom = sqrt (dx * dy)
+        match denom <= eps
+            true => 0.0
+            false => floatDiv (num, denom)
+
+    rotated (profile, tonic) = mapList (toList (range (0, pitchCount)), \i => listGet profile (((i - tonic) % pitchCount + pitchCount) % pitchCount) ?: 0.0)
+
+    pickKey (best, tonic, mode, corr) = match corr > best.corr
+        true => { tonic = tonic, mode = mode, corr = corr }
+        false => best
+
+    modeLabel mode = match mode
+        MajorMode => "major"
+        MinorMode => "minor"
+
+    runKey (samples, rate) =
+        raw = foldList (frameStarts (length samples), Sequences::zeros pitchCount, \(acc, start) => frameChroma (samples, rate, start, acc))
+        total = foldList (raw, 0.0, \(s, x) => s + x)
+        match total <= eps
+            true => KeyEstimate(tonic = 0, mode = MajorMode, name = "C major", confidence = 0.0, chroma = Sequences::zeros pitchCount)
+            false =>
+                chroma = mapList (raw, \x => floatDiv (x, total))
+                best = foldList (toList (range (0, pitchCount)), { tonic = 0, mode = MajorMode, corr = -2.0 }, \(acc, t) =>
+                    afterMaj = pickKey (acc, t, MajorMode, pearson (chroma, rotated (majorProfile, t)))
+                    pickKey (afterMaj, t, MinorMode, pearson (chroma, rotated (minorProfile, t))))
+                root = listGet pitchNames best.tonic ?: "C"
+                KeyEstimate(tonic = best.tonic, mode = best.mode, name = "${root} ${modeLabel best.mode}", confidence = FitMath::clip (best.corr, 0.0, 1.0), chroma = chroma)
+
+    (** Detect the musical key (24 major/minor keys via Krumhansl-Schmuckler chroma correlation) from audio [SYNTH-ARRANGEMENT].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (TempoKey::detectKey (Sequences::zeros 4096, 48000.0), \k => Success(value = k.confidence)))}"
+    ```
+    ```output
+    Success(0.0)
+    ```
+    *)
+    export detectKey (samples, rate) = checkedRun (samples, rate, runKey)
+
+    (** Detect both tempo (BPM) and musical key in a single call [SYNTH-ARRANGEMENT].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (TempoKey::detect (Sequences::zeros 4096, 48000.0), \r => Success(value = r.tempo.bpm)))}"
+    ```
+    ```output
+    Success(0.0)
+    ```
+    *)
+    export detect (samples, rate) = Outcomes::carried (detectTempo (samples, rate), \t =>
+        Outcomes::carried (detectKey (samples, rate), \k => Success(value = TempoKeyReport(tempo = t, key = k))))

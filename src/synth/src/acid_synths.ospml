@@ -1,0 +1,94 @@
+// [SYNTH-DSP] Classic TB-303 acid bassline synthesizer voice: PolyBLEP saw/square oscillator,
+// constant-time RC slide portamento, accent-boosted VCF decay envelope into 4-pole ZDF LadderFilters
+// and asymmetric acid overdrive.
+namespace synth
+
+(** TB-303-inspired monophonic acid bassline synthesizer with PolyBLEP saw/square oscillator, 60 ms
+    legato RC slide, accent-boosted 4-pole ZDF ladder filter squelch and overdrive [SYNTH-DSP]. *)
+module AcidSynths
+    why = "An acid synth needs 1 to 64 valid steps (MIDI 0 to 127), rate 8 to 384 kHz, BPM 40 to 300, cutoff 60 to 6000 Hz, resonance 0 to 3.9, envMod 0 to 1, decay 0.03 to 2 s, accent 0 to 1 and drive 0 to 8."
+
+    validConfig (c: AcidConfig) = Ranges::audioRate c.sampleRate && Ranges::allWithin [[c.bpm, 40.0, 300.0], [c.cutoffHz, 60.0, 6000.0], [c.resonance, 0.0, 3.9], [c.envMod, 0.0, 1.0], [c.decaySec, 0.03, 2.0], [c.accentAmt, 0.0, 1.0], [c.drive, 0.0, 8.0]]
+
+    validSteps steps = length steps >= 1 && length steps <= 64 && Ranges::every (steps, \(s: AcidStep) => s.midi >= 0 && s.midi <= 127)
+
+    (** Classic squelchy acid house sawtooth preset at `bpm` [SYNTH-DSP].
+    # Examples
+    ```osprey
+    print "${(AcidSynths::classic (48000.0, 130.0)).bpm}"
+    ```
+    ```output
+    130.0
+    ```
+    *)
+    export classic (sampleRate, bpm) = AcidConfig(sampleRate = sampleRate, bpm = bpm, wave = AcidSaw, cutoffHz = 350.0, resonance = 2.8, envMod = 0.75, decaySec = 0.18, accentAmt = 0.8, drive = 2.0)
+
+    oscSample (wave, phase, step) = match wave
+        AcidSaw => Waves::saw (phase, step)
+        AcidSquare => Waves::pulse (phase, step, 0.5)
+
+    stepSample (acc, targetNote, gateOn, isAccent, isSlide, c: AcidConfig, slideC, envC, ampRelC) =
+        nextNote = match isSlide
+            true => slideC * acc.note + (1.0 - slideC) * targetNote
+            false => targetNote
+        freq = Waves::midiFrequency nextNote
+        inc = floatDiv (freq, c.sampleRate)
+        osc = oscSample (c.wave, acc.phase, inc)
+        nextEnv = acc.fEnv * envC
+        nextAmp = match gateOn
+            true => 0.9 * acc.aEnv + 0.1
+            false => acc.aEnv * ampRelC
+        accBoost = match isAccent
+            true => c.accentAmt
+            false => 0.0
+        sweepOct = (c.envMod * 4.0 + accBoost * 2.5) * nextEnv
+        cut = FitMath::clip (c.cutoffHz * pow (2.0, sweepOct), 25.0, c.sampleRate * 0.42)
+        res = FitMath::clip (c.resonance + accBoost * 0.6, 0.0, 3.95)
+        lCfg = LadderConfig(sampleRate = c.sampleRate, cutoff = cut, resonance = res, drive = 1.2 + accBoost * 0.8, bassComp = 0.4, mode = LadderLp24)
+        filt = LadderFilters::next (lCfg, acc.lad, osc)
+        gain = (0.5 + 0.65 * accBoost) * nextAmp
+        outY = NonlinearMath::tanh ((1.0 + c.drive) * filt.sample * gain)
+        { phase = Waves::wrap (acc.phase + inc), note = nextNote, fEnv = nextEnv, aEnv = nextAmp, lad = filt.next, prevSlide = acc.prevSlide, started = true, out = listPrepend acc.out outY }
+
+    renderOneStep (acc, step: AcidStep, stepFrames, c, slideC, ampRelC) =
+        gateFrames = match step.slide
+            true => stepFrames
+            false => intDiv (satMul stepFrames 55) 100
+        envDecay = match step.accent
+            true => c.decaySec * 0.55
+            false => c.decaySec
+        envC = DynamicsMath::coefficient (envDecay, c.sampleRate)
+        target = toFloat step.midi
+        retrig = step.gate && acc.prevSlide == false
+        startNote = match acc.started && acc.prevSlide
+            true => acc.note
+            false => target
+        startEnv = match retrig
+            true => 1.0
+            false => acc.fEnv
+        s0 = { phase = acc.phase, note = startNote, fEnv = startEnv, aEnv = acc.aEnv, lad = acc.lad, prevSlide = step.slide && step.gate, started = true, out = acc.out }
+        foldList (toList (range (0, stepFrames)), s0, \(cur, i) =>
+            stepSample (cur, target, step.gate && i < gateFrames, step.accent, acc.prevSlide && acc.started, c, slideC, envC, ampRelC))
+
+    (** Render a 16th-note TB-303 step pattern into mono audio with slide portamento, accent squelch,
+        4-pole ZDF ladder filter and acid overdrive [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    step = AcidStep(midi = 36, gate = true, accent = false, slide = false)
+    print "${arithmetic (\() => Outcomes::carried (AcidSynths::renderPattern ([step], AcidSynths::classic (48000.0, 120.0)), \s => Success(value = length s)))}"
+    ```
+    ```output
+    Success(6000)
+    ```
+    *)
+    export renderPattern (steps, c: AcidConfig) = Ranges::guard (validConfig c && validSteps steps, why, \() =>
+        stepFrames = floatToInt (floor (floatDiv (60.0 * c.sampleRate, c.bpm * 4.0) + 0.5)) ?: 1000
+        slideC = DynamicsMath::coefficient (0.06, c.sampleRate)
+        ampRelC = DynamicsMath::coefficient (0.015, c.sampleRate)
+        init = { phase = 0.0, note = 36.0, fEnv = 0.0, aEnv = 0.0, lad = LadderFilters::initial, prevSlide = false, started = false, out = [] }
+        done = foldList (steps, init, \(acc, st) => renderOneStep (acc, st, stepFrames, c, slideC, ampRelC))
+        Success(value = listReverse done.out))

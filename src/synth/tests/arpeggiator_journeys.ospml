@@ -1,0 +1,61 @@
+// [DAW-MODULATORS] Arpeggiators E2E journey: all 8 pattern orders & multi-octave expansion,
+// exact rational quarter/eighth/sixteenth timing with zero drift, swing offset on odd steps,
+// gate-off scheduling, note release when chord lifted, block-split invariance and refusals.
+import synth::Arpeggiators
+
+arpCfg (bpm, div, pat, octs, gate, swing) = synth::ArpConfig(sampleRate = rate, bpm = bpm, division = div, pattern = pat, octaves = octs, gate = gate, swing = swing, velocity = 0.8, seed = 7)
+
+arpChunks (notes, cuts, cfg) =
+    done = foldList (cuts, { offset = 0, st = Arpeggiators::initial, evs = [] }, \(acc, size) =>
+        match Arpeggiators::block (notes, acc.st, cfg, size)
+            Error _ => acc
+            Success res =>
+                shifted = mapList (res.events, \ev => ev(frame = satAdd acc.offset ev.frame))
+                { offset = satAdd acc.offset size, st = res.next, evs = listConcat acc.evs shifted })
+    done.evs
+
+cMajor () = [60, 64, 67]
+
+arpCase (notes, pat, octs, want) = { notes = notes, pat = pat, octs = octs, want = want }
+
+arpPatternCheck () =
+    chord = [67, 60, 64]
+    cases = [arpCase (chord, synth::ArpUp, 1, cMajor ()), arpCase (chord, synth::ArpDown, 1, [67, 64, 60]), arpCase (chord, synth::ArpUpDown, 1, [60, 64, 67, 64]), arpCase (chord, synth::ArpDownUp, 1, [67, 64, 60, 64]), arpCase (chord, synth::ArpConverge, 1, [60, 67, 64]), arpCase (chord, synth::ArpDiverge, 1, [64, 67, 60]), arpCase (chord, synth::ArpAsPlayed, 1, [67, 60, 64]), arpCase ([60, 64], synth::ArpUp, 2, [60, 64, 72, 76])]
+    forEachList (cases, \row => succeeds (Arpeggiators::sequence (row.notes, row.pat, row.octs), \s => expect (s, row.want)))
+
+arpTimingSwingAndSplits () =
+    // 120 BPM @ 48 kHz, division 6 (quarter = 24000 samples), gate 0.5 (12000 samples), swing 0.0.
+    cfg = arpCfg (120.0, 6, synth::ArpUp, 1, 0.5, 0.0)
+    succeeds (Arpeggiators::block (cMajor (), Arpeggiators::initial, cfg, 72000), \whole =>
+        expect (length whole.events, 6)
+        wantEvs = [{ i = 0, f = 0, k = synth::OscNoteOn, p = 60 }, { i = 1, f = 12000, k = synth::OscNoteOff, p = 60 }, { i = 2, f = 24000, k = synth::OscNoteOn, p = 64 }, { i = 3, f = 36000, k = synth::OscNoteOff, p = 64 }, { i = 4, f = 48000, k = synth::OscNoteOn, p = 67 }, { i = 5, f = 60000, k = synth::OscNoteOff, p = 67 }]
+        forEachList (wantEvs, \r => expectOscNote (whole.events, r.i, r.f, r.k, r.p))
+        // Uneven block splits produce bit-identical global timestamps & events!
+        expect (arpChunks (cMajor (), [1, 11999, 1, 11999, 12001, 35999], cfg), whole.events))
+    // Swing 0.25 delays odd step 1 by 25% of stepLen (24000 + 6000 = 30000), while even step 2 stays on 48000!
+    swCfg = arpCfg (120.0, 6, synth::ArpUp, 1, 0.5, 0.25)
+    succeeds (Arpeggiators::block (cMajor (), Arpeggiators::initial, swCfg, 72000), \sw =>
+        expectOscNote (sw.events, 0, 0, synth::OscNoteOn, 60)
+        expectOscNote (sw.events, 2, 30000, synth::OscNoteOn, 64)
+        expectOscNote (sw.events, 4, 48000, synth::OscNoteOn, 67))
+    // Lifting held notes cleanly releases any active note with OscNoteOff at frame 0.
+    succeeds (Arpeggiators::block ([60], Arpeggiators::initial, cfg, 4000), \held =>
+        expect (held.next.activePitch, 60)
+        succeeds (Arpeggiators::block ([], held.next, cfg, 1000), \lifted =>
+            expect (lifted.next.activePitch, -1)
+            expectOscNote (lifted.events, 0, 0, synth::OscNoteOff, 60)))
+
+arpRefusals () =
+    why = "An arpeggiator needs rate 8 to 384 kHz, tempo 20 to 400 BPM, division 0 to 17, 1 to 4 octaves, gate 0.05 to 1, swing 0 to 0.75, velocity 0 to 1 and valid MIDI notes 0 to 127."
+    blkWhy = "An arpeggiator block needs a non-negative frame count and valid state."
+    base = arpCfg (120.0, 6, synth::ArpUp, 1, 0.5, 0.0)
+    forEachList ([base(sampleRate = 1000.0), base(bpm = 500.0), base(division = 20), base(octaves = 5), base(gate = 0.0), base(swing = 0.9), base(velocity = 1.5)], \bad =>
+        refusedWith (Arpeggiators::block ([60], Arpeggiators::initial, bad, 100), why))
+    refusedWith (Arpeggiators::block ([128], Arpeggiators::initial, base, 100), why)
+    refusedWith (Arpeggiators::sequence ([-1], synth::ArpUp, 1), why)
+    refusedWith (Arpeggiators::block ([60], Arpeggiators::initial, base, -1), blkWhy)
+
+arpeggiatorJourney () =
+    arpPatternCheck ()
+    arpTimingSwingAndSplits ()
+    arpRefusals ()

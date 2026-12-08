@@ -37,9 +37,11 @@ module Equalisers
 
     why = "An EQ needs a rate of 8 to 384 kHz and at most 8 bands, each at 10 Hz to 0.49 of the rate, a gain of -24 to 24 dB, a Q of 0.1 to 40 and a slope of 6 to 48 dB/oct in steps of 6."
 
-    checked (rate, bands, next) = match valid (rate, bands)
+    checkedWith (rate, bands, build, next) = match valid (rate, bands)
         false => Error(message = InvalidConfiguration(detail = why))
-        true => Success(value = next (foldList (bands, [], \(all, band) => listConcat all (shaped (EqMath::omega (band.frequency, rate), band)))))
+        true => Success(value = next (foldList (bands, [], \(all, band) => listConcat all (build (EqMath::omega (band.frequency, rate), band)))))
+
+    checked (rate, bands, next) = checkedWith (rate, bands, shaped, next)
 
     (** Every biquad the bands make at `rate`, in the order they run.
     # Examples
@@ -98,8 +100,8 @@ module Equalisers
     export chained (all, w) = foldList (all, { re = 1.0, im = 0.0 }, \(product, s) => times (product, s, w))
 
     step (run, s, x) =
-        y = EqMath::output (s, x, run.first)
-        { first = EqMath::firstState (s, x, y, run.second), second = EqMath::secondState (s, x, y), out = listPrepend run.out y }
+        next = EqMath::step (s, x, run.first, run.second)
+        { first = next.first, second = next.second, out = listPrepend run.out next.y }
 
     section (side, s) =
         last = foldList (side, { first = 0.0, second = 0.0, out = [] }, \(run, x) => step (run, s, x))
@@ -189,8 +191,121 @@ module Equalisers
     *)
     export glided (channels, rate, from, to) = Channels::finite (channels, \() => glidedAll (channels, rate, from, to))
 
-    glidedAll (channels, rate, from, to) = match valid (rate, from) && valid (rate, to)
-        false => Error(message = InvalidConfiguration(detail = why))
-        true => match alike (from, to)
-            false => Error(message = InvalidConfiguration(detail = glideWhy))
-            true => Success(value = mapList (channels, \side => glidedSide (side, rate, from, to)))
+    glidedAll (channels, rate, from, to) = Ranges::guard (valid (rate, from) && valid (rate, to), why, \() =>
+        Ranges::guard (alike (from, to), glideWhy, \() => Success(value = mapList (channels, \side => glidedSide (side, rate, from, to)))))
+
+    blockWhy = "A streaming EQ block needs at least one aligned channel and one biquad state per channel and section."
+
+    validRun run = Ranges::within (run.first, -1.0 * pow (10.0, 30.0), pow (10.0, 30.0)) && Ranges::within (run.second, -1.0 * pow (10.0, 30.0), pow (10.0, 30.0))
+
+    validHeld (channels, held, sectionCount) = Channels::aligned channels && length held == length channels && foldList (held, true, \(ok, runs) => ok && length runs == sectionCount && foldList (runs, true, \(good, run) => good && validRun run))
+
+    sideBlock (side, runs, all) =
+        done = foldList (side, { runs = runs, out = [] }, \(acc, x) =>
+            moved = stepAll (acc.runs, all, x)
+            { runs = moved.runs, out = listPrepend acc.out moved.x })
+        { samples = listReverse done.out, runs = done.runs }
+
+    (** Silent initial streaming biquad state for `channelCount` channels over an explicit biquad cascade `all` [DAW-MIX-BUS-EQ].
+    # Examples
+    ```osprey
+    s = Biquad(b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0)
+    print "${Outcomes::carried (Equalisers::initialSections (2, [s]), \st => Success(value = length st))}"
+    ```
+    ```output
+    Success(2)
+    ```
+    *)
+    export initialSections (channelCount, all) = Ranges::guard (channelCount >= 1, blockWhy, \() =>
+        Success(value = mapList (toList (range (0, channelCount)), \_ => mapList (all, \_ => silent))))
+
+    (** Silent initial streaming EQ state for `channelCount` channels at `rate` and `bands` [DAW-MIX-BUS-EQ].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    band = EqBand(shape = Bell, frequency = 1000.0, gain = 3.0, q = 1.0, slope = 12)
+    print "${arithmetic (\() => Outcomes::carried (Equalisers::initial (2, 48000.0, [band]), \st => Success(value = length st)))}"
+    ```
+    ```output
+    Success(2)
+    ```
+    *)
+    export initial (channelCount, rate, bands) = Ranges::guard (channelCount >= 1, blockWhy, \() => Outcomes::carried (sections (rate, bands), \all => initialSections (channelCount, all)))
+
+    runBlock (channels, held, all) = Ranges::guardLayout (validHeld (channels, held, length all), blockWhy, \() =>
+        paired = mapList (toList (range (0, length channels)), \k => sideBlock (listGet channels k ?: [], listGet held k ?: [], all))
+        Success(value = { channels = mapList (paired, \p => p.samples), next = mapList (paired, \p => p.runs) }))
+
+    (** Stream one multichannel block through an explicit biquad cascade `all`, carrying state bit-identically across splits [DAW-MIX-BUS-EQ].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    s = Biquad(b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0)
+    print "${arithmetic (\() => Outcomes::carried (Equalisers::initialSections (1, [s]), \st => Outcomes::carried (Equalisers::blockSections ([[0.5, -0.25]], st, [s]), \r => Success(value = r.channels))))}"
+    ```
+    ```output
+    Success([[0.5, -0.25]])
+    ```
+    *)
+    export blockSections (channels, held, all) = Channels::finite (channels, \() => runBlock (channels, held, all))
+
+    (** Stream one multichannel block through `bands` from `held`, returning `{ channels, next }` bit-identical
+        across arbitrary block splits to `Equalisers::filtered` [DAW-MIX-BUS-EQ].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    band = EqBand(shape = Bell, frequency = 1000.0, gain = 0.0, q = 1.0, slope = 12)
+    print "${arithmetic (\() => Outcomes::carried (Equalisers::initial (1, 48000.0, [band]), \st => Outcomes::carried (Equalisers::block ([[1.0, 0.5]], st, 48000.0, [band]), \r => Success(value = r.channels))))}"
+    ```
+    ```output
+    Success([[1.0, 0.5]])
+    ```
+    *)
+    export block (channels, held, rate, bands) = Outcomes::carried (sections (rate, bands), \all => blockSections (channels, held, all))
+
+    analogShaped (w, band) = match band.shape
+        Bell => [EqMath::matchedBell (w, EqMath::amplitude band.gain, band.q)]
+        HighShelf => [EqMath::matchedHighShelf (w, EqMath::amplitude band.gain, band.q)]
+        _ => shaped (w, band)
+
+    (** Every biquad the bands make at `rate`, using Vicanek analog-matched sections for Bell and HighShelf
+        so high-frequency air does not cramp near Nyquist [DAW-MIX-BUS-EQ].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    band = EqBand(shape = Bell, frequency = 12000.0, gain = 0.0, q = 0.7, slope = 12)
+    print "${arithmetic (\() => Equalisers::analogSections (48000.0, [band]))}"
+    ```
+    ```output
+    Success([{ b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0 }])
+    ```
+    *)
+    export analogSections (rate, bands) = checkedWith (rate, bands, analogShaped, \all => all)
+
+    (** Every channel filtered through `analogSections` (zero Nyquist cramping on Bell and HighShelf) [DAW-MIX-BUS-EQ].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    band = EqBand(shape = Bell, frequency = 12000.0, gain = 0.0, q = 0.7, slope = 12)
+    print "${arithmetic (\() => Equalisers::analogFiltered ([[1.0, 0.5]], 48000.0, [band]))}"
+    ```
+    ```output
+    Success([[1.0, 0.5]])
+    ```
+    *)
+    export analogFiltered (channels, rate, bands) = Channels::finite (channels, \() => Outcomes::carried (analogSections (rate, bands), \all => Success(value = mapList (channels, \side => through (side, all)))))

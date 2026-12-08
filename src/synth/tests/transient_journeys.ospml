@@ -1,0 +1,63 @@
+// [DAW-DYNAMICS] TransientShapers E2E journey: bit-exact unity at 0/0 dB, attack boost vs cut on
+// drum onsets, sustain boost vs cut on decay tails, threshold-independence across 20 dB level shift,
+// bit-identical block splits and refusals.
+import synth::TransientShapers
+
+transCfg (atk, sus) = synth::TransientConfig(sampleRate = rate, attackDb = atk, sustainDb = sus, fastMs = 0.5, slowMs = 12.0, releaseMs = 20.0)
+
+drumSample (amp, i) = match i < 120
+    true => 0.0
+    false =>
+        t = toFloat (i - 120)
+        amp * exp (-1.0 * floatDiv (t, 450.0)) * sin (floatDiv (6.283185307179586 * 180.0 * t, rate))
+
+drumBurst (count, amp) = mapList (toList (range (0, count)), \i => drumSample (amp, i))
+
+transChunks (channels, cuts, cfg) = streamGainChunks (channels, cuts, TransientShapers::initial, \(blk, st) => TransientShapers::block (blk, st, cfg))
+
+transientShapingCheck () =
+    hit = [drumBurst (1500, 0.8), drumBurst (1500, 0.5)]
+    // Neutral 0/0 dB passes bit-exact unity!
+    succeeds (TransientShapers::process (hit, transCfg (0.0, 0.0)), \flat => expect (flat.channels, hit))
+    // Attack +12 dB boosts onset window (120..360) and -12 dB attenuates it.
+    succeeds (TransientShapers::process (hit, transCfg (12.0, 0.0)), \punch =>
+        succeeds (TransientShapers::process (hit, transCfg (-12.0, 0.0)), \soft =>
+            dryAtk = dynRms (sliceList (listGet hit 0 ?: [], 120, 360), 0)
+            punchAtk = dynRms (sliceList (listGet punch.channels 0 ?: [], 120, 360), 0)
+            softAtk = dynRms (sliceList (listGet soft.channels 0 ?: [], 120, 360), 0)
+            expect (punchAtk > dryAtk + 3.0 && softAtk < dryAtk - 3.0, true)))
+    // Sustain +12 dB lifts decay tail (700..1500) and -12 dB tightens it.
+    succeeds (TransientShapers::process (hit, transCfg (0.0, 12.0)), \long =>
+        succeeds (TransientShapers::process (hit, transCfg (0.0, -12.0)), \tight =>
+            dryTail = dynRms (listGet hit 0 ?: [], 700)
+            longTail = dynRms (listGet long.channels 0 ?: [], 700)
+            tightTail = dynRms (listGet tight.channels 0 ?: [], 700)
+            expect (longTail > dryTail + 2.0 && tightTail < dryTail - 2.0, true)))
+
+sliceList (xs, from, to) = mapList (toList (range (from, to)), \i => listGet xs i ?: 0.0)
+
+transientLevelIndependenceAndSplits () =
+    // Threshold independence: 20 dB quieter burst gets virtually identical attack gain curve!
+    loud = [drumBurst (512, 0.8)]
+    quiet = [drumBurst (512, 0.08)]
+    cfg = transCfg (10.0, -6.0)
+    succeeds (TransientShapers::process (loud, cfg), \lRes =>
+        succeeds (TransientShapers::process (quiet, cfg), \qRes =>
+            near (listGet lRes.gains 160 ?: 0.0, listGet qRes.gains 160 ?: 0.0, 0.01)))
+    // Bit-identical across uneven block splits on stereo.
+    stereo = [drumBurst (256, 0.7), drumBurst (256, 0.4)]
+    succeeds (TransientShapers::process (stereo, cfg), \whole => expectGainSplits (cuts256Pair, whole, \cuts => transChunks (stereo, cuts, cfg)))
+
+transientRefusals () =
+    why = "A transient shaper needs aligned finite channels, rate 8 to 384 kHz, attackDb/sustainDb -18 to 18 dB, fastMs 0.1 to 20, slowMs 2 to 100 (> fastMs) and releaseMs 5 to 500."
+    stWhy = "Transient shaper state envelopes must be non-negative and finite."
+    base = transCfg (6.0, -6.0)
+    forEachList ([base(sampleRate = 1000.0), base(attackDb = 24.0), base(sustainDb = -24.0), base(fastMs = 0.0), base(slowMs = 0.5), base(releaseMs = 1.0)], \bad =>
+        refusedWith (TransientShapers::process ([[0.5]], bad), why))
+    refuseEmptyAndNan (\ch => TransientShapers::process (ch, base), why)
+    refusedWith (TransientShapers::block ([[0.5]], synth::TransientState(fastEnv = -0.1, slowEnv = 0.0, sustainEnv = 0.0), base), stWhy)
+
+transientJourney () =
+    transientShapingCheck ()
+    transientLevelIndependenceAndSplits ()
+    transientRefusals ()

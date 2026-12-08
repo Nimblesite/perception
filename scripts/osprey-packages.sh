@@ -2,7 +2,7 @@
 # Lays the Osprey packages Perception's osprey.toml source roots name into <root>/src/osprey/packages/<name>
 # (gitignored), exactly the releases scripts/packages/osprey.lock pins, fetched from the package registry by the
 # released osprey-pkg and verified against the lock [REPO-SPLIT-DISTRIBUTION]. Nothing comes from an ospreylang checkout.
-# Usage: scripts/osprey-packages.sh [root]   (root defaults to this checkout; scripts/workspace.sh passes the workspace)
+# Usage: scripts/osprey-packages.sh [root]   (root defaults to this checkout)
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 root=$(cd "${1:-$here}" && pwd)

@@ -16,7 +16,7 @@ The patch palette has an LFO with seven shapes, wired only into Modulated gain a
 - [x] **LFO timing**: rate in tempo-synced note values (straight, dotted and triplet), retrigger on note or free-running from the song's position, fade-in, and bipolar output; Studio gives every LFO the song's tempo and the note's place. Journeys: `src/synth/tests/lfo_timing_journeys.ospml` (all 18 note values at five tempos over seven frames up to five minutes in, zero drift after a thousand bars, free-running and retriggered voices, fade-in, bipolar output, 15 refusals) and `src/studio/test/lfo_song_timing.ospml` (a synced and a 6 Hz LFO on a gain, retriggered and free-running, notes at three places at two tempos) [DAW-MODULATORS].
 - [x] **Any parameter is a modulation target** in the engine and the project: `Graph.modulations` and `Graphs::modulate` add the modulator's value times a per-modulation depth to any automatable dial, clamped to its range, in both the block loop and the clip render; `Routing.modulations` saves and reopens them. Journeys: `src/synth/tests/modulation_journeys.ospml` (clamped tremolo exact in both renderers over unequal blocks at five rows, every automatable dial of 24 modules taking an LFO and an envelope, eight refusals) and `src/studio/test/modulation_project.ospml` (an LFO on a gain dial at three depths, saved, reopened, older songs unmodulated) [DAW-MODULATORS] [STUDIO-ROUTING-MODULATION].
 - [ ] The editor's modulation gesture and ring: dropping a control cable on a card offers its automatable dials, the chosen dial gets a modulation with a depth dial in the inspector, and the dial draws its modulation ring. Journey: patch an LFO and an envelope onto three dials by pointer, edit the depths, undo and redo, save and reopen.
-- [ ] **More modulators**: an envelope follower, a step sequencer (1–64 steps, glide, tempo-synced), a multi-segment envelope with loop points, and macro knobs as sources, each with its own journey.
+- [x] **More modulators**: an envelope follower (`synth::EnvelopeFollowers`), a step sequencer (`synth::StepSequencers`: 1–64 steps, exponential glide, all 18 tempo-synced note values, zero drift), a multi-segment envelope with loop points (`synth::MultiEnvelopes`: 1–32 curved segments, forward sustain loop, click-free mid-loop release, legato retrigger), and macro knobs as smoothed modulation sources (`synth::Macros::stream` and `Macros::curved`), each with its own E2E journey in `src/synth/tests/modulator_journeys.ospml` [DAW-MODULATORS].
 - [x] **Polyphonic modulation**: each note of a patch track builds its own voice, so it runs its own envelope and LFO phase. Journey: `src/studio/test/polyphonic_modulation.ospml`, four overlapping pairs (other pitches and the same pitch, the second note starting in the first's attack, decay or sustain) with a retriggered and a free-running LFO, each pair sample for sample the sum of its notes alone [DAW-MODULATORS].
 
 ## Real-time play [DAW-TRANSPORT-LIVE]
@@ -33,9 +33,11 @@ The patch palette has an LFO with seven shapes, wired only into Modulated gain a
 - [ ] A binary block replaces the hex text between the renderer and the device (a byte-writing output in the language or the runtime) [DAW-TRANSPORT-LIVE].
 - [x] **A disconnected patch branch stays playable**: the shipped codex `sub` patch is the edited one (no Mixer→Gain cable); `codexSubJourney` plays the song, hears the other tracks on both sides, proves Master identical with the sub removed, and hears the bass once the cable is reconnected [DAW-PATCH-HEARD].
 - [ ] Find how the sub patch lost its Mixer→Gain cable during the user's drag, and add the regression [DAW-PATCH-HEARD].
-- [ ] Loop toggles and the end marker moves while the song plays (today both say "Stop first") [DAW-TRANSPORT-LOOP] [DAW-TRANSPORT-RANGE].
+- [x] Loop toggles while the song plays: Studio writes its wish beside the live controls, the renderer reads it between blocks and writes its fate back, and the playhead follows the fate (`daw::Loops`, `scripts/make/daw-loop-switch.mjs` in the canary) [DAW-TRANSPORT-LOOP].
+- [ ] The end marker moves while the song plays (today it says "Stop first"): the playing window is cut at Play, so the renderer must re-cut its score at the new end [DAW-TRANSPORT-RANGE].
 - [ ] **Seen by the user in a window with steady audio**: Play starts at the cursor and plays to the end [DAW-TRANSPORT-RANGE]; the timeline follows the playback [DAW-TRANSPORT-FOLLOW]; Loop plays the range for ever, with L in all three keymaps [DAW-TRANSPORT-LOOP]; the start and end markers drag independently (journey test owed) [DAW-TRANSPORT-RANGE]; piano-roll keys sound through the track's patch (journey test owed) [DAW-ROLL-KEYS]; Play's refusals name the missing renderer or song while the project is kept ([issue 425](https://github.com/Nimblesite/osprey/issues/425)) [DAW-TRANSPORT-REFUSAL].
-- [ ] Playhead in beats, saved in the project file [DAW-TRANSPORT-TIMELINE].
+- [x] The playhead, the end marker and Loop saved in the project file in beats and restored on opening (`Markers`, `SongFiles::snapshot`; journey `src/studio/test/markers.ospml`) [DAW-TRANSPORT-PLAYHEAD].
+- [ ] The playhead placed on any beat, not only a bar line [DAW-TRANSPORT-PLAYHEAD].
 - [ ] The renderer natively verified on the FerroUI host with the codex project [DAW-RENDER].
 
 ## One graph [DAW-GRAPH]
@@ -106,7 +108,8 @@ Four host-free journeys failed independently ([screenshots and review](../../des
 
 Spec: [DAW-COMMANDS], [DAW-KEYS], [DAW-ACCESS], [DAW-STORE] in [Perception](../../specs/studio/studio.md).
 
-- [ ] One command list feeding menus, shortcuts and a VS Code style palette [DAW-COMMANDS].
+- [x] One command list feeding menus, shortcuts and a VS Code style palette: `StudioCommands` is the menu bar and the Perception Studio keymap, `Palette` the box (View → Command Palette…, Cmd+Shift+P); the four keymap commands that did nothing (keyboard, playPatch, stopPatch, audition) are gone; journeys in `src/studio/test/commands.ospml` [DAW-COMMANDS].
+- [ ] The palette asks for a command's argument in the same box, and Return runs the highlighted row in the real window [DAW-COMMANDS].
 - [ ] Stacked commands: a named list of commands with its own parameters, one undo step, all or nothing, in an editable file; a shortcut runs a command or a stack with arguments from the keymap line [DAW-COMMANDS].
 - [ ] Commands for an AI agent: run a command by name with arguments from outside the window, one line in and one line out; list the commands and what can run now [DAW-COMMANDS].
 - [ ] Accessibility: focus and keyboard operation for every canvas control, role, name, value and state reported for each, contrast and colour independence checked, reduced motion and larger text followed [DAW-ACCESS].
@@ -123,13 +126,15 @@ Spec: [DAW-COMMANDS], [DAW-KEYS], [DAW-ACCESS], [DAW-STORE] in [Perception](../.
 
 - [x] Compressor and limiter gain laws in `@osprey/synth` over whole buffers, any channel count, linked (`synth::Compressors`, `synth::Limiters`: peak/RMS detector, program-dependent release, 16× true peak, non-finite refused); tests: sine against the curve within 0.01 dB, inter-sample peaks under the ceiling [DAW-DYNAMICS].
 - [ ] `Compressor` and `Limiter` graph components (Kinds, Components, Descriptors) that stream: detector, release and oversampler state carried across blocks, so block splits render the same samples as one buffer [DAW-DYNAMICS].
-- [ ] Compressor sidechain high-pass, from the EQ's biquads [DAW-DYNAMICS-COMPRESSOR].
-- [ ] Gain reduction and true-peak meters on the Mix page; bus strips with EQ and compressor controls [DAW-DYNAMICS] [DAW-MIX-BUS].
+- [x] Compressor sidechain high-pass, from the EQ's biquads (`Compressors::sidechainGains`: Butterworth high-pass at 6–48 dB/oct via `Equalisers::filtered`, 0 Hz bit-exact bypass; E2E journey in `src/synth/tests/compressor_channels.ospml` covering slopes, sub-bass rejection, passband preservation, mixed kick+vocal, 3 rates × 3 cutoffs × 6 slopes EQ parity, and refusals) [DAW-DYNAMICS-COMPRESSOR].
+- [x] Level meters on the Mix page for every track, the selected track's bus and Master: red past full scale and held until clicked, fed by the playing renderer [DAW-TRANSPORT-OVERLOAD] (#16).
+- [x] The bus compressor's gain reduction in dB in the bus inspector while the song plays: every block reports `reduction:<bus>` beside the bus's level (`BusMix`, `Meters::reductionName`, `TimelineGeometry::reductionTenths`) [DAW-DYNAMICS-METER].
+- [ ] Gain reduction of compressor and limiter modules and true-peak (oversampled) meters on the Mix page; a meter for every bus at once; bus strips with EQ and compressor controls [DAW-DYNAMICS] [DAW-MIX-BUS].
 - [x] Multiband compressor and limiter in `@osprey/synth`: Linkwitz–Riley crossovers (3–5 bands, `synth::Crossovers`) that sum to their shared allpass, per-band linked dynamics (`synth::Multibands`), native Osprey formulas, flat-sum, own-band and band-ceiling tests [DAW-DYNAMICS-MULTIBAND].
 - [ ] Multiband modules the user adds to a patch, a bus or Master (no built-in Master chain), their settings in daw.td, and Lean proofs of the crossover and gain bodies once ospreylang reflects them (osprey#463) [DAW-DYNAMICS-MULTIBAND].
 - [ ] Pitch effects on tracks and buses: the FFT pitch shifter in semitones and cents and autotune following key, scale or the timeline's notes, each with latency compensation in the renderer [DAW-PITCH-EFFECTS].
 - [x] Parametric EQ: up to 8 bands (bell, low and high shelf, notch, band-pass, tilt, high- and low-pass at 6–48 dB/oct) as RBJ cookbook biquads in native Osprey, each with frequency, gain and Q [DAW-MIX-BUS-EQ].
-- [ ] Analog-matched response near Nyquist (oversampled or matched-z), a linear-phase mode for mastering with its latency reported, mid/side and left/right per band, dynamic EQ keyed by a sidechain, and smooth parameter changes without zipper noise or filter blow-up under automation [DAW-MIX-BUS-EQ].
+- [x] Analog-matched response near Nyquist (`EqMath::matchedBell`, `EqMath::matchedHighShelf`, `Equalisers::analogFiltered` — Vicanek matched-z poles with zero Nyquist cramping), a linear-phase mode for mastering with its latency reported (`synth::LinearPhaseEqs`), mid/side and left/right per band (`synth::StereoEqs`), dynamic EQ keyed by a sidechain (`synth::DynamicEqs`), and smooth parameter changes without zipper noise or filter blow-up under automation (`Equalisers::glided`) [DAW-MIX-BUS-EQ].
 - [ ] Spectrum overlay with the curve drawn on the Mix page and a band dragged on the curve [DAW-MIX-BUS-EQ].
 - [x] EQ tests: magnitude and phase response on swept sines at many frequencies, gains and Qs within 0.01 dB of the analytic curve, flat at 0 dB within 1e-9, stable at the extremes [DAW-MIX-BUS-EQ].
 - [ ] EQ settings in daw.td round-tripping through the project, and Lean proofs of the EqMath bodies once ospreylang reflects them (osprey#463) [DAW-MIX-BUS-EQ].
@@ -175,7 +180,7 @@ Spec: [DAW-COMMANDS], [DAW-KEYS], [DAW-ACCESS], [DAW-STORE] in [Perception](../.
 
 ## Performance [DAW-PERF]
 
-Profiled with `sample` at 1 ms through `make -C src/toolchain/targets/macos/tests daw-profile`. Each row is done only when the same measurement is reported again with the target met. A commit to `packages/synth` is tested against `studio` on a clean `git archive HEAD` copy before it lands.
+Profiled with `sample` at 1 ms through `daw-profile`, which returns with osprey-native's probes ([released Osprey](../repo-split/released-osprey.md)). Each row is done only when the same measurement is reported again with the target met. A commit to `packages/synth` is tested against `studio` on a clean `git archive HEAD` copy before it lands.
 
 ### Engine [DAW-PERF-RENDER] [SYNTH-RENDER-BLOCK]
 

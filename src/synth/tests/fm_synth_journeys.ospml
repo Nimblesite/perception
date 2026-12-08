@@ -1,0 +1,53 @@
+// [SYNTH-DSP] FmSynths E2E journey: exact Bessel J0/J1 FM sideband ratios verified via FFT,
+// pure carrier pitch via YIN, DX7 2-sample averaged self-feedback harmonic richness & stability,
+// all 8 routing algorithms + electricPiano/bell presets, bit-exact block splits and refusals.
+import synth::FmSynths
+
+fmOp (ratio, det, lvl, idx, fb) = synth::FmOperator(ratio = ratio, detuneCents = det, level = lvl, index = idx, feedback = fb)
+
+fmSilentOp () = fmOp (1.0, 0.0, 0.0, 0.0, 0.0)
+
+fmChunks (cuts, cfg) =
+    foldChunks (cuts, FmSynths::initial, [], \(_, sz, st) => FmSynths::block (sz, st, cfg), \(out, res) => listConcat out res.samples)
+
+fmPresetCfg (freq, alg, op1, op2, op4) = synth::FmConfig(sampleRate = rate, frequency = freq, algorithm = alg, op1 = op1, op2 = op2, op3 = fmSilentOp (), op4 = op4)
+
+expectFmSplit cfg =
+    succeeds (FmSynths::block (256, FmSynths::initial, cfg), \whole =>
+        expectBounded (whole.samples, 1.5)
+        expect (fmChunks (cuts256, cfg), whole.samples))
+
+fmBesselAndFeedback () =
+    // Exact Bessel FM physics on 1024-pt FFT @ 48 kHz:
+    // Carrier = bin 32 (1500 Hz), Modulator = bin 8 (ratio 0.25 => 375 Hz), modulation index I = 2.0.
+    // Sidebands appear at bin 24 (f_c - f_m) and bin 40 (f_c + f_m) with ratio |J1(2.0) / J0(2.0)| = 0.5767 / 0.2239 = 2.576!
+    besselCfg = fmPresetCfg (1500.0, synth::FmBranch, fmOp (1.0, 0.0, 1.0, 0.0, 0.0), fmOp (0.25, 0.0, 0.0, 2.0, 0.0), fmSilentOp ())
+    succeeds (FmSynths::block (1024, FmSynths::initial, besselCfg), \res =>
+        sb = sidebandTriple (res.samples, 32, 24, 40)
+        near (floatDiv (sb.hi, sb.mid), 2.5758, 0.05)
+        near (sb.lo, sb.hi, 1.0))
+    // Self-feedback on op4 turns a pure sine (bin 16 = 750 Hz) into a bright harmonic-rich tone (strong bin 32 = 2nd harmonic) while staying bounded!
+    noFb = fmPresetCfg (750.0, synth::FmAdditive, fmSilentOp (), fmSilentOp (), fmOp (1.0, 0.0, 1.0, 0.0, 0.0))
+    hiFb = noFb(op4 = fmOp (1.0, 0.0, 1.0, 0.0, 0.85))
+    succeeds (FmSynths::block (1024, FmSynths::initial, noFb), \clean =>
+        succeeds (FmSynths::block (1024, FmSynths::initial, hiFb), \rich =>
+            expectBounded (rich.samples, 1.0)
+            expect (binMagAt (rich.samples, 32) > binMagAt (clean.samples, 32) * 20.0 + 10.0, true)))
+
+fmAlgosPresetsAndRefusals () =
+    // Pure additive carrier at 440 Hz tracks exact 440 Hz via YIN!
+    pure = fmPresetCfg (440.0, synth::FmAdditive, fmOp (1.0, 0.0, 1.0, 0.0, 0.0), fmSilentOp (), fmSilentOp ())
+    succeeds (FmSynths::block (2048, FmSynths::initial, pure), \pRes => expectPitch (pRes.samples, 0, 100.0, 1000.0, 440.0, 1.0))
+    // All 8 routing algorithms + electricPiano + bell presets stay strictly bounded and bit-identical across uneven block splits!
+    algos = [synth::FmStack, synth::FmTree, synth::FmBranch, synth::FmParallelPairs, synth::FmFan, synth::FmTripleStack, synth::FmSingleMod, synth::FmAdditive]
+    ep = FmSynths::electricPiano (rate, 261.63)
+    forEachList (algos, \alg => expectFmSplit (ep(algorithm = alg)))
+    expectFmSplit (FmSynths::bell (rate, 523.25))
+    why = "An FM synth needs frames >= 0, rate 8 to 384 kHz, frequency 10 Hz to 0.45 of rate, and operators with ratio 0.125 to 32, detune -100 to 100 cents, level 0 to 1, index 0 to 12 and feedback 0 to 1."
+    forEachList ([ep(sampleRate = 1000.0), ep(frequency = 5.0), ep(op1 = fmOp (0.05, 0.0, 1.0, 0.0, 0.0)), ep(op2 = fmOp (1.0, 200.0, 0.0, 1.0, 0.0)), ep(op3 = fmOp (1.0, 0.0, 1.5, 0.0, 0.0)), ep(op4 = fmOp (1.0, 0.0, 0.0, 20.0, 0.0)), ep(op4 = fmOp (1.0, 0.0, 0.0, 1.0, 1.5))], \bad =>
+        refusedWith (FmSynths::block (16, FmSynths::initial, bad), why))
+    refusedWith (FmSynths::block (-1, FmSynths::initial, ep), why)
+
+fmSynthJourney () =
+    fmBesselAndFeedback ()
+    fmAlgosPresetsAndRefusals ()

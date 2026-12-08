@@ -1,0 +1,142 @@
+// [SYNTH-DSP] Parallel 3-formant vocal tract vowel morphing filter (A/E/I/O/U continuous log-frequency
+// morphing + octave formant shifting), reusing EqMath::bandPass and Equalisers::blockSections.
+namespace synth
+
+(** Parallel 3-formant vocal tract vowel filter morphing smoothly across A–E–I–O–U with octave
+    formant shifting and bit-identical streaming block state [SYNTH-DSP]. *)
+module FormantFilters
+    bandCount = 3
+
+    fallbackHz = 500.0
+
+    why = "A formant filter needs rate 8 to 384 kHz, vowelPos 0 to 4, shiftOctaves -1 to 1, resonance 2 to 25 and mix 0 to 1."
+
+    stateWhy = "A formant filter block needs aligned finite channels and 3 parallel formant states matching channel count."
+
+    vowels = [[730.0, 1090.0, 2440.0], [530.0, 1840.0, 2480.0], [270.0, 2290.0, 3010.0], [570.0, 840.0, 2410.0], [300.0, 870.0, 2240.0]]
+
+    weights = [1.0, 0.5, 0.25]
+
+    (** Continuous `vowelPos` (0.0 to 4.0) for a named `Vowel` [SYNTH-DSP].
+    # Examples
+    ```osprey
+    print "${FormantFilters::vowelIndex VowelA} ${FormantFilters::vowelIndex VowelI} ${FormantFilters::vowelIndex VowelU}"
+    ```
+    ```output
+    0.0 2.0 4.0
+    ```
+    *)
+    export vowelIndex v = match v
+        VowelA => 0.0
+        VowelE => 1.0
+        VowelI => 2.0
+        VowelO => 3.0
+        VowelU => 4.0
+
+    validConfig (c: FormantConfig) = Ranges::audioRate c.sampleRate && Ranges::allWithin [[c.vowelPos, 0.0, 4.0], [c.shiftOctaves, -1.0, 1.0], [c.resonance, 2.0, 25.0], [c.mix, 0.0, 1.0]]
+
+    logLerp (a, b, t) = a * pow (floatDiv (b, a), t)
+
+    (** Three formant centre frequencies `[F1, F2, F3]` (Hz) at `vowelPos` (0–4) shifted by `shiftOctaves` (−1 to +1) [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => FormantFilters::formants (0.0, 0.0))}"
+    ```
+    ```output
+    Success([730.0, 1090.0, 2440.0])
+    ```
+    *)
+    export formants (vowelPos, shiftOctaves) = match Ranges::within (vowelPos, 0.0, 4.0) && Ranges::within (shiftOctaves, -1.0, 1.0)
+        false => Error(message = InvalidConfiguration(detail = why))
+        true =>
+            lo = floatToInt (floor vowelPos) ?: 0
+            hi = match lo < 4
+                true => satAdd lo 1
+                false => 4
+            frac = vowelPos - toFloat lo
+            vLo = listGet vowels lo ?: [730.0, 1090.0, 2440.0]
+            vHi = listGet vowels hi ?: vLo
+            scale = pow (2.0, shiftOctaves)
+            Success(value = mapList (toList (range (0, bandCount)), \k => logLerp (listGet vLo k ?: fallbackHz, listGet vHi k ?: fallbackHz, frac) * scale))
+
+    unitBiquad () = EqMath::unity ()
+
+    (** Silent initial parallel 3-formant streaming state for `channelCount` channels [SYNTH-DSP].
+    # Examples
+    ```osprey
+    print "${Outcomes::carried (FormantFilters::initial 2, \st => Success(value = length st))}"
+    ```
+    ```output
+    Success(3)
+    ```
+    *)
+    export initial channelCount = Outcomes::every (toList (range (0, bandCount)), \_ => Equalisers::initialSections (channelCount, [unitBiquad ()]))
+
+    formantBiquad (freq, q, rate) =
+        safe = FitMath::clip (freq, 40.0, rate * 0.45)
+        w = EqMath::omega (safe, rate)
+        EqMath::bandPass (w, EqMath::alpha (w, q))
+
+    blendChannels (dry, wetBands, mix) =
+        mapList (toList (range (0, length dry)), \ch =>
+            dSide = listGet dry ch ?: []
+            b0 = listGet (listGet wetBands 0 ?: []) ch ?: []
+            b1 = listGet (listGet wetBands 1 ?: []) ch ?: []
+            b2 = listGet (listGet wetBands 2 ?: []) ch ?: []
+            w0 = listGet weights 0 ?: 1.0
+            w1 = listGet weights 1 ?: 0.5
+            w2 = listGet weights 2 ?: 0.25
+            mapList (toList (range (0, length dSide)), \i =>
+                wet = w0 * (listGet b0 i ?: 0.0) + w1 * (listGet b1 i ?: 0.0) + w2 * (listGet b2 i ?: 0.0)
+                Interpolation::linear (listGet dSide i ?: 0.0, wet, mix)))
+
+    runFormant (channels, prior, c) =
+        Outcomes::carried (formants (c.vowelPos, c.shiftOctaves), \fs =>
+            Outcomes::carried (Outcomes::every (toList (range (0, bandCount)), \k =>
+                bq = formantBiquad (listGet fs k ?: fallbackHz, c.resonance, c.sampleRate)
+                Equalisers::blockSections (channels, listGet prior k ?: [], [bq])), \done =>
+                out = match c.mix == 0.0
+                    true => channels
+                    false => blendChannels (channels, mapList (done, \d => d.channels), c.mix)
+                Success(value = { channels = out, next = mapList (done, \d => d.next) })))
+
+    (** Stream one multichannel block through the 3 parallel vocal-tract formant resonators, bit-identical
+        across arbitrary block splits [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = FormantConfig(sampleRate = 48000.0, vowelPos = 0.0, shiftOctaves = 0.0, resonance = 8.0, mix = 0.0)
+    print "${arithmetic (\() => Outcomes::carried (FormantFilters::initial 1, \st => Outcomes::carried (FormantFilters::block ([[0.5, -0.25]], st, cfg), \r => Success(value = r.channels))))}"
+    ```
+    ```output
+    Success([[0.5, -0.25]])
+    ```
+    *)
+    export block (channels, prior, c: FormantConfig) = match validConfig c
+        false => Error(message = InvalidConfiguration(detail = why))
+        true => match Channels::aligned channels && length prior == bandCount
+            false => Error(message = IncompatibleLayout(detail = stateWhy))
+            true => runFormant (channels, prior, c)
+
+    (** Process a whole multichannel buffer from silent state [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = FormantConfig(sampleRate = 48000.0, vowelPos = 2.0, shiftOctaves = 0.0, resonance = 10.0, mix = 1.0)
+    print "${arithmetic (\() => Outcomes::carried (FormantFilters::process ([[0.0, 0.0]], cfg), \r => Success(value = r.channels)))}"
+    ```
+    ```output
+    Success([[0.0, 0.0]])
+    ```
+    *)
+    export process (channels, c: FormantConfig) = Ranges::guard (Channels::aligned channels && validConfig c, why, \() => Outcomes::carried (initial (length channels), \st => block (channels, st, c)))

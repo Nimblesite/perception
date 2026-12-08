@@ -1,0 +1,88 @@
+// [DAW-MODULATORS] Step sequencer modulator: 1–64 normalized steps, exponential glide/slew, and
+// exact rational tempo-synced note values (straight, dotted and triplet) with zero drift.
+namespace synth
+
+(** Tempo-synced 1–64 step sequencer modulator with exponential glide. Rational beat timing keeps
+    exact step boundaries after thousands of bars, and carried state stays bit-identical across
+    arbitrary block splits. *)
+module StepSequencers
+    why = "A step sequencer needs 1 to 64 steps in 0 to 1, a rate of 8 to 384 kHz, tempo 20 to 400 BPM, division 0 to 17, glide 0 to 5 s, origin 0 to 86400 s and a non-negative frame count."
+
+    (** Initial sequencer state before the first sample.
+    # Examples
+    ```osprey
+    s = StepSequencers::initial ()
+    print "${s.frames} ${s.started} ${s.value}"
+    ```
+    ```output
+    0 false 0.0
+    ```
+    *)
+    export initial () = { value = 0.0, frames = 0, started = false }
+
+    validSteps steps = length steps >= 1 && length steps <= 64 && foldList (steps, true, \(ok, v) => ok && Ranges::within (v, 0.0, 1.0))
+
+    valid s = validSteps s.steps && Ranges::audioRate s.sampleRate && Ranges::within (s.tempo, 20.0, 400.0) && s.division >= 0 && s.division < length (LfoShapes::noteValues ()) && Ranges::within (s.glide, 0.0, 5.0) && Ranges::within (s.origin, 0.0, 86400.0)
+
+    validHeld held = Ranges::within (held.value, 0.0, 1.0) && held.frames >= 0
+
+    startSeconds s = match s.retrigger
+        true => 0.0
+        false => s.origin
+
+    // Rational step index at absolute sample `frame`, wrapped modulo step count.
+    stepTarget (s, note, frame) =
+        num = listGet note 0 ?: 1.0
+        den = listGet note 1 ?: 1.0
+        pos = floatDiv ((startSeconds s * s.sampleRate + toFloat frame) * s.tempo * den, 60.0 * s.sampleRate * num)
+        whole = match floatToInt (floor pos)
+            Error _ => 0
+            Success n => n % length s.steps
+        listGet s.steps whole ?: 0.0
+
+    stepOne (acc, s, note, coeff) =
+        target = stepTarget (s, note, acc.held.frames)
+        nextValue = match acc.held.started
+            false => target
+            true => coeff * acc.held.value + (1.0 - coeff) * target
+        { held = { value = nextValue, frames = satAdd acc.held.frames 1, started = true }, control = listPrepend acc.control nextValue }
+
+    renderBlock (count, held, s, note) =
+        coeff = DynamicsMath::coefficient (s.glide, s.sampleRate)
+        done = foldList (toList (range (0, count)), { held = held, control = [] }, \(acc, _) => stepOne (acc, s, note, coeff))
+        { control = listReverse done.control, next = done.held }
+
+    (** Render `count` control samples from `held`, returning `{ control, next }` with the carried state
+        for the next block [DAW-MODULATORS].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    s = { steps = [0.25, 0.75], sampleRate = 48000.0, tempo = 120.0, division = 6, glide = 0.0, origin = 0.0, retrigger = true }
+    print "${arithmetic (\() => Outcomes::carried (StepSequencers::block (2, StepSequencers::initial (), s), \r => Success(value = r.control)))}"
+    ```
+    ```output
+    Success([0.25, 0.25])
+    ```
+    *)
+    export block (count, held, s) = match count >= 0 && valid s && validHeld held
+        false => Error(message = InvalidConfiguration(detail = why))
+        true => Outcomes::carried (Outcomes::chosen (toFloat s.division, LfoShapes::noteValues (), why), \note => Success(value = renderBlock (count, held, s, note)))
+
+    (** Render `count` control samples from the initial state [DAW-MODULATORS].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    s = { steps = [0.1, 0.9], sampleRate = 48000.0, tempo = 120.0, division = 6, glide = 0.0, origin = 0.5, retrigger = false }
+    print "${arithmetic (\() => StepSequencers::run (2, s))}"
+    ```
+    ```output
+    Success([0.9, 0.9])
+    ```
+    *)
+    export run (count, s) = Outcomes::carried (block (count, initial (), s), \done => Success(value = done.control))

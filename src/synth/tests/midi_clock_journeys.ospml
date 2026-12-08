@@ -1,0 +1,72 @@
+// [DAW-TRANSPORT-MIDI-CLOCK] MidiClocks E2E journey: MIDI 1.0 byte encode/decode round-trip,
+// exact 24-PPQN sample timestamps with zero drift over 1,000,000 samples, block-split invariance,
+// continueFrom Song Position Pointer, external PLL tempo lock & ramp tracking, stop and refusals.
+import synth::MidiClocks
+
+midiClockCodecCheck () =
+    msgs = [synth::MidiTimingClock, synth::MidiStart, synth::MidiContinue, synth::MidiStop, synth::MidiSongPosition(sixteenths = 0), synth::MidiSongPosition(sixteenths = 127), synth::MidiSongPosition(sixteenths = 128), synth::MidiSongPosition(sixteenths = 16383)]
+    forEachList (msgs, \m =>
+        succeeds (MidiClocks::encode m, \bytes =>
+            succeeds (MidiClocks::decode bytes, \back => expect (back, m))))
+    refusedWith (MidiClocks::encode (synth::MidiSongPosition(sixteenths = -1)), "MIDI Song Position Pointer must be 0 to 16383 sixteenth notes.")
+    refusedWith (MidiClocks::encode (synth::MidiSongPosition(sixteenths = 16384)), "MIDI Song Position Pointer must be 0 to 16383 sixteenth notes.")
+    forEachList ([[], [240], [242, 0], [242, 128, 0], [242, 0, 128]], \bad =>
+        refusedWith (MidiClocks::decode bad, "Invalid MIDI clock message bytes."))
+
+midiClockGenChunks (cuts, st0, bpm, r) =
+    done = foldList (cuts, { offset = 0, st = st0, frames = [] }, \(acc, size) =>
+        match MidiClocks::generateBlock (acc.st, bpm, r, size)
+            Error _ => acc
+            Success res => { offset = satAdd acc.offset size, st = res.next, frames = listConcat acc.frames (mapList (res.events, \ev => satAdd acc.offset ev.frame)) })
+    done.frames
+
+midiClockGenAndSplits () =
+    // 120 BPM @ 48 kHz => exact 1 pulse every 1000 samples: [0, 1000, 2000, 3000, 4000] in 5000 frames.
+    succeeds (MidiClocks::start 0, \started =>
+        succeeds (MidiClocks::generateBlock (started.next, 120.0, rate, 5000), \whole =>
+            frames = mapList (whole.events, \ev => ev.frame)
+            expect (frames, [0, 1000, 2000, 3000, 4000])
+            expect (whole.next.emittedClocks, 5)
+            // Arbitrary uneven block splits emit identical global clock timestamps!
+            expect (midiClockGenChunks ([1, 7, 31, 999, 1001, 2961], started.next, 120.0, rate), frames)
+            // Zero cumulative drift over 1,000,000 samples (exact 1000 clocks!).
+            succeeds (MidiClocks::generateBlock (started.next, 120.0, rate, 1000000), \longRun =>
+                expect (longRun.next.emittedClocks, 1000))))
+    // continueFrom at 16th-note 24 emits SPP(24) + Continue and starts at clock 144.
+    succeeds (MidiClocks::continueFrom (12, 24, 120.0, rate), \cont =>
+        expect (length cont.events, 2)
+        expect (cont.next.emittedClocks, 144)
+        succeeds (MidiClocks::stop (cont.next, 20), \stopped =>
+            expect (stopped.next.running, false)
+            succeeds (MidiClocks::generateBlock (stopped.next, 120.0, rate, 5000), \idle =>
+                expect (length idle.events, 0))))
+
+midiClockFollowerCheck () =
+    // Feed 120 BPM ticks (every 1000 samples) then ramp to 140 BPM (every ~857 samples).
+    ticks120 = listPrepend (mapList (toList (range (0, 24)), \k => synth::MidiClockEvent(frame = k * 1000, message = synth::MidiTimingClock))) (synth::MidiClockEvent(frame = 0, message = synth::MidiStart))
+    succeeds (MidiClocks::initialFollower 90.0, \f0 =>
+        succeeds (MidiClocks::followEvents (f0, ticks120, rate), \f1 =>
+            expect (f1.running, true)
+            near (f1.bpm, 120.0, 0.05)
+            expect (f1.positionSixteenths, 4)
+            // Ramp to 140 BPM (~857 samples/tick for 30 ticks) => PLL tracks cleanly within 0.5 BPM!
+            baseFrame = f1.lastClockFrame
+            ticks140 = mapList (toList (range (1, 31)), \k => synth::MidiClockEvent(frame = satAdd baseFrame (k * 857), message = synth::MidiTimingClock))
+            succeeds (MidiClocks::followEvents (f1, ticks140, rate), \f2 =>
+                near (f2.bpm, 140.0, 0.5)
+                succeeds (MidiClocks::followEvents (f2, [synth::MidiClockEvent(frame = 99999, message = synth::MidiStop)], rate), \f3 =>
+                    expect (f3.running, false)))))
+    genWhy = "MIDI clock generation needs tempo 20 to 400 BPM, rate 8 to 384 kHz and non-negative frame counts."
+    folWhy = "MIDI clock follower needs rate 8 to 384 kHz, tempo 20 to 400 BPM and non-negative monotonic frames."
+    refusedWith (MidiClocks::start (-1), genWhy)
+    refusedWith (MidiClocks::continueFrom (0, 20000, 120.0, rate), genWhy)
+    refusedWith (MidiClocks::generateBlock (MidiClocks::initialGen, 500.0, rate, 100), genWhy)
+    refusedWith (MidiClocks::generateBlock (MidiClocks::initialGen, 120.0, rate, -1), genWhy)
+    refusedWith (MidiClocks::initialFollower 10.0, folWhy)
+    succeeds (MidiClocks::initialFollower 120.0, \f =>
+        refusedWith (MidiClocks::followEvents (f, [synth::MidiClockEvent(frame = -1, message = synth::MidiTimingClock)], rate), folWhy))
+
+midiClockJourney () =
+    midiClockCodecCheck ()
+    midiClockGenAndSplits ()
+    midiClockFollowerCheck ()

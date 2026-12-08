@@ -1,0 +1,69 @@
+// [DAW-PITCH-EFFECTS] AutoTune & FFT pitch-shifter E2E journey: declared latency, semitone & cent
+// pitch shifts verified by YIN pitch detection, scale-guided and timeline-note autotune snapping
+// sharp/flat vocals back to target pitch, vibrato deadzone bypass, unvoiced silence and refusals.
+import synth::AutoTune
+import synth::PitchTrackers
+
+tailSlice (samples, from) = mapList (toList (range (from, length samples)), \i => listGet samples i ?: 0.0)
+
+expectPitch (samples, from, loHz, hiHz, wantHz, tolHz) =
+    succeeds (PitchTrackers::detect (tailSlice (samples, from), rate, loHz, hiHz, 0.15), \det =>
+        expect (det.voiced, true)
+        near (det.frequency, wantHz, tolHz))
+
+autoCfg () = synth::AutoTuneConfig(sampleRate = rate, minHz = 80.0, maxHz = 1200.0, threshold = 0.15, strength = 1.0, deadzoneCents = 5.0, keepFormants = false, fftSize = 1024, mix = 1.0)
+
+autoTuneShiftCheck () =
+    forEachList ([{ n = 1024, lat = 1023 }, { n = 512, lat = 511 }], \r => succeeds (AutoTune::latency r.n, \lat => expect (lat, r.lat)))
+    // Shift 440 Hz up by +7 semitones (perfect fifth => 659.255 Hz) and down by -5 semitones (329.628 Hz).
+    src = sines (4096, 0.7, 440.0)
+    forEachList ([{ st = 7.0, hz = 659.255, tol = 8.0 }, { st = -5.0, hz = 329.628, tol = 5.0 }], \r =>
+        succeeds (AutoTune::shift (src, rate, r.st, 0.0, false, 1024, 1.0), \out =>
+            expect (out.latency, 1023)
+            expectPitch (out.samples, 1536, 100.0, 1200.0, r.hz, r.tol)))
+
+expectVoicedPitch (res, midi, wantHz, tolHz) =
+    expect (res.voiced, true)
+    expect (res.targetMidi, midi)
+    expectPitch (res.samples, 1536, 100.0, 1000.0, wantHz, tolHz)
+
+autoTuneSnapCheck () =
+    cfg = autoCfg ()
+    // +35 cents sharp A4 (448.99 Hz) snaps onto A4 (440 Hz) in A minor.
+    sharpA = sines (4096, 0.7, 448.99)
+    succeeds (PitchTrackers::scaleIntervals "minor", \minor =>
+        succeeds (AutoTune::tuneScale (sharpA, cfg, 9, minor), \res =>
+            expectVoicedPitch (res, 69, 440.0, 5.0)
+            expect (res.appliedSemitones < -0.3 && res.appliedSemitones > -0.4, true)
+            expect (res.latency, 1023))
+        // Within vibrato deadzone (+3 cents = 440.76 Hz) bypasses shift with zero latency!
+        inTune = sines (2048, 0.7, 440.76)
+        succeeds (AutoTune::tuneScale (inTune, cfg, 9, minor), \kept =>
+            expect (kept.voiced, true)
+            expect (kept.appliedSemitones, 0.0)
+            expect (kept.latency, 0)
+            expect (kept.samples, inTune)))
+    // Timeline-note autotune snaps sharp A4 toward explicit timeline note G4 (67) when A4 is absent.
+    succeeds (AutoTune::tuneToNotes (sharpA, cfg, [60, 64, 67]), \res => expectVoicedPitch (res, 67, 391.995, 6.0))
+    // Unvoiced silence passes cleanly with voiced == false.
+    succeeds (AutoTune::tuneToNotes (synth::Sequences::zeros 2048, cfg, [60]), \sil =>
+        expect (sil.voiced, false)
+        expect (sil.appliedSemitones, 0.0))
+
+autoTuneRefusals () =
+    latWhy = "Pitch shifter FFT size must be a power of two from 256 to 4096."
+    shiftWhy = "Pitch shift needs finite samples, rate 8 to 384 kHz, semitones -24 to 24, cents -100 to 100, FFT size 256 to 4096 and mix 0 to 1."
+    tuneWhy = "Autotune needs valid rate, pitch bounds, threshold, strength 0 to 1, deadzone 0 to 100 cents, FFT size 256 to 4096 and mix 0 to 1."
+    forEachList ([128, 300], \n => refusedWith (AutoTune::latency n, latWhy))
+    z512 = synth::Sequences::zeros 512
+    forEachList ([{ s = 30.0, c = 0.0, m = 1.0 }, { s = 0.0, c = 150.0, m = 1.0 }, { s = 0.0, c = 0.0, m = 1.5 }], \b =>
+        refusedWith (AutoTune::shift (z512, rate, b.s, b.c, true, 512, b.m), shiftWhy))
+    refusedWith (AutoTune::shift ([floatDiv (0.0, 0.0)], rate, 0.0, 0.0, true, 512, 1.0), finiteWhy)
+    base = autoCfg ()
+    refusedWith (AutoTune::tuneScale (synth::Sequences::zeros 2048, base(strength = 1.5), 0, [0, 2, 4]), tuneWhy)
+    refusedWith (AutoTune::tuneToNotes (synth::Sequences::zeros 2048, base(fftSize = 64), [60]), tuneWhy)
+
+autoTuneJourney () =
+    autoTuneShiftCheck ()
+    autoTuneSnapCheck ()
+    autoTuneRefusals ()

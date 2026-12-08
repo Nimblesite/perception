@@ -1,0 +1,99 @@
+// [DAW-MODULATORS] Envelope follower modulator: tracks an audio signal's peak/RMS amplitude with
+// independent attack and release times into a smooth 0–1 control stream, carrying state across blocks.
+namespace synth
+
+(** Peak/RMS envelope follower with independent attack and release smoothing. State carries across arbitrary
+    block partitions so splitting a buffer produces bit-identical control samples. *)
+module EnvelopeFollowers
+    why = "An envelope follower needs a rate of 8 to 384 kHz, attack 0 to 5 s, release 1 ms to 10 s, RMS window 0.1 ms to 1 s, detector 0 (peak) to 1 (RMS) and sensitivity 0 to 16."
+
+    (** Silent initial follower state.
+    # Examples
+    ```osprey
+    s = EnvelopeFollowers::initial ()
+    print "${s.level} ${s.meanSquare}"
+    ```
+    ```output
+    0.0 0.0
+    ```
+    *)
+    export initial () = { level = 0.0, meanSquare = 0.0 }
+
+    valid s = Ranges::audioRate s.sampleRate && Ranges::allWithin [[s.attack, 0.0, 5.0], [s.release, 0.001, 10.0], [s.window, 0.0001, 1.0], [s.detector, 0.0, 1.0], [s.sensitivity, 0.0, 16.0]]
+
+    validState held = Ranges::within (held.level, 0.0, pow (10.0, 30.0)) && Ranges::within (held.meanSquare, 0.0, pow (10.0, 30.0))
+
+    times s = { attack = DynamicsMath::coefficient (s.attack, s.sampleRate), release = DynamicsMath::coefficient (s.release, s.sampleRate), window = DynamicsMath::coefficient (s.window, s.sampleRate) }
+
+    stepOne (held, sample, s, t) =
+        ms = DynamicsMath::meanSquare (held.meanSquare, sample, t.window)
+        detected = (1.0 - s.detector) * abs sample + s.detector * sqrt ms
+        coeff = match detected > held.level
+            true => t.attack
+            false => t.release
+        nextLevel = coeff * held.level + (1.0 - coeff) * detected
+        { level = nextLevel, meanSquare = ms, value = FitMath::clip (nextLevel * s.sensitivity, 0.0, 1.0) }
+
+    advance (acc, sample, s, t) =
+        moved = stepOne (acc.held, sample, s, t)
+        { held = { level = moved.level, meanSquare = moved.meanSquare }, control = listPrepend acc.control moved.value }
+
+    runBlock (samples, held, s) =
+        t = times s
+        done = foldList (samples, { held = held, control = [] }, \(acc, x) => advance (acc, x, s, t))
+        { control = listReverse done.control, next = done.held }
+
+    (** Follow one audio block from `held`, returning `{ control, next }` with each control sample clipped to 0–1
+        and the carried state for the next block [DAW-MODULATORS].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    s = { sampleRate = 48000.0, attack = 0.0, release = 0.05, window = 0.01, detector = 0.0, sensitivity = 1.0 }
+    print "${arithmetic (\() => Outcomes::carried (EnvelopeFollowers::block ([0.5], EnvelopeFollowers::initial (), s), \r => Success(value = r.control)))}"
+    ```
+    ```output
+    Success([0.5])
+    ```
+    *)
+    export block (samples, held, s) = Ranges::guard (valid s && validState held, why, \() => Channels::finite ([samples], \() => Success(value = runBlock (samples, held, s))))
+
+    (** Follow a whole mono buffer from silence, returning the 0–1 control stream [DAW-MODULATORS].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    s = { sampleRate = 48000.0, attack = 0.0, release = 0.05, window = 0.01, detector = 0.0, sensitivity = 2.0 }
+    print "${arithmetic (\() => EnvelopeFollowers::follow ([0.25, 0.75], s))}"
+    ```
+    ```output
+    Success([0.5, 1.0])
+    ```
+    *)
+    export follow (samples, s) = Outcomes::carried (block (samples, initial (), s), \done => Success(value = done.control))
+
+    loudestFrame (channels, index) = foldList (channels, 0.0, \(high, side) => TableMath::larger (high, abs (listGet side index ?: 0.0)))
+
+    (** Follow a linked multichannel buffer (one list per channel, all equal length) from silence: each frame
+        tracks the loudest channel's magnitude [DAW-MODULATORS].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    s = { sampleRate = 48000.0, attack = 0.0, release = 0.05, window = 0.01, detector = 0.0, sensitivity = 1.0 }
+    print "${arithmetic (\() => EnvelopeFollowers::linked ([[0.2, 0.4], [-0.6, 0.8]], s))}"
+    ```
+    ```output
+    Success([0.6, 0.8])
+    ```
+    *)
+    export linked (channels, s) = Ranges::guard (Channels::aligned channels && valid s, why, \() =>
+        Channels::finite (channels, \() =>
+            peaks = mapList (toList (range (0, Channels::frames channels)), \i => loudestFrame (channels, i))
+            Success(value = (runBlock (peaks, initial (), s)).control)))

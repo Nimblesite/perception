@@ -26,6 +26,25 @@ module Limiters
     // The loudest true peak across every channel at frame `index`: one gain serves them all, so the image holds.
     loudest (rows, channels, index) = foldList (channels, 0.0, \(peak, side) => around (rows, side, index, peak))
 
+    (** Highest 16× oversampled linear true peak across all aligned channels [DAW-ANALYSIS] [SYNTH-DYNAMICS-LIMITER].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Limiters::peak [[0.0, 0.5, 0.0]])}"
+    ```
+    ```output
+    Success(0.5)
+    ```
+    *)
+    export peak channels = match Channels::aligned channels
+        false => Error(message = InvalidConfiguration(detail = "True peak requires at least one channel, every channel the same length."))
+        true => Channels::finite (channels, \() =>
+            rows = prototype ()
+            Success(value = foldList (toList (range (0, Channels::frames channels)), 0.0, \(high, i) => DynamicsMath::truePeak (high, loudest (rows, channels, i)))))
+
     needs (channels, ceiling) =
         rows = prototype ()
         mapList (toList (range (0, Channels::frames channels)), \index => DynamicsMath::required (loudest (rows, channels, index), ceiling))
@@ -86,7 +105,11 @@ module Limiters
         curve = programmed (needs (channels, ceiling), block, release, slow)
         averaged (curve, block, Channels::frames channels)
 
-    valid (channels, rate, ceiling, milliseconds, release) = Channels::aligned channels && Ranges::audioRate rate && ceiling > 0.0 && ceiling <= 1.0 && Ranges::within (milliseconds, 0.1, 20.0) && Ranges::within (release, 0.001, 2.0)
+    validRateLookahead (rate, milliseconds) = Ranges::audioRate rate && Ranges::within (milliseconds, 0.1, 20.0)
+
+    validParams (rate, ceiling, milliseconds, release) = validRateLookahead (rate, milliseconds) && ceiling > 0.0 && ceiling <= 1.0 && Ranges::within (release, 0.001, 2.0)
+
+    valid (channels, rate, ceiling, milliseconds, release) = Channels::aligned channels && validParams (rate, ceiling, milliseconds, release)
 
     (** One linked gain per frame for `channels` (one list of samples per channel, any count) at `rate`: `ceiling`
         0–1 linear, lookahead 0.1–20 ms, release 1 ms–2 s.
@@ -119,3 +142,101 @@ module Limiters
     export applied (side, gains, ceiling) = match length side == length gains && ceiling > 0.0 && ceiling <= 1.0
         false => Error(message = IncompatibleLayout(detail = "A limiter applies one gain per sample under a ceiling above 0 up to 1."))
         true => Success(value = mapList (toList (range (0, length side)), \index => DynamicsMath::limitedSample (listGet side index ?: 0.0, listGet gains index ?: 1.0, ceiling)))
+
+    half = 12
+
+    latencyWhy = "Limiter latency needs a rate of 8 to 384 kHz and a lookahead of 0.1 to 20 ms."
+
+    streamWhy = "A streaming limiter needs at least one channel, a rate of 8 to 384 kHz, a ceiling above 0 up to 1, a lookahead of 0.1 to 20 ms and a release of 1 ms to 2 s."
+
+    streamBlockWhy = "A streaming limiter block needs aligned finite channels matching the stream channel count."
+
+    ones count = mapList (toList (range (0, count)), \_ => 1.0)
+
+    shiftOut (buf, value) = match buf
+        [] => { out = value, buf = [] }
+        [oldest, ...rest] => { out = oldest, buf = listAppend rest value }
+
+    firBetween (buf, row) = foldList (toList (range (0, taps)), 0.0, \(sum, i) => DynamicsMath::accumulated (sum, listGet row i ?: 0.0, listGet buf (taps - 1 - i) ?: 0.0))
+
+    firPeak (rows, buf) = foldList (rows, abs (listGet buf (taps - 1 - half) ?: 0.0), \(high, row) => DynamicsMath::truePeak (high, firBetween (buf, row)))
+
+    advanceChannel (rows, firBuf, delayBuf, x) =
+        nextFir = (shiftOut (firBuf, x)).buf
+        center = listGet nextFir (taps - 1 - half) ?: 0.0
+        del = shiftOut (delayBuf, center)
+        { fir = nextFir, delay = del.buf, delayed = del.out, peak = firPeak (rows, nextFir) }
+
+    stepStream (prior, samples) =
+        stepped = mapList (toList (range (0, prior.channels)), \k => advanceChannel (prior.rows, listGet prior.firBufs k ?: [], listGet prior.delayBufs k ?: [], listGet samples k ?: 0.0))
+        framePeak = foldList (stepped, 0.0, \(high, c) => TableMath::larger (high, c.peak))
+        req = DynamicsMath::required (framePeak, prior.ceiling)
+        nextHold = (shiftOut (prior.holdBuf, req)).buf
+        heldMin = foldList (nextHold, 1.0, DynamicsMath::held)
+        nextFast = DynamicsMath::smoothed (prior.fast, heldMin, 0.0, prior.releaseCoeff)
+        nextSlow = DynamicsMath::smoothed (prior.slow, req, prior.releaseCoeff, prior.slowCoeff)
+        curve = DynamicsMath::programmed (nextFast, nextSlow)
+        avgStep = shiftOut (prior.avgBuf, curve)
+        nextAvg = FitMath::clip (DynamicsMath::averaged (prior.avg, curve, avgStep.out, toFloat prior.block), 0.0, 1.0)
+        outFrame = mapList (stepped, \c => DynamicsMath::limitedSample (c.delayed, nextAvg, prior.ceiling))
+        next = prior(firBufs = mapList (stepped, \c => c.fir), delayBufs = mapList (stepped, \c => c.delay), holdBuf = nextHold, avgBuf = avgStep.buf, avg = nextAvg, fast = nextFast, slow = nextSlow)
+        { next = next, frame = outFrame, gain = nextAvg }
+
+    runStreamBlock (channels, prior) = Channels::streamGained (channels, prior, \(st, frame) => stepStream (st, frame))
+
+    validStreamBlock (channels, prior) = Channels::aligned channels && length channels == prior.channels && prior.block >= 1 && length prior.firBufs == prior.channels && length prior.delayBufs == prior.channels && length prior.holdBuf == prior.block && length prior.avgBuf == prior.block
+
+    (** Declared group-delay latency in samples of a streaming lookahead true-peak limiter (`12 + lookahead - 1`)
+        [DAW-DYNAMICS] [SYNTH-DYNAMICS-LIMITER].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Limiters::streamLatency (48000.0, 5.0))} ${arithmetic (\() => Limiters::streamLatency (48000.0, 0.0))}"
+    ```
+    ```output
+    Success(251) Error(InvalidConfiguration { detail: "Limiter latency needs a rate of 8 to 384 kHz and a lookahead of 0.1 to 20 ms." })
+    ```
+    *)
+    export streamLatency (rate, milliseconds) = match validRateLookahead (rate, milliseconds)
+        false => Error(message = InvalidConfiguration(detail = latencyWhy))
+        true => Outcomes::whole (DynamicsMath::lookahead (milliseconds, rate), \block => Success(value = half + block - 1))
+
+    (** Silent initial state for a causal streaming 16× true-peak lookahead brick-wall limiter [DAW-DYNAMICS] [SYNTH-DYNAMICS-LIMITER].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (Limiters::streamInitial (2, 48000.0, 0.9, 1.0, 0.1), \st => Success(value = st.block)))}"
+    ```
+    ```output
+    Success(48)
+    ```
+    *)
+    export streamInitial (channelCount, rate, ceiling, milliseconds, release) = match channelCount >= 1 && validParams (rate, ceiling, milliseconds, release)
+        false => Error(message = InvalidConfiguration(detail = streamWhy))
+        true => Outcomes::whole (DynamicsMath::lookahead (milliseconds, rate), \block =>
+            Success(value = { rows = prototype (), block = block, releaseCoeff = DynamicsMath::coefficient (release, rate), slowCoeff = DynamicsMath::coefficient (release * 10.0, rate), channels = channelCount, ceiling = ceiling, firBufs = mapList (toList (range (0, channelCount)), \_ => Sequences::zeros taps), delayBufs = mapList (toList (range (0, channelCount)), \_ => Sequences::zeros (block - 1)), holdBuf = ones block, avgBuf = ones block, avg = 1.0, fast = 1.0, slow = 1.0 }))
+
+    (** Stream one multichannel block through a causal 16× true-peak lookahead limiter, returning `{ channels, gains, next }`
+        bit-identical across arbitrary block splits with declared latency `streamLatency` and zero overshoot past `ceiling`
+        [DAW-DYNAMICS] [SYNTH-DYNAMICS-LIMITER].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (Limiters::streamInitial (1, 48000.0, 0.9, 0.1, 0.1), \st => Outcomes::carried (Limiters::streamBlock ([[0.0, 0.0]], st), \r => Success(value = r.channels))))}"
+    ```
+    ```output
+    Success([[0.0, 0.0]])
+    ```
+    *)
+    export streamBlock (channels, prior) = match validStreamBlock (channels, prior)
+        false => Error(message = IncompatibleLayout(detail = streamBlockWhy))
+        true => Channels::finite (channels, \() => runStreamBlock (channels, prior))

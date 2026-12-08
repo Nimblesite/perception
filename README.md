@@ -47,16 +47,16 @@
 
 ## Build and test
 
-Files keep their ospreylang paths. Every target first runs `scripts/workspace.sh`. It checks ospreylang out at the tag in `scripts/osprey-version` into `~/.cache/perception/workspace`, outside the checkout so editors never index it, then lays this repository over it and fetches the locked packages with the released `osprey-pkg` (`scripts/osprey-packages.sh`). The root `paths` file lists what this repository owns, and ospreylang's CI reads it there.
+Everything builds from this checkout with released Osprey only: the compiler at `scripts/osprey-version` (`scripts/osprey-compiler.sh`), the locked packages fetched by the released `osprey-pkg` into the gitignored `src/osprey/packages` (`make packages`), and the FerroUI host from brew or scoop. Until ospreylang ships a released proof kit, `make _synth-proofs` alone fetches the pinned proof kernel and `osprey-syntax`.
 
 | Command | What it does |
 |---|---|
 | `make studio` | Installs Perception Studio.app in /Applications (macOS); `SONG=<project.json>` opens a project |
 | `make test` | The canary: synth and Studio journeys, the song renderer and, on macOS, the host smoke replay |
-| `make lint` | Every check but the tests: warnings as errors, formatting, paths, duplication |
+| `make lint` | Every check but the tests: warnings as errors, formatting, duplication |
 | `make ci` | Fetches the released compiler at `scripts/osprey-version`, lints, runs the canary, then builds the website |
 | `make website` | Builds the website into `src/studio/website/_site` |
-| `make help` | Every target. Rarely used ones start with `_`, e.g. `make _synth-vst`, `make _daw-profile` |
+| `make help` | Every target. Rarely used ones start with `_`, e.g. `make _synth-vst`, `make _synth-proofs` |
 
 CI runs three phases, once each:
 

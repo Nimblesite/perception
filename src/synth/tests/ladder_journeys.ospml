@@ -1,0 +1,60 @@
+// [SYNTH-DSP] LadderFilters E2E journey: 24 dB/oct vs 12 dB/oct slope separation, LP/BP/HP pole-mix
+// responses, self-oscillation at k=4.2 pitched at exact cutoff (verified by YIN!), passband bass
+// compensation, audio-rate FM stability, bit-identical block splits and refusals.
+import synth::LadderFilters
+
+ladderCfg (cutoff, res, drive, comp, mode) = synth::LadderConfig(sampleRate = rate, cutoff = cutoff, resonance = res, drive = drive, bassComp = comp, mode = mode)
+
+ladderTailRms (sig, cutoff, res, comp, mode) = match LadderFilters::block (sig, LadderFilters::initial, ladderCfg (cutoff, res, 1.0, comp, mode))
+    Error _ => -200.0
+    Success out => dynRms (out.samples, 512)
+
+ladderSlopesAndModes () =
+    lo = sines (1024, 0.2, 100.0)
+    mid = sines (1024, 0.2, 1000.0)
+    hi = sines (1024, 0.2, 6000.0)
+    // LP24 passes 100 Hz cleanly and attenuates 6 kHz much steeper than LP12 (cutoff 500 Hz).
+    lpLo = ladderTailRms (lo, 500.0, 0.0, 0.0, synth::LadderLp24)
+    lp24Hi = ladderTailRms (hi, 500.0, 0.0, 0.0, synth::LadderLp24)
+    lp12Hi = ladderTailRms (hi, 500.0, 0.0, 0.0, synth::LadderLp12)
+    expect (lpLo - lp24Hi > 40.0 && lp12Hi - lp24Hi > 18.0, true)
+    // HP24 passes 6 kHz and rejects 100 Hz; BP24 peaks at 1 kHz over both 100 Hz and 6 kHz.
+    expect (ladderTailRms (hi, 1000.0, 0.0, 0.0, synth::LadderHp24) - ladderTailRms (lo, 1000.0, 0.0, 0.0, synth::LadderHp24) > 30.0, true)
+    bpMid = ladderTailRms (mid, 1000.0, 0.0, 0.0, synth::LadderBp24)
+    expect (bpMid > ladderTailRms (lo, 1000.0, 0.0, 0.0, synth::LadderBp24) + 12.0, true)
+    expect (bpMid > ladderTailRms (hi, 1000.0, 0.0, 0.0, synth::LadderBp24) + 12.0, true)
+
+ladderSelfOscAndComp () =
+    // Self-oscillation at resonance 4.2 from a tiny 0.01 impulse rings at exact cutoff (880 Hz), bounded & finite!
+    imp = listPrepend (synth::Sequences::zeros 4095) 0.01
+    succeeds (LadderFilters::block (imp, LadderFilters::initial, ladderCfg (880.0, 4.2, 1.0, 0.0, synth::LadderLp24)), \osc =>
+        expectBounded (osc.samples, 3.0)
+        expect (dynRms (osc.samples, 2048) > -25.0, true)
+        expectPitch (osc.samples, 2048, 200.0, 2000.0, 880.0, 15.0))
+    // Bass compensation restores passband low-end level when resonance is high.
+    bass = sines (1024, 0.2, 80.0)
+    expect (ladderTailRms (bass, 1000.0, 3.5, 1.0, synth::LadderLp24) - ladderTailRms (bass, 1000.0, 3.5, 0.0, synth::LadderLp24) > 6.0, true)
+
+ladderFmSplitsAndRefusals () =
+    // Audio-rate FM cutoff sweep (200..10000 Hz at 600 Hz) at high resonance stays strictly bounded and finite.
+    src = sines (512, 0.8, 220.0)
+    fmCutoffs = mapList (toList (range (0, 512)), \i => 5100.0 + 4900.0 * sin (floatDiv (6.283185307179586 * 600.0 * toFloat i, rate)))
+    succeeds (LadderFilters::blockModulated (src, fmCutoffs, LadderFilters::initial, ladderCfg (1000.0, 4.0, 3.0, 0.5, synth::LadderLp24)), \fm =>
+        expectBounded (fm.samples, 4.0))
+    // Bit-identical across arbitrary unequal block splits.
+    cfg = ladderCfg (1200.0, 2.8, 2.5, 0.5, synth::LadderLp24)
+    succeeds (LadderFilters::block (src, LadderFilters::initial, cfg), \whole =>
+        forEachList ([cuts512, [128, 128, 128, 128]], \cuts =>
+            expect (streamMonoChunks (src, cuts, LadderFilters::initial, \(blk, st) => LadderFilters::block (blk, st, cfg)), whole.samples)))
+    why = "A ladder filter needs rate 8 to 384 kHz, cutoff 10 Hz to 0.45 of rate, resonance 0 to 4.5, drive 0.1 to 10 and bassComp 0 to 1."
+    modWhy = "Modulated ladder block needs equal-length finite input and valid cutoff lists."
+    forEachList ([cfg(sampleRate = 1000.0), cfg(cutoff = 5.0), cfg(resonance = 5.0), cfg(drive = 0.0), cfg(bassComp = 1.5)], \bad =>
+        refusedWith (LadderFilters::configure bad, why))
+    refusedWith (LadderFilters::block ([floatDiv (0.0, 0.0)], LadderFilters::initial, cfg), finiteWhy)
+    refusedWith (LadderFilters::blockModulated ([0.5, 0.5], [1000.0], LadderFilters::initial, cfg), modWhy)
+    refusedWith (LadderFilters::blockModulated ([0.5], [25000.0], LadderFilters::initial, cfg), modWhy)
+
+ladderJourney () =
+    ladderSlopesAndModes ()
+    ladderSelfOscAndComp ()
+    ladderFmSplitsAndRefusals ()

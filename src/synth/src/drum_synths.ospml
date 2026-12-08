@@ -1,0 +1,118 @@
+// [SYNTH-DSP] Parametric analog TR-808/909 drum synthesizers: pitch-swept 808 kick with beater click
+// & saturation, dual-mode membrane + HPF-noise snare and 6-oscillator inharmonic metallic hi-hat.
+namespace synth
+
+(** Pure parametric analog drum synthesizers (`kick`, `snare`, `hat`), sample-accurate and
+    deterministic with zero external samples required [SYNTH-DSP]. *)
+module DrumSynths
+    msDiv = 1000.0
+
+    kickWhy = "A kick needs frames >= 0, rate 8 to 384 kHz, baseHz 25 to 150, pitchStartHz baseHz to 1000, pitchDecayMs 2 to 500, ampDecayMs 20 to 3000, click 0 to 1 and drive 0 to 6."
+
+    snareWhy = "A snare needs frames >= 0, rate 8 to 384 kHz, toneHz 100 to 500, toneDecayMs 10 to 1000, snapLevel 0 to 1, snapDecayMs 10 to 1500 and snapHz 200 to 0.45 of rate."
+
+    hatWhy = "A hi-hat needs frames >= 0, rate 8 to 384 kHz, baseHz 150 to 1200, decayMs 5 to 2000, toneHz 1000 to 0.45 of rate and metallic 0 to 1."
+
+    // Authentic TR-808 6-oscillator inharmonic metallic frequency ratios.
+    hatRatios = [1.0, 1.4471, 1.617, 1.9265, 2.5028, 2.6637]
+
+    validDrum (frames, rate) = frames >= 0 && Ranges::audioRate rate
+
+    decayAt (t, tau) = exp (-1.0 * floatDiv (t, tau))
+
+    validKick (frames, c: KickConfig) = validDrum (frames, c.sampleRate) && Ranges::within (c.baseHz, 25.0, 150.0) && c.pitchStartHz >= c.baseHz && c.pitchStartHz <= 1000.0 && Ranges::within (c.pitchDecayMs, 2.0, 500.0) && Ranges::within (c.ampDecayMs, 20.0, 3000.0) && Ranges::within (c.click, 0.0, 1.0) && Ranges::within (c.drive, 0.0, 6.0)
+
+    stepKick (acc, i, c, pitchTau, ampTau) =
+        t = floatDiv (toFloat i, c.sampleRate)
+        freq = c.baseHz + (c.pitchStartHz - c.baseHz) * decayAt (t, pitchTau)
+        body = Waves::sine acc.phase * decayAt (t, ampTau)
+        clickTerm = c.click * 0.5 * decayAt (t, 0.0015) * Waves::sine (Waves::wrap (t * 2500.0))
+        y = AnalogSumming::saturate (body + clickTerm, c.drive)
+        { phase = Waves::wrap (acc.phase + floatDiv (freq, c.sampleRate)), out = listPrepend acc.out y }
+
+    renderDrum (valid, why, frames, init, step) = match valid
+        false => Error(message = InvalidConfiguration(detail = why))
+        true =>
+            done = foldList (toList (range (0, frames)), init, step)
+            Success(value = listReverse done.out)
+
+    (** Synthesize `frames` samples of an analog 808-style pitch-swept kick drum [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = KickConfig(sampleRate = 48000.0, baseHz = 50.0, pitchStartHz = 180.0, pitchDecayMs = 30.0, ampDecayMs = 300.0, click = 0.2, drive = 1.5)
+    print "${arithmetic (\() => Outcomes::carried (DrumSynths::kick (4, cfg), \s => Success(value = length s)))}"
+    ```
+    ```output
+    Success(4)
+    ```
+    *)
+    export kick (frames, c: KickConfig) = renderDrum (validKick (frames, c), kickWhy, frames, { phase = 0.0, out = [] }, \(acc, i) => stepKick (acc, i, c, floatDiv (c.pitchDecayMs, msDiv), floatDiv (c.ampDecayMs, msDiv)))
+
+    validSnare (frames, c: SnareConfig) = validDrum (frames, c.sampleRate) && Ranges::allWithin [[c.toneHz, 100.0, 500.0], [c.toneDecayMs, 10.0, 1000.0], [c.snapLevel, 0.0, 1.0], [c.snapDecayMs, 10.0, 1500.0], [c.snapHz, 200.0, c.sampleRate * 0.45]]
+
+    stepSnare (acc, i, c, toneTau, snapTau, hpCoeff) =
+        t = floatDiv (toFloat i, c.sampleRate)
+        body = 0.55 * (Waves::sine (Waves::wrap (t * c.toneHz)) + 0.5 * Waves::sine (Waves::wrap (t * c.toneHz * 1.47))) * decayAt (t, toneTau)
+        n = Channels::signedNoise (c.seed, 0, i)
+        hp = NonlinearMath::dcBlock (n, acc.pIn, acc.pOut, hpCoeff)
+        y = NonlinearMath::tanh (body + c.snapLevel * hp * decayAt (t, snapTau))
+        { pIn = n, pOut = hp, out = listPrepend acc.out y }
+
+    (** Synthesize `frames` samples of an analog dual-body + HPF-noise snare drum [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = SnareConfig(sampleRate = 48000.0, toneHz = 185.0, toneDecayMs = 90.0, snapLevel = 0.7, snapDecayMs = 140.0, snapHz = 1800.0, seed = 1)
+    print "${arithmetic (\() => Outcomes::carried (DrumSynths::snare (4, cfg), \s => Success(value = length s)))}"
+    ```
+    ```output
+    Success(4)
+    ```
+    *)
+    export snare (frames, c: SnareConfig) =
+        hpCoeff = match c.sampleRate > 0.0
+            true => NonlinearMath::optionalDcCoeff (c.snapHz, c.sampleRate)
+            false => 0.0
+        renderDrum (validSnare (frames, c), snareWhy, frames, { pIn = 0.0, pOut = 0.0, out = [] }, \(acc, i) => stepSnare (acc, i, c, floatDiv (c.toneDecayMs, msDiv), floatDiv (c.snapDecayMs, msDiv), hpCoeff))
+
+    validHat (frames, c: HatConfig) = validDrum (frames, c.sampleRate) && Ranges::allWithin [[c.baseHz, 150.0, 1200.0], [c.decayMs, 5.0, 2000.0], [c.toneHz, 1000.0, c.sampleRate * 0.45], [c.metallic, 0.0, 1.0]]
+
+    squareAt phase = match Waves::wrap phase < 0.5
+        true => 1.0
+        false => -1.0
+
+    metallicSum (baseHz, t) = floatDiv (foldList (hatRatios, 0.0, \(sum, r) => sum + squareAt ((t + 0.0) * (baseHz + 0.0) * r)), 6.0)
+
+    stepHat (acc, i, c, tau, hpCoeff) =
+        t = floatDiv (toFloat i, c.sampleRate)
+        src = Interpolation::linear (Channels::signedNoise (c.seed, 1, i), metallicSum (c.baseHz, t), c.metallic)
+        hp = NonlinearMath::dcBlock (src, acc.pIn, acc.pOut, hpCoeff)
+        y = NonlinearMath::tanh (hp * decayAt (t, tau))
+        { pIn = src, pOut = hp, out = listPrepend acc.out y }
+
+    (** Synthesize `frames` samples of an analog TR-808 6-oscillator metallic hi-hat or cymbal [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = HatConfig(sampleRate = 48000.0, baseHz = 320.0, decayMs = 45.0, toneHz = 7000.0, metallic = 0.85, seed = 1)
+    print "${arithmetic (\() => Outcomes::carried (DrumSynths::hat (4, cfg), \s => Success(value = length s)))}"
+    ```
+    ```output
+    Success(4)
+    ```
+    *)
+    export hat (frames, c: HatConfig) =
+        hpCoeff = match c.sampleRate > 0.0
+            true => NonlinearMath::optionalDcCoeff (c.toneHz, c.sampleRate)
+            false => 0.0
+        renderDrum (validHat (frames, c), hatWhy, frames, { pIn = 0.0, pOut = 0.0, out = [] }, \(acc, i) => stepHat (acc, i, c, floatDiv (c.decayMs, msDiv), hpCoeff))

@@ -49,12 +49,48 @@ module Streams
         true => next
         false => next(noteFolders = synth::Sequences::mapIndexed (stream.noteFolders, \(index, _) => retained (stream, next, index)))
 
-    advanced (path, count, stream) =
-        frames = min (size path) (satSub count stream.playing.cursor)
+    // [DAW-TRANSPORT-OVERLOAD] The meters are written beside the controls every `metering` blocks: 53 ms of
+    // the device's 160-frame packets.
+    metering = 16
+
+    // The meters as they stand, where Studio reads them; a play with no control channel has no one watching.
+    shown (path, meters) = match path == ""
+        true => Success(value = 0)
+        false => writeFile (Meters::file path) (Meters::text meters)
+
+    // Level never stops Play: a block's levels join the meters, and a write that fails costs only the display.
+    // [DAW-TRANSPORT-LOOP] Loop is read as often as the meters are written: a switch is heard within 53 ms.
+    metered (path, stream, levels) =
+        meters = Meters::heard (stream.meters, levels)
+        match satAdd stream.metered 1 >= metering
+            false => stream(meters = meters, metered = satAdd stream.metered 1)
+            true =>
+                _written = shown (path, meters)
+                stream(meters = Meters::rested meters, metered = 0, looping = Loops::wanted (path, stream.looping))
+
+    // What the renderer does about Loop, where Studio reads it; a play with no control channel has no one watching.
+    noted (path, fate) = match path == ""
+        true => Success(value = 0)
+        false => writeFile (Loops::fate path) fate
+
+    // The block that carries the play past its end marker seals its fate: this pass is the last.
+    crossed (path, span, stream, frames) = match Loops::crosses (stream.playing.cursor, frames, span)
+        true => noted (path, Loops::sealed (stream.pass, span))
+        false => Success(value = 0)
+
+    made (path, span, stream, frames) =
+        _fate = crossed (path, span, stream, frames)
         synth::Outcomes::carried (LiveControls::receive (path, stream), \received =>
             next = changed (stream, received)
             synth::Outcomes::carried (Playback::step (next.controlScore, seeded (next.noteFolders, next.playing, satAdd next.playing.cursor frames), frames), \played =>
-                synth::Outcomes::carried (sent (next.controlScore, played), \playing => acknowledged (path, next(playing = playing)))))
+                synth::Outcomes::carried (sent (next.controlScore, played), \playing => acknowledged (path, metered (path, next(playing = playing), played.levels)))))
+
+    // The next block of the pass in flight; a pass that has reached its target makes nothing more.
+    advanced (path, span, whole, stream) =
+        frames = min (size path) (satSub (Loops::target (stream.looping, stream.playing.cursor, span, whole)) stream.playing.cursor)
+        match frames > 0
+            true => made (path, span, stream, frames)
+            false => Success(value = stream)
 
     // input flushes the printed audio before waiting. Each device receipt permits one more packet.
     acknowledged (path, next) = match path == ""
@@ -67,11 +103,14 @@ module Streams
     drained (path, stream) = match path == ""
         true => Success(value = stream)
         false =>
+            _written = shown (path, stream.meters)
             print "!drain"
             acknowledged (path, stream)
 
-    pass (path, count, start) = foldList (toList (range (0, intDiv (satAdd count (satSub (size path) 1)) (size path))), start, \(outcome, _) =>
-        synth::Outcomes::carried (outcome, \stream => advanced (path, count, stream)))
+    // One pass: to the end marker while Loop is on, to the piece's end once it is off. A block split at the end
+    // marker by a late switch is the one block more.
+    pass (path, span, whole, start) = foldList (toList (range (0, satAdd (intDiv (satAdd whole (satSub (size path) 1)) (size path)) 1)), start, \(outcome, _) =>
+        synth::Outcomes::carried (outcome, \stream => advanced (path, span, whole, stream)))
 
     kept (last, index, track) =
         prior = listGet last.tracks index ?: track
@@ -81,28 +120,29 @@ module Streams
     // already read: a loop makes each distinct note once, in its first pass.
     rewound (arrangement, last) = synth::Outcomes::carried (Playback::start arrangement, \fresh => Success(value = fresh(tracks = synth::Sequences::mapIndexed (fresh.tracks, \(index, track) => kept (last, index, track)))))
 
-    again (path, count, outcome) = synth::Outcomes::carried (outcome, \last =>
-        pass (path, count, synth::Outcomes::carried (rewound (last.controlScore, last.playing), \playing => Success(value = last(playing = playing)))))
+    // [DAW-TRANSPORT-LOOP] A pass that stopped at the end marker with Loop on starts again; one that rang out is the last.
+    resumed (path, span, whole, last) = match Loops::repeats (last.looping, last.playing.cursor, span)
+        false => Success(value = last)
+        true =>
+            _fate = noted (path, Loops::said true)
+            pass (path, span, whole, synth::Outcomes::carried (rewound (last.controlScore, last.playing), \playing => Success(value = last(playing = playing, pass = satAdd last.pass 1))))
 
-    // A loop is exactly its beats, pass after pass; one pass rings out to the piece's end.
-    measured (request, arrangement, loop) = match loop
-        true => Arrangements::frame (arrangement, request.beats)
-        false => Arrangements::frames arrangement
+    again (path, span, whole, outcome) = synth::Outcomes::carried (outcome, \last => resumed (path, span, whole, last))
 
-    ran (path, count, loop, initial) = match count >= size path
+    // A loop is exactly its beats, pass after pass; the last pass rings out to the piece's end.
+    ran (path, span, whole, loop, initial) = match ui::Pick::either (loop, span, whole) >= size path
         false => Error(message = "There is too little here to play.")
-        true => match loop
-            true => foldList (toList (range (0, passes)), initial, \(outcome, _) => again (path, count, outcome))
-            false => synth::Outcomes::carried (pass (path, count, initial), \stream => drained (path, stream))
+        true => synth::Outcomes::carried (foldList (toList (range (0, passes)), pass (path, span, whole, initial), \(outcome, _) => again (path, span, whole, outcome)), \stream => drained (path, stream))
 
-    initial (arrangement, folder, withMakers) = synth::Outcomes::carried (Playback::start arrangement, \playing =>
+    initial (arrangement, folder, withMakers, loop) = synth::Outcomes::carried (Playback::start arrangement, \playing =>
         synth::Outcomes::carried (NoteCache::found (arrangement, folder), \dirs =>
             ready = match withMakers
                 true => NoteCache::opening (arrangement, playing, dirs)
                 false => playing
-            Success(value = LiveStream(playing = ready, controlVersion = 0, controlScore = arrangement, noteFolders = dirs))))
+            Success(value = LiveStream(playing = ready, controlVersion = 0, controlScore = arrangement, noteFolders = dirs, meters = [], metered = 0, looping = loop, pass = 0))))
 
     (** Play the requested window, reading live parameter revisions and prepared notes between device blocks. *)
     export played (request, arrangement, loop, path, withMakers) = match arrangement.sampleRate == 48000
         false => Error(message = "Live play needs a 48 kHz project; this one is ${arrangement.sampleRate} Hz.")
-        true => synth::Outcomes::carried (measured (request, arrangement, loop), \count => ran (path, count, loop, initial (arrangement, request.folder, withMakers)))
+        true => synth::Outcomes::carried (Arrangements::frame (arrangement, request.beats), \span =>
+            synth::Outcomes::carried (Arrangements::frames arrangement, \whole => ran (path, span, whole, loop, initial (arrangement, request.folder, withMakers, loop))))

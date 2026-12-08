@@ -41,3 +41,179 @@ module Channels
     export finite (channels, next) = match sane channels
         true => next ()
         false => Error(message = NumericalFailure(detail = "Every sample must be a finite number."))
+
+    (** Sample at `index` across every channel of `channels` [DAW-DYNAMICS].
+    # Examples
+    ```osprey
+    print "${Channels::frameAt ([[1.0, 2.0], [3.0, 4.0]], 1)}"
+    ```
+    ```output
+    [2.0, 4.0]
+    ```
+    *)
+    export frameAt (channels, index) = mapList (channels, \side => listGet side index ?: 0.0)
+
+    (** Prepend one multichannel `frame` onto per-channel accumulator lists `cols` [DAW-DYNAMICS].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Channels::prependFrame ([[1.0], [2.0]], [3.0, 4.0]))}"
+    ```
+    ```output
+    [[3.0, 1.0], [4.0, 2.0]]
+    ```
+    *)
+    export prependFrame (cols, frame) = mapList (toList (range (0, length cols)), \k => listPrepend (listGet cols k ?: []) (listGet frame k ?: 0.0))
+
+    (** Deterministic uniform `[0.0, 1.0)` hash keyed by `(seed, channel, frame, salt)` [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Channels::unitHash (1, 0, 0, 0) >= 0.0 && Channels::unitHash (1, 0, 0, 0) < 1.0)}"
+    ```
+    ```output
+    true
+    ```
+    *)
+    export unitHash (seed, ch, frame, salt) =
+        raw = ((seed * 1103515245 + satAdd ch 1 * 2654435761 + satAdd frame 1 * 1597334677 + salt) % 65536 + 65536) % 65536
+        floatDiv (toFloat raw, 65536.0)
+
+    (** Deterministic signed noise in `[-1.0, 1.0]` keyed by `(seed, channel, frame)` [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => abs (Channels::signedNoise (1, 0, 0)) <= 1.0)}"
+    ```
+    ```output
+    true
+    ```
+    *)
+    export signedNoise (seed, ch, frame) = 2.0 * unitHash (seed, ch, frame, 12345) - 1.0
+
+    (** Stream a multichannel buffer frame-by-frame with `step (state, frame) -> { next, frame, gain }`,
+        collecting output channels, per-frame gains and final state [DAW-DYNAMICS].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (Channels::streamGained ([[0.5, -0.5]], 0, \(s, f) => { next = s + 1, frame = f, gain = 1.0 }), \r => Success(value = r.gains)))}"
+    ```
+    ```output
+    Success([1.0, 1.0])
+    ```
+    *)
+    export streamGained (channels, prior, step) =
+        start = { held = prior, cols = mapList (channels, \_ => []), gains = [] }
+        done = foldList (toList (range (0, frames channels)), start, \(acc, i) =>
+            res = step (acc.held, frameAt (channels, i))
+            { held = res.next, cols = prependFrame (acc.cols, res.frame), gains = listPrepend acc.gains res.gain })
+        Success(value = { channels = mapList (done.cols, listReverse), gains = listReverse done.gains, next = done.held })
+
+    (** Validate config, channel layout and finiteness before running `next ()` [DAW-DYNAMICS].
+    # Examples
+    ```osprey
+    print "${Channels::checkedBlock (true, "bad", true, "lay", [[0.5]], \() => Success(value = 1))}"
+    ```
+    ```output
+    Success(1)
+    ```
+    *)
+    export checkedBlock (cfgOk, cfgWhy, layoutOk, layoutWhy, channels, next) = match cfgOk
+        false => Error(message = InvalidConfiguration(detail = cfgWhy))
+        true => match layoutOk
+            false => Error(message = IncompatibleLayout(detail = layoutWhy))
+            true => finite (channels, next)
+
+    (** Stream mono `samples` sample-by-sample with `step (state, sample) -> { next, sample }`,
+        returning `{ samples, next }` [SYNTH-DSP].
+    # Examples
+    ```osprey
+    print "${Outcomes::carried (Channels::streamMono ([0.5, -0.25], 0, \(s, x) => { next = satAdd s 1, sample = x }), \r => Success(value = r.samples))}"
+    ```
+    ```output
+    Success([0.5, -0.25])
+    ```
+    *)
+    export streamMono (samples, prior, step) =
+        done = foldList (samples, { st = prior, out = [] }, \(acc, x) =>
+            res = step (acc.st, x)
+            { st = res.next, out = listPrepend acc.out res.sample })
+        Success(value = { samples = listReverse done.out, next = done.st })
+
+    (** Stream `count` indexed mono frames with `step (state, index) -> { next, sample }` [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (Channels::streamIndexed (3, 0, \(s, i) => { next = satAdd s 1, sample = toFloat i }), \r => Success(value = r.samples)))}"
+    ```
+    ```output
+    Success([0.0, 1.0, 2.0])
+    ```
+    *)
+    export streamIndexed (count, prior, step) = streamMono (toList (range (0, count)), prior, step)
+
+    (** Stream stereo `[left, right]` frame-by-frame with `step (state, inL, inR) -> { next, left, right }`,
+        returning `{ channels, next }` [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (Channels::streamStereo ([[0.5], [-0.25]], 0, \(s, l, r) => { next = s + 1, left = l, right = r }), \res => Success(value = res.channels)))}"
+    ```
+    ```output
+    Success([[0.5], [-0.25]])
+    ```
+    *)
+    export streamStereo (channels, prior, step) =
+        lIn = listGet channels 0 ?: []
+        rIn = listGet channels 1 ?: []
+        done = foldList (toList (range (0, length lIn)), { st = prior, outL = [], outR = [] }, \(acc, i) =>
+            res = step (acc.st, listGet lIn i ?: 0.0, listGet rIn i ?: 0.0)
+            { st = res.next, outL = listPrepend acc.outL res.left, outR = listPrepend acc.outR res.right })
+        Success(value = { channels = [listReverse done.outL, listReverse done.outR], next = done.st })
+
+    (** Copy `count` samples from `samples` starting at `start`, zero-padding past the end [SYNTH-DSP].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Channels::slice ([1.0, 2.0, 3.0], 1, 3))}"
+    ```
+    ```output
+    [2.0, 3.0, 0.0]
+    ```
+    *)
+    export slice (samples, start, count) = mapList (toList (range (start, satAdd start count)), \i => listGet samples i ?: 0.0)
+
+    (** Apply Mid/Side stereo `width` (`0` = mono, `1` = natural, `> 1` = wider) to `(rawL, rawR)` [SYNTH-DSP].
+    # Examples
+    ```osprey
+    print "${Channels::stereoWidth (1.0, 0.0, 0.0)}"
+    ```
+    ```output
+    { left: 0.5, right: 0.5 }
+    ```
+    *)
+    export stereoWidth (rawL, rawR, width) =
+        mid = 0.5 * (rawL + rawR)
+        side = 0.5 * (rawL - rawR) * width
+        { left = mid + side, right = mid - side }

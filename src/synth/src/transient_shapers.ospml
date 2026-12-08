@@ -1,0 +1,88 @@
+// [DAW-DYNAMICS] Threshold-independent dual-envelope attack/sustain transient shaper: linked across
+// arbitrary channel counts, bit-exact unity when neutral and bit-identical across block splits.
+namespace synth
+
+(** Dual-envelope SPL-style transient designer: detects attack onsets (`fast - slow`) and decay tails
+    (`sustain - fast`) independently of input level, applying `attackDb` and `sustainDb` cleanly [DAW-DYNAMICS]. *)
+module TransientShapers
+    msDiv = 1000.0
+
+    eps = 0.000001
+
+    why = "A transient shaper needs aligned finite channels, rate 8 to 384 kHz, attackDb/sustainDb -18 to 18 dB, fastMs 0.1 to 20, slowMs 2 to 100 (> fastMs) and releaseMs 5 to 500."
+
+    stateWhy = "Transient shaper state envelopes must be non-negative and finite."
+
+    (** Silent initial differential-envelope state [DAW-DYNAMICS].
+    # Examples
+    ```osprey
+    print "${TransientShapers::initial}"
+    ```
+    ```output
+    { fastEnv: 0.0, slowEnv: 0.0, sustainEnv: 0.0 }
+    ```
+    *)
+    export initial = TransientState(fastEnv = 0.0, slowEnv = 0.0, sustainEnv = 0.0)
+
+    validConfig (c: TransientConfig) = Ranges::audioRate c.sampleRate && c.slowMs > c.fastMs && Ranges::allWithin [[c.attackDb, -18.0, 18.0], [c.sustainDb, -18.0, 18.0], [c.fastMs, 0.1, 20.0], [c.slowMs, 2.0, 100.0], [c.releaseMs, 5.0, 500.0]]
+
+    validState (st: TransientState) =
+        hi = pow (10.0, 30.0)
+        Ranges::allWithin [[st.fastEnv, 0.0, hi], [st.slowEnv, 0.0, hi], [st.sustainEnv, 0.0, hi]]
+
+    stepFrame (prior, samples, c, fastC, slowC, relC, slowRelC) =
+        peak = foldList (samples, 0.0, \(hi, x) => TableMath::larger (hi, abs x))
+        fast = DynamicsMath::smoothed (prior.fastEnv, peak, relC, fastC)
+        slow = DynamicsMath::smoothed (prior.slowEnv, peak, relC, slowC)
+        sus = DynamicsMath::smoothed (prior.sustainEnv, peak, slowRelC, fastC)
+        atkAct = TableMath::larger (0.0, floatDiv (fast - slow, fast + eps))
+        susAct = TableMath::larger (0.0, floatDiv (sus - fast, sus + eps))
+        gain = match c.attackDb == 0.0 && c.sustainDb == 0.0
+            true => 1.0
+            false => DynamicsMath::linear (c.attackDb * atkAct + c.sustainDb * susAct)
+        nextState = TransientState(fastEnv = fast, slowEnv = slow, sustainEnv = sus)
+        { next = nextState, gain = gain, frame = mapList (samples, \x => x * gain) }
+
+    runBlock (channels, prior, c) =
+        fastC = DynamicsMath::coefficient (floatDiv (c.fastMs, msDiv), c.sampleRate)
+        slowC = DynamicsMath::coefficient (floatDiv (c.slowMs, msDiv), c.sampleRate)
+        relC = DynamicsMath::coefficient (floatDiv (c.releaseMs, msDiv), c.sampleRate)
+        slowRelC = DynamicsMath::coefficient (floatDiv (c.releaseMs * 6.0, msDiv), c.sampleRate)
+        Channels::streamGained (channels, prior, \(st, frame) => stepFrame (st, frame, c, fastC, slowC, relC, slowRelC))
+
+    (** Stream one multichannel block through `TransientShapers`, returning `{ channels, gains, next }`
+        bit-identical across arbitrary block splits [DAW-DYNAMICS].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = TransientConfig(sampleRate = 48000.0, attackDb = 0.0, sustainDb = 0.0, fastMs = 1.0, slowMs = 15.0, releaseMs = 40.0)
+    print "${arithmetic (\() => Outcomes::carried (TransientShapers::block ([[0.5, -0.25]], TransientShapers::initial, cfg), \r => Success(value = r.channels)))}"
+    ```
+    ```output
+    Success([[0.5, -0.25]])
+    ```
+    *)
+    export block (channels, prior: TransientState, c: TransientConfig) = match Channels::aligned channels && validConfig c
+        false => Error(message = InvalidConfiguration(detail = why))
+        true => match validState prior
+            false => Error(message = InvalidConfiguration(detail = stateWhy))
+            true => Channels::finite (channels, \() => runBlock (channels, prior, c))
+
+    (** Process a whole multichannel buffer from silent state [DAW-DYNAMICS].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    cfg = TransientConfig(sampleRate = 48000.0, attackDb = 6.0, sustainDb = 0.0, fastMs = 1.0, slowMs = 15.0, releaseMs = 40.0)
+    print "${arithmetic (\() => Outcomes::carried (TransientShapers::process ([[0.0, 0.0]], cfg), \r => Success(value = r.channels)))}"
+    ```
+    ```output
+    Success([[0.0, 0.0]])
+    ```
+    *)
+    export process (channels, c: TransientConfig) = block (channels, initial, c)
