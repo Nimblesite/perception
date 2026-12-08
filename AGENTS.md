@@ -3,8 +3,8 @@
 **Perception:** the transparent modular DAW in Osprey: Perception Studio (DAW + modular patch editor), song renderer, FerroUI host, Perception Modular (isolated VST3 worker), website. 🌐 <https://perceptionsynth.studio/>
 
 ## 📐 Formal verification first
-- ✅ **Prove it.** Every DSP, renderer or math change lands with a machine-checked proof wherever one can reach: a Lean theorem in `src/proofs/synth/Synthesis.lean` (listed in `SYNTHESIS_THEOREMS`, no axioms), a production-body proof [SYNTH-DSP-PROOFS-PRODUCTION], or an SMT check. Tests cover only what proofs can't
-- 🎯 **The exact signal is the truth, ❌ old output.** A golden is an oracle only once it is PROVEN correct; until then it is a change detector that says something moved, never that something broke. Hashes and "bit-identical to the reference" only record what code used to do. When an output changes, judge old and new against the exact signal: spectral analysis (fundamental, harmonics, aliasing, noise floor, SNR/THD/SFDR against the analytic spectrum), exact-arithmetic references and proofs; keep the more correct one and regenerate the golden from it. ❌ discard, park or revert code because it disagrees with a golden
+- ✅ **Prove it** in [Osprey's proof kernel](https://www.ospreylang.dev/docs/proofs/formal-verification/) (`make _synth-proofs`, no axioms); compiled code via [IR→Lean](https://www.ospreylang.dev/spec/irtolean/) (`make _ir-lean-proofs`). Tests cover only what proofs can't
+- 🎯 **Goldens are change detectors, not oracles**, until proven. Judge changed output against the exact signal (spectral analysis, exact arithmetic, proofs); keep the more correct, regenerate the golden. ❌ revert code to match a golden
 
 ## 🎛️ Project
 - 🎼🚫 **Music is hand-written.** ❌ generate notes, patterns, arrangements or project files with a script, loop or generator; every note of a song in `src/studio/tracks/` is composed and written by hand. use music models with ollama that are good at writing music
@@ -25,7 +25,7 @@
 - 🎛️ Here: [audio synthesis](https://perceptionsynth.studio/learn/) · [reactive signals](https://www.ospreylang.dev/docs/reactive-signals/)
 
 ## 🏗️ Workspace
-- 📍 Builds run from this checkout alone: the released compiler (`scripts/osprey-compiler.sh`), registry packages laid into the gitignored `src/osprey/packages` (`make packages`), hosts from brew/scoop. ❌ clone, overlay or copy ospreylang. Sole exception until ospreylang ships a proof kit: `make _synth-proofs` fetches the pinned proof kernel and `osprey-syntax`
+- 📍 Builds run from this checkout alone: the released compiler (`scripts/osprey-compiler.sh`), registry packages laid into the gitignored `src/osprey/packages` (`make packages`), hosts from brew/scoop. ❌ clone, overlay or copy ospreylang. Sole exception until ospreylang ships a proof kit: `make _synth-proofs` and `make _ir-lean-proofs` fetch the pinned proof kernel, `osprey-syntax` and IR to Lean
 - 🎯 `make help` first. 3–7 everyday targets in `Makefile`; rarely used ones start with `_` (`make _synth-vst` runs that recipe from `scripts/make/perception.mk`)
 - 🐤 `make test` (`perception.mk canary`) = what ospreylang's CI runs from this repo's `main` on Linux, macOS and Windows. 🔴 Canary broken → fix it here on `main` first
 - 🚨 **Released Osprey only** [REPO-SPLIT-DISTRIBUTION] (`docs/specs/ci/osprey-distribution.md`): packages come ONLY from the standard package manager (`osprey-pkg`, packages-api). Hosts come ONLY from brew and scoop (`osprey-native` and its kits). ❌ the compiler tarball's bundled registry, the `packages` kit, or any checkout or copy of ospreylang or osprey-native

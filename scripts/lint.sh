@@ -18,7 +18,7 @@ unchecked=$(tracked '*osprey.toml' ':!scripts/packages' ':!src/studio/osprey.tom
 done)
 [ -z "$unchecked" ] || { echo "never checked by perception-lint:"; echo "$unchecked"; exit 1; }
 echo "==> No build reads an ospreylang checkout: packages from the registry, hosts from brew and scoop [REPO-SPLIT-DISTRIBUTION]"
-coupled=$(git grep -n -E 'cache/perception/workspace|src/toolchain/compiler/|packages/ferroui|target/(debug|release)/osprey|github\.com/Nimblesite/osprey(\.git)?["[:space:]]' -- . ':!scripts/lint.sh' ':!docs' ':!*.md' ':!scripts/proof/proof-kernel.sh' ':!src/proofs/synth/reflect/Cargo.toml' || true)
+coupled=$(git grep -n -E 'cache/perception/workspace|src/toolchain/compiler/|packages/ferroui|target/(debug|release)/osprey|github\.com/Nimblesite/osprey(\.git)?["[:space:]]' -- . ':!scripts/lint.sh' ':!docs' ':!*.md' ':!scripts/proof/proof-kernel.sh' ':!scripts/proof/ir-lean.sh' ':!src/proofs/synth/reflect/Cargo.toml' || true)
 [ -z "$coupled" ] || { echo "reads ospreylang's tree:"; echo "$coupled"; exit 1; }
 
 echo "==> FerroUI is the only UI host: GPUI appears only where it is banned [DAW-HOST-FERROUI]"
