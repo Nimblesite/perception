@@ -154,6 +154,10 @@ module Renderer
         audio = progress.audio
         Outcomes::carried (accept (progress.observation, frame), \seen => Success(value = progress(audio = audio(states = frame.states, position = satAdd progress.audio.position 1), observation = seen))))
 
+    // [SYNTH-RENDER-BLOCK] [DAW-MODULATORS] BlockRenderer reads each dial once per block, so a graph with a
+    // feedback cycle or a per-sample modulation keeps the per-sample renderer.
+    blockable plan = length plan.feedback == 0 && length plan.graph.modulations == 0
+
     invalidBlock = InvalidConfiguration(detail = "Invalid render rate, block size, position or layout.")
 
     (** Fold selected node outputs from the same reference-rendered frames, including delayed feedback.
@@ -211,7 +215,7 @@ module Renderer
     *)
     export taps (plan, rate, snapshot, audio, count, ids) = match validBlock (rate, audio, count) && supported plan
         false => Error(message = invalidBlock)
-        true => match length plan.feedback == 0
+        true => match blockable plan
             true => BlockRenderer::taps (plan, rate, snapshot, audio, count, ids)
             false =>
                 empty = mapList (ids, \_ => [])
@@ -234,7 +238,7 @@ module Renderer
     *)
     export block (plan, rate, snapshot, rendered, count) = match validBlock (rate, rendered, count) && supported plan
         false => Error(message = invalidBlock)
-        true => match length plan.feedback == 0
+        true => match blockable plan
             true => BlockRenderer::block (plan, rate, snapshot, rendered, count)
             false =>
                 nodes = scheduledNodes (plan, rate, snapshot, true, rendered.states)
@@ -250,13 +254,41 @@ module Renderer
             Invalid _ => Error(message = InvalidConfiguration(detail = "Automation parameter, revision or sample position was rejected."))
             Valid next => Success(value = next)
 
-    automatedSample (plan, nodes, rate, events, timeline) =
+    // The snapshot at `timeline`'s frame after every event due on it, in order.
+    edited (plan, events, timeline) =
         current = timeline.observation
         now = current(samplePosition = timeline.audio.position)
         due = filterList (events, \event => event.samplePosition == timeline.audio.position)
-        match foldList (due, Success(value = now), \(outcome, command) => edit (plan.graph, outcome, command))
-            Error why => Error(message = why)
-            Success snapshot => Outcomes::carried (sample (plan, nodes, rate, snapshot, timeline.audio), \audio => Success(value = Timeline(audio = audio, observation = snapshot)))
+        foldList (due, Success(value = now), \(outcome, command) => edit (plan.graph, outcome, command))
+
+    automatedSample (plan, nodes, rate, events, timeline) = Outcomes::carried (edited (plan, events, timeline), \snapshot =>
+        Outcomes::carried (sample (plan, nodes, rate, snapshot, timeline.audio), \audio => Success(value = Timeline(audio = audio, observation = snapshot))))
+
+    // The first event frame after `position`, or `stop`.
+    nextEdit (events, position, stop) = foldList (events, stop, \(soonest, event) => sooner (soonest, event.samplePosition, position))
+
+    sooner (soonest, frame, position) = match frame > position && frame < soonest
+        true => frame
+        false => soonest
+
+    // One node's meter folded into the meters so far: the larger peak, the summed energy and count.
+    mergedMeter (meters, next) = match Seek::first (meters, \old => old.identity == next.identity)
+        Error _ => listAppend meters next
+        Success old => mapList (meters, \m => joinedMeter (m, old, next))
+
+    joinedMeter (m, old, next) = match m.identity == next.identity
+        true => Meter(identity = m.identity, peak = max old.peak next.peak, energy = old.energy + next.energy, count = satAdd old.count next.count)
+        false => m
+
+    // [SYNTH-RENDER-BLOCK] A blockable graph renders automation as blocks split at each event frame, so an edit at a
+    // block's first frame is exactly that block rendered with the edited snapshot.
+    automatedBlocks (plan, rate, events, timeline, stop) = match timeline.audio.position >= stop
+        true => Success(value = timeline)
+        false => Outcomes::carried (edited (plan, events, timeline), \snapshot =>
+            position = timeline.audio.position
+            Outcomes::carried (BlockRenderer::block (plan, rate, snapshot, timeline.audio, satSub (nextEdit (events, position, stop)) position), \part =>
+                audio = part(samples = listConcat timeline.audio.samples part.samples, meters = foldList (part.meters, timeline.audio.meters, mergedMeter))
+                automatedBlocks (plan, rate, events, Timeline(audio = audio, observation = snapshot), stop)))
 
     nextAutomated (plan, nodes, rate, events, outcome) = Outcomes::carried (outcome, \timeline => automatedSample (plan, nodes, rate, events, timeline))
 
@@ -281,6 +313,9 @@ module Renderer
     export automated (plan, rate, snapshot, rendered, count, events) = match validBlock (rate, rendered, count) && supported plan && length events <= 1024 && ordered (events, rendered.position, satAdd rendered.position count)
         false => Error(message = InvalidConfiguration(detail = "Invalid automation block, ordering or event capacity."))
         true =>
-            nodes = scheduledNodes (plan, rate, snapshot, false, rendered.states)
             initial = Timeline(audio = rendered(samples = [], meters = []), observation = snapshot)
-            publish (foldList (toList (range (0, count)), Success(value = initial), \(outcome, _) => nextAutomated (plan, nodes, rate, events, outcome)))
+            match blockable plan
+                true => publish (automatedBlocks (plan, rate, events, initial, satAdd rendered.position count))
+                false =>
+                    nodes = scheduledNodes (plan, rate, snapshot, false, rendered.states)
+                    publish (foldList (toList (range (0, count)), Success(value = initial), \(outcome, _) => nextAutomated (plan, nodes, rate, events, outcome)))
