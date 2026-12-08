@@ -186,7 +186,7 @@ Profiled with `sample` at 1 ms through `daw-profile`, which returns with osprey-
 
 - [ ] A song with basic tracks and routing renders in at most a fifth of its length and no project in `tracks/` takes more than half (Phosphor Drift: 5.4× its length; bowed, additive, pitchShifter and spectral are the first kernels to optimise) [DAW-PERF-RENDER].
 - [ ] Bars 9 and 10 of the codex project (`target/daw/daw tracks/codex-version.json <out> 32 8`, ARC) render in under 14 s (today 36 s) [DAW-PERF-RENDER].
-- [ ] Block kernels for oscillator, filter, gain, mixer and output, bit-identical to the reference renderer, which stays as the oracle; then the remaining kernels and the daw player rendering through blocks [SYNTH-RENDER-BLOCK].
+- [ ] Block kernels for oscillator, filter, gain, mixer and output, judged against the exact signal, not the per-sample renderer: closed-form phase is proved to drift once per block instead of once per sample (`accumulatedPhaseDrift`, `blockPhaseDrift`); kernels that run the same float operations in the same order are proved identical; goldens are regenerated from the more exact output; then the remaining kernels and the daw player rendering through blocks [SYNTH-RENDER-BLOCK].
 - [ ] States kept in schedule order and folded, so one node costs one state; `RenderInputs::parameter`, `input`, `held` and `Graphs::node` resolved once per block into the plan; `Renderer::finished` finds the sink once per render, collects a block's samples in one builder and meters once per block; `daw::BusMix` and `Arrangements::bused` fold into a builder once per side; before and after times reported.
 - [ ] Ring delay lines: a `FloatBuffer` primitive in C with a checked index, behind a `Result` (an Osprey list has no in-place update).
 

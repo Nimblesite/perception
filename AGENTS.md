@@ -2,6 +2,10 @@
 
 **Perception:** the transparent modular DAW in Osprey: Perception Studio (DAW + modular patch editor), song renderer, FerroUI host, Perception Modular (isolated VST3 worker), website. 🌐 <https://perceptionsynth.studio/>
 
+## 📐 Formal verification first
+- ✅ **Prove it.** Every DSP, renderer or math change lands with a machine-checked proof wherever one can reach: a Lean theorem in `src/proofs/synth/Synthesis.lean` (listed in `SYNTHESIS_THEOREMS`, no axioms), a production-body proof [SYNTH-DSP-PROOFS-PRODUCTION], or an SMT check. Tests cover only what proofs can't
+- 🎯 **The exact signal is the truth, ❌ old output.** Goldens, hashes and "bit-identical to the reference" only record what code used to do. When outputs differ, measure both against exact arithmetic and keep the more correct one; regenerate goldens from it. ❌ discard, park or revert code because it disagrees with a golden
+
 - 🎼🚫 **Music is hand-written.** ❌ generate notes, patterns, arrangements or project files with a script, loop or generator; every note of a song in `src/studio/tracks/` is composed and written by hand
 - 🎚️ `@osprey/synth` lives here (`src/synth`); `@osprey/signal-flow` is osprey-native's, fetched from the registry (`scripts/packages/osprey.lock`)
 - 🧪 `make ci` = compiler, canary, website. `make test` = the canary: Studio's host-free journeys, ARC song renderer
