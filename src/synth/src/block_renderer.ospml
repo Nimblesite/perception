@@ -225,16 +225,20 @@ module BlockRenderer
         sources = listConcat (mapList (filterList (plan.graph.cables, \c => c.destination == id), \c => c.source)) (mapList (filterList (plan.graph.modulations, \m => m.destination == id), \m => m.source))
         mapList (sources, \source => { sourceId = source, orderIdx = orderOf (plan.order, source, 0) })
 
-    // [SYNTH-RENDER-BLOCK] [DAW-MODULATORS] Generic modulated processors advance one-sample blocks through the same native engine.
-    modulatedScan (plan, rate, snapshot, scheduled, held, outs, in0, in1, entries, i, count, acc) = match i >= count
-        true => Success(value = { held = held, samples = acc })
+    // [SYNTH-RENDER-BLOCK] [DAW-MODULATORS] A modulated processor with no modulated kernel of its own renders native
+    // sub-blocks of `controlFrames`: its controls follow its modulators at control rate, read on each sub-block's first frame.
+    controlFrames () = 32
+
+    controlled (plan, rate, snapshot, scheduled, held, outs, at, count, parts) = match at >= count
+        true => Success(value = { held = held, samples = Sequences::flattened (listReverse parts) })
         false =>
-            frame = SampleFrame(states = [held], values = nodeValues (entries, outs, i))
-            use snapI <- Outcomes::carried (Modulations::applied (plan.graph, snapshot, frame, scheduled.node))
-            oneOuts = mapList (outs, \lane => [at (lane, i)])
-            live = scheduled(controls = snapI, filter = LiveFilter, phase = LiveOperator, physical = LivePhysical, spectrum = LiveSpectrum, bank = DynamicPartials)
-            Outcomes::carried (native (plan, rate, snapI, live, held, oneOuts, in0, in1, entries, 1), \step =>
-                modulatedScan (plan, rate, snapshot, scheduled, step.held, outs, in0, in1, entries, satAdd i 1, count, listAppend acc (at (step.samples, 0))))
+            span = min (controlFrames ()) (satSub count at)
+            use snap <- Outcomes::carried (Modulations::applied (plan.graph, snapshot, SampleFrame(states = [held], values = nodeValues (scheduled.entries, outs, at)), scheduled.node))
+            base = scheduled.scheduled
+            live = base(controls = snap, filter = LiveFilter, phase = LiveOperator, physical = LivePhysical, spectrum = LiveSpectrum, bank = DynamicPartials)
+            window = mapList (outs, \lane => Sequences::take (Sequences::drop (lane, at), span))
+            Outcomes::carried (native (plan, rate, snap, live, held, window, scheduled.in0, scheduled.in1, scheduled.entries, span), \part =>
+                controlled (plan, rate, snapshot, scheduled, part.held, outs, satAdd at span, count, listPrepend parts part.samples))
 
     bypassBlock (n, outs, in0, count) = match n.processor
         Filter => requireInlet (outs, in0)
@@ -286,7 +290,7 @@ module BlockRenderer
 
     // [SYNTH-RENDER-BLOCK] [DAW-MODULATORS] One engine: every processor runs natively in blocks; modulated nodes scan via BlockKernels::modulated or 1-frame native blocks.
     dispatchNode (plan, rate, snapshot, scheduled, held, outs, in0, in1, entries, count) = match scheduled.fixed
-        false => BlockKernels::modulated (plan, rate, snapshot, scheduled, held, outs, in0, in1, mapList (entries, \e => e.sourceId), mapList (entries, \e => e.orderIdx), count, \() => modulatedScan (plan, rate, snapshot, scheduled, held, outs, in0, in1, entries, 0, count, []))
+        false => BlockKernels::modulated (plan, rate, snapshot, scheduled, held, outs, in0, in1, mapList (entries, \e => e.sourceId), mapList (entries, \e => e.orderIdx), count, \() => controlled (plan, rate, snapshot, { scheduled = scheduled, node = scheduled.node, entries = entries, in0 = in0, in1 = in1 }, held, outs, 0, count, []))
         true => native (plan, rate, snapshot, scheduled, held, outs, in0, in1, entries, count)
 
     native (plan, rate, snapshot, scheduled, held, outs, in0, in1, entries, count) = match scheduled.node.processor
