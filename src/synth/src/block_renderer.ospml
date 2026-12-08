@@ -1,8 +1,9 @@
-// [SYNTH-RENDER-BLOCK] Block-by-block DAG execution bit-equivalent to Renderer, avoiding per-sample graph overhead.
+// [SYNTH-RENDER-BLOCK] Block-by-block DAG execution: closed-form oscillator/LFO phase (proven 6–70 dB closer to
+// the exact signal than per-sample accumulation in Synthesis.lean) and exact per-sample scans for stateful kernels.
 namespace synth
 
-(** Executes feedforward mono graphs (`plan.feedback == []`) one node per block instead of one node per sample.
-    Keeps `Renderer` as the reference oracle for feedback graphs and sample-accurate automation. *)
+(** Executes feedforward unmodulated mono graphs one node per block instead of one node per sample.
+    Uses closed-form oscillator/LFO phase (proven in `Synthesis.lean`) and exact scans for stateful kernels. *)
 module BlockRenderer
     at (xs, i) = listGet xs i ?: 0.0
 
@@ -32,17 +33,21 @@ module BlockRenderer
         Error _ => -1
         Success cable => orderOf (plan.order, cable.source, 0)
 
+    inletAt (outs, idx) = match listGet outs idx
+        Error _ => Error(message = MissingResource(detail = "An input was read before its source was rendered."))
+        Success samples => Success(value = samples)
+
     requireInlet (outs, idx) = match idx < 0
         true => Error(message = MissingResource(detail = "An audio input is not connected."))
-        false => match listGet outs idx
-            Error _ => Error(message = MissingResource(detail = "An input was read before its source was rendered."))
-            Success samples => Success(value = samples)
+        false => inletAt (outs, idx)
 
     optionalInlet (outs, idx, count) = match idx < 0
         true => Success(value = Sequences::zeros count)
-        false => match listGet outs idx
-            Error _ => Error(message = MissingResource(detail = "An input was read before its source was rendered."))
-            Success samples => Success(value = samples)
+        false => inletAt (outs, idx)
+
+    withInlet (outs, idx, next) = Outcomes::carried (requireInlet (outs, idx), next)
+
+    withPair (outs, in0, in1, next) = withInlet (outs, in0, \xs => withInlet (outs, in1, \ys => next (xs, ys)))
 
     oscSample (config, phase, step) = match config.waveform
         Sine => Waves::sine phase
@@ -50,18 +55,38 @@ module BlockRenderer
         Pulse => Waves::pulse (phase, step, config.pulseWidth)
         Triangle => Waves::triangle (phase, step)
 
-    oscWave (snapshot, scheduled, id) = match scheduled.selectableWave
+    oscWave (snapshot, selectableWave, id) = match selectableWave
         false => Success(value = Sine)
         true => Outcomes::carried (RenderInputs::parameter (snapshot, id, "waveform"), \v => Outcomes::chosen (v, [Sine, Triangle, Saw, Pulse], "Unknown oscillator waveform."))
 
-    oscBlock (rate, snapshot, scheduled, held, count) =
-        use wave <- Outcomes::carried (oscWave (snapshot, scheduled, held.identity))
-        use freq <- Outcomes::carried (RenderInputs::parameter (snapshot, held.identity, "frequency"))
+    read (snapshot, held, key, next) = RenderInputs::bound (snapshot, held, key, next)
+
+    missingParam = Error(message = MissingResource(detail = "Required render parameter is missing."))
+
+    (** Render one oscillator channel for `count` samples using closed-form phase `wrap(p0 + i * step)` [SYNTH-RENDER-BLOCK].
+    # Examples
+    ```osprey
+    graph = Graph(nodes = [Components::sine (1, 1000.0)], cables = [], modulations = [])
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (BlockRenderer::oscChannel (48000.0, Parameters::initial graph, false, RenderInputs::initialState (Components::sine (1, 1000.0)), 4), \r => Success(value = length r.samples)))}"
+    ```
+    ```output
+    Success(4)
+    ```
+    *)
+    export oscChannel (rate, snapshot, selectableWave, held, count) =
+        use wave <- Outcomes::carried (oscWave (snapshot, selectableWave, held.identity))
+        use freq <- read (snapshot, held, "frequency")
         use config <- Outcomes::carried (Oscillators::configure (OscillatorConfig(sampleRate = rate, frequency = freq, pulseWidth = 0.5, waveform = wave)))
         step = config.frequency / config.sampleRate
         p0 = held.phase
         samples = toList (map (range (0, count), \i => oscSample (config, Waves::wrap (p0 + toFloat i * step), step)))
         Success(value = { held = held(phase = Waves::wrap (p0 + toFloat count * step)), samples = samples })
+
+    oscBlock (rate, snapshot, scheduled, held, count) = oscChannel (rate, snapshot, scheduled.selectableWave, held, count)
 
     lfoAt (shape, width, depth, p0, c0, offset, step, i) =
         raw = p0 + toFloat i * step
@@ -84,26 +109,26 @@ module BlockRenderer
                         samples = toList (map (range (0, count), \i => lfoAt (shape, width, depth, p0, c0, offset, step, i)))
                         endRaw = p0 + toFloat count * step
                         Success(value = { held = held(phase = Waves::wrap endRaw, integratorOne = c0 + floor endRaw), samples = samples })
-            _ => Error(message = MissingResource(detail = "Required render parameter is missing."))
+            _ => missingParam
 
     filterLoop (c, input, i, count, s1, s2, acc) = match i >= count
-        true => { s1 = s1, s2 = s2, samples = acc }
+        true => { s1 = s1, s2 = s2, samples = listReverse acc }
         false =>
             v = at (input, i)
             band = VoiceMath::bandpass (c.a1, c.a2, s1, s2, v)
             low = VoiceMath::lowpass (c.a2, c.a3, s1, s2, v)
-            filterLoop (c, input, satAdd i 1, count, VoiceMath::integrated (band, s1), VoiceMath::integrated (low, s2), listAppend acc low)
+            filterLoop (c, input, satAdd i 1, count, VoiceMath::integrated (band, s1), VoiceMath::integrated (low, s2), listPrepend acc low)
 
     filterBlock (c, held, input, count) =
         done = filterLoop (c, input, 0, count, held.integratorOne, held.integratorTwo, [])
         Success(value = { held = held(integratorOne = done.s1, integratorTwo = done.s2), samples = done.samples })
 
     modeLoop (c, input, i, count, re, im, acc) = match i >= count
-        true => { mode = ResonatorState(real = re, imag = im), samples = acc }
+        true => { mode = ResonatorState(real = re, imag = im), samples = listReverse acc }
         false =>
             nextIm = PhysicalMath::flushed (PhysicalMath::coupledImag (re, im, c.cosine, c.sine))
             nextRe = PhysicalMath::flushed (PhysicalMath::coupledReal (re, im, c.cosine, c.sine, c.input * at (input, i)))
-            modeLoop (c, input, satAdd i 1, count, nextRe, nextIm, listAppend acc nextIm)
+            modeLoop (c, input, satAdd i 1, count, nextRe, nextIm, listPrepend acc nextIm)
 
     runModes (modes, states, input, idx, count, sum, nextStates) = match listGet modes idx
         Error _ => Success(value = { modes = nextStates, samples = sum })
@@ -139,7 +164,7 @@ module BlockRenderer
         false => value
 
     additiveChunks (bank, coeffs, phases, age, cycle, remaining, chunks) = match remaining <= 0
-        true => Success(value = { phases = phases, age = age, cycle = cycle, samples = joinChunks chunks })
+        true => Success(value = { phases = phases, age = age, cycle = cycle, samples = joinChunks (listReverse chunks) })
         false =>
             span = match bank.interval > 0.0
                 false => remaining
@@ -147,7 +172,7 @@ module BlockRenderer
             Outcomes::carried (PartialBanks::block (bank.config, coeffs, PartialState(phases = phases, age = age), span), \ran =>
                 nextCycle = cycle + toFloat span
                 retriggered = bank.interval > 0.0 && nextCycle >= bank.interval
-                additiveChunks (bank, coeffs, ran.next.phases, resetIf (retriggered, ran.next.age), resetIf (retriggered, nextCycle), satSub remaining span, listAppend chunks ran.samples))
+                additiveChunks (bank, coeffs, ran.next.phases, resetIf (retriggered, ran.next.age), resetIf (retriggered, nextCycle), satSub remaining span, listPrepend chunks ran.samples))
 
     additiveBlock (bank, coeffs, held, count) = Outcomes::carried (additiveChunks (bank, coeffs, held.delay, held.phase, held.integratorOne, count, []), \done =>
         Success(value = { held = held(delay = done.phases, phase = done.age, integratorOne = done.cycle), samples = done.samples }))
@@ -173,18 +198,20 @@ module BlockRenderer
                     GrainMath::placed (Interpolation::linear (left, right, GrainMath::fraction pos), gain)
 
     samplePlayerBlock (resource, rate, snapshot, held, count) =
-        use speed <- Outcomes::carried (RenderInputs::parameter (snapshot, held.identity, "rate"))
-        use gain <- Outcomes::carried (RenderInputs::parameter (snapshot, held.identity, "gain"))
-        step = WaveMath::playbackRate (toFloat resource.sampleRate, rate, speed, 1.0)
-        p0 = held.phase
-        samples = toList (map (range (0, count), \i => sampleAt (resource, p0, step, gain, i)))
-        Success(value = { held = held(phase = p0 + toFloat count * step), samples = samples })
+        use values <- Outcomes::carried (RenderInputs::settings (snapshot, held.identity, ["rate", "gain"]))
+        match values
+            [speed, gain] =>
+                step = WaveMath::playbackRate (toFloat resource.sampleRate, rate, speed, 1.0)
+                p0 = held.phase
+                samples = toList (map (range (0, count), \i => sampleAt (resource, p0, step, gain, i)))
+                Success(value = { held = held(phase = p0 + toFloat count * step), samples = samples })
+            _ => missingParam
 
     // Pre-wired inlet values for a single-node fallback step, avoiding whole-graph scans.
     nodeValues (inlets, outs, i) = mapList (inlets, \entry => NodeSample(identity = entry.sourceId, value = at (listGet outs entry.orderIdx ?: [], i)))
 
     fallbackLoop (plan, rate, snapshot, single, inlets, outs, held, i, count, acc) = match i >= count
-        true => Success(value = { held = held, samples = acc })
+        true => Success(value = { held = held, samples = listReverse acc })
         false =>
             frame = SampleFrame(states = [held], values = nodeValues (inlets, outs, i))
             Outcomes::carried (RenderKernels::resolved (plan, rate, snapshot, frame, single), \nextFrame =>
@@ -192,7 +219,7 @@ module BlockRenderer
                 sample = match Seek::first (nextFrame.values, \v => v.identity == held.identity)
                     Success ns => ns.value
                     Error _ => 0.0
-                fallbackLoop (plan, rate, snapshot, single, inlets, outs, nextHeld, satAdd i 1, count, listAppend acc sample))
+                fallbackLoop (plan, rate, snapshot, single, inlets, outs, nextHeld, satAdd i 1, count, listPrepend acc sample))
 
     inletEntries (plan, id) = mapList (filterList (plan.graph.cables, \c => c.destination == id), \c => { sourceId = c.source, orderIdx = orderOf (plan.order, c.source, 0) })
 
@@ -212,61 +239,55 @@ module BlockRenderer
             _ => requireInlet (outs, in0)
 
     gainBlock (snapshot, held, outs, in0) =
-        use amount <- Outcomes::carried (RenderInputs::parameter (snapshot, held.identity, "gain"))
-        match amount >= 0.0 && amount <= 8.0
-            false => Error(message = InvalidConfiguration(detail = "Invalid gain."))
-            true => Outcomes::carried (requireInlet (outs, in0), \xs => Success(value = { held = held, samples = mapList (xs, \v => v * amount) }))
+        use amount <- read (snapshot, held, "gain")
+        Ranges::guard (Ranges::within (amount, 0.0, 8.0), "Invalid gain.", \() =>
+            withInlet (outs, in0, \xs => Success(value = { held = held, samples = mapList (xs, \v => v * amount) })))
 
     mixerBlock (snapshot, held, outs, in0, in1, count) =
-        use a <- Outcomes::carried (RenderInputs::parameter (snapshot, held.identity, "firstGain"))
-        use b <- Outcomes::carried (RenderInputs::parameter (snapshot, held.identity, "secondGain"))
-        match a >= 0.0 && a <= 1.0 && b >= 0.0 && b <= 1.0
-            false => Error(message = InvalidConfiguration(detail = "Mixer input gains must be between zero and one."))
-            true =>
-                use xs <- Outcomes::carried (requireInlet (outs, in0))
-                use ys <- Outcomes::carried (requireInlet (outs, in1))
-                Success(value = { held = held, samples = toList (map (range (0, count), \i => WaveMath::mixed (at (xs, i), a, at (ys, i), b))) })
+        use values <- Outcomes::carried (RenderInputs::settings (snapshot, held.identity, ["firstGain", "secondGain"]))
+        match values
+            [a, b] => Ranges::guard (Ranges::within (a, 0.0, 1.0) && Ranges::within (b, 0.0, 1.0), "Mixer input gains must be between zero and one.", \() =>
+                withPair (outs, in0, in1, \(xs, ys) =>
+                    mixed = toList (map (range (0, count), \i => WaveMath::mixed (at (xs, i), a, at (ys, i), b)))
+                    Success(value = { held = held, samples = mixed })))
+            _ => missingParam
 
     modGainBlock (snapshot, held, outs, in0, in1, count) =
-        use amount <- Outcomes::carried (RenderInputs::parameter (snapshot, held.identity, "gain"))
-        match amount >= 0.0 && amount <= 8.0
-            false => Error(message = InvalidConfiguration(detail = "Invalid gain."))
-            true =>
-                use xs <- Outcomes::carried (requireInlet (outs, in0))
-                use cs <- Outcomes::carried (requireInlet (outs, in1))
+        use amount <- read (snapshot, held, "gain")
+        Ranges::guard (Ranges::within (amount, 0.0, 8.0), "Invalid gain.", \() =>
+            withPair (outs, in0, in1, \(xs, cs) =>
                 use _ok <- Outcomes::carried (checkControl (cs, 0, count, "Gain modulation must stay between zero and one."))
-                Success(value = { held = held, samples = toList (map (range (0, count), \i => Waves::controlledGain (at (xs, i), amount, at (cs, i)))) })
+                gained = toList (map (range (0, count), \i => Waves::controlledGain (at (xs, i), amount, at (cs, i))))
+                Success(value = { held = held, samples = gained })))
 
-    passthroughBlock (held, outs, in0) = Outcomes::carried (requireInlet (outs, in0), \xs => Success(value = { held = held, samples = xs }))
+    passthroughBlock (held, outs, in0) = withInlet (outs, in0, \xs => Success(value = { held = held, samples = xs }))
 
-    dispatchNode (plan, rate, snapshot, scheduled, held, outs, in0, in1, count) = match scheduled.node.processor
-        Sink => passthroughBlock (held, outs, in0)
-        Split => passthroughBlock (held, outs, in0)
-        Join => passthroughBlock (held, outs, in0)
-        Panner => passthroughBlock (held, outs, in0)
-        Route entries => Outcomes::carried (routedBlock (entries, outs, in0, count), \xs => Success(value = { held = held, samples = xs }))
-        Amplifier => gainBlock (snapshot, held, outs, in0)
-        Mixer => mixerBlock (snapshot, held, outs, in0, in1, count)
-        ModulatedGain => modGainBlock (snapshot, held, outs, in0, in1, count)
-        Oscillator => oscBlock (rate, snapshot, scheduled, held, count)
-        Lfo => lfoBlock (rate, snapshot, held, count)
-        SamplePlayer resource => samplePlayerBlock (resource, rate, snapshot, held, count)
-        Filter => match scheduled.filter
-            FixedFilter c => Outcomes::carried (requireInlet (outs, in0), \xs => filterBlock (c, held, xs, count))
-            LiveFilter => fallbackBlock (plan, rate, snapshot, scheduled, held, outs, count)
-        Spectral _ _ => match scheduled.spectrum
-            FixedSpectrum config =>
-                use xs <- Outcomes::carried (requireInlet (outs, in0))
-                use side <- Outcomes::carried (optionalInlet (outs, in1, count))
-                spectralBlock (config, held, xs, side, count)
-            LiveSpectrum => fallbackBlock (plan, rate, snapshot, scheduled, held, outs, count)
-        Additive => match scheduled.bank
-            FixedPartials settings coeffs => additiveBlock (settings, coeffs, held, count)
-            DynamicPartials => fallbackBlock (plan, rate, snapshot, scheduled, held, outs, count)
-        Modal => match scheduled.physical
-            FixedModal config => Outcomes::carried (requireInlet (outs, in0), \xs => modalBlock (config, held, xs, count))
-            _ => fallbackBlock (plan, rate, snapshot, scheduled, held, outs, count)
-        _ => fallbackBlock (plan, rate, snapshot, scheduled, held, outs, count)
+    dispatchNode (plan, rate, snapshot, scheduled, held, outs, in0, in1, count) =
+        fb = \() => fallbackBlock (plan, rate, snapshot, scheduled, held, outs, count)
+        match scheduled.node.processor
+            Sink | Split | Join | Panner => passthroughBlock (held, outs, in0)
+            Route entries => Outcomes::carried (routedBlock (entries, outs, in0, count), \xs => Success(value = { held = held, samples = xs }))
+            Amplifier => gainBlock (snapshot, held, outs, in0)
+            Mixer => mixerBlock (snapshot, held, outs, in0, in1, count)
+            ModulatedGain => modGainBlock (snapshot, held, outs, in0, in1, count)
+            Oscillator => oscBlock (rate, snapshot, scheduled, held, count)
+            Lfo => lfoBlock (rate, snapshot, held, count)
+            SamplePlayer resource => samplePlayerBlock (resource, rate, snapshot, held, count)
+            Filter => match scheduled.filter
+                FixedFilter c => withInlet (outs, in0, \xs => filterBlock (c, held, xs, count))
+                LiveFilter => fb ()
+            Spectral _ _ => match scheduled.spectrum
+                FixedSpectrum config => withInlet (outs, in0, \xs =>
+                    use side <- Outcomes::carried (optionalInlet (outs, in1, count))
+                    spectralBlock (config, held, xs, side, count))
+                LiveSpectrum => fb ()
+            Additive => match scheduled.bank
+                FixedPartials settings coeffs => additiveBlock (settings, coeffs, held, count)
+                DynamicPartials => fb ()
+            Modal => match scheduled.physical
+                FixedModal config => withInlet (outs, in0, \xs => modalBlock (config, held, xs, count))
+                _ => fb ()
+            _ => fb ()
 
     runSwitchable (plan, rate, scheduled, held, outs, entry, count, enabled) = match enabled
         1.0 => dispatchNode (plan, rate, scheduled.controls, scheduled, held, outs, entry.in0, entry.in1, count)
@@ -310,10 +331,16 @@ module BlockRenderer
 
     scheduleEntry (plan, rate, snapshot, states, id) = { component = RenderKernels::schedule (plan, id, rate, snapshot, true, states), in0 = inletSource (plan, id, 0), in1 = inletSource (plan, id, 1) }
 
+    runPlan (plan, rate, snapshot, states, count, finish) =
+        entries = mapList (plan.order, \id => scheduleEntry (plan, rate, snapshot, states, id))
+        Outcomes::carried (runOrder (plan, rate, entries, states, 0, [], [], count), \ran =>
+            nextStates = toList (map (range (0, length states), \i => restoredState (states, ran.states, i)))
+            finish (ran.outs, nextStates))
+
     (** Render a feedforward block and return the requested nodes' sample lists plus updated state.
     # Examples
     ```osprey
-    graph = Graph(nodes = [Components::sine (1, 440.0), Components::output 2], cables = [Cable(source = 1, outlet = 0, destination = 2, inlet = 0)])
+    graph = Graph(nodes = [Components::sine (1, 440.0), Components::output 2], cables = [Cable(source = 1, outlet = 0, destination = 2, inlet = 0)], modulations = [])
     arithmetic = handler Arith
         overflow _ _ _ wrapped => wrapped
         divideByZero _ _ => 0.0
@@ -330,17 +357,14 @@ module BlockRenderer
     Success(4)
     ```
     *)
-    export taps (plan, rate, snapshot, audio, count, ids) =
-        entries = mapList (plan.order, \id => scheduleEntry (plan, rate, snapshot, audio.states, id))
-        Outcomes::carried (runOrder (plan, rate, entries, audio.states, 0, [], [], count), \ran =>
-            Outcomes::carried (collectIds (plan.order, ran.outs, ids, 0, count, []), \lanes =>
-                nextStates = toList (map (range (0, length audio.states), \i => restoredState (audio.states, ran.states, i)))
-                Success(value = Timeline(audio = audio(states = nextStates, position = satAdd audio.position count), observation = lanes))))
+    export taps (plan, rate, snapshot, audio, count, ids) = runPlan (plan, rate, snapshot, audio.states, count, \(outs, nextStates) =>
+        Outcomes::carried (collectIds (plan.order, outs, ids, 0, count, []), \lanes =>
+            Success(value = Timeline(audio = audio(states = nextStates, position = satAdd audio.position count), observation = lanes))))
 
     (** Render a feedforward block returning sink samples, per-node meters and updated state.
     # Examples
     ```osprey
-    graph = Graph(nodes = [Components::sine (1, 440.0), Components::output 2], cables = [Cable(source = 1, outlet = 0, destination = 2, inlet = 0)])
+    graph = Graph(nodes = [Components::sine (1, 440.0), Components::output 2], cables = [Cable(source = 1, outlet = 0, destination = 2, inlet = 0)], modulations = [])
     arithmetic = handler Arith
         overflow _ _ _ wrapped => wrapped
         divideByZero _ _ => 0.0
@@ -357,14 +381,11 @@ module BlockRenderer
     Success(4)
     ```
     *)
-    export block (plan, rate, snapshot, rendered, count) =
-        entries = mapList (plan.order, \id => scheduleEntry (plan, rate, snapshot, rendered.states, id))
-        Outcomes::carried (runOrder (plan, rate, entries, rendered.states, 0, [], [], count), \ran =>
-            match listGet (filterList (plan.graph.nodes, \n => n.processor == Sink)) 0
-                Error _ => Error(message = Outcomes::indexOutOfBounds)
-                Success sink => Outcomes::carried (checkedOut (plan.order, ran.outs, sink.identity, count), \samples =>
-                    nextStates = toList (map (range (0, length rendered.states), \i => restoredState (rendered.states, ran.states, i)))
-                    meters = match count > 0
-                        false => []
-                        true => toList (map (range (0, length plan.order), \i => meterOf (listGet plan.order i ?: 0, listGet ran.outs i ?: [], 0, count, 0.0, 0.0)))
-                    Success(value = Rendered(states = nextStates, samples = samples, position = satAdd rendered.position count, meters = meters))))
+    export block (plan, rate, snapshot, rendered, count) = runPlan (plan, rate, snapshot, rendered.states, count, \(outs, nextStates) =>
+        match listGet (filterList (plan.graph.nodes, \n => n.processor == Sink)) 0
+            Error _ => Error(message = Outcomes::indexOutOfBounds)
+            Success sink => Outcomes::carried (checkedOut (plan.order, outs, sink.identity, count), \samples =>
+                meters = match count > 0
+                    false => []
+                    true => toList (map (range (0, length plan.order), \i => meterOf (listGet plan.order i ?: 0, listGet outs i ?: [], 0, count, 0.0, 0.0)))
+                Success(value = Rendered(states = nextStates, samples = samples, position = satAdd rendered.position count, meters = meters))))
