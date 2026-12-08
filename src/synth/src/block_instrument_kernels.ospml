@@ -29,7 +29,9 @@ module BlockInstrumentKernels
             false => Error(message = outsideLine)
             true => match floatToInt (floor pos)
                 Error _ => Error(message = outsideLine)
-                Success older => Success(value = { older = older, frac = GrainMath::fraction pos, hasNext = satAdd older 1 < len })
+                Success older =>
+                    frac = GrainMath::fraction pos
+                    Success(value = { older = older, frac = frac, hasNext = satAdd older 1 < len && frac != 0.0 })
 
     (** Read sample `i` of a chunk from `xs` using a precomputed tap `tp` (100% bit-exact to `DelayLines::tap`).
     # Examples
@@ -47,10 +49,9 @@ module BlockInstrumentKernels
     export tapAt (xs, i, tp) =
         idx = satAdd i tp.older
         a = at (xs, idx)
-        b = match tp.hasNext
-            true => at (xs, satAdd idx 1)
+        match tp.hasNext
             false => a
-        Interpolation::linear (a, b, tp.frac)
+            true => Interpolation::linear (a, at (xs, satAdd idx 1), tp.frac)
 
     (** Shift `n` newly prepended writes (`revWritten`) into `xs`, preserving line capacity in O(L + n).
     # Examples
@@ -63,30 +64,22 @@ module BlockInstrumentKernels
     *)
     export shiftLine (xs, n, revWritten) = listConcat (Sequences::drop (xs, n)) (listReverse revWritten)
 
+    shiftOrdered (xs, n, written) = listConcat (Sequences::drop (xs, n)) written
+
     chunkSize (remaining, delay) =
         cap = max 1 (floatToInt (floor delay) ?: 1)
         min remaining cap
 
-    diffuserChunk (xs, lineXs, tp, gain, off, i, n, writes, outs) = match i >= n
-        true => { line = shiftLine (lineXs, n, writes), outs = outs }
+    reverbChunk (xs, ls, tps, cfg, d0, d1, d2, d3, off, i, n, wd0, wd1, w0, w1, w2, w3, out) = match i >= n
+        true => { df0 = shiftOrdered (ls.df0, n, wd0), df1 = shiftOrdered (ls.df1, n, wd1), s0 = shiftOrdered (ls.s0, n, w0), s1 = shiftOrdered (ls.s1, n, w1), s2 = shiftOrdered (ls.s2, n, w2), s3 = shiftOrdered (ls.s3, n, w3), d0 = d0, d1 = d1, d2 = d2, d3 = d3, out = out }
         false =>
-            delayed = tapAt (lineXs, i, tp)
-            internal = NonlinearMath::schroederIn (at (xs, satAdd off i), delayed, gain)
-            out = NonlinearMath::schroederOut (internal, delayed, gain)
-            diffuserChunk (xs, lineXs, tp, gain, off, satAdd i 1, n, listPrepend writes internal, listPrepend outs out)
-
-    diffuserLoop (xs, lineXs, delay, gain, off, count, outs) = match off >= count
-        true => Success(value = { line = DelayLine(samples = lineXs), samples = listReverse outs })
-        false =>
-            n = chunkSize (satSub count off, delay)
-            Outcomes::carried (tapPrep (length lineXs, delay), \tp =>
-                step = diffuserChunk (xs, lineXs, tp, gain, off, 0, n, [], outs)
-                diffuserLoop (xs, step.line, delay, gain, satAdd off n, count, step.outs))
-
-    fdnChunk (dry, diff, ls, tps, cfg, d0, d1, d2, d3, off, i, n, w0, w1, w2, w3, out) = match i >= n
-        true => { l0 = shiftLine (ls.s0, n, w0), l1 = shiftLine (ls.s1, n, w1), l2 = shiftLine (ls.s2, n, w2), l3 = shiftLine (ls.s3, n, w3), d0 = d0, d1 = d1, d2 = d2, d3 = d3, out = out }
-        false =>
-            idx = satAdd off i
+            dry = at (xs, satAdd off i)
+            del0 = tapAt (ls.df0, i, tps.td0)
+            in0 = NonlinearMath::schroederIn (dry, del0, cfg.diff)
+            out0 = NonlinearMath::schroederOut (in0, del0, cfg.diff)
+            del1 = tapAt (ls.df1, i, tps.td1)
+            in1 = NonlinearMath::schroederIn (out0, del1, cfg.diff)
+            out1 = NonlinearMath::schroederOut (in1, del1, cfg.diff)
             v0 = tapAt (ls.s0, i, tps.t0)
             v1 = tapAt (ls.s1, i, tps.t1)
             v2 = tapAt (ls.s2, i, tps.t2)
@@ -100,25 +93,26 @@ module BlockInstrumentKernels
             p2 = nd2 * cfg.g2
             p3 = nd3 * cfg.g3
             sum = p0 + p1 + p2 + p3
-            inS = cfg.inj * at (diff, idx)
+            inS = cfg.inj * out1
             nw0 = PhysicalMath::flushed (inS + NonlinearMath::householder (p0, sum, 4.0))
             nw1 = PhysicalMath::flushed (inS + NonlinearMath::householder (p1, sum, 4.0))
             nw2 = PhysicalMath::flushed (inS + NonlinearMath::householder (p2, sum, 4.0))
             nw3 = PhysicalMath::flushed (inS + NonlinearMath::householder (p3, sum, 4.0))
-            wet = (v0 - v1 + v2 - v3) * 0.5
-            y = Interpolation::linear (at (dry, idx), wet, cfg.mix)
-            fdnChunk (dry, diff, ls, tps, cfg, nd0, nd1, nd2, nd3, off, satAdd i 1, n, listPrepend w0 nw0, listPrepend w1 nw1, listPrepend w2 nw2, listPrepend w3 nw3, listPrepend out y)
+            y = Interpolation::linear (dry, (v0 - v1 + v2 - v3) * 0.5, cfg.mix)
+            reverbChunk (xs, ls, tps, cfg, nd0, nd1, nd2, nd3, off, satAdd i 1, n, listAppend wd0 in0, listAppend wd1 in1, listAppend w0 nw0, listAppend w1 nw1, listAppend w2 nw2, listAppend w3 nw3, listAppend out y)
 
-    fdnLoop (dry, diff, ls, cfg, d0, d1, d2, d3, off, count, out) = match off >= count
-        true => Success(value = { lines = [DelayLine(samples = ls.s0), DelayLine(samples = ls.s1), DelayLine(samples = ls.s2), DelayLine(samples = ls.s3)], damped = [d0, d1, d2, d3], samples = listReverse out })
+    reverbLoop (xs, ls, cfg, d0, d1, d2, d3, off, count, out) = match off >= count
+        true => Success(value = { reverb = ReverbState(lines = [DelayLine(samples = ls.s0), DelayLine(samples = ls.s1), DelayLine(samples = ls.s2), DelayLine(samples = ls.s3)], damped = [d0, d1, d2, d3], diffusers = [DelayLine(samples = ls.df0), DelayLine(samples = ls.df1)]), samples = out })
         false =>
-            n = chunkSize (satSub count off, cfg.fd0)
+            n = chunkSize (satSub count off, cfg.dd0)
+            use td0 <- Outcomes::carried (tapPrep (length ls.df0, cfg.dd0))
+            use td1 <- Outcomes::carried (tapPrep (length ls.df1, cfg.dd1))
             use t0 <- Outcomes::carried (tapPrep (length ls.s0, cfg.fd0))
             use t1 <- Outcomes::carried (tapPrep (length ls.s1, cfg.fd1))
             use t2 <- Outcomes::carried (tapPrep (length ls.s2, cfg.fd2))
             use t3 <- Outcomes::carried (tapPrep (length ls.s3, cfg.fd3))
-            step = fdnChunk (dry, diff, ls, { t0 = t0, t1 = t1, t2 = t2, t3 = t3 }, cfg, d0, d1, d2, d3, off, 0, n, [], [], [], [], out)
-            fdnLoop (dry, diff, { s0 = step.l0, s1 = step.l1, s2 = step.l2, s3 = step.l3 }, cfg, step.d0, step.d1, step.d2, step.d3, satAdd off n, count, step.out)
+            step = reverbChunk (xs, ls, { td0 = td0, td1 = td1, t0 = t0, t1 = t1, t2 = t2, t3 = t3 }, cfg, d0, d1, d2, d3, off, 0, n, [], [], [], [], [], [], out)
+            reverbLoop (xs, { df0 = step.df0, df1 = step.df1, s0 = step.s0, s1 = step.s1, s2 = step.s2, s3 = step.s3 }, cfg, step.d0, step.d1, step.d2, step.d3, satAdd off n, count, step.out)
 
     pickFloat (flag, yes, no) = match flag
         true => yes
@@ -136,12 +130,10 @@ module BlockInstrumentKernels
         fd1 = 1543.0 * scale
         fd2 = 1867.0 * scale
         fd3 = 2251.0 * scale
-        cfg = { fd0 = fd0, fd1 = fd1, fd2 = fd2, fd3 = fd3, g0 = reverbGain (config, fd0), g1 = reverbGain (config, fd1), g2 = reverbGain (config, fd2), g3 = reverbGain (config, fd3), damp = pickFloat (config.freeze, 0.0, config.damping), inj = pickFloat (config.freeze, 0.0, 0.5), mix = config.mix }
-        use s0 <- Outcomes::carried (diffuserLoop (xs, df0.samples, dd0, config.diffusion, 0, count, []))
-        use s1 <- Outcomes::carried (diffuserLoop (s0.samples, df1.samples, dd1, config.diffusion, 0, count, []))
-        use fdn <- Outcomes::carried (fdnLoop (xs, s1.samples, { s0 = l0.samples, s1 = l1.samples, s2 = l2.samples, s3 = l3.samples }, cfg, d0, d1, d2, d3, 0, count, []))
-        nextVerb = ReverbState(lines = fdn.lines, damped = fdn.damped, diffusers = [s0.line, s1.line])
-        Success(value = { held = held(memory = ReverbRunning(reverb = nextVerb)), samples = fdn.samples })
+        cfg = { dd0 = dd0, dd1 = dd1, diff = config.diffusion, fd0 = fd0, fd1 = fd1, fd2 = fd2, fd3 = fd3, g0 = reverbGain (config, fd0), g1 = reverbGain (config, fd1), g2 = reverbGain (config, fd2), g3 = reverbGain (config, fd3), damp = pickFloat (config.freeze, 0.0, config.damping), inj = pickFloat (config.freeze, 0.0, 0.5), mix = config.mix }
+        ls = { df0 = df0.samples, df1 = df1.samples, s0 = l0.samples, s1 = l1.samples, s2 = l2.samples, s3 = l3.samples }
+        use ran <- Outcomes::carried (reverbLoop (xs, ls, cfg, d0, d1, d2, d3, 0, count, []))
+        Success(value = { held = held(memory = ReverbRunning(reverb = ran.reverb)), samples = ran.samples })
 
     badVerbLayout = Error(message = IncompatibleLayout(detail = "Reverb state does not have four lines and two diffusers."))
 
@@ -182,7 +174,7 @@ module BlockInstrumentKernels
             _ => missingParam
 
     guideChunk (xs, lineXs, tp, pickTp, hasPick, gain, smooth, disp, lPrev, aIn, aOut, off, i, n, writes, out) = match i >= n
-        true => { line = shiftLine (lineXs, n, writes), lPrev = lPrev, aIn = aIn, aOut = aOut, out = out }
+        true => { line = shiftOrdered (lineXs, n, writes), lPrev = lPrev, aIn = aIn, aOut = aOut, out = out }
         false =>
             read = tapAt (lineXs, i, tp)
             y = match hasPick
@@ -191,14 +183,14 @@ module BlockInstrumentKernels
             lost = PhysicalMath::loss (read, lPrev, gain, smooth)
             dOut = disp * lost + aIn - disp * aOut
             w = PhysicalMath::flushed (at (xs, satAdd off i) + dOut)
-            guideChunk (xs, lineXs, tp, pickTp, hasPick, gain, smooth, disp, read, lost, dOut, off, satAdd i 1, n, listPrepend writes w, listPrepend out y)
+            guideChunk (xs, lineXs, tp, pickTp, hasPick, gain, smooth, disp, read, lost, dOut, off, satAdd i 1, n, listAppend writes w, listAppend out y)
 
     maybeTapPrep (hasPick, len, pickDelay, fallbackTp) = match hasPick
         true => tapPrep (len, pickDelay)
         false => Success(value = fallbackTp)
 
     guideLoop (xs, lineXs, c, smooth, lPrev, aIn, aOut, off, count, out) = match off >= count
-        true => Success(value = { line = lineXs, lPrev = lPrev, aIn = aIn, aOut = aOut, samples = listReverse out })
+        true => Success(value = { line = lineXs, lPrev = lPrev, aIn = aIn, aOut = aOut, samples = out })
         false =>
             hasPick = c.pickup != 0.0
             pickDelay = c.tuning * (1.0 - c.pickup)
@@ -239,7 +231,7 @@ module BlockInstrumentKernels
         Success(value = { held = held(delay = ran.line, integratorOne = ran.lPrev, integratorTwo = ran.aIn, phase = ran.aOut), samples = ran.samples })
 
     bowChunk (neckXs, bridgeXs, nTp, bTp, gain, smooth, slope, vel, lPrev, i, n, wN, wB, out) = match i >= n
-        true => { neck = shiftLine (neckXs, n, wN), bridge = shiftLine (bridgeXs, n, wB), lPrev = lPrev, out = out }
+        true => { neck = shiftOrdered (neckXs, n, wN), bridge = shiftOrdered (bridgeXs, n, wB), lPrev = lPrev, out = out }
         false =>
             neckEnd = tapAt (neckXs, i, nTp)
             bridgeEnd = tapAt (bridgeXs, i, bTp)
@@ -248,10 +240,10 @@ module BlockInstrumentKernels
             nutRef = 0.0 - neckEnd
             diff = vel - (bridgeRef + nutRef)
             inj = diff * PhysicalMath::bowTable (diff, slope)
-            bowChunk (neckXs, bridgeXs, nTp, bTp, gain, smooth, slope, vel, bridgeEnd, satAdd i 1, n, listPrepend wN (PhysicalMath::flushed (bridgeRef + inj)), listPrepend wB (PhysicalMath::flushed (nutRef + inj)), listPrepend out bridgeEnd)
+            bowChunk (neckXs, bridgeXs, nTp, bTp, gain, smooth, slope, vel, bridgeEnd, satAdd i 1, n, listAppend wN (PhysicalMath::flushed (bridgeRef + inj)), listAppend wB (PhysicalMath::flushed (nutRef + inj)), listAppend out bridgeEnd)
 
     bowLoop (neckXs, bridgeXs, cfg, lPrev, off, count, out) = match off >= count
-        true => Success(value = { bow = BowState(neck = DelayLine(samples = neckXs), bridge = DelayLine(samples = bridgeXs), loss = LossState(previous = lPrev)), samples = listReverse out })
+        true => Success(value = { bow = BowState(neck = DelayLine(samples = neckXs), bridge = DelayLine(samples = bridgeXs), loss = LossState(previous = lPrev)), samples = out })
         false =>
             n = chunkSize (satSub count off, min cfg.neckD cfg.bridgeD)
             use nTp <- Outcomes::carried (tapPrep (length neckXs, cfg.neckD))
@@ -293,15 +285,15 @@ module BlockInstrumentKernels
             _ => missingParam
 
     opDirectLoop (config, mods, syncs, op, i, count, acc) = match i >= count
-        true => { op = op, samples = listReverse acc }
+        true => { op = op, samples = acc }
         false =>
             step = PhaseOperators::next (config, op, at (mods, i), at (syncs, i))
-            opDirectLoop (config, mods, syncs, step.next, satAdd i 1, count, listPrepend acc step.sample)
+            opDirectLoop (config, mods, syncs, step.next, satAdd i 1, count, listAppend acc step.sample)
 
     opOverLoop (config, mods, syncs, over, i, count, acc) = match i >= count
-        true => Success(value = { over = over, samples = listReverse acc })
+        true => Success(value = { over = over, samples = acc })
         false => Outcomes::carried (PhaseOperators::oversampled (config, over, at (mods, i), at (syncs, i)), \step =>
-            opOverLoop (config, mods, syncs, step.next, satAdd i 1, count, listPrepend acc step.sample))
+            opOverLoop (config, mods, syncs, step.next, satAdd i 1, count, listAppend acc step.sample))
 
     opPrepared (rate, snapshot, identity, prepared) = match prepared
         FixedOperator config oversample => Success(value = { config = config, oversample = oversample })
@@ -364,12 +356,12 @@ module BlockInstrumentKernels
                 true => Success(value = Interpolation::linear (at (samples, idx), at (samples, (satAdd idx 1) % n), GrainMath::fraction pos))
 
     tableStaticLoop (lvlA, lvlB, amp, frac, p0, step, i, count, acc) = match i >= count
-        true => Success(value = listReverse acc)
+        true => Success(value = acc)
         false =>
             ph = Waves::wrap (p0 + toFloat i * step)
             use a <- Outcomes::carried (sampleLevel (lvlA, ph))
             use b <- Outcomes::carried (sampleLevel (lvlB, ph))
-            tableStaticLoop (lvlA, lvlB, amp, frac, p0, step, satAdd i 1, count, listPrepend acc (amp * Interpolation::linear (a, b, frac)))
+            tableStaticLoop (lvlA, lvlB, amp, frac, p0, step, satAdd i 1, count, listAppend acc (amp * Interpolation::linear (a, b, frac)))
 
     tableStatic (table, config, held, count) =
         last = toFloat (satSub (length table.frames) 1)
@@ -399,7 +391,7 @@ module BlockInstrumentKernels
         true => Ranges::within (at (xs, i), 0.0, 1.0)
 
     tableCtrlLoop (table, rate, freq, pos, amp, has0, has1, has2, has3, c0, c1, c2, c3, ph, i, count, acc) = match i >= count
-        true => Success(value = { phase = ph, samples = listReverse acc })
+        true => Success(value = { phase = ph, samples = acc })
         false => match validUnit (has0, c0, i) && validUnit (has1, c1, i) && validUnit (has2, c2, i) && validUnit (has3, c3, i)
             false => Error(message = InvalidConfiguration(detail = "Control inputs must stay between zero and one."))
             true =>
@@ -409,7 +401,7 @@ module BlockInstrumentKernels
                 off = pickFloat (has3, at (c3, i), 0.0)
                 use cfg <- Outcomes::carried (Wavetables::configure (WavetableConfig(sampleRate = rate, frequency = f, position = p, amplitude = a, phase = off)))
                 use step <- Outcomes::carried (Wavetables::next (table, cfg, WavetableState(phase = ph)))
-                tableCtrlLoop (table, rate, freq, pos, amp, has0, has1, has2, has3, c0, c1, c2, c3, step.next.phase, satAdd i 1, count, listPrepend acc step.sample)
+                tableCtrlLoop (table, rate, freq, pos, amp, has0, has1, has2, has3, c0, c1, c2, c3, step.next.phase, satAdd i 1, count, listAppend acc step.sample)
 
     optTableInlet (outs, idx) = match idx < 0
         true => Success(value = [])

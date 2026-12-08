@@ -28,12 +28,19 @@ module BlockKernels
             combined = listConcat held.delay xs
             Success(value = { held = held(delay = Sequences::drop (combined, count)), samples = Sequences::take (combined, count) })
 
+    fracLoop (combined, tp, i, count, acc) = match i >= count
+        true => acc
+        false => fracLoop (combined, tp, satAdd i 1, count, listAppend acc (BlockInstrumentKernels::tapAt (combined, i, tp)))
+
     fractionalBlock (snapshot, held, xs, count) =
         use delay <- RenderInputs::bound (snapshot, held, "delay")
         use tp <- Outcomes::carried (BlockInstrumentKernels::tapPrep (length held.delay, delay))
         combined = listConcat held.delay xs
-        samples = toList (map (range (0, count), \i => BlockInstrumentKernels::tapAt (combined, i, tp)))
-        Success(value = { held = held(delay = Sequences::drop (combined, count)), samples = samples })
+        Success(value = { held = held(delay = Sequences::drop (combined, count)), samples = fracLoop (combined, tp, 0, count, []) })
+
+    strikeLoop (xs, combined, tp, i, count, acc) = match i >= count
+        true => acc
+        false => strikeLoop (xs, combined, tp, satAdd i 1, count, listAppend acc (at (xs, i) - BlockInstrumentKernels::tapAt (combined, satAdd i 1, tp)))
 
     strikeBlock (rate, snapshot, held, xs, capacity, count) =
         use values <- Outcomes::carried (RenderInputs::settings (snapshot, held.identity, ["frequency", "position"]))
@@ -43,16 +50,15 @@ module BlockKernels
                 tapDelay = config.position * config.sampleRate / config.frequency + 1.0
                 use tp <- Outcomes::carried (BlockInstrumentKernels::tapPrep (length held.delay, tapDelay))
                 combined = listConcat held.delay xs
-                samples = toList (map (range (0, count), \i => at (xs, i) - BlockInstrumentKernels::tapAt (combined, satAdd i 1, tp)))
-                Success(value = { held = held(delay = Sequences::drop (combined, count)), samples = samples })
+                Success(value = { held = held(delay = Sequences::drop (combined, count)), samples = strikeLoop (xs, combined, tp, 0, count, []) })
             _ => missingParam
 
     allpassLoop (c, xs, i, count, prevIn, prevOut, acc) = match i >= count
-        true => { prevIn = prevIn, prevOut = prevOut, samples = listReverse acc }
+        true => { prevIn = prevIn, prevOut = prevOut, samples = acc }
         false =>
             x = at (xs, i)
             y = c * x + prevIn - c * prevOut
-            allpassLoop (c, xs, satAdd i 1, count, x, y, listPrepend acc y)
+            allpassLoop (c, xs, satAdd i 1, count, x, y, listAppend acc y)
 
     allpassBlock (snapshot, held, xs, count) =
         use raw <- RenderInputs::bound (snapshot, held, "coefficient")
@@ -61,11 +67,11 @@ module BlockKernels
         Success(value = { held = held(integratorOne = ran.prevIn, integratorTwo = ran.prevOut), samples = ran.samples })
 
     lossLoop (gain, smooth, xs, i, count, prev, acc) = match i >= count
-        true => { prev = prev, samples = listReverse acc }
+        true => { prev = prev, samples = acc }
         false =>
             x = at (xs, i)
             y = PhysicalMath::loss (x, prev, gain, smooth)
-            lossLoop (gain, smooth, xs, satAdd i 1, count, x, listPrepend acc y)
+            lossLoop (gain, smooth, xs, satAdd i 1, count, x, listAppend acc y)
 
     lossBlock (snapshot, held, xs, count) =
         use values <- Outcomes::carried (RenderInputs::settings (snapshot, held.identity, ["gain", "brightness"]))
@@ -77,16 +83,16 @@ module BlockKernels
             _ => missingParam
 
     smoothExpLoop (coeff, xs, i, count, val, acc) = match i >= count
-        true => { val = val, samples = listReverse acc }
+        true => { val = val, samples = acc }
         false =>
             next = val + coeff * (at (xs, i) - val)
-            smoothExpLoop (coeff, xs, satAdd i 1, count, next, listPrepend acc next)
+            smoothExpLoop (coeff, xs, satAdd i 1, count, next, listAppend acc next)
 
     smoothLinLoop (time, rate, xs, i, count, val, acc) = match i >= count
-        true => { val = val, samples = listReverse acc }
+        true => { val = val, samples = acc }
         false =>
             next = PhysicalMath::slewed (val, at (xs, i), time, rate)
-            smoothLinLoop (time, rate, xs, satAdd i 1, count, next, listPrepend acc next)
+            smoothLinLoop (time, rate, xs, satAdd i 1, count, next, listAppend acc next)
 
     smootherBlock (rate, snapshot, held, xs, count) =
         use values <- Outcomes::carried (RenderInputs::settings (snapshot, held.identity, ["time", "linear"]))
@@ -100,11 +106,11 @@ module BlockKernels
             _ => missingParam
 
     resLoop (c, xs, i, count, re, im, acc) = match i >= count
-        true => { re = re, im = im, samples = listReverse acc }
+        true => { re = re, im = im, samples = acc }
         false =>
             nextIm = PhysicalMath::flushed (PhysicalMath::coupledImag (re, im, c.cosine, c.sine))
             nextRe = PhysicalMath::flushed (PhysicalMath::coupledReal (re, im, c.cosine, c.sine, c.input * at (xs, i)))
-            resLoop (c, xs, satAdd i 1, count, nextRe, nextIm, listPrepend acc nextIm)
+            resLoop (c, xs, satAdd i 1, count, nextRe, nextIm, listAppend acc nextIm)
 
     resonatorBlock (rate, snapshot, held, xs, count) =
         use values <- Outcomes::carried (RenderInputs::settings (snapshot, held.identity, ["frequency", "decay", "gain", "response"]))
@@ -117,10 +123,10 @@ module BlockKernels
             _ => missingParam
 
     exciterLoop (config, i, count, st, acc) = match i >= count
-        true => { st = st, samples = listReverse acc }
+        true => { st = st, samples = acc }
         false =>
             step = Exciters::next (config, st)
-            exciterLoop (config, satAdd i 1, count, step.next, listPrepend acc step.sample)
+            exciterLoop (config, satAdd i 1, count, step.next, listAppend acc step.sample)
 
     exciterCfg (snapshot, identity, prepared) = match prepared
         FixedExciter config => Success(value = config)
@@ -141,15 +147,15 @@ module BlockKernels
         Success(value = { held = held(phase = ran.st.age, integratorOne = ran.st.seed, integratorTwo = ran.st.smoothed), samples = ran.samples })
 
     shaperDirectLoop (config, xs, i, count, st, acc) = match i >= count
-        true => { st = st, samples = listReverse acc }
+        true => { st = st, samples = acc }
         false =>
             step = Waveshapers::next (config, st, at (xs, i))
-            shaperDirectLoop (config, xs, satAdd i 1, count, step.next, listPrepend acc step.sample)
+            shaperDirectLoop (config, xs, satAdd i 1, count, step.next, listAppend acc step.sample)
 
     shaperOverLoop (config, weights, xs, i, count, st, acc) = match i >= count
-        true => Success(value = { st = st, samples = listReverse acc })
+        true => Success(value = { st = st, samples = acc })
         false => Outcomes::carried (Oversamplers::prepared (config, st, at (xs, i), weights), \step =>
-            shaperOverLoop (config, weights, xs, satAdd i 1, count, step.next, listPrepend acc step.sample))
+            shaperOverLoop (config, weights, xs, satAdd i 1, count, step.next, listAppend acc step.sample))
 
     shaperCfg (rate, snapshot, identity, prepared) = match prepared
         FixedShaper config weights => Success(value = { config = config, weights = weights })
@@ -183,7 +189,7 @@ module BlockKernels
         HilbertSection(input = x, older = s.input, output = y, oldest = s.output)
 
     shifterLoop (config, xs, i, count, p0, step, f0, f1, f2, f3, g0, g1, g2, g3, del, acc) = match i >= count
-        true => { st = ShifterState(first = [f0, f1, f2, f3], second = [g0, g1, g2, g3], delayed = del, phase = Waves::wrap (p0 + toFloat count * step)), samples = listReverse acc }
+        true => { st = ShifterState(first = [f0, f1, f2, f3], second = [g0, g1, g2, g3], delayed = del, phase = Waves::wrap (p0 + toFloat count * step)), samples = acc }
         false =>
             x = at (xs, i)
             nf0 = hilbertSec (0.6923878, f0, x)
@@ -199,7 +205,7 @@ module BlockKernels
                 true => x * Waves::sine ph
                 false => NonlinearMath::shifted (del, ng3.output, ph)
             y = Interpolation::linear (x, wet, config.mix)
-            shifterLoop (config, xs, satAdd i 1, count, p0, step, nf0, nf1, nf2, nf3, ng0, ng1, ng2, ng3, nf3.output, listPrepend acc y)
+            shifterLoop (config, xs, satAdd i 1, count, p0, step, nf0, nf1, nf2, nf3, ng0, ng1, ng2, ng3, nf3.output, listAppend acc y)
 
     shifterState memory = match memory
         KernelIdle => Success(value = Shifters::initial)
@@ -265,14 +271,14 @@ module BlockKernels
                 Ranges::guard (ctrl >= 0.0 && ctrl <= 1.0, "Cutoff modulation must stay between zero and one.", \() => Success(value = Waves::controlledCutoff (base, ctrl)))
 
     modFilterLoop (rate, cutSpec, resSpec, xs, hasIn1, cs, i, count, s1, s2, acc) = match i >= count
-        true => Success(value = { s1 = s1, s2 = s2, samples = listReverse acc })
+        true => Success(value = { s1 = s1, s2 = s2, samples = acc })
         false =>
             use cut <- Outcomes::carried (filterCutoff (cutSpec, hasIn1, cs, i))
             use c <- Outcomes::carried (Filters::configure (FilterConfig(sampleRate = rate, cutoff = cut, resonance = modAt (resSpec, i))))
             v = at (xs, i)
             band = VoiceMath::bandpass (c.a1, c.a2, s1, s2, v)
             low = VoiceMath::lowpass (c.a2, c.a3, s1, s2, v)
-            modFilterLoop (rate, cutSpec, resSpec, xs, hasIn1, cs, satAdd i 1, count, VoiceMath::integrated (band, s1), VoiceMath::integrated (low, s2), listPrepend acc low)
+            modFilterLoop (rate, cutSpec, resSpec, xs, hasIn1, cs, satAdd i 1, count, VoiceMath::integrated (band, s1), VoiceMath::integrated (low, s2), listAppend acc low)
 
     modFilterBlock (rate, snapshot, held, xs, cs, count) =
         use values <- Outcomes::carried (RenderInputs::settings (snapshot, held.identity, ["cutoff", "resonance"]))
@@ -294,12 +300,12 @@ module BlockKernels
         true => Outcomes::chosen (modAt (waveSpec, i), [Sine, Triangle, Saw, Pulse], "Unknown oscillator waveform.")
 
     modOscLoop (rate, freqSpec, selectableWave, waveSpec, i, count, ph, acc) = match i >= count
-        true => Success(value = { phase = ph, samples = listReverse acc })
+        true => Success(value = { phase = ph, samples = acc })
         false =>
             use wave <- Outcomes::carried (waveAt (selectableWave, waveSpec, i))
             use config <- Outcomes::carried (Oscillators::configure (OscillatorConfig(sampleRate = rate, frequency = modAt (freqSpec, i), pulseWidth = 0.5, waveform = wave)))
             step = Oscillators::next (config, OscillatorState(phase = ph))
-            modOscLoop (rate, freqSpec, selectableWave, waveSpec, satAdd i 1, count, step.next.phase, listPrepend acc step.sample)
+            modOscLoop (rate, freqSpec, selectableWave, waveSpec, satAdd i 1, count, step.next.phase, listAppend acc step.sample)
 
     waveSpecFor (plan, snapshot, scheduled, sourceIds, laneIdxs, outs) = match scheduled.selectableWave
         false => Success(value = fixedSpec 0.0)
@@ -312,10 +318,10 @@ module BlockKernels
             Success(value = { held = held(phase = ran.phase, memory = KernelIdle), samples = ran.samples }))
 
     modAmpLoop (gainSpec, xs, i, count, acc) = match i >= count
-        true => Success(value = listReverse acc)
+        true => Success(value = acc)
         false =>
             g = modAt (gainSpec, i)
-            Ranges::guard (Ranges::within (g, 0.0, 8.0), "Invalid gain.", \() => modAmpLoop (gainSpec, xs, satAdd i 1, count, listPrepend acc (at (xs, i) * g)))
+            Ranges::guard (Ranges::within (g, 0.0, 8.0), "Invalid gain.", \() => modAmpLoop (gainSpec, xs, satAdd i 1, count, listAppend acc (at (xs, i) * g)))
 
     modAmpBlock (plan, snapshot, n, held, outs, in0, sourceIds, laneIdxs, count) =
         use gainSpec <- Outcomes::carried (modSpec (plan, snapshot, n, sourceIds, laneIdxs, outs, "gain"))

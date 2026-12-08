@@ -3,10 +3,18 @@ namespace synth
 
 (** Run a built-in component against previously completed graph inputs. *)
 module ClipKernels
+    deinterleaveLoop (samples, stride, pos, remaining, acc) = match remaining <= 0
+        true => acc
+        false => deinterleaveLoop (samples, stride, satAdd pos stride, satSub remaining 1, listAppend acc (listGet samples pos ?: 0.0))
+
     // One source's block, as the channel `selected` of its completed clip.
     deinterleaved (clip, selected, frames) = match selected >= 0 && selected < clip.clipChannels && length clip.clipSamples >= satMul frames clip.clipChannels
         false => Error(message = Outcomes::indexOutOfBounds)
-        true => Success(value = toList (map (range (0, frames), \index => listGet clip.clipSamples (satAdd (satMul index clip.clipChannels) selected) ?: 0.0)))
+        true => match clip.clipChannels == 1
+            true => match length clip.clipSamples == frames
+                true => Success(value = clip.clipSamples)
+                false => Success(value = Sequences::take (clip.clipSamples, frames))
+            false => Success(value = deinterleaveLoop (clip.clipSamples, clip.clipChannels, selected, frames, []))
 
     cabled (plan, clips, channel, frames, cable) = Outcomes::carried (ClipInputs::completed (clips, cable.source), \clip =>
         Outcomes::carried (ClipInputs::sourceChannel (plan.graph, cable, channel), \selected => deinterleaved (clip, selected, frames)))
@@ -37,15 +45,26 @@ module ClipKernels
             Error _ => Error(message = Outcomes::indexOutOfBounds)
             Success saved => Outcomes::carried (channelRun (plan, rate, snapshot, clips, n, frames, saved, channel), \result => Success(value = listAppend buffers result))
 
+    interleaveStereo (ls, rs, i, frames, acc) = match i >= frames
+        true => acc
+        false =>
+            withL = listAppend acc (listGet ls i ?: 0.0)
+            interleaveStereo (ls, rs, satAdd i 1, frames, listAppend withL (listGet rs i ?: 0.0))
+
     interleave (buffers, channels, outcome, index) = match outcome
         Error why => Error(message = why)
         Success samples => match listGet buffers (index % channels)
             Error _ => Error(message = Outcomes::indexOutOfBounds)
-            Success channel => match listGet channel.kernelSamples (intDiv index channels)
+            Success ch => match listGet ch.kernelSamples (intDiv index channels)
                 Error _ => Error(message = Outcomes::indexOutOfBounds)
-                Success sample => Success(value = listPrepend samples sample)
+                Success sample => Success(value = listAppend samples sample)
 
     capacity (frames, channels) = channels >= 1 && channels <= 64 && frames > 0 && satMul frames channels <= 65536
+
+    packed (buffers, frames) = match buffers
+        [only] => Success(value = ClipKernel(heldKernel = [only.heldKernel], kernelSamples = only.kernelSamples))
+        [left, right] => Success(value = ClipKernel(heldKernel = [left.heldKernel, right.heldKernel], kernelSamples = interleaveStereo (left.kernelSamples, right.kernelSamples, 0, frames, [])))
+        _ => Outcomes::carried (foldList (toList (range (0, satMul frames (length buffers))), Success(value = []), \(outcome, index) => interleave (buffers, length buffers, outcome, index)), \samples => Success(value = ClipKernel(heldKernel = mapList (buffers, \buffer => buffer.heldKernel), kernelSamples = samples)))
 
     continued (plan, rate, clips, n, frames, states) =
         graph = plan.graph
@@ -53,7 +72,7 @@ module ClipKernels
         snapshot = Parameters::initial (graph(nodes = [n]))
         match foldList (toList (range (0, length states)), Success(value = []), \(outcome, index) => channel (plan, rate, snapshot, clips, n, frames, states, outcome, index))
             Error why => Error(message = why)
-            Success buffers => Outcomes::carried (foldList (toList (range (0, satMul frames (length states))), Success(value = []), \(outcome, index) => interleave (buffers, length states, outcome, index)), \reversed => Success(value = ClipKernel(heldKernel = mapList (buffers, \buffer => buffer.heldKernel), kernelSamples = listReverse reversed)))
+            Success buffers => packed (buffers, frames)
 
     (** Continue each channel's DSP state across blocks at `rate` (8–384 kHz). Allocation remains outside a device callback.
     # Examples
