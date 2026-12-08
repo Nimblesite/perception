@@ -109,26 +109,29 @@ module BlockRenderer
 
     oscBlock (rate, snapshot, scheduled, held, count) = oscChannel (rate, snapshot, scheduled.selectableWave, held, count)
 
-    lfoAt (shape, width, depth, r, offset, step, i) =
+    lfoAt (shape, width, offset, r, step, i) =
         raw = rampAt (r, step, i)
         moved = Waves::wrap raw + offset
-        value = LfoShapes::shaped (shape, width, r.cycles + floor raw + floor moved, Waves::wrap moved)
-        1.0 - depth + depth * value
+        LfoShapes::shaped (shape, width, r.cycles + floor raw + floor moved, Waves::wrap moved)
 
-    lfoBlock (rate, snapshot, held, count) =
-        use values <- Outcomes::carried (RenderInputs::settings (snapshot, held.identity, ["frequency", "shape", "phase", "width", "depth"]))
-        match values
-            [freq, selector, offset, width, depth] =>
-                use shape <- Outcomes::carried (Outcomes::chosen (selector, LfoShapes::shapes (), "Unknown LFO shape."))
-                match freq >= 0.0 && freq < rate * 0.5 && offset >= 0.0 && offset <= 1.0 && width >= 0.01 && width <= 0.99 && depth >= 0.0 && depth <= 1.0
-                    false => Error(message = InvalidConfiguration(detail = "Invalid LFO rate, phase, width or depth."))
-                    true =>
-                        step = freq / rate
-                        r = ramp (held, step, Waves::wrap, true)
-                        samples = toList (map (range (0, count), \i => lfoAt (shape, width, depth, r, offset, step, i)))
-                        endRaw = rampAt (r, step, count)
-                        Success(value = { held = held(phase = Waves::wrap endRaw, integratorOne = r.cycles + floor endRaw, memory = ramped (r, step, count)), samples = samples })
-            _ => missingParam
+    // [SYNTH-RENDER-BLOCK] [DAW-MODULATORS] An LFO's block, sample for sample as LfoShapes::step: synced or
+    // continuing the song, whole cycles of its sample count; free, the anchored ramp; depth, fade and polarity on each.
+    lfoBlock (rate, snapshot, held, count) = Outcomes::carried (LfoShapes::configured (rate, snapshot, held.identity), \c =>
+        at = \i => held.integratorTwo + toFloat i
+        counted = held(integratorTwo = at count)
+        match LfoShapes::continuing c.set
+            true => Success(value = { held = counted, samples = toList (map (range (0, count), \i => LfoShapes::output (rate, c.set, at i, songLfo (rate, c, at i)))) })
+            false => Success(value = rampLfo (rate, c, counted, at, count)))
+
+    songLfo (rate, c, k) =
+        moved = LfoShapes::cycles (rate, c.set, k) + c.set.offset
+        LfoShapes::shaped (c.shape, c.set.width, floor moved, Waves::wrap moved)
+
+    rampLfo (rate, c, held, at, count) =
+        step = c.set.frequency / rate
+        r = ramp (held, step, Waves::wrap, true)
+        endRaw = rampAt (r, step, count)
+        { held = held(phase = Waves::wrap endRaw, integratorOne = r.cycles + floor endRaw, memory = ramped (r, step, count)), samples = toList (map (range (0, count), \i => LfoShapes::output (rate, c.set, at i, lfoAt (c.shape, c.set.width, c.set.offset, r, step, i)))) }
 
     filterLoop (c, input, i, count, s1, s2, acc) = match i >= count
         true => { s1 = s1, s2 = s2, samples = listReverse acc }
