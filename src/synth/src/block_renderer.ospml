@@ -285,37 +285,38 @@ module BlockRenderer
 
     passthroughBlock (held, outs, in0) = withInlet (outs, in0, \xs => Success(value = { held = held, samples = xs }))
 
-    // A modulated node reads its parameters afresh every sample [DAW-MODULATORS], so it scans.
+    // [SYNTH-RENDER-BLOCK] [DAW-MODULATORS] Every processor runs natively in blocks, including modulated Osc/Filter/Amp and 4-inlet TableOscillator.
     dispatchNode (plan, rate, snapshot, scheduled, held, outs, in0, in1, entries, count) =
         fb = \() => fallbackBlock (plan, rate, snapshot, scheduled, held, outs, entries, count)
         match scheduled.fixed
-            false => fb ()
-            true => native (rate, snapshot, scheduled, held, outs, in0, in1, count, fb)
+            false => BlockKernels::modulated (plan, rate, snapshot, scheduled, held, outs, in0, in1, mapList (entries, \e => e.sourceId), mapList (entries, \e => e.orderIdx), count, fb)
+            true => native (plan, rate, snapshot, scheduled, held, outs, in0, in1, entries, count, fb)
 
-    native (rate, snapshot, scheduled, held, outs, in0, in1, count, fb) = match scheduled.node.processor
-            Sink | Split | Join | Panner => passthroughBlock (held, outs, in0)
-            Route entries => Outcomes::carried (routedBlock (entries, outs, in0, count), \xs => Success(value = { held = held, samples = xs }))
-            Amplifier => gainBlock (snapshot, held, outs, in0)
-            Mixer => mixerBlock (snapshot, held, outs, in0, in1, count)
-            ModulatedGain => modGainBlock (snapshot, held, outs, in0, in1, count)
-            Oscillator => oscBlock (rate, snapshot, scheduled, held, count)
-            Lfo => lfoBlock (rate, snapshot, held, count)
-            SamplePlayer resource => samplePlayerBlock (resource, rate, snapshot, held, count)
-            Filter => match scheduled.filter
-                FixedFilter c => withInlet (outs, in0, \xs => filterBlock (c, held, xs, count))
-                LiveFilter => fb ()
-            Spectral _ _ => match scheduled.spectrum
-                FixedSpectrum config => withInlet (outs, in0, \xs =>
-                    use side <- Outcomes::carried (optionalInlet (outs, in1, count))
-                    spectralBlock (config, held, xs, side, count))
-                LiveSpectrum => fb ()
-            Additive => match scheduled.bank
-                FixedPartials settings coeffs => additiveBlock (settings, coeffs, held, count)
-                DynamicPartials => fb ()
-            Modal => match scheduled.physical
-                FixedModal config => withInlet (outs, in0, \xs => modalBlock (config, held, xs, count))
-                _ => fb ()
-            _ => BlockKernels::node (scheduled, held, outs, in0, count, fb)
+    native (plan, rate, snapshot, scheduled, held, outs, in0, in1, entries, count, fb) = match scheduled.node.processor
+        Sink | Split | Join | Panner => passthroughBlock (held, outs, in0)
+        Route channelMap => Outcomes::carried (routedBlock (channelMap, outs, in0, count), \xs => Success(value = { held = held, samples = xs }))
+        Amplifier => gainBlock (snapshot, held, outs, in0)
+        Mixer => mixerBlock (snapshot, held, outs, in0, in1, count)
+        ModulatedGain => modGainBlock (snapshot, held, outs, in0, in1, count)
+        Oscillator => oscBlock (rate, snapshot, scheduled, held, count)
+        Lfo => lfoBlock (rate, snapshot, held, count)
+        SamplePlayer resource => samplePlayerBlock (resource, rate, snapshot, held, count)
+        TableOscillator wavetable => BlockKernels::table (plan, rate, snapshot, held, outs, mapList (entries, \e => e.sourceId), mapList (entries, \e => e.orderIdx), wavetable, count)
+        Filter => match scheduled.filter
+            FixedFilter c => withInlet (outs, in0, \xs => filterBlock (c, held, xs, count))
+            LiveFilter => BlockKernels::run (rate, scheduled, held, outs, in0, in1, count, fb)
+        Spectral _ _ => match scheduled.spectrum
+            FixedSpectrum config => withInlet (outs, in0, \xs =>
+                use side <- Outcomes::carried (optionalInlet (outs, in1, count))
+                spectralBlock (config, held, xs, side, count))
+            LiveSpectrum => fb ()
+        Additive => match scheduled.bank
+            FixedPartials settings coeffs => additiveBlock (settings, coeffs, held, count)
+            DynamicPartials => fb ()
+        Modal => match scheduled.physical
+            FixedModal config => withInlet (outs, in0, \xs => modalBlock (config, held, xs, count))
+            _ => fb ()
+        _ => BlockKernels::run (rate, scheduled, held, outs, in0, in1, count, fb)
 
     runSwitchable (plan, rate, scheduled, held, outs, entry, count, enabled) = match enabled
         1.0 => dispatchNode (plan, rate, scheduled.controls, scheduled, held, outs, entry.in0, entry.in1, entry.entries, count)
@@ -403,7 +404,23 @@ module BlockRenderer
 
     (** [SYNTH-RENDER-BLOCK] One channel of one node for a whole block: `lanes` holds each source's block, `entries`
         names whose lane is whose, `in0`/`in1` index the lanes feeding inlets 0 and 1 (-1 when absent). Studio's song,
-        sends and live play run every node through here; the node's schedule is built once per block. *)
+        sends and live play run every node through here; the node's schedule is built once per block.
+    # Examples
+    ```osprey
+    n = Components::sine (1, 440.0)
+    graph = Graph(nodes = [n], cables = [], modulations = [])
+    plan = Prepared(graph = graph, order = [1], feedback = [])
+    held = RenderInputs::initialState n
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => Outcomes::carried (BlockRenderer::channel (plan, 48000.0, Parameters::initial graph, held, [], [], -1, -1, 4), \r => Success(value = length r.samples)))}"
+    ```
+    ```output
+    Success(4)
+    ```
+    *)
     export channel (plan, rate, snapshot, held, lanes, entries, in0, in1, count) =
         entry = { identity = held.identity, component = RenderKernels::schedule (plan, held.identity, rate, snapshot, true, [held]), in0 = in0, in1 = in1, entries = entries, looped = false }
         use ran <- Outcomes::carried (runNode (plan, rate, entry, [held], lanes, count))

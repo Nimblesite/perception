@@ -219,20 +219,26 @@ module BlockKernels
                     _ => Error(message = IncompatibleLayout(detail = "Shifter state does not have two four-section chains."))
             _ => missingParam
 
-    cableLane (plan, id, laneOf, inlet) = match Seek::first (plan.graph.cables, \c => c.destination == id && c.inlet == inlet)
+    findLane (sourceIds, laneIdxs, id, idx) = match listGet sourceIds idx
         Error _ => -1
-        Success cable => laneOf cable.source
+        Success src => match src == id
+            true => listGet laneIdxs idx ?: -1
+            false => findLane (sourceIds, laneIdxs, id, satAdd idx 1)
 
-    resolveMod (laneOf, outs, m) =
-        idx = laneOf m.source
+    cableLane (plan, id, sourceIds, laneIdxs, inlet) = match Seek::first (plan.graph.cables, \c => c.destination == id && c.inlet == inlet)
+        Error _ => -1
+        Success cable => findLane (sourceIds, laneIdxs, cable.source, 0)
+
+    resolveMod (sourceIds, laneIdxs, outs, m) =
+        idx = findLane (sourceIds, laneIdxs, m.source, 0)
         match idx < 0
             true => Error(message = MissingResource(detail = "A modulation source has no value on this sample."))
-            false => Outcomes::carried (inletAt (outs, idx), \xs => Success(value = { depth = m.depth, samples = xs }))
+            false => Outcomes::carried (inletAt (outs, idx), \xs => Success(value = { modWeight = m.depth, modSamples = xs }))
 
-    modSpec (plan, snapshot, n, laneOf, outs, key) =
+    modSpec (plan, snapshot, n, sourceIds, laneIdxs, outs, key) =
         use base <- Outcomes::carried (RenderInputs::parameter (snapshot, n.identity, key))
         into = filterList (plan.graph.modulations, \m => m.destination == n.identity && m.key == key)
-        use sources <- Outcomes::carried (foldList (into, Success(value = []), \(acc, m) => Outcomes::carried (acc, \done => Outcomes::carried (resolveMod (laneOf, outs, m), \s => Success(value = listAppend done s)))))
+        use sources <- Outcomes::carried (foldList (into, Success(value = []), \(acc, m) => Outcomes::carried (acc, \done => Outcomes::carried (resolveMod (sourceIds, laneIdxs, outs, m), \s => Success(value = listAppend done s)))))
         bounds = match Seek::first (n.parameters, \p => p.key == key)
             Error _ => { bounded = false, low = 0.0, high = 0.0 }
             Success p => { bounded = true, low = p.minimum, high = p.maximum }
@@ -245,7 +251,7 @@ module BlockKernels
             true => FitMath::clip (spec.base, spec.low, spec.high)
             false => spec.base
         sources =>
-            raw = spec.base + foldList (sources, 0.0, \(acc, s) => acc + s.depth * at (s.samples, i))
+            raw = spec.base + foldList (sources, 0.0, \(acc, s) => acc + s.modWeight * at (s.modSamples, i))
             match spec.bounded
                 true => FitMath::clip (raw, spec.low, spec.high)
                 false => raw
@@ -275,9 +281,9 @@ module BlockKernels
                 Success(value = { held = held(integratorOne = ran.s1, integratorTwo = ran.s2), samples = ran.samples }))
             _ => missingParam
 
-    modParamFilter (plan, rate, snapshot, n, held, outs, in0, in1, laneOf, count) =
-        use cutSpec <- Outcomes::carried (modSpec (plan, snapshot, n, laneOf, outs, "cutoff"))
-        use resSpec <- Outcomes::carried (modSpec (plan, snapshot, n, laneOf, outs, "resonance"))
+    modParamFilter (plan, rate, snapshot, n, held, outs, in0, in1, sourceIds, laneIdxs, count) =
+        use cutSpec <- Outcomes::carried (modSpec (plan, snapshot, n, sourceIds, laneIdxs, outs, "cutoff"))
+        use resSpec <- Outcomes::carried (modSpec (plan, snapshot, n, sourceIds, laneIdxs, outs, "resonance"))
         withInlet (outs, in0, \xs =>
             use cs <- Outcomes::carried (optionalInlet (outs, in1, count))
             Outcomes::carried (modFilterLoop (rate, cutSpec, resSpec, xs, in1 >= 0, cs, 0, count, held.integratorOne, held.integratorTwo, []), \ran =>
@@ -295,13 +301,13 @@ module BlockKernels
             step = Oscillators::next (config, OscillatorState(phase = ph))
             modOscLoop (rate, freqSpec, selectableWave, waveSpec, satAdd i 1, count, step.next.phase, listPrepend acc step.sample)
 
-    waveSpecFor (plan, snapshot, scheduled, laneOf, outs) = match scheduled.selectableWave
+    waveSpecFor (plan, snapshot, scheduled, sourceIds, laneIdxs, outs) = match scheduled.selectableWave
         false => Success(value = fixedSpec 0.0)
-        true => modSpec (plan, snapshot, scheduled.node, laneOf, outs, "waveform")
+        true => modSpec (plan, snapshot, scheduled.node, sourceIds, laneIdxs, outs, "waveform")
 
-    modOscBlock (plan, rate, snapshot, scheduled, held, laneOf, outs, count) =
-        use freqSpec <- Outcomes::carried (modSpec (plan, snapshot, scheduled.node, laneOf, outs, "frequency"))
-        use waveSpec <- Outcomes::carried (waveSpecFor (plan, snapshot, scheduled, laneOf, outs))
+    modOscBlock (plan, rate, snapshot, scheduled, held, sourceIds, laneIdxs, outs, count) =
+        use freqSpec <- Outcomes::carried (modSpec (plan, snapshot, scheduled.node, sourceIds, laneIdxs, outs, "frequency"))
+        use waveSpec <- Outcomes::carried (waveSpecFor (plan, snapshot, scheduled, sourceIds, laneIdxs, outs))
         Outcomes::carried (modOscLoop (rate, freqSpec, scheduled.selectableWave, waveSpec, 0, count, held.phase, []), \ran =>
             Success(value = { held = held(phase = ran.phase, memory = KernelIdle), samples = ran.samples }))
 
@@ -311,11 +317,11 @@ module BlockKernels
             g = modAt (gainSpec, i)
             Ranges::guard (Ranges::within (g, 0.0, 8.0), "Invalid gain.", \() => modAmpLoop (gainSpec, xs, satAdd i 1, count, listPrepend acc (at (xs, i) * g)))
 
-    modAmpBlock (plan, snapshot, n, held, outs, in0, laneOf, count) =
-        use gainSpec <- Outcomes::carried (modSpec (plan, snapshot, n, laneOf, outs, "gain"))
+    modAmpBlock (plan, snapshot, n, held, outs, in0, sourceIds, laneIdxs, count) =
+        use gainSpec <- Outcomes::carried (modSpec (plan, snapshot, n, sourceIds, laneIdxs, outs, "gain"))
         withInlet (outs, in0, \xs => Outcomes::carried (modAmpLoop (gainSpec, xs, 0, count, []), \samples => Success(value = { held = held, samples = samples })))
 
-    (** Render a `TableOscillator` block resolving all four optional control inlets via `laneOf` [SYNTH-RENDER-BLOCK].
+    (** Render a `TableOscillator` block resolving all four optional control inlets from `sourceIds`/`laneIdxs` [SYNTH-RENDER-BLOCK].
     # Examples
     ```osprey
     table = Wavetable(size = 4, harmonics = 1, frames = [TableFrame(levels = [TableLevel(harmonics = 1, samples = [0.0, 1.0, 0.0, -1.0])])])
@@ -327,20 +333,20 @@ module BlockKernels
         overflow _ _ _ wrapped => wrapped
         divideByZero _ _ => 0.0
         remainderByZero _ => 0
-    print "${arithmetic (\() => Outcomes::carried (BlockKernels::table (plan, 48000.0, Parameters::initial graph, held, [], \_ => -1, table, 4), \r => Success(value = length r.samples)))}"
+    print "${arithmetic (\() => Outcomes::carried (BlockKernels::table (plan, 48000.0, Parameters::initial graph, held, [], [], [], table, 4), \r => Success(value = length r.samples)))}"
     ```
     ```output
     Success(4)
     ```
     *)
-    export table (plan, rate, snapshot, held, outs, laneOf, wavetable, count) =
-        in0 = cableLane (plan, held.identity, laneOf, 0)
-        in1 = cableLane (plan, held.identity, laneOf, 1)
-        in2 = cableLane (plan, held.identity, laneOf, 2)
-        in3 = cableLane (plan, held.identity, laneOf, 3)
+    export table (plan, rate, snapshot, held, outs, sourceIds, laneIdxs, wavetable, count) =
+        in0 = cableLane (plan, held.identity, sourceIds, laneIdxs, 0)
+        in1 = cableLane (plan, held.identity, sourceIds, laneIdxs, 1)
+        in2 = cableLane (plan, held.identity, sourceIds, laneIdxs, 2)
+        in3 = cableLane (plan, held.identity, sourceIds, laneIdxs, 3)
         BlockInstrumentKernels::tableBlock (rate, snapshot, held, wavetable, in0, in1, in2, in3, outs, count)
 
-    (** Render modulated `Oscillator`, `Filter`, or `Amplifier` blocks reading modulator lanes via `laneOf` [SYNTH-RENDER-BLOCK].
+    (** Render modulated `Oscillator`, `Filter`, or `Amplifier` blocks reading modulator lanes from `sourceIds`/`laneIdxs` [SYNTH-RENDER-BLOCK].
     # Examples
     ```osprey
     lfo = Components::lfo (1, 2.0)
@@ -354,7 +360,7 @@ module BlockKernels
         divideByZero _ _ => 0.0
         remainderByZero _ => 0
     example () = match RenderKernels::schedule (plan, 2, 48000.0, Parameters::initial graph, true, [held])
-        Valid sched => Outcomes::carried (BlockKernels::modulated (plan, 48000.0, Parameters::initial graph, sched, held, [[0.5, 0.5]], -1, -1, \_ => 0, 2, \() => Error(message = Outcomes::indexOutOfBounds)), \r => Success(value = length r.samples))
+        Valid sched => Outcomes::carried (BlockKernels::modulated (plan, 48000.0, Parameters::initial graph, sched, held, [[0.5, 0.5]], -1, -1, [1], [0], 2, \() => Error(message = Outcomes::indexOutOfBounds)), \r => Success(value = length r.samples))
         Invalid _ => Error(message = Outcomes::indexOutOfBounds)
     print "${arithmetic example}"
     ```
@@ -362,41 +368,11 @@ module BlockKernels
     Success(2)
     ```
     *)
-    export modulated (plan, rate, snapshot, scheduled, held, outs, in0, in1, laneOf, count, fallback) = match scheduled.node.processor
-        Oscillator => modOscBlock (plan, rate, snapshot, scheduled, held, laneOf, outs, count)
-        Filter => modParamFilter (plan, rate, snapshot, scheduled.node, held, outs, in0, in1, laneOf, count)
-        Amplifier => modAmpBlock (plan, snapshot, scheduled.node, held, outs, in0, laneOf, count)
+    export modulated (plan, rate, snapshot, scheduled, held, outs, in0, in1, sourceIds, laneIdxs, count, fallback) = match scheduled.node.processor
+        Oscillator => modOscBlock (plan, rate, snapshot, scheduled, held, sourceIds, laneIdxs, outs, count)
+        Filter => modParamFilter (plan, rate, snapshot, scheduled.node, held, outs, in0, in1, sourceIds, laneIdxs, count)
+        Amplifier => modAmpBlock (plan, snapshot, scheduled.node, held, outs, in0, sourceIds, laneIdxs, count)
         _ => fallback ()
-
-    (** Render rate-independent processors for `count` frames; use `run` for the full 15-processor set with `rate` and `in1` [SYNTH-RENDER-BLOCK].
-    # Examples
-    ```osprey
-    n = Components::allpass (1, 0.5)
-    graph = Graph(nodes = [n], cables = [], modulations = [])
-    plan = Prepared(graph = graph, order = [1], feedback = [])
-    held = RenderInputs::initialState n
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    example () = match RenderKernels::schedule (plan, 1, 48000.0, Parameters::initial graph, true, [held])
-        Valid sched => Outcomes::carried (BlockKernels::node (sched, held, [[1.0, 0.0]], 0, 2, \() => Error(message = Outcomes::indexOutOfBounds)), \r => Success(value = length r.samples))
-        Invalid _ => Error(message = Outcomes::indexOutOfBounds)
-    print "${arithmetic example}"
-    ```
-    ```output
-    Success(2)
-    ```
-    *)
-    export node (scheduled, held, outs, in0, count, fallback) =
-        snapshot = scheduled.controls
-        match scheduled.node.processor
-            Delay _ => withInlet (outs, in0, \xs => delayBlock (held, xs, count))
-            FractionalDelay _ => withInlet (outs, in0, \xs => fractionalBlock (snapshot, held, xs, count))
-            Allpass => withInlet (outs, in0, \xs => allpassBlock (snapshot, held, xs, count))
-            LossFilter => withInlet (outs, in0, \xs => lossBlock (snapshot, held, xs, count))
-            Exciter _ => exciterBlock (snapshot, held, scheduled.physical, count)
-            _ => fallback ()
 
     (** Render all 15 native block processors for `count` frames from `outs` (`in0`, `in1`) at `rate` [SYNTH-RENDER-BLOCK].
     # Examples

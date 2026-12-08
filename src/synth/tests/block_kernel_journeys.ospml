@@ -1,0 +1,126 @@
+// [SYNTH-RENDER-BLOCK] End-to-end journeys for every native O(n) block kernel: block-split invariance,
+// multi-rate physics, chunked delay lines, modulated parameters, 4-inlet wavetables, and typed refusals.
+import synth::BlockInstrumentKernels
+import synth::BlockKernels
+import synth::Components
+import synth::Graphs
+import synth::Outcomes
+import synth::Parameters
+import synth::RenderInputs
+import synth::RenderKernels
+import synth::Sequences
+import synth::Wavetables
+
+bkSlice (xs, start, count) = Sequences::take (Sequences::drop (xs, start), count)
+
+bkSignal (count) = toList (map (range (0, count), \i => 0.4 * sin (toFloat i * 0.17) + 0.2 * cos (toFloat i * 0.43)))
+
+bkCtrl (count) = toList (map (range (0, count), \i => 0.5 + 0.4 * sin (toFloat i * 0.09)))
+
+bkImpulse (count) = toList (map (range (0, count), \i => either (i == 0, 1.0, 0.0)))
+
+bkSet (node, key, value) = node(parameters = mapList (node.parameters, \p => either (p.key == key, p(initial = value), p)))
+
+bkWithPlan (graph, targetId, rate, check) = valid (Graphs::prepare graph, \plan =>
+    snap = Parameters::initial graph
+    valid (Graphs::node (graph, targetId), \n =>
+        held = RenderInputs::initialState n
+        valid (RenderKernels::schedule (plan, targetId, rate, snap, true, [held]), \sched => check (plan, snap, held, sched))))
+
+bkRunOne (rate, sched, held, lanes, in0, in1, count) = BlockKernels::run (rate, sched, held, lanes, in0, in1, count, \() => Error(message = Outcomes::indexOutOfBounds))
+
+// Split 96 frames into 13 + 35 + 48 and check samples and final state against one 96-frame block.
+bkSplitCheck (step, held, lanes, tol) =
+    successOr (step (held, lanes, 96), \whole =>
+        p0 = mapList (lanes, \xs => bkSlice (xs, 0, 13))
+        p1 = mapList (lanes, \xs => bkSlice (xs, 13, 35))
+        p2 = mapList (lanes, \xs => bkSlice (xs, 48, 48))
+        successOr (step (held, p0, 13), \r0 =>
+            successOr (step (r0.held, p1, 35), \r1 =>
+                successOr (step (r1.held, p2, 48), \r2 =>
+                    joined = listConcat (listConcat r0.samples r1.samples) r2.samples
+                    expect (length whole.samples, 96)
+                    sameWithin (joined, whole.samples, tol)
+                    match tol == 0.0
+                        true => sameStructure (r2.held, whole.held)
+                        false => expect (length joined, 96)))))
+
+bkNodeSplit (node, rate, lanes, in0, in1, tol) =
+    graph = synth::Graph(nodes = [node], cables = [], modulations = [])
+    bkWithPlan (graph, node.identity, rate, \(_, _, held, sched) =>
+        bkSplitCheck (\(st, ls, n) => bkRunOne (rate, sched, st, ls, in0, in1, n), held, lanes, tol))
+
+bkLinearNodes (rate) =
+    sig = bkSignal 96
+    ctrl = bkCtrl 96
+    imp = bkImpulse 96
+    del = Components::delay (1, 5)
+    bkWithPlan (synth::Graph(nodes = [del], cables = [], modulations = []), 1, rate, \(_, _, held, sched) =>
+        successOr (bkRunOne (rate, sched, held, [imp], 0, -1, 16), \r =>
+            near (listGet r.samples 0 ?: -1.0, 0.0, 0.0)
+            near (listGet r.samples 5 ?: -1.0, 1.0, 0.0)
+            near (listGet r.samples 6 ?: -1.0, 0.0, 0.0)))
+    forEachList ([del, Components::fractionalDelay (1, 4.25, 16), Components::allpass (1, 0.65), Components::lossFilter (1, 0.96, 0.7), Components::shaper (1, 0.0, 4.0), bkSet (Components::shaper (1, 2.0, 4.0), "oversample", 1.0)], \n => bkNodeSplit (n, rate, [sig], 0, -1, 0.0))
+    forEachList ([Components::strikeComb (1, 220.0, 512), Components::resonator (1, 440.0), bkSet (Components::resonator (1, 440.0), "response", 0.0)], \n => bkNodeSplit (n, rate, [imp], 0, -1, 0.0))
+    forEachList ([Components::smoother (1, 0.01), bkSet (Components::smoother (1, 0.01), "linear", 1.0)], \n => bkNodeSplit (n, rate, [ctrl], 0, -1, 0.0))
+    forEachList ([Components::exciter (1, 19), bkSet (Components::exciter (1, 19), "excitation", 0.0)], \n => bkNodeSplit (n, rate, [], -1, -1, 0.0))
+    forEachList ([Components::shifter (1, 120.0), bkSet (Components::shifter (1, 120.0), "ring", 1.0)], \n => bkNodeSplit (n, rate, [sig], 0, -1, 0.000000000001))
+    bkNodeSplit (Components::modulatedLowpass (1, 1200.0, 0.7), rate, [sig, ctrl], 0, 1, 0.0)
+
+bkInstrumentNodes (rate) =
+    sig = bkSignal 96
+    ctrl = bkCtrl 96
+    imp = bkImpulse 96
+    rev = Components::reverb (1, 2.0)
+    wg = Components::waveguide (1, 220.0, 512)
+    op = Components::phaseOperator (1, 330.0, 2.0)
+    forEachList ([rev, bkSet (rev, "freeze", 1.0), wg, bkSet (wg, "pickup", 0.25)], \n => bkNodeSplit (n, rate, [imp], 0, -1, 0.0))
+    bkNodeSplit (Components::bowed (1, 220.0, 512), rate, [], -1, -1, 0.0)
+    forEachList ([op, bkSet (op, "oversample", 1.0)], \n => bkNodeSplit (n, rate, [sig, ctrl], 0, 1, 0.0))
+    successOr (BlockInstrumentKernels::tapPrep (4, 1.5), \tp =>
+        near (BlockInstrumentKernels::tapAt ([1.0, 2.0, 3.0, 4.0], 0, tp), 3.5, 0.0))
+    sameStructure (BlockInstrumentKernels::shiftLine ([1.0, 2.0, 3.0, 4.0], 2, [6.0, 5.0]), [3.0, 4.0, 5.0, 6.0])
+    renderRefused (BlockInstrumentKernels::tapPrep (4, 0.5))
+    renderRefused (BlockInstrumentKernels::tapPrep (4, 5.0))
+
+bkTableAndModulated (rate) =
+    sig = bkSignal 96
+    ctrl = bkCtrl 96
+    successOr (Wavetables::classic (64, 3), \tbl =>
+        tn = Components::wavetable (2, tbl, 220.0)
+        gStatic = synth::Graph(nodes = [tn], cables = [], modulations = [])
+        bkWithPlan (gStatic, 2, rate, \(plan, snap, held, _) =>
+            bkSplitCheck (\(st, ls, n) => BlockKernels::table (plan, rate, snap, st, ls, [], [], tbl, n), held, [], 0.00000000001))
+        g4 = synth::Graph(nodes = [Components::lfo (10, 1.0), Components::lfo (11, 2.0), Components::lfo (12, 3.0), Components::lfo (13, 4.0), tn], cables = [Components::route (10, 0, 2, 0), Components::route (11, 0, 2, 1), Components::route (12, 0, 2, 2), Components::route (13, 0, 2, 3)], modulations = [])
+        bkWithPlan (g4, 2, rate, \(plan, snap, held, _) =>
+            bkSplitCheck (\(st, ls, n) => BlockKernels::table (plan, rate, snap, st, ls, [10, 11, 12, 13], [0, 1, 2, 3], tbl, n), held, [ctrl, ctrl, ctrl, ctrl], 0.0)))
+    lfo = Components::lfo (1, 2.0)
+    src = Components::sine (3, 300.0)
+    gOsc = synth::Graph(nodes = [lfo, Components::sine (2, 440.0)], cables = [], modulations = [synth::Modulation(source = 1, outlet = 0, destination = 2, key = "frequency", depth = 120.0)])
+    bkWithPlan (gOsc, 2, rate, \(plan, snap, held, sched) =>
+        bkSplitCheck (\(st, ls, n) => BlockKernels::modulated (plan, rate, snap, sched, st, ls, -1, -1, [1], [0], n, \() => Error(message = Outcomes::indexOutOfBounds)), held, [ctrl], 0.0))
+    gFlt = synth::Graph(nodes = [lfo, src, Components::modulatedLowpass (2, 1000.0, 0.7)], cables = [Components::route (3, 0, 2, 0), Components::route (1, 0, 2, 1)], modulations = [synth::Modulation(source = 1, outlet = 0, destination = 2, key = "cutoff", depth = 400.0)])
+    bkWithPlan (gFlt, 2, rate, \(plan, snap, held, sched) =>
+        bkSplitCheck (\(st, ls, n) => BlockKernels::modulated (plan, rate, snap, sched, st, ls, 0, 1, [3, 1], [0, 1], n, \() => Error(message = Outcomes::indexOutOfBounds)), held, [sig, ctrl], 0.0))
+    gAmp = synth::Graph(nodes = [lfo, src, Components::gain (2, 0.5)], cables = [Components::route (3, 0, 2, 0)], modulations = [synth::Modulation(source = 1, outlet = 0, destination = 2, key = "gain", depth = 0.4)])
+    bkWithPlan (gAmp, 2, rate, \(plan, snap, held, sched) =>
+        bkSplitCheck (\(st, ls, n) => BlockKernels::modulated (plan, rate, snap, sched, st, ls, 0, -1, [3, 1], [0, 1], n, \() => Error(message = Outcomes::indexOutOfBounds)), held, [sig, ctrl], 0.0)
+        renderRefused (BlockKernels::modulated (plan, rate, snap, sched, held, [sig], 0, -1, [], [], 8, \() => Error(message = Outcomes::indexOutOfBounds))))
+
+bkRefusals () =
+    ap = Components::allpass (1, 0.5)
+    bkWithPlan (synth::Graph(nodes = [ap], cables = [], modulations = []), 1, 48000.0, \(_, _, held, sched) =>
+        renderRefused (bkRunOne (48000.0, sched, held, [], -1, -1, 8)))
+    flt = Components::modulatedLowpass (1, 1000.0, 0.7)
+    bkWithPlan (synth::Graph(nodes = [flt], cables = [], modulations = []), 1, 48000.0, \(_, _, held, sched) =>
+        renderRefused (bkRunOne (48000.0, sched, held, [[0.1, 0.2], [1.5, 0.2]], 0, 1, 2)))
+    del = Components::delay (1, 4)
+    bkWithPlan (synth::Graph(nodes = [del], cables = [], modulations = []), 1, 48000.0, \(_, _, held, sched) =>
+        renderRefused (bkRunOne (48000.0, sched, held(delay = []), [[1.0, 0.0]], 0, -1, 2)))
+
+blockKernelJourney () =
+    forEachList ([44100.0, 48000.0, 96000.0], \rate =>
+        bkLinearNodes rate
+        bkInstrumentNodes rate
+        bkTableAndModulated rate)
+    bkRefusals ()
