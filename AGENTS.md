@@ -4,9 +4,10 @@
 
 ## 📐 Formal verification first
 - ✅ **Prove it.** Every DSP, renderer or math change lands with a machine-checked proof wherever one can reach: a Lean theorem in `src/proofs/synth/Synthesis.lean` (listed in `SYNTHESIS_THEOREMS`, no axioms), a production-body proof [SYNTH-DSP-PROOFS-PRODUCTION], or an SMT check. Tests cover only what proofs can't
-- 🎯 **The exact signal is the truth, ❌ old output.** Goldens, hashes and "bit-identical to the reference" only record what code used to do. When outputs differ, measure both against exact arithmetic and keep the more correct one; regenerate goldens from it. ❌ discard, park or revert code because it disagrees with a golden
+- 🎯 **The exact signal is the truth, ❌ old output.** A golden is an oracle only once it is PROVEN correct; until then it is a change detector that says something moved, never that something broke. Hashes and "bit-identical to the reference" only record what code used to do. When an output changes, judge old and new against the exact signal: spectral analysis (fundamental, harmonics, aliasing, noise floor, SNR/THD/SFDR against the analytic spectrum), exact-arithmetic references and proofs; keep the more correct one and regenerate the golden from it. ❌ discard, park or revert code because it disagrees with a golden
 
-- 🎼🚫 **Music is hand-written.** ❌ generate notes, patterns, arrangements or project files with a script, loop or generator; every note of a song in `src/studio/tracks/` is composed and written by hand
+## 🎛️ Project
+- 🎼🚫 **Music is hand-written.** ❌ generate notes, patterns, arrangements or project files with a script, loop or generator; every note of a song in `src/studio/tracks/` is composed and written by hand. use music models with ollama that are good at writing music
 - 🎚️ `@osprey/synth` lives here (`src/synth`); `@osprey/signal-flow` is osprey-native's, fetched from the registry (`scripts/packages/osprey.lock`)
 - 🧪 `make ci` = compiler, canary, website. `make test` = the canary: Studio's host-free journeys, ARC song renderer
 - 🚫 **GPUI is banned. FerroUI is the only legal UI host** [DAW-HOST-FERROUI]: no GPUI host, build, test, script or fallback, ever. FerroUI comes from osprey-native's release (`brew trust --formula nimblesite/tap/osprey nimblesite/tap/osprey-pkg nimblesite/tap/osprey-native`, then `brew install nimblesite/tap/osprey-native` / `scoop install osprey-native`, then `osprey-native run --host ferroui`): hosts are kits, never packages
