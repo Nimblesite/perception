@@ -398,7 +398,9 @@ def load_ordered_json(destination, pattern):
 
 
 def validation_dir(headless, headless_name, windowed_name):
-    folder = ROOT / "target/pr-validation" / (headless_name if headless else windowed_name)
+    folder = (
+        ROOT / "target/pr-validation" / (headless_name if headless else windowed_name)
+    )
     folder.mkdir(parents=True, exist_ok=True)
     return folder
 
