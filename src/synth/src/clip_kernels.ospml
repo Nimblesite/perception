@@ -3,55 +3,33 @@ namespace synth
 
 (** Run a built-in component against previously completed graph inputs. *)
 module ClipKernels
-    source (plan, clips, index, channel, outcome, cable) = match outcome
-        Error why => Error(message = why)
-        Success values => match ClipInputs::completed (clips, cable.source)
-            Error why => Error(message = why)
-            Success clip => match ClipInputs::sourceChannel (plan.graph, cable, channel)
-                Error why => Error(message = why)
-                Success selected => match listGet clip.clipSamples (satAdd (satMul index clip.clipChannels) selected)
-                    Error _ => Error(message = Outcomes::indexOutOfBounds)
-                    Success sample => Success(value = listAppend values (NodeSample(identity = cable.source, value = sample)))
+    // One source's block, as the channel `selected` of its completed clip.
+    deinterleaved (clip, selected, frames) = match selected >= 0 && selected < clip.clipChannels && length clip.clipSamples >= satMul frames clip.clipChannels
+        false => Error(message = Outcomes::indexOutOfBounds)
+        true => Success(value = toList (map (range (0, frames), \index => listGet clip.clipSamples (satAdd (satMul index clip.clipChannels) selected) ?: 0.0)))
 
-    delay (plan, n, frame) = match n.processor
-        Delay _ => Renderer::writeDelay (plan, frame, n.identity, 0)
-        _ => Success(value = frame)
+    cabled (plan, clips, channel, frames, cable) = Outcomes::carried (ClipInputs::completed (clips, cable.source), \clip =>
+        Outcomes::carried (ClipInputs::sourceChannel (plan.graph, cable, channel), \selected => deinterleaved (clip, selected, frames)))
 
-    retained (n, frame, samples) = match RenderInputs::held (frame, n.identity)
-        Error why => Error(message = why)
-        Success held => Outcomes::carried (RenderInputs::sample (frame, n.identity), \sample => Success(value = ClipKernel(heldKernel = held, kernelSamples = listPrepend samples sample)))
+    // [DAW-MODULATORS] A modulator's mono control block, beside the cabled inputs.
+    modulating (clips, frames, m) = Outcomes::carried (ClipInputs::completed (clips, m.source), \clip => deinterleaved (clip, 0, frames))
 
-    rendered (plan, rate, snapshot, n, held, values) =
-        frame = SampleFrame(states = [held.heldKernel], values = values)
-        match RenderKernels::step (plan, rate, snapshot, frame, n.identity)
-            Error why => Error(message = why)
-            Success next => Outcomes::carried (delay (plan, n, next), \finished => retained (n, finished, held.kernelSamples))
+    gathered (outcome, lane) = Outcomes::carried (outcome, \lanes => Outcomes::carried (lane, \samples => Success(value = listAppend lanes samples)))
 
-    // [DAW-MODULATORS] A modulator's mono control value on frame `index`, beside the cabled inputs.
-    modulator (clips, index, outcome, m) = Outcomes::carried (outcome, \values => Outcomes::carried (ClipInputs::completed (clips, m.source), \clip =>
-        match listGet clip.clipSamples (satMul index clip.clipChannels)
-            Error _ => Error(message = Outcomes::indexOutOfBounds)
-            Success value => Success(value = listAppend values (NodeSample(identity = m.source, value = value)))))
+    // The lane feeding `inlet`, or -1 when nothing is cabled to it.
+    inletLane (cables, inlet) = match Seek::first (Sequences::mapIndexed (cables, \(index, c) => { lane = index, inlet = c.inlet }), \e => e.inlet == inlet)
+        Error _ => -1
+        Success found => found.lane
 
-    inputs (plan, clips, cables, n, channel, index) =
-        cabled = foldList (cables, Success(value = []), \(values, cable) => source (plan, clips, index, channel, values, cable))
-        foldList (filterList (plan.graph.modulations, \m => m.destination == n.identity), cabled, \(values, m) => modulator (clips, index, values, m))
-
-    sample (plan, rate, snapshot, clips, cables, n, channel, outcome, index) = match outcome
-        Error why => Error(message = why)
-        Success held => Outcomes::carried (inputs (plan, clips, cables, n, channel, index), \values => rendered (plan, rate, snapshot, n, held, values))
-
-    hasParam (n, key) = match Seek::first (n.parameters, \p => p.key == key)
-        Error _ => false
-        Success _ => true
-
-    channelRun (plan, rate, snapshot, clips, n, frames, saved, channel) = match n.processor == Oscillator && !(Modulations::targeted (plan.graph, n.identity)) && !(hasParam (n, "enabled"))
-        true => Outcomes::carried (BlockRenderer::oscChannel (rate, snapshot, hasParam (n, "waveform"), saved, frames), \r => Success(value = ClipKernel(heldKernel = r.held, kernelSamples = r.samples)))
-        false =>
-            initial = ClipKernel(heldKernel = saved, kernelSamples = [])
-            // [SYNTH-HOST-GRAPH] The frozen block has one cable set per channel, not per sample.
-            cables = filterList (plan.graph.cables, \c => c.destination == n.identity)
-            Outcomes::carried (foldList (toList (range (0, frames)), Success(value = initial), \(held, index) => sample (plan, rate, snapshot, clips, cables, n, channel, held, index)), \result => Success(value = result(kernelSamples = listReverse result.kernelSamples)))
+    // [SYNTH-RENDER-BLOCK] Every inlet's block gathered once, then the node renders the whole block in BlockRenderer.
+    channelRun (plan, rate, snapshot, clips, n, frames, saved, channel) =
+        cables = filterList (plan.graph.cables, \c => c.destination == n.identity)
+        mods = filterList (plan.graph.modulations, \m => m.destination == n.identity)
+        sources = listConcat (mapList (cables, \c => c.source)) (mapList (mods, \m => m.source))
+        entries = mapList (toList (range (0, length sources)), \index => { sourceId = listGet sources index ?: -1, orderIdx = index })
+        withCables = foldList (cables, Success(value = []), \(outcome, c) => gathered (outcome, cabled (plan, clips, channel, frames, c)))
+        use lanes <- Outcomes::carried (foldList (mods, withCables, \(outcome, m) => gathered (outcome, modulating (clips, frames, m))))
+        Outcomes::carried (BlockRenderer::channel (plan, rate, snapshot, saved, lanes, entries, inletLane (cables, 0), inletLane (cables, 1), frames), \r => Success(value = ClipKernel(heldKernel = r.held, kernelSamples = r.samples)))
 
     channel (plan, rate, snapshot, clips, n, frames, states, outcome, channel) = match outcome
         Error why => Error(message = why)

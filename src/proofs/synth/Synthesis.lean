@@ -377,4 +377,32 @@ theorem blockLoopIsScan {σ β γ : Type} (step : σ → β → σ × γ) :
     (blockLoopIsScan step xs (step held x).1 (done ++ [(step held x).2])).trans
       (congrArg (Prod.mk _) (appendAssoc done [(step held x).2] _))
 
+/-- [SYNTH-RENDER-BLOCK] One sample of a delay line holding `line`: play its oldest sample, append the input. -/
+def delayStep {α : Type} : List α → α → List α × α
+  | [], x => ([], x)
+  | h :: t, x => (t ++ [x], h)
+
+/-- The first `n` samples. -/
+def takeN {α : Type} : Nat → List α → List α
+  | 0, _ => []
+  | _ + 1, [] => []
+  | n + 1, x :: xs => x :: takeN n xs
+
+/-- All but the first `n` samples. -/
+def dropN {α : Type} : Nat → List α → List α
+  | 0, xs => xs
+  | _ + 1, [] => []
+  | n + 1, _ :: xs => dropN n xs
+
+/-- [SYNTH-RENDER-BLOCK] `BlockKernels::delayBlock` is the per-sample delay line, exactly: a block plays the
+    first `n` samples of the held line followed by its input, and keeps the rest. Holds for every line length
+    (an empty line passes the input through) and every block size, so block splits never change a delay. -/
+theorem delayLineBlock {α : Type} : ∀ (xs line : List α),
+    scan delayStep line xs = (dropN xs.length (line ++ xs), takeN xs.length (line ++ xs))
+  | [], line => congrArg (fun s => (s, ([] : List α))) (appendNil line).symm
+  | x :: xs, [] => congrArg (fun p => (p.1, x :: p.2)) (delayLineBlock xs [])
+  | x :: xs, h :: t =>
+    (congrArg (fun p => (p.1, h :: p.2)) (delayLineBlock xs (t ++ [x]))).trans
+      (congrArg (fun l => (dropN xs.length l, h :: takeN xs.length l)) (appendAssoc t [x] xs))
+
 end Synthesis

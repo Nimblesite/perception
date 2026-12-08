@@ -106,7 +106,7 @@ _vst_worker_live_latency:
 SYNTHESIS_THEOREMS := weightedOverlapAdd travelingWavePropagation additivePeriod overlapNormalizationNecessary interpolatorFactor interpolatorEndpoints interpolatorConstant zeroPulseIndices hannEndpoints
 SYNTHESIS_THEOREMS += allpassMagnitude allpassRecurrence antiderivativeAverage antiderivativeOffset antiderivativeConstantCurve hannQuarterEnergy hannEighthEnergy
 SYNTHESIS_THEOREMS += radixTwoSplit radixTwoUpper realBinConjugate binAdditive binHomogeneous
-SYNTHESIS_THEOREMS += accumulatedPhaseDrift blockPhaseDrift accumulatorClosedForm blockPartitionExact blockLoopIsScan
+SYNTHESIS_THEOREMS += accumulatedPhaseDrift blockPhaseDrift accumulatorClosedForm blockPartitionExact blockLoopIsScan delayLineBlock
 ## _ir-lean-proofs: [IR-LEAN] [SYNTH-RENDER-BLOCK] Theorems about the LLVM IR the released compiler emits for
 ##                  Renderer::sooner, through Osprey's IR to Lean, replayed in Osprey's proof kernel (gc, arc, wasm,
 ##                  no axioms); a mutated binary must lose its theorem. Needs Lean (elan), LLVM's MLIR tools and node.
