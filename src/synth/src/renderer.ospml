@@ -1,7 +1,7 @@
-// [SYNTH-RENDER] Allocation-using, deterministic reference renderer. Not an audio callback backend.
+// [SYNTH-RENDER] [SYNTH-RENDER-BLOCK] The mono graph API over the one engine, BlockRenderer: validation, state, automation splits.
 namespace synth
 
-(** Execute the prepared mono graph with explicit state across arbitrary block partitions. *)
+(** A prepared mono graph rendered by BlockRenderer with explicit state across arbitrary block partitions. *)
 module Renderer
     mono port = port.rate == Audio && port.channels == 1 && port.unit == Amplitude
 
@@ -50,7 +50,7 @@ module Renderer
         Invalid _ => Error(message = failure)
         Valid plan => continue plan
 
-    (** Prepare and allocate reference state. Unknown layouts and external plug-ins are explicit errors.
+    (** Prepare and allocate render state. Unknown layouts and external plug-ins are explicit errors.
     # Examples
     ```osprey
     graph = Graph(modulations = [], nodes = [Components::sine (1, 440.0), Components::output 2], cables = [Cable(source = 1, outlet = 0, destination = 2, inlet = 0)])
@@ -70,54 +70,7 @@ module Renderer
             false => Error(message = IncompatibleLayout(detail = "Reference rendering requires mono audio, one output and supported bounded processors."))
             true => Success(value = RenderInputs::initial plan)
 
-    scheduledNodes (plan, rate, snapshot, fixed, states) = mapList (plan.order, \identity => RenderKernels::schedule (plan, identity, rate, snapshot, fixed, states))
-
-    nextNode (plan, rate, snapshot, outcome, component) = Outcomes::carried (outcome, \frame => RenderKernels::resolved (plan, rate, snapshot, frame, component))
-
-    (** Write a delay after its output has been read for the current sample. *)
-    delayed (frame, held, input) = match held.delay
-        [] => Error(message = MissingResource(detail = "Delay state is empty."))
-        [_head, ...tail] =>
-            next = held(delay = listAppend tail input)
-            Success(value = frame(states = mapList (frame.states, \s => replace (next, s))))
-
-    replace (next, current) = match next.identity == current.identity
-        true => next
-        false => current
-
-    (** Commit one routed delay input after the corresponding output sample.
-    # Examples
-    ```osprey
-    plan = Prepared(graph = Graph(modulations = [], nodes = [Components::gain (1, 1.0)], cables = []), order = [1], feedback = [])
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => Renderer::writeDelay (plan, SampleFrame(states = [KernelState(identity = 1, phase = 0.0, integratorOne = 0.0, integratorTwo = 0.0, delay = [], memory = KernelIdle)], values = []), 2, 0))} ${arithmetic (\() => Renderer::writeDelay (plan, SampleFrame(states = [KernelState(identity = 1, phase = 0.0, integratorOne = 0.0, integratorTwo = 0.0, delay = [], memory = KernelIdle)], values = []), 1, 0))}"
-    ```
-    ```output
-    Error(MissingResource { detail: "An audio input is not connected." }) Error(MissingResource { detail: "An audio input is not connected." })
-    ```
-    *)
-    export writeDelay (plan, frame, identity, inlet) = match RenderInputs::input (plan, frame, identity, inlet)
-        Error why => Error(message = why)
-        Success input => Outcomes::carried (RenderInputs::held (frame, identity), \held => delayed (frame, held, input))
-
-    nextDelay (plan, outcome, cable) = Outcomes::carried (outcome, \frame => writeDelay (plan, frame, cable.destination, cable.inlet))
-
-    meter (previous, value) = Meter(identity = value.identity, peak = max previous.peak (abs value.value), energy = previous.energy + value.value * value.value, count = satAdd previous.count 1)
-
-    measured (meters, value) = match Seek::first (meters, \m => m.identity == value.identity)
-        Error _ => listAppend meters (Meter(identity = value.identity, peak = abs value.value, energy = value.value * value.value, count = 1))
-        Success previous => mapList (meters, \m => updatedMeter (previous, value, m))
-
-    updatedMeter (previous, value, m) = match m.identity == value.identity
-        true => meter (previous, value)
-        false => m
-
-    metered (meters, values) = foldList (values, meters, measured)
-
-    (** Publish reference-rendered meters and position through the consumer's next Signal snapshot.
+    (** Publish rendered meters and position through the consumer's next Signal snapshot.
     # Examples
     ```osprey
     snapshot = Observation(revision = 0, samplePosition = 0, parameters = [], components = [])
@@ -134,59 +87,9 @@ module Renderer
     *)
     export observed (snapshot, rendered) = snapshot(samplePosition = rendered.position, components = mapList (rendered.meters, \m => ComponentState(node = m.identity, activeVoices = 0, peak = m.peak, rms = sqrt (m.energy / toFloat m.count))))
 
-    finished (plan, rendered, frame) = match listGet (outputs plan.graph) 0
-        Error _ => Error(message = Outcomes::indexOutOfBounds)
-        Success sink => Outcomes::carried (RenderInputs::sample (frame, sink.identity), \output => Success(value = Rendered(states = frame.states, samples = listAppend rendered.samples output, position = satAdd rendered.position 1, meters = metered (rendered.meters, frame.values))))
-
-    evaluated (plan, nodes, rate, snapshot, rendered) =
-        initial = SampleFrame(states = rendered.states, values = [])
-        scheduled = foldList (nodes, Success(value = initial), \(outcome, component) => nextNode (plan, rate, snapshot, outcome, component))
-        foldList (plan.feedback, scheduled, \(outcome, cable) => nextDelay (plan, outcome, cable))
-
-    sample (plan, nodes, rate, snapshot, rendered) = Outcomes::carried (evaluated (plan, nodes, rate, snapshot, rendered), \frame => finished (plan, rendered, frame))
-
-    captured (plan, nodes, rate, snapshot, progress, accept) = Outcomes::carried (evaluated (plan, nodes, rate, snapshot, progress.audio), \frame =>
-        audio = progress.audio
-        Outcomes::carried (accept (progress.observation, frame), \seen => Success(value = progress(audio = audio(states = frame.states, position = satAdd progress.audio.position 1), observation = seen))))
-
-    // [SYNTH-RENDER-BLOCK] [DAW-MODULATORS] BlockRenderer reads each dial once per block, so a graph with a
-    // feedback cycle or a per-sample modulation keeps the per-sample renderer.
-    blockable plan = length plan.feedback == 0 && length plan.graph.modulations == 0
-
     invalidBlock = InvalidConfiguration(detail = "Invalid render rate, block size, position or layout.")
 
-    (** Fold selected node outputs from the same reference-rendered frames, including delayed feedback.
-    # Examples
-    ```osprey
-    plan = Prepared(graph = Graph(modulations = [], nodes = [Components::gain (1, 1.0)], cables = []), order = [1], feedback = [])
-    progress = Timeline(audio = Rendered(states = [], samples = [], position = 0, meters = []), observation = Observation(revision = 0, samplePosition = 0, parameters = [], components = []))
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => Renderer::capture (plan, 48000.0, Observation(revision = 0, samplePosition = 0, parameters = [], components = []), progress, 1, \(seen, _) => Success(value = seen)))}"
-    ```
-    ```output
-    Error(InvalidConfiguration { detail: "Invalid render rate, block size, position or layout." })
-    ```
-    *)
-    export capture (plan, rate, snapshot, progress, count, accept) = match validBlock (rate, progress.audio, count) && supported plan
-        false => Error(message = invalidBlock)
-        true =>
-            nodes = scheduledNodes (plan, rate, snapshot, true, progress.audio.states)
-            foldList (toList (range (0, count)), Success(value = progress), \(outcome, _) => Outcomes::carried (outcome, \current => captured (plan, nodes, rate, snapshot, current, accept)))
-
-    nextSample (plan, nodes, rate, snapshot, outcome) = Outcomes::carried (outcome, \rendered => sample (plan, nodes, rate, snapshot, rendered))
-
     validBlock (rate, rendered, count) = rate >= 8000.0 && rate <= 384000.0 && count >= 0 && count <= 8192 && rendered.position >= 0 && rendered.position <= satSub 9223372036854775807 count
-
-    tapFrame (ids, buffers, frame) = foldList (toList (range (0, length ids)), Success(value = []), \(held, idx) => Outcomes::carried (held, \done =>
-        match listGet ids idx
-            Error _ => Error(message = Outcomes::indexOutOfBounds)
-            Success id => Outcomes::carried (RenderInputs::sample (frame, id), \value =>
-                match listGet buffers idx
-                    Error _ => Error(message = Outcomes::indexOutOfBounds)
-                    Success samples => Success(value = listAppend done (listPrepend samples value)))))
 
     (** Render a bounded block and return each requested node's output samples in order.
     # Examples
@@ -210,12 +113,7 @@ module Renderer
     *)
     export taps (plan, rate, snapshot, audio, count, ids) = match validBlock (rate, audio, count) && supported plan
         false => Error(message = invalidBlock)
-        true => match blockable plan
-            true => BlockRenderer::taps (plan, rate, snapshot, audio, count, ids)
-            false =>
-                empty = mapList (ids, \_ => [])
-                Outcomes::carried (capture (plan, rate, snapshot, Timeline(audio = audio, observation = empty), count, \(buffers, frame) => tapFrame (ids, buffers, frame)), \next =>
-                    Success(value = next(observation = mapList (next.observation, listReverse))))
+        true => BlockRenderer::taps (plan, rate, snapshot, audio, count, ids)
 
     (** Render a bounded block; returns only this block's samples and the next persistent state.
     # Examples
@@ -233,11 +131,7 @@ module Renderer
     *)
     export block (plan, rate, snapshot, rendered, count) = match validBlock (rate, rendered, count) && supported plan
         false => Error(message = invalidBlock)
-        true => match blockable plan
-            true => BlockRenderer::block (plan, rate, snapshot, rendered, count)
-            false =>
-                nodes = scheduledNodes (plan, rate, snapshot, true, rendered.states)
-                foldList (toList (range (0, count)), Success(value = rendered(samples = [], meters = [])), \(outcome, _) => nextSample (plan, nodes, rate, snapshot, outcome))
+        true => BlockRenderer::block (plan, rate, snapshot, rendered, count)
 
     ordered (events, previous, stop) = match events
         [] => true
@@ -256,13 +150,11 @@ module Renderer
         due = filterList (events, \event => event.samplePosition == timeline.audio.position)
         foldList (due, Success(value = now), \(outcome, command) => edit (plan.graph, outcome, command))
 
-    automatedSample (plan, nodes, rate, events, timeline) = Outcomes::carried (edited (plan, events, timeline), \snapshot =>
-        Outcomes::carried (sample (plan, nodes, rate, snapshot, timeline.audio), \audio => Success(value = Timeline(audio = audio, observation = snapshot))))
-
     // The first event frame after `position`, or `stop`.
     nextEdit (events, position, stop) = foldList (events, stop, \(soonest, event) => sooner (soonest, event.samplePosition, position))
 
-    sooner (soonest, frame, position) = match frame > position && frame < soonest
+    // The sooner of `soonest` and `frame`, counting only frames after `position` (proved on the compiled code: IR to Lean).
+    export sooner (soonest, frame, position) = match frame > position && frame < soonest
         true => frame
         false => soonest
 
@@ -275,7 +167,7 @@ module Renderer
         true => Meter(identity = m.identity, peak = max old.peak next.peak, energy = old.energy + next.energy, count = satAdd old.count next.count)
         false => m
 
-    // [SYNTH-RENDER-BLOCK] A blockable graph renders automation as blocks split at each event frame, so an edit at a
+    // [SYNTH-RENDER-BLOCK] Automation renders as blocks split at each event frame, so an edit at a
     // block's first frame is exactly that block rendered with the edited snapshot.
     automatedBlocks (plan, rate, events, timeline, stop) = match timeline.audio.position >= stop
         true => Success(value = timeline)
@@ -284,8 +176,6 @@ module Renderer
             Outcomes::carried (BlockRenderer::block (plan, rate, snapshot, timeline.audio, satSub (nextEdit (events, position, stop)) position), \part =>
                 audio = part(samples = listConcat timeline.audio.samples part.samples, meters = foldList (part.meters, timeline.audio.meters, mergedMeter))
                 automatedBlocks (plan, rate, events, Timeline(audio = audio, observation = snapshot), stop)))
-
-    nextAutomated (plan, nodes, rate, events, outcome) = Outcomes::carried (outcome, \timeline => automatedSample (plan, nodes, rate, events, timeline))
 
     publish outcome = Outcomes::carried (outcome, \timeline => Success(value = timeline(observation = observed (timeline.observation, timeline.audio))))
 
@@ -309,8 +199,20 @@ module Renderer
         false => Error(message = InvalidConfiguration(detail = "Invalid automation block, ordering or event capacity."))
         true =>
             initial = Timeline(audio = rendered(samples = [], meters = []), observation = snapshot)
-            match blockable plan
-                true => publish (automatedBlocks (plan, rate, events, initial, satAdd rendered.position count))
-                false =>
-                    nodes = scheduledNodes (plan, rate, snapshot, false, rendered.states)
-                    publish (foldList (toList (range (0, count)), Success(value = initial), \(outcome, _) => nextAutomated (plan, nodes, rate, events, outcome)))
+            publish (automatedBlocks (plan, rate, events, initial, satAdd rendered.position count))
+
+(** A capture that grows block by block: one tapped node's samples so far, and the audio state after them. *)
+module Timelines
+    (** `held` followed by the one lane `next` tapped, carried at `next`'s audio state.
+    # Examples
+    ```osprey
+    audio = Rendered(states = [], samples = [], position = 2, meters = [])
+    print "${Timelines::extended (Timeline(audio = audio, observation = [0.5]), Timeline(audio = audio, observation = [[0.25]]))}"
+    ```
+    ```output
+    Success({ audio: { states: [], samples: [], position: 2, meters: [] }, observation: [0.5, 0.25] })
+    ```
+    *)
+    export extended (held, next) = match listGet next.observation 0
+        Error _ => Error(message = Outcomes::indexOutOfBounds)
+        Success lane => Success(value = Timeline(audio = next.audio, observation = listConcat held.observation lane))

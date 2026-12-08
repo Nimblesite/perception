@@ -2,8 +2,9 @@
 // the exact signal than per-sample accumulation in Synthesis.lean) and exact per-sample scans for stateful kernels.
 namespace synth
 
-(** Executes feedforward unmodulated mono graphs one node per block instead of one node per sample.
-    Uses closed-form oscillator/LFO phase (proven in `Synthesis.lean`) and exact scans for stateful kernels. *)
+(** Perception's one engine: every graph renders one node per block, never one graph per sample. Oscillator and
+    LFO phase is closed form (proven in `Synthesis.lean`), recurrences scan exactly inside their node's block,
+    modulated nodes read their modulators' blocks, and a feedback loop renders in spans no longer than its delay. *)
 module BlockRenderer
     at (xs, i) = listGet xs i ?: 0.0
 
@@ -49,6 +50,26 @@ module BlockRenderer
 
     withPair (outs, in0, in1, next) = withInlet (outs, in0, \xs => withInlet (outs, in1, \ys => next (xs, ys)))
 
+    // [SYNTH-RENDER-BLOCK] A phase ramp's anchor: the phase and whole cycles where its step last changed, and the
+    // frames since. Frame k of a block sits at anchor + (frames + k) × step whatever the earlier block sizes, so
+    // every partition plays the same samples bit for bit (Synthesis.lean `blockPartitionExact`). A phase moved
+    // from outside (a retrigger, a repatch) no longer matches its anchor and anchors afresh.
+    rampAt (r, step, k) = r.anchor + toFloat (satAdd r.frames k) * step
+
+    fresh held = { anchor = held.phase, cycles = held.integratorOne, frames = 0 }
+
+    anchored (held, r, step, position, cycled) = match position (rampAt (r, step, 0)) == held.phase && (!cycled || r.cycles + floor (rampAt (r, step, 0)) == held.integratorOne)
+        true => r
+        false => fresh held
+
+    ramp (held, step, position, cycled) = match held.memory
+        PhaseRunning anchor cycles frames last => match last == step
+            true => anchored (held, { anchor = anchor, cycles = cycles, frames = frames }, step, position, cycled)
+            false => fresh held
+        _ => fresh held
+
+    ramped (r, step, count) = PhaseRunning(anchor = r.anchor, cycles = r.cycles, frames = satAdd r.frames count, step = step)
+
     oscSample (config, phase, step) = match config.waveform
         Sine => Waves::sine phase
         Saw => Waves::saw (phase, step)
@@ -82,17 +103,16 @@ module BlockRenderer
         use freq <- read (snapshot, held, "frequency")
         use config <- Outcomes::carried (Oscillators::configure (OscillatorConfig(sampleRate = rate, frequency = freq, pulseWidth = 0.5, waveform = wave)))
         step = config.frequency / config.sampleRate
-        p0 = held.phase
-        samples = toList (map (range (0, count), \i => oscSample (config, Waves::wrap (p0 + toFloat i * step), step)))
-        Success(value = { held = held(phase = Waves::wrap (p0 + toFloat count * step)), samples = samples })
+        r = ramp (held, step, Waves::wrap, false)
+        samples = toList (map (range (0, count), \i => oscSample (config, Waves::wrap (rampAt (r, step, i)), step)))
+        Success(value = { held = held(phase = Waves::wrap (rampAt (r, step, count)), memory = ramped (r, step, count)), samples = samples })
 
     oscBlock (rate, snapshot, scheduled, held, count) = oscChannel (rate, snapshot, scheduled.selectableWave, held, count)
 
-    lfoAt (shape, width, depth, p0, c0, offset, step, i) =
-        raw = p0 + toFloat i * step
-        wraps = floor raw
+    lfoAt (shape, width, depth, r, offset, step, i) =
+        raw = rampAt (r, step, i)
         moved = Waves::wrap raw + offset
-        value = LfoShapes::shaped (shape, width, c0 + wraps + floor moved, Waves::wrap moved)
+        value = LfoShapes::shaped (shape, width, r.cycles + floor raw + floor moved, Waves::wrap moved)
         1.0 - depth + depth * value
 
     lfoBlock (rate, snapshot, held, count) =
@@ -104,11 +124,10 @@ module BlockRenderer
                     false => Error(message = InvalidConfiguration(detail = "Invalid LFO rate, phase, width or depth."))
                     true =>
                         step = freq / rate
-                        p0 = held.phase
-                        c0 = held.integratorOne
-                        samples = toList (map (range (0, count), \i => lfoAt (shape, width, depth, p0, c0, offset, step, i)))
-                        endRaw = p0 + toFloat count * step
-                        Success(value = { held = held(phase = Waves::wrap endRaw, integratorOne = c0 + floor endRaw), samples = samples })
+                        r = ramp (held, step, Waves::wrap, true)
+                        samples = toList (map (range (0, count), \i => lfoAt (shape, width, depth, r, offset, step, i)))
+                        endRaw = rampAt (r, step, count)
+                        Success(value = { held = held(phase = Waves::wrap endRaw, integratorOne = r.cycles + floor endRaw, memory = ramped (r, step, count)), samples = samples })
             _ => missingParam
 
     filterLoop (c, input, i, count, s1, s2, acc) = match i >= count
@@ -187,8 +206,8 @@ module BlockRenderer
         Outcomes::carried (SpectralStreams::block (config, stream, in0, in1, count), \ran =>
             Success(value = { held = held(memory = SpectralRunning(stream = ran.next)), samples = ran.samples }))
 
-    sampleAt (resource, p0, step, gain, i) =
-        pos = p0 + toFloat i * step
+    sampleAt (resource, r, step, gain, i) =
+        pos = rampAt (r, step, i)
         match floatToInt (floor pos)
             Error _ => 0.0
             Success idx => match SampleResources::monoAt (resource, idx)
@@ -202,9 +221,9 @@ module BlockRenderer
         match values
             [speed, gain] =>
                 step = WaveMath::playbackRate (toFloat resource.sampleRate, rate, speed, 1.0)
-                p0 = held.phase
-                samples = toList (map (range (0, count), \i => sampleAt (resource, p0, step, gain, i)))
-                Success(value = { held = held(phase = p0 + toFloat count * step), samples = samples })
+                r = ramp (held, step, \position => position, false)
+                samples = toList (map (range (0, count), \i => sampleAt (resource, r, step, gain, i)))
+                Success(value = { held = held(phase = rampAt (r, step, count), memory = ramped (r, step, count)), samples = samples })
             _ => missingParam
 
     // Pre-wired inlet values for a single-node fallback step, avoiding whole-graph scans.
@@ -222,7 +241,10 @@ module BlockRenderer
                     Error _ => 0.0
                 fallbackLoop (plan, rate, snapshot, single, inlets, outs, nextHeld, satAdd i 1, count, listPrepend acc sample))
 
-    inletEntries (plan, id) = mapList (filterList (plan.graph.cables, \c => c.destination == id), \c => { sourceId = c.source, orderIdx = orderOf (plan.order, c.source, 0) })
+    // [DAW-MODULATORS] Every source a node reads: its cables, then its modulators.
+    inletEntries (plan, id) =
+        sources = listConcat (mapList (filterList (plan.graph.cables, \c => c.destination == id), \c => c.source)) (mapList (filterList (plan.graph.modulations, \m => m.destination == id), \m => m.source))
+        mapList (sources, \source => { sourceId = source, orderIdx = orderOf (plan.order, source, 0) })
 
     fallbackBlock (plan, rate, snapshot, scheduled, held, outs, entries, count) =
         single = Valid(value = scheduled(slot = 0))
@@ -304,9 +326,13 @@ module BlockRenderer
         Invalid _ => Error(message = MissingResource(detail = "Render schedule names an absent component."))
         Valid scheduled => match listGet states scheduled.slot
             Error _ => Error(message = Outcomes::indexOutOfBounds)
-            Success held => match scheduled.switchable
-                false => dispatchNode (plan, rate, scheduled.controls, scheduled, held, outs, entry.in0, entry.in1, entry.entries, count)
-                true => Outcomes::carried (RenderInputs::parameter (scheduled.controls, held.identity, "enabled"), \enabled => runSwitchable (plan, rate, scheduled, held, outs, entry, count, enabled))
+            Success held => match entry.looped
+                true => Success(value = { held = held, samples = Sequences::take (held.delay, count) })
+                false => runReady (plan, rate, entry, scheduled, held, outs, count)
+
+    runReady (plan, rate, entry, scheduled, held, outs, count) = match scheduled.switchable
+        false => dispatchNode (plan, rate, scheduled.controls, scheduled, held, outs, entry.in0, entry.in1, entry.entries, count)
+        true => Outcomes::carried (RenderInputs::parameter (scheduled.controls, held.identity, "enabled"), \enabled => runSwitchable (plan, rate, scheduled, held, outs, entry, count, enabled))
 
     runOrder (plan, rate, entries, origStates, idx, outs, doneStates, count) = match listGet entries idx
         Error _ => Success(value = { outs = outs, states = doneStates })
@@ -335,21 +361,55 @@ module BlockRenderer
         Error _ => Success(value = acc)
         Success id => Outcomes::carried (checkedOut (order, outs, id, count), \xs => collectIds (order, outs, ids, satAdd idx 1, count, listAppend acc xs))
 
-    scheduleEntry (plan, rate, snapshot, states, id) = { component = RenderKernels::schedule (plan, id, rate, snapshot, true, states), in0 = inletSource (plan, id, 0), in1 = inletSource (plan, id, 1), entries = inletEntries (plan, id) }
+    // [SYNTH-RENDER-BLOCK] A delay fed from later in the order closes a feedback loop.
+    looped (plan, id) = match Graphs::node (plan.graph, id)
+        Invalid _ => false
+        Valid n => match n.processor
+            Delay _ => inletSource (plan, id, 0) > orderOf (plan.order, id, 0)
+            _ => false
+
+    scheduleEntry (plan, rate, snapshot, states, id) = { identity = id, component = RenderKernels::schedule (plan, id, rate, snapshot, true, states), in0 = inletSource (plan, id, 0), in1 = inletSource (plan, id, 1), entries = inletEntries (plan, id), looped = looped (plan, id) }
+
+    // A looped delay's line takes its source's block once the source has rendered (Synthesis.lean `delayLineBlock`).
+    advancedLine (entries, outs, count, held) = match Seek::first (entries, \e => e.looped && e.identity == held.identity)
+        Error _ => held
+        Success e => held(delay = listConcat (Sequences::drop (held.delay, count)) (Sequences::take (listGet outs e.in0 ?: [], count)))
+
+    // The longest span every feedback loop allows: no more frames than its shortest looped delay holds.
+    spanLimit (plan, states, count) = foldList (filterList (states, \s => looped (plan, s.identity)), count, \(limit, s) => min limit (length s.delay))
+
+    // Every node once over `count` frames, then each feedback loop's delay line advances.
+    span (plan, rate, snapshot, states, count) =
+        entries = mapList (plan.order, \id => scheduleEntry (plan, rate, snapshot, states, id))
+        use ran <- Outcomes::carried (runOrder (plan, rate, entries, states, 0, [], [], count))
+        kept = toList (map (range (0, length states), \i => restoredState (states, ran.states, i)))
+        Success(value = { outs = ran.outs, states = mapList (kept, \held => advancedLine (entries, ran.outs, count, held)) })
+
+    joinedSpans (first, rest) = { outs = Sequences::mapIndexed (first.outs, \(i, xs) => listConcat xs (listGet rest.outs i ?: [])), states = rest.states }
+
+    // [SYNTH-RENDER-BLOCK] A block is one span, or several when a feedback loop is shorter than the block.
+    spans (plan, rate, snapshot, states, remaining) = match remaining <= 0
+        true => Success(value = { outs = mapList (plan.order, \_ => []), states = states })
+        false => spansOf (plan, rate, snapshot, states, remaining)
+
+    spansOf (plan, rate, snapshot, states, remaining) =
+        size = spanLimit (plan, states, remaining)
+        match size <= 0
+            true => Error(message = MissingResource(detail = "Delay state is empty."))
+            false => Outcomes::carried (span (plan, rate, snapshot, states, size), \first =>
+                match size >= remaining
+                    true => Success(value = first)
+                    false => Outcomes::carried (spans (plan, rate, snapshot, first.states, satSub remaining size), \rest => Success(value = joinedSpans (first, rest))))
 
     (** [SYNTH-RENDER-BLOCK] One channel of one node for a whole block: `lanes` holds each source's block, `entries`
         names whose lane is whose, `in0`/`in1` index the lanes feeding inlets 0 and 1 (-1 when absent). Studio's song,
         sends and live play run every node through here; the node's schedule is built once per block. *)
     export channel (plan, rate, snapshot, held, lanes, entries, in0, in1, count) =
-        entry = { component = RenderKernels::schedule (plan, held.identity, rate, snapshot, true, [held]), in0 = in0, in1 = in1, entries = entries }
+        entry = { identity = held.identity, component = RenderKernels::schedule (plan, held.identity, rate, snapshot, true, [held]), in0 = in0, in1 = in1, entries = entries, looped = false }
         use ran <- Outcomes::carried (runNode (plan, rate, entry, [held], lanes, count))
         Outcomes::carried (checkSamples (ran.samples, 0, count), \_ => Success(value = ran))
 
-    runPlan (plan, rate, snapshot, states, count, finish) =
-        entries = mapList (plan.order, \id => scheduleEntry (plan, rate, snapshot, states, id))
-        Outcomes::carried (runOrder (plan, rate, entries, states, 0, [], [], count), \ran =>
-            nextStates = toList (map (range (0, length states), \i => restoredState (states, ran.states, i)))
-            finish (ran.outs, nextStates))
+    runPlan (plan, rate, snapshot, states, count, finish) = Outcomes::carried (spans (plan, rate, snapshot, states, count), \ran => finish (ran.outs, ran.states))
 
     (** Render a feedforward block and return the requested nodes' sample lists plus updated state.
     # Examples
