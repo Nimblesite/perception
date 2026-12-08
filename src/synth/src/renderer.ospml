@@ -91,7 +91,29 @@ module Renderer
 
     validBlock (rate, rendered, count) = rate >= 8000.0 && rate <= 384000.0 && count >= 0 && count <= 8192 && rendered.position >= 0 && rendered.position <= satSub 9223372036854775807 count
 
-    (** Render a bounded block and return each requested node's output samples in order.
+    clipSamples (clips, id, count) = match Seek::first (clips, \c => c.clipNode == id)
+        Error _ => Error(message = Outcomes::indexOutOfBounds)
+        Success c => RenderInputs::checkedSamples (c.clipSamples, count)
+
+    collectClips (clips, ids, idx, count, acc) = match listGet ids idx
+        Error _ => Success(value = acc)
+        Success id => Outcomes::carried (clipSamples (clips, id, count), \xs => collectClips (clips, ids, satAdd idx 1, count, listAppend acc xs))
+
+    clipOf (clips, id) = match Seek::first (clips, \c => c.clipNode == id)
+        Success c => c.clipSamples
+        Error _ => []
+
+    meterOf (id, xs, i, n, peak, energy) = match i >= n
+        true => Meter(identity = id, peak = peak, energy = energy, count = n)
+        false =>
+            v = listGet xs i ?: 0.0
+            meterOf (id, xs, satAdd i 1, n, max peak (abs v), energy + v * v)
+
+    metersFor (order, clips, count) = match count > 0
+        false => []
+        true => mapList (order, \id => meterOf (id, clipOf (clips, id), 0, count, 0.0, 0.0))
+
+    (** Render a bounded block and return each requested node's output samples in order [SYNTH-RENDER-BLOCK].
     # Examples
     ```osprey
     graph = Graph(nodes = [Components::sine (1, 440.0), Components::output 2], cables = [Cable(source = 1, outlet = 0, destination = 2, inlet = 0)], modulations = [])
@@ -113,9 +135,11 @@ module Renderer
     *)
     export taps (plan, rate, snapshot, audio, count, ids) = match validBlock (rate, audio, count) && supported plan
         false => Error(message = invalidBlock)
-        true => BlockRenderer::taps (plan, rate, snapshot, audio, count, ids)
+        true => Outcomes::carried (GraphClips::renderSnapshot (plan, rate, snapshot, audio.states, audio.position, count), \ran =>
+            Outcomes::carried (collectClips (ran.clips, ids, 0, count, []), \lanes =>
+                Success(value = Timeline(audio = audio(states = ran.states, position = satAdd audio.position count), observation = lanes))))
 
-    (** Render a bounded block; returns only this block's samples and the next persistent state.
+    (** Render a bounded block; returns only this block's samples and the next persistent state [SYNTH-RENDER-BLOCK].
     # Examples
     ```osprey
     plan = Prepared(graph = Graph(modulations = [], nodes = [Components::gain (1, 1.0)], cables = []), order = [1], feedback = [])
@@ -131,7 +155,11 @@ module Renderer
     *)
     export block (plan, rate, snapshot, rendered, count) = match validBlock (rate, rendered, count) && supported plan
         false => Error(message = invalidBlock)
-        true => BlockRenderer::block (plan, rate, snapshot, rendered, count)
+        true => Outcomes::carried (GraphClips::renderSnapshot (plan, rate, snapshot, rendered.states, rendered.position, count), \ran =>
+            match listGet (outputs plan.graph) 0
+                Error _ => Error(message = Outcomes::indexOutOfBounds)
+                Success sink => Outcomes::carried (clipSamples (ran.clips, sink.identity, count), \samples =>
+                    Success(value = Rendered(states = ran.states, samples = samples, position = satAdd rendered.position count, meters = metersFor (plan.order, ran.clips, count)))))
 
     ordered (events, previous, stop) = match events
         [] => true
@@ -181,7 +209,7 @@ module Renderer
         true => Success(value = timeline)
         false => Outcomes::carried (edited (plan, events, timeline), \snapshot =>
             position = timeline.audio.position
-            Outcomes::carried (BlockRenderer::block (plan, rate, snapshot, timeline.audio, satSub (nextEdit (events, position, stop)) position), \part =>
+            Outcomes::carried (block (plan, rate, snapshot, timeline.audio, satSub (nextEdit (events, position, stop)) position), \part =>
                 audio = part(samples = listConcat timeline.audio.samples part.samples, meters = foldList (part.meters, timeline.audio.meters, mergedMeter))
                 automatedBlocks (plan, rate, events, Timeline(audio = audio, observation = snapshot), stop)))
 

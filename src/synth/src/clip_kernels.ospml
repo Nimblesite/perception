@@ -7,8 +7,21 @@ module ClipKernels
         true => acc
         false => deinterleaveLoop (samples, stride, satAdd pos stride, satSub remaining 1, listAppend acc (listGet samples pos ?: 0.0))
 
-    // One source's block, as the channel `selected` of its completed clip.
-    deinterleaved (clip, selected, frames) = match selected >= 0 && selected < clip.clipChannels && length clip.clipSamples >= satMul frames clip.clipChannels
+    (** Extract channel `selected` for `frames` samples from an interleaved `NodeClip` [SYNTH-RENDER-BLOCK].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    clip = NodeClip(clipNode = 1, clipChannels = 2, clipSamples = [0.25, 0.75, 0.5, 1.0], clipNotes = [])
+    print "${arithmetic (\() => ClipKernels::deinterleave (clip, 1, 2))}"
+    ```
+    ```output
+    Success([0.75, 1.0])
+    ```
+    *)
+    export deinterleave (clip, selected, frames) = match selected >= 0 && selected < clip.clipChannels && length clip.clipSamples >= satMul frames clip.clipChannels
         false => Error(message = Outcomes::indexOutOfBounds)
         true => match clip.clipChannels == 1
             true => match length clip.clipSamples == frames
@@ -17,10 +30,10 @@ module ClipKernels
             false => Success(value = deinterleaveLoop (clip.clipSamples, clip.clipChannels, selected, frames, []))
 
     cabled (plan, clips, channel, frames, cable) = Outcomes::carried (ClipInputs::completed (clips, cable.source), \clip =>
-        Outcomes::carried (ClipInputs::sourceChannel (plan.graph, cable, channel), \selected => deinterleaved (clip, selected, frames)))
+        Outcomes::carried (ClipInputs::sourceChannel (plan.graph, cable, channel), \selected => deinterleave (clip, selected, frames)))
 
     // [DAW-MODULATORS] A modulator's mono control block, beside the cabled inputs.
-    modulating (clips, frames, m) = Outcomes::carried (ClipInputs::completed (clips, m.source), \clip => deinterleaved (clip, 0, frames))
+    modulating (clips, frames, m) = Outcomes::carried (ClipInputs::completed (clips, m.source), \clip => deinterleave (clip, 0, frames))
 
     gathered (outcome, lane) = Outcomes::carried (outcome, \lanes => Outcomes::carried (lane, \samples => Success(value = listAppend lanes samples)))
 
@@ -36,8 +49,11 @@ module ClipKernels
         sources = listConcat (mapList (cables, \c => c.source)) (mapList (mods, \m => m.source))
         entries = mapList (toList (range (0, length sources)), \index => { sourceId = listGet sources index ?: -1, orderIdx = index })
         withCables = foldList (cables, Success(value = []), \(outcome, c) => gathered (outcome, cabled (plan, clips, channel, frames, c)))
-        use lanes <- Outcomes::carried (foldList (mods, withCables, \(outcome, m) => gathered (outcome, modulating (clips, frames, m))))
-        Outcomes::carried (BlockRenderer::channel (plan, rate, snapshot, saved, lanes, entries, inletLane (cables, 0), inletLane (cables, 1), frames), \r => Success(value = ClipKernel(heldKernel = r.held, kernelSamples = r.samples)))
+        match foldList (mods, withCables, \(outcome, m) => gathered (outcome, modulating (clips, frames, m)))
+            Error why => Error(message = why)
+            Success lanes => match BlockRenderer::channel (plan, rate, snapshot, saved, lanes, entries, inletLane (cables, 0), inletLane (cables, 1), frames)
+                Error why => Error(message = why)
+                Success r => Success(value = ClipKernel(heldKernel = r.held, kernelSamples = r.samples))
 
     channel (plan, rate, snapshot, clips, n, frames, states, outcome, channel) = match outcome
         Error why => Error(message = why)
@@ -61,18 +77,54 @@ module ClipKernels
 
     capacity (frames, channels) = channels >= 1 && channels <= 64 && frames > 0 && satMul frames channels <= 65536
 
-    packed (buffers, frames) = match buffers
+    (** Interleave per-channel `ClipKernel` outputs into one multichannel `ClipKernel` [SYNTH-RENDER-BLOCK].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    s = RenderInputs::initialState (Components::gain (1, 1.0))
+    print "${arithmetic (\() => Outcomes::carried (ClipKernels::packed ([ClipKernel(heldKernel = s, kernelSamples = [0.5])], 1), \r => Success(value = r.kernelSamples)))}"
+    ```
+    ```output
+    Success([0.5])
+    ```
+    *)
+    export packed (buffers, frames) = match buffers
         [only] => Success(value = ClipKernel(heldKernel = [only.heldKernel], kernelSamples = only.kernelSamples))
         [left, right] => Success(value = ClipKernel(heldKernel = [left.heldKernel, right.heldKernel], kernelSamples = interleaveStereo (left.kernelSamples, right.kernelSamples, 0, frames, [])))
         _ => Outcomes::carried (foldList (toList (range (0, satMul frames (length buffers))), Success(value = []), \(outcome, index) => interleave (buffers, length buffers, outcome, index)), \samples => Success(value = ClipKernel(heldKernel = mapList (buffers, \buffer => buffer.heldKernel), kernelSamples = samples)))
 
-    continued (plan, rate, clips, n, frames, states) =
-        graph = plan.graph
-        // A kernel reads only its own parameters, not every hosted plug-in control per sample.
-        snapshot = Parameters::initial (graph(nodes = [n]))
+    continued (plan, rate, snapshot, clips, n, frames, states) =
         match foldList (toList (range (0, length states)), Success(value = []), \(outcome, index) => channel (plan, rate, snapshot, clips, n, frames, states, outcome, index))
             Error why => Error(message = why)
             Success buffers => packed (buffers, frames)
+
+    (** Continue each channel's DSP state across a block using an explicit parameter `snapshot` [SYNTH-RENDER-BLOCK].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    example () =
+        plan = Prepared(graph = Graphs::empty, order = [], feedback = [])
+        sink = Components::output 1
+        print "${ClipKernels::blockWith (plan, 48000.0, Parameters::initial Graphs::empty, [], sink, 0, [])}"
+    arithmetic example
+    ```
+    ```output
+    Error(InvalidConfiguration { detail: "The kernel block has invalid capacity, component or state identities." })
+    ```
+    *)
+    export blockWith (plan, rate, snapshot: Observation, clips, n, frames, states: List<KernelState>) = match capacity (frames, length states) && Ranges::audioRate rate && length (filterList (plan.graph.nodes, \component => structuralEquals (component, n))) == 1 && length (filterList (states, \held => held.identity == n.identity)) == length states
+        false => Error(message = InvalidConfiguration(detail = "The kernel block has invalid capacity, component or state identities."))
+        true => match ClipLayouts::channels n
+            Error why => Error(message = why)
+            Success count => match count == length states
+                false => Error(message = IncompatibleLayout(detail = "Kernel state channels differ from the component layout."))
+                true => continued (plan, rate, snapshot, clips, n, frames, states)
 
     (** Continue each channel's DSP state across blocks at `rate` (8–384 kHz). Allocation remains outside a device callback.
     # Examples
@@ -93,13 +145,9 @@ module ClipKernels
     Error(InvalidConfiguration { detail: "The kernel block has invalid capacity, component or state identities." }) Error(InvalidConfiguration { detail: "The kernel block has invalid capacity, component or state identities." })
     ```
     *)
-    export block (plan, rate, clips, n, frames, states) = match capacity (frames, length states) && Ranges::audioRate rate && length (filterList (plan.graph.nodes, \component => structuralEquals (component, n))) == 1 && length (filterList (states, \held => held.identity == n.identity)) == length states
-        false => Error(message = InvalidConfiguration(detail = "The kernel block has invalid capacity, component or state identities."))
-        true => match ClipLayouts::channels n
-            Error why => Error(message = why)
-            Success count => match count == length states
-                false => Error(message = IncompatibleLayout(detail = "Kernel state channels differ from the component layout."))
-                true => continued (plan, rate, clips, n, frames, states)
+    export block (plan, rate, clips, n, frames, states) =
+        graph = plan.graph
+        blockWith (plan, rate, Parameters::initial (graph(nodes = [n])), clips, n, frames, states)
 
     (** Independent per-channel state preserves oscillator, filter and delay behavior.
     # Examples

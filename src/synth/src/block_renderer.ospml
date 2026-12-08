@@ -2,29 +2,11 @@
 // the exact signal than per-sample accumulation in Synthesis.lean) and exact per-sample scans for stateful kernels.
 namespace synth
 
-(** Perception's one engine: every graph renders one node per block, never one graph per sample. Oscillator and
-    LFO phase is closed form (proven in `Synthesis.lean`), recurrences scan exactly inside their node's block,
-    modulated nodes read their modulators' blocks, and a feedback loop renders in spans no longer than its delay. *)
+(** Perception's one node-level block engine: every graph (`GraphClips` and `Renderer`) runs every node through
+    `BlockRenderer::channel`. Oscillator and LFO phase is closed form (proven in `Synthesis.lean`), recurrences
+    scan inside their node's block, and modulated nodes read their modulators' blocks directly. *)
 module BlockRenderer
     at (xs, i) = listGet xs i ?: 0.0
-
-    validSample v = v == v && abs v <= 1000000.0
-
-    checkSamples (xs, i, n) = match i >= n
-        true => Success(value = xs)
-        false => match validSample (at (xs, i))
-            false => Error(message = NumericalFailure(detail = "Non-finite or excessive graph output."))
-            true => checkSamples (xs, satAdd i 1, n)
-
-    orderOf (order, id, i) = match listGet order i
-        Error _ => -1
-        Success current => match current == id
-            true => i
-            false => orderOf (order, id, satAdd i 1)
-
-    inletSource (plan, id, inlet) = match Seek::first (plan.graph.cables, \c => c.destination == id && c.inlet == inlet)
-        Error _ => -1
-        Success cable => orderOf (plan.order, cable.source, 0)
 
     requireInlet (outs, idx) = BlockKernels::requireInlet (outs, idx)
 
@@ -217,28 +199,22 @@ module BlockRenderer
                 Success(value = { held = held(phase = rampAt (r, step, count), memory = ramped (r, step, count)), samples = samples })
             _ => missingParam
 
-    // Pre-wired inlet values for a modulated node step (when not specialized in BlockKernels::modulated).
-    nodeValues (inlets, outs, i) = mapList (inlets, \entry => NodeSample(identity = entry.sourceId, value = at (listGet outs entry.orderIdx ?: [], i)))
-
-    // [DAW-MODULATORS] Every source a node reads: its cables, then its modulators.
-    inletEntries (plan, id) =
-        sources = listConcat (mapList (filterList (plan.graph.cables, \c => c.destination == id), \c => c.source)) (mapList (filterList (plan.graph.modulations, \m => m.destination == id), \m => m.source))
-        mapList (sources, \source => { sourceId = source, orderIdx = orderOf (plan.order, source, 0) })
-
     // [SYNTH-RENDER-BLOCK] [DAW-MODULATORS] A modulated processor with no modulated kernel of its own renders native
     // sub-blocks of `controlFrames`: its controls follow its modulators at control rate, read on each sub-block's first frame.
     controlFrames () = 32
 
-    controlled (plan, rate, snapshot, scheduled, held, outs, at, count, parts) = match at >= count
+    controlled (plan, rate, snapshot, scheduled, held, outs, pos, count, parts) = match pos >= count
         true => Success(value = { held = held, samples = Sequences::flattened (listReverse parts) })
         false =>
-            span = min (controlFrames ()) (satSub count at)
-            use snap <- Outcomes::carried (Modulations::applied (plan.graph, snapshot, SampleFrame(states = [held], values = nodeValues (scheduled.entries, outs, at)), scheduled.node))
+            span = Ranges::smallerInt (controlFrames (), satSub count pos)
+            sids = mapList (scheduled.entries, \entry => entry.sourceId)
+            vals = mapList (scheduled.entries, \entry => at (listGet outs entry.orderIdx ?: [], pos))
+            use snap <- Outcomes::carried (Modulations::applied (plan.graph, snapshot, sids, vals, scheduled.node))
             base = scheduled.scheduled
             live = base(controls = snap, filter = LiveFilter, phase = LiveOperator, physical = LivePhysical, spectrum = LiveSpectrum, bank = DynamicPartials)
-            window = mapList (outs, \lane => Sequences::take (Sequences::drop (lane, at), span))
+            window = mapList (outs, \lane => Sequences::take (Sequences::drop (lane, pos), span))
             Outcomes::carried (native (plan, rate, snap, live, held, window, scheduled.in0, scheduled.in1, scheduled.entries, span), \part =>
-                controlled (plan, rate, snapshot, scheduled, part.held, outs, satAdd at span, count, listPrepend parts part.samples))
+                controlled (plan, rate, snapshot, scheduled, part.held, outs, satAdd pos span, count, listPrepend parts part.samples))
 
     bypassBlock (n, outs, in0, count) = match n.processor
         Filter => requireInlet (outs, in0)
@@ -326,84 +302,15 @@ module BlockRenderer
         Invalid _ => Error(message = MissingResource(detail = "Render schedule names an absent component."))
         Valid scheduled => match listGet states scheduled.slot
             Error _ => Error(message = Outcomes::indexOutOfBounds)
-            Success held => match entry.looped
-                true => Success(value = { held = held, samples = Sequences::take (held.delay, count) })
-                false => runReady (plan, rate, entry, scheduled, held, outs, count)
+            Success held => runReady (plan, rate, entry, scheduled, held, outs, count)
 
     runReady (plan, rate, entry, scheduled, held, outs, count) = match scheduled.switchable
         false => dispatchNode (plan, rate, scheduled.controls, scheduled, held, outs, entry.in0, entry.in1, entry.entries, count)
         true => Outcomes::carried (RenderInputs::parameter (scheduled.controls, held.identity, "enabled"), \enabled => runSwitchable (plan, rate, scheduled, held, outs, entry, count, enabled))
 
-    runOrder (plan, rate, entries, origStates, idx, outs, doneStates, count) = match listGet entries idx
-        Error _ => Success(value = { outs = outs, states = doneStates })
-        Success entry => Outcomes::carried (runNode (plan, rate, entry, origStates, outs, count), \step =>
-            runOrder (plan, rate, entries, origStates, satAdd idx 1, listAppend outs step.samples, listAppend doneStates step.held, count))
-
-    restoredState (origStates, doneStates, index) =
-        prior = listGet origStates index ?: KernelState(identity = -1, phase = 0.0, integratorOne = 0.0, integratorTwo = 0.0, delay = [], memory = KernelIdle)
-        match Seek::first (doneStates, \s => s.identity == prior.identity)
-            Success updated => updated
-            Error _ => prior
-
-    meterOf (id, xs, i, n, peak, energy) = match i >= n
-        true => Meter(identity = id, peak = peak, energy = energy, count = n)
-        false =>
-            v = at (xs, i)
-            meterOf (id, xs, satAdd i 1, n, max peak (abs v), energy + v * v)
-
-    checkedOut (order, outs, id, count) =
-        idx = orderOf (order, id, 0)
-        match listGet outs idx
-            Error _ => Error(message = Outcomes::indexOutOfBounds)
-            Success xs => checkSamples (xs, 0, count)
-
-    collectIds (order, outs, ids, idx, count, acc) = match listGet ids idx
-        Error _ => Success(value = acc)
-        Success id => Outcomes::carried (checkedOut (order, outs, id, count), \xs => collectIds (order, outs, ids, satAdd idx 1, count, listAppend acc xs))
-
-    // [SYNTH-RENDER-BLOCK] A delay fed from later in the order closes a feedback loop.
-    looped (plan, id) = match Graphs::node (plan.graph, id)
-        Invalid _ => false
-        Valid n => match n.processor
-            Delay _ => inletSource (plan, id, 0) > orderOf (plan.order, id, 0)
-            _ => false
-
-    scheduleEntry (plan, rate, snapshot, states, id) = { identity = id, component = RenderKernels::schedule (plan, id, rate, snapshot, true, states), in0 = inletSource (plan, id, 0), in1 = inletSource (plan, id, 1), entries = inletEntries (plan, id), looped = looped (plan, id) }
-
-    // A looped delay's line takes its source's block once the source has rendered (Synthesis.lean `delayLineBlock`).
-    advancedLine (entries, outs, count, held) = match Seek::first (entries, \e => e.looped && e.identity == held.identity)
-        Error _ => held
-        Success e => held(delay = listConcat (Sequences::drop (held.delay, count)) (Sequences::take (listGet outs e.in0 ?: [], count)))
-
-    // The longest span every feedback loop allows: no more frames than its shortest looped delay holds.
-    spanLimit (plan, states, count) = foldList (filterList (states, \s => looped (plan, s.identity)), count, \(limit, s) => min limit (length s.delay))
-
-    // Every node once over `count` frames, then each feedback loop's delay line advances.
-    span (plan, rate, snapshot, states, count) =
-        entries = mapList (plan.order, \id => scheduleEntry (plan, rate, snapshot, states, id))
-        use ran <- Outcomes::carried (runOrder (plan, rate, entries, states, 0, [], [], count))
-        kept = toList (map (range (0, length states), \i => restoredState (states, ran.states, i)))
-        Success(value = { outs = ran.outs, states = mapList (kept, \held => advancedLine (entries, ran.outs, count, held)) })
-
-    joinedSpans (first, rest) = { outs = Sequences::mapIndexed (first.outs, \(i, xs) => listConcat xs (listGet rest.outs i ?: [])), states = rest.states }
-
-    // [SYNTH-RENDER-BLOCK] A block is one span, or several when a feedback loop is shorter than the block.
-    spans (plan, rate, snapshot, states, remaining) = match remaining <= 0
-        true => Success(value = { outs = mapList (plan.order, \_ => []), states = states })
-        false => spansOf (plan, rate, snapshot, states, remaining)
-
-    spansOf (plan, rate, snapshot, states, remaining) =
-        size = spanLimit (plan, states, remaining)
-        match size <= 0
-            true => Error(message = MissingResource(detail = "Delay state is empty."))
-            false => Outcomes::carried (span (plan, rate, snapshot, states, size), \first =>
-                match size >= remaining
-                    true => Success(value = first)
-                    false => Outcomes::carried (spans (plan, rate, snapshot, first.states, satSub remaining size), \rest => Success(value = joinedSpans (first, rest))))
-
     (** [SYNTH-RENDER-BLOCK] One channel of one node for a whole block: `lanes` holds each source's block, `entries`
-        names whose lane is whose, `in0`/`in1` index the lanes feeding inlets 0 and 1 (-1 when absent). Studio's song,
-        sends and live play run every node through here; the node's schedule is built once per block.
+        names whose lane is whose, `in0`/`in1` index the lanes feeding inlets 0 and 1 (-1 when absent). Every graph
+        in Perception runs every node through here; the node's schedule is built once per block.
     # Examples
     ```osprey
     n = Components::sine (1, 440.0)
@@ -421,61 +328,6 @@ module BlockRenderer
     ```
     *)
     export channel (plan, rate, snapshot, held, lanes, entries, in0, in1, count) =
-        entry = { identity = held.identity, component = RenderKernels::schedule (plan, held.identity, rate, snapshot, true, [held]), in0 = in0, in1 = in1, entries = entries, looped = false }
+        entry = { identity = held.identity, component = RenderKernels::schedule (plan, held.identity, rate, snapshot, true, [held]), in0 = in0, in1 = in1, entries = entries }
         use ran <- Outcomes::carried (runNode (plan, rate, entry, [held], lanes, count))
-        Outcomes::carried (checkSamples (ran.samples, 0, count), \_ => Success(value = ran))
-
-    runPlan (plan, rate, snapshot, states, count, finish) = Outcomes::carried (spans (plan, rate, snapshot, states, count), \ran => finish (ran.outs, ran.states))
-
-    (** Render a feedforward block and return the requested nodes' sample lists plus updated state.
-    # Examples
-    ```osprey
-    graph = Graph(nodes = [Components::sine (1, 440.0), Components::output 2], cables = [Cable(source = 1, outlet = 0, destination = 2, inlet = 0)], modulations = [])
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    example () =
-        match Graphs::prepare graph
-            Valid plan =>
-                use audio <- Outcomes::carried (Renderer::start graph)
-                Outcomes::carried (BlockRenderer::taps (plan, 48000.0, Parameters::initial graph, audio, 4, [2]), \res => Success(value = length (listGet res.observation 0 ?: [])))
-            Invalid _ => Error(message = Outcomes::indexOutOfBounds)
-    print "${arithmetic example}"
-    ```
-    ```output
-    Success(4)
-    ```
-    *)
-    export taps (plan, rate, snapshot, audio, count, ids) = runPlan (plan, rate, snapshot, audio.states, count, \(outs, nextStates) =>
-        Outcomes::carried (collectIds (plan.order, outs, ids, 0, count, []), \lanes =>
-            Success(value = Timeline(audio = audio(states = nextStates, position = satAdd audio.position count), observation = lanes))))
-
-    (** Render a feedforward block returning sink samples, per-node meters and updated state.
-    # Examples
-    ```osprey
-    graph = Graph(nodes = [Components::sine (1, 440.0), Components::output 2], cables = [Cable(source = 1, outlet = 0, destination = 2, inlet = 0)], modulations = [])
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    example () =
-        match Graphs::prepare graph
-            Valid plan =>
-                use audio <- Outcomes::carried (Renderer::start graph)
-                Outcomes::carried (BlockRenderer::block (plan, 48000.0, Parameters::initial graph, audio, 4), \res => Success(value = length res.samples))
-            Invalid _ => Error(message = Outcomes::indexOutOfBounds)
-    print "${arithmetic example}"
-    ```
-    ```output
-    Success(4)
-    ```
-    *)
-    export block (plan, rate, snapshot, rendered, count) = runPlan (plan, rate, snapshot, rendered.states, count, \(outs, nextStates) =>
-        match listGet (filterList (plan.graph.nodes, \n => n.processor == Sink)) 0
-            Error _ => Error(message = Outcomes::indexOutOfBounds)
-            Success sink => Outcomes::carried (checkedOut (plan.order, outs, sink.identity, count), \samples =>
-                meters = match count > 0
-                    false => []
-                    true => toList (map (range (0, length plan.order), \i => meterOf (listGet plan.order i ?: 0, listGet outs i ?: [], 0, count, 0.0, 0.0)))
-                Success(value = Rendered(states = nextStates, samples = samples, position = satAdd rendered.position count, meters = meters))))
+        Outcomes::carried (RenderInputs::checkedSamples (ran.samples, count), \_ => Success(value = ran))
