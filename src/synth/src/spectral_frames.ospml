@@ -86,14 +86,21 @@ module SpectralFrames
         phase = SpectralMath::arcPhase (SpectralMath::angle (main.re, main.im), SpectralMath::angle (side.re, side.im), weight)
         Complex(re = level * cos phase, im = level * sin phase)
 
-    levels bins = mapList (bins, \value => Complex(re = magnitude value, im = 0.0))
-
-    // Envelope (cross-synthesis): the main input's fine structure and phase under the side input's
-    // spectral envelope, by `amount`.
+    // [DAW-TRANSPORT-LIVE-SPEED] Envelope (cross-synthesis) over flat float magnitudes without
+    // allocating Complex level wrappers or intermediate envelope lists.
     enveloped (config, bins, sides, amount) =
-        own = SpectralPeaks::envelope (config, levels bins)
-        wanted = SpectralPeaks::envelope (config, levels sides)
-        Sequences::mapIndexed (bins, \(index, value) => scaled (value, SpectralMath::envelopeMorph (listGet wanted index ?: 0.0, listGet own index ?: 0.0, amount)))
+        ownMags = mapList (bins, \value => magnitude value)
+        sideMags = mapList (sides, \value => magnitude value)
+        radius = SpectralPeaks::envelopeRadius config
+        ownCount = length ownMags
+        sideCount = length sideMags
+        zero = Complex(re = 0.0, im = 0.0)
+        toList (map (range (0, ownCount), \index =>
+            own = SpectralPeaks::loudestIn (ownMags, index, radius, ownCount)
+            wanted = match index < sideCount
+                true => SpectralPeaks::loudestIn (sideMags, index, radius, sideCount)
+                false => 0.0
+            scaled (listGet bins index ?: zero, SpectralMath::envelopeMorph (wanted, own, amount))))
 
     morph (config, bins, sides, amount, mode) = match mode
         Blend => Sequences::combined (bins, sides, \(main, side) => morphBin (main, side, amount))
@@ -110,22 +117,20 @@ module SpectralFrames
         Partial => false
         _ => true
 
-    // Analysis: (magnitude, instantaneous frequency in bins) per bin, plus each bin's phase for the next frame.
-    analysed (config, bins, memory, index, done) = match bins
-        [] => done
-        [value, ...rest] => match memory
-            [] => done
-            [previous, ...older] =>
-                phase = SpectralMath::angle (value.re, value.im)
-                bin = Complex(re = magnitude value, im = SpectralMath::trueBin (toFloat index, phase, previous.re, toFloat config.hop, toFloat config.size))
-                analysed (config, rest, older, satAdd index 1, listAppend done (Complex(re = phase, im = bin.im)))
-
-    // Phase-vocoder pitch shift: memory holds analysis phases, motion the synthesis phases (in real parts).
+    // [DAW-TRANSPORT-LIVE-SPEED] Phase-vocoder pitch shift over flat float lists: magnitudes, analysed phases
+    // and true bins are built once without Complex wrappers or list_drop recursion.
     pitch (config, bins, held, ratio, formant) =
-        phases = analysed (config, bins, held.memory, 0, [])
-        sources = Sequences::combined (bins, phases, \(value, pair) => Complex(re = magnitude value, im = pair.im))
-        moved = SpectralPeaks::shifted (config, sources, phases, held.motion, ratio, formant)
-        Success(value = SpectralFrame(bins = moved.bins, memory = mapList (phases, \pair => Complex(re = pair.re, im = 0.0)), motion = moved.motion, captured = false))
+        count = min (length bins) (length held.memory)
+        zero = Complex(re = 0.0, im = 0.0)
+        hopF = toFloat config.hop
+        sizeF = toFloat config.size
+        mags = toList (map (range (0, count), \k => magnitude (listGet bins k ?: zero)))
+        phases = toList (map (range (0, count), \k =>
+            v = listGet bins k ?: zero
+            SpectralMath::angle (v.re, v.im)))
+        trueBins = toList (map (range (0, count), \k => SpectralMath::trueBin (toFloat k, listGet phases k ?: 0.0, (listGet held.memory k ?: zero).re, hopF, sizeF)))
+        moved = SpectralPeaks::shiftedFlat (config, mags, phases, trueBins, held.motion, ratio, formant)
+        Success(value = SpectralFrame(bins = moved.bins, memory = mapList (phases, \p => Complex(re = p, im = 0.0)), motion = moved.motion, captured = false))
 
     // Shared analysis: stateless steps (band, shift, morph) run in order on one analysed frame.
     stateless step = match step
