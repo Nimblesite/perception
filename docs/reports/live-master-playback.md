@@ -2,14 +2,16 @@
 
 [DAW-TRANSPORT-LIVE] [DAW-TRANSPORT-OVERLOAD] [SYNTH-RENDER-BLOCK]
 
-On December 9, 2026, pressing Play on the stock *Broken Circuitry: Reassembly* arrangement delivered nonzero stereo Master samples for nine bars while the macOS device queue repeatedly ran empty. Real-time playback remains unverified until the device completes the same journey with zero empty callbacks.
+On December 9, 2026, pressing Play on the stock *Broken Circuitry: Reassembly* arrangement delivered nonzero stereo Master samples for nine bars while the macOS device queue repeatedly ran empty. A later 4,096-frame GC build passed on the stock song; the saved arrangement still starved the device in a repeat run.
 
 | Live Play run | Device frames returned | Lowest RMS across both channels and all sixteenth notes | Empty callbacks |
 | --- | ---: | ---: | ---: |
 | Stock arrangement, ARC, 160-frame interactive packets | 1,293,093 | 0.005316 | 2,542 |
 | Saved arrangement, experimental GC build, 2,048-frame packets and revised DSP/encoder | 1,293,093 | 0.011434 | 619 |
+| Stock arrangement, GC, 4,096-frame packets, paired modal scans | 1,293,093 | 0.005316 | 0 |
+| Saved arrangement, same GC executable, 4,096-frame packets | 1,293,093 | 0.011434 | 145 |
 
-Both runs used Osprey 0.38.0 on macOS arm64 with an Audient iD4 output. The device received 48 kHz stereo float32. At 97.5 BPM in 4/4 the nine measured bars occupy 22.15 seconds. The returned frame count includes the release tail. Track gain settings differed between the two runs and other processes shared the CPU. The table records failures, not a controlled comparison of renderer speeds.
+These runs used Osprey 0.38.0 on macOS arm64 with an Audient iD4 output. The device received 48 kHz stereo float32. At 97.5 BPM in 4/4 the nine measured bars occupy 22.15 seconds. The returned frame count includes the release tail. Track gain settings differed between the two runs and other processes shared the CPU. The table records failures, not a controlled comparison of renderer speeds.
 
 ## Reproduce and inspect the capture
 
@@ -26,3 +28,6 @@ The reduced encoder benchmark emitted a native recursive call on arm64. At 131,0
 ## Formal checks
 
 The proof kernel accepted waveguideHistoryTap, stereoPacketSplit and stereoFrameAt with zero axioms on GC, ARC and WASM. These prove equivalence of the FIFO history tap at every sample, preservation of stereo words under arbitrary packet splits, and the positions of each frame’s left and right words in the serialization model. Scheduling deadlines and device delivery require the live measurement above.
+
+
+The passing stock capture has PCM SHA-256 `7b78b99d34787b5df3545a8a6dff4f2ef673d4b5d592b42aa774246ff7000b12`, identical to the original failing stock capture. An independent exact-arithmetic check decoded each float32 word as an integer multiple of 2⁻¹⁴⁹. In all 288 channel-windows, one million times the sum of the squared integers exceeded the frame count times 2²⁹⁸. The minimum RMS on the left was 0.00623916 and on the right 0.00531584. Neither channel had two consecutive zero samples anywhere in those nine bars. The differing device receipts demonstrate why a correct waveform alone cannot certify uninterrupted playback.
