@@ -106,6 +106,21 @@ fell from 9.4 s to 6.3 s (−33%) and wall time from 14.5 s to 8.1 s, for 12.1 s
 (SHA-256 `b43cb85c…` before and after). The semantics were checked on seven inputs: finite, NaN, over 1e6,
 a partial count, an empty list, 65,536 samples, and a count past the end.
 
+## After the fixes: every bar faster than real time
+
+The measurement used the working tree at 71919f6 + df85f2e: the same song, instant acks, a timing-only consumer, load average 20–22.
+
+| Bars | Real-time factor |
+|---|---|
+| 1–8 | 1.63–8.29 |
+| 9–16 | 1.27–3.50 |
+| 17–24 | 1.55–2.00 |
+| 25–37 | 1.73–2.70 |
+| 38–40 | 4.59–5.27 |
+
+The whole song took 44.5 s of wall time for 100.7 s of audio (2.26×, up from 0.63×), and no bar fell below real time.
+Bar 9, at 1.27×, is still under the spec's 1.5× headroom target ([DAW-TRANSPORT-LIVE-SPEED]); osprey#508 is the next large win.
+
 ## Machine load is a second, compounding cause
 
 While these runs were measured, the load average was 63–83 on 14 cores, from other agents' builds and LSP
