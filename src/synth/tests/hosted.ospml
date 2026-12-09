@@ -508,7 +508,15 @@ registerHostedJourneys () =
         forEachList ([source(outputs = []), widened(inputs = []), gain(inputs = [], outputs = []), modulated(outputs = []), lfo(outputs = [])], \bad => expect (synth::ClipLayouts::supported bad, false))
         renderRefused (synth::GraphClips::advance (graph(nodes = [source, source, gain, Components::output 3]), 48000.0, [], 2))
         looped = built ([Components::mixer 1, Components::delay (2, 1), Components::output 3], [cable (2, 1), Components::route (2, 0, 1, 1), cable (1, 2), cable (1, 3)])
-        renderRefused (synth::GraphClips::advance (looped, 48000.0, [], 2))
+        loopedSamples = \action => match action
+            synth::ClipReady clips => length (clipFrom (clips, 3)).clipSamples
+            _ => -1
+        succeeds (synth::GraphClips::advance (looped, 48000.0, [], 2), \action => expect (loopedSamples action, 2))
+        undelayed = synth::Graph(modulations = [], nodes = [Components::gain (1, 0.5), Components::gain (2, 0.5), Components::output 3], cables = [cable (1, 2), cable (2, 1), cable (1, 3)])
+        renderRefused (synth::GraphClips::advance (undelayed, 48000.0, [], 2))
+        monoFx = hostedAs (1, synth::HostDescriptor(latency = 0, identifier = "fx", name = "Fx", inputChannels = 1, outputChannels = 1, notes = false, controls = []))
+        hostedLoop = built ([monoFx, Components::delay (2, 1), Components::output 3], [cable (2, 1), cable (1, 2), cable (1, 3)])
+        renderRefused (synth::GraphClips::advance (hostedLoop, 48000.0, [], 2))
         renderRefused (synth::ClipInputs::routed (graph, [clip], 99, 0))
         invalidBus = fixtureHost 4
         forEachList ([invalidBus(inputs = [audio, audio]), invalidBus(outputs = [audio, audio])], \bad => renderRefused (synth::ClipInputs::layout bad))
@@ -519,10 +527,17 @@ registerHostedJourneys () =
                 sameStructure (normal.samples, reordered.samples)
                 sameStructure (normal.states, listReverse reordered.states)))
         renderRefused (synth::Renderer::block (plan, 48000.0, snapshot, initial(states = []), 1))
-        frame = synth::SampleFrame(states = [], values = [])
-        forEachList ([99, 1], \frames => renderRefused (synth::RenderKernels::step (plan, 48000.0, Parameters::initial graph, frame, frames)))
-        renderRefused (synth::RenderInputs::sample (frame, 1))
-        renderRefused (synth::RenderInputs::sample (frame(values = [synth::NodeSample(identity = 1, value = floatFromBits 9218868437227405312)]), 1))
+        noStates : List<synth::KernelState>
+        noStates = []
+        emptyLanes : List<List<float>>
+        emptyLanes = []
+        emptyEntries = filterList ([{ sourceId = 1, orderIdx = 0 }], \entry => entry.orderIdx < 0)
+        scheduleMissing = \id => match synth::RenderKernels::schedule (plan, id, 48000.0, Parameters::initial graph, false, noStates)
+            synth::Invalid _ => true
+            synth::Valid s => s.slot < 0
+        forEachList ([99, 1], \id => expect (scheduleMissing id, true))
+        forEachList ([99, 2], \id => renderRefused (synth::BlockRenderer::channel (plan, 48000.0, Parameters::initial graph, synth::KernelState(identity = id, phase = 0.0, integratorOne = 0.0, integratorTwo = 0.0, delay = [], memory = synth::KernelIdle), emptyLanes, emptyEntries, -1, -1, 1)))
+        renderRefused (synth::RenderInputs::checkedSample (floatFromBits 9218868437227405312))
         forEachList ([source(parameters = []), source(parameters = [invalidParameter ("frequency", "Frequency", synth::Hertz, 19000.0)])], \bad => kernelRefused (plan, graph(nodes = [bad, gain, Components::output 3]), [], bad, 1))
         filtered = Components::lowpass (2, 1000.0, 0.7)
         missingResonance = withoutSetting (filtered, "resonance")
@@ -536,4 +551,18 @@ registerHostedJourneys () =
         kernelRefused (plan, controlGraph, [clip, controlClip(clipSamples = [1.1, 1.1])], controlledGain, 1)
         forEachList ([controlledGain(parameters = []), controlledGain(parameters = invalidGain.parameters)], \bad => kernelRefused (plan, controlledBy bad, [clip, controlClip], bad, 1))
         started = rendered (Renderer::start graph)
-        renderRefused (Renderer::block (plan, 48000.0, Parameters::initial graph, started(states = []), 1))))
+        renderRefused (Renderer::block (plan, 48000.0, Parameters::initial graph, started(states = []), 1))
+        // [SYNTH-RENDER-BLOCK] nextPrepared enforces the same delay-budget, spectral, connection and state limits as next.
+        origin = synth::GraphClips::origin 48000.0
+        overDelay = serial ([source, Components::delay (2, 1500000), Components::delay (3, 1500000), Components::output 4])
+        renderRefused (synth::GraphClips::nextPrepared (planFor overDelay, origin, 16))
+        overSpectral = built (listConcat [source, Components::output 10] (mapList (toList (range (2, 10)), \i => Components::spectral (i, 4096, 1024, 0.0))), listConcat [cable (9, 10)] (mapList (toList (range (2, 10)), \i => cable (1, i))))
+        renderRefused (synth::GraphClips::nextPrepared (planFor overSpectral, origin, 16))
+        unconnected = synth::Graph(modulations = [], nodes = [source, gain, Components::output 3], cables = [cable (2, 3)])
+        renderRefused (synth::GraphClips::nextPrepared (planFor unconnected, origin, 16))
+        noSink = synth::Graph(modulations = [], nodes = [source, gain], cables = [cable (1, 2)])
+        renderRefused (synth::GraphClips::nextPrepared (planFor noSink, origin, 16))
+        badState = origin(graphKernels = [synth::NodeKernels(kernelNode = 99, kernelMemory = synth::ChannelMemory(channels = []))])
+        renderRefused (synth::GraphClips::nextPrepared (plan, badState, 16))
+        succeeds (synth::GraphClips::nextPrepared (plan, origin, 16), \fast =>
+            succeeds (synth::GraphClips::next (graph, origin, 16), \full => sameStructure (fast, full)))))

@@ -51,13 +51,22 @@ lfoWidthJourney () = forEachList ([0.1, 0.37, 0.9], \width => forEachList ([4410
     lfoTraced (19.9, at, lfoSetting (4.0, 0.0, width, 1.0), 4800)
     lfoCurve (lfoUnit (10.0, lfoSetting (4.0, 0.0, width, 1.0)), at, floatToInt (at / 10.0) ?: 0, \samples => near (foldList (samples, 0.0, \(sum, x) => sum + x) / toFloat (length samples), width, 0.001))))
 
-// The default LFO is the sine it replaced, sample for sample: the unipolar sine of the accumulated phase.
+// The sine the block renderer replaced: the unipolar sine of the per-sample accumulated phase.
 lfoOldSine (frequency, at, frames) =
     phases = foldList (toList (range (0, frames)), [0.0], \(seen, _) => listPrepend seen (synth::Waves::wrap ((listGet seen 0 ?: 0.0) + frequency / at)))
     mapList (Sequences::take (listReverse phases, frames), \p => synth::Waves::unipolar (synth::Waves::sine p))
 
+// [SYNTH-RENDER-BLOCK] The block renderer's sine: the closed-form phase k × f / rate, wrapped, exactly
+// (Synthesis.lean `accumulatorClosedForm`, `blockPhaseDrift`).
+lfoClosedSine (frequency, at, frames) = mapList (toList (range (0, frames)), \k => synth::Waves::unipolar (synth::Waves::sine (synth::Waves::wrap (toFloat k * (frequency / at)))))
+
+// The default LFO is the closed-form sine bit for bit, and the accumulated sine it replaced within that
+// accumulator's own rounding drift (Synthesis.lean `accumulatedPhaseDrift`).
 lfoDefaultJourney () = forEachList ([{ f = 2.0, at = 48000.0 }, { f = 0.3, at = 44100.0 }, { f = 19.9, at = 96000.0 }], \row =>
-    lfoCurve (Components::lfo (1, row.f), row.at, 9600, \samples => expect (samples, lfoOldSine (row.f, row.at, 9600))))
+    lfoCurve (Components::lfo (1, row.f), row.at, 9600, \samples =>
+        expect (samples, lfoClosedSine (row.f, row.at, 9600))
+        old = lfoOldSine (row.f, row.at, 9600)
+        forEachList (Sequences::mapIndexed (samples, \(k, x) => abs (x - (listGet old k ?: 9.0))), \drift => expect (drift <= 0.000000000001, true))))
 
 // Sample and hold keeps one value through each cycle and draws a new one at the next: at 19.9 Hz over 9,600 frames that is
 // 4 runs of 2,412 or 2,413 frames (the last cut short), each its cycle's draw. Smoothed random never jumps further than
@@ -100,10 +109,13 @@ lfoKept (memory, cycles, phase) = match memory
         _ => unexpected ()
     _ => unexpected ()
 
-lfoStep unit =
-    snapshot = Parameters::initial (synth::Graph(modulations = [], nodes = [unit], cables = []))
-    fresh = synth::RenderInputs::initialState unit
-    LfoShapes::step (48000.0, snapshot, synth::SampleFrame(states = [fresh], values = []), fresh)
+// `count` frames of `unit` from `held`, through the one engine.
+lfoBlockFrom (unit, held, count) =
+    graph = synth::Graph(modulations = [], nodes = [unit], cables = [])
+    synth::BlockRenderer::channel (synth::Prepared(graph = graph, order = [unit.identity], feedback = []), 48000.0, Parameters::initial graph, held, [], filterList ([{ sourceId = unit.identity, orderIdx = 0 }], \e => e.orderIdx < 0), -1, -1, count)
+
+// The first frame of a fresh `unit`.
+lfoStep unit = lfoBlockFrom (unit, synth::RenderInputs::initialState unit, 1)
 
 lfoBad = "Invalid LFO rate, phase, width or depth."
 
@@ -118,8 +130,11 @@ lfoRefusals () = [
 { key = "frequency", values = [24000.0, -1.0], why = lfoBad }
 ]
 
+// Every value of every row, set on `base`, refused with that row's reason.
+refusedRows (rows, base) = forEachList (rows, \row => forEachList (row.values, \value => refusedWith (lfoStep (withSetting (base, row.key, value)), row.why)))
+
 lfoRefusalJourney () =
-    forEachList (lfoRefusals (), \row => forEachList (row.values, \value => refusedWith (lfoStep (withSetting (Components::lfo (1, 2.0), row.key, value)), row.why)))
+    refusedRows (lfoRefusals (), Components::lfo (1, 2.0))
     whole = Components::lfo (1, 2.0)
     stripped = withoutSetting (whole, "depth")
     refusedWith (lfoStep stripped, "Required render parameter is missing.")

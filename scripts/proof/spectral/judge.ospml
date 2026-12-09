@@ -1,0 +1,55 @@
+import synth::Components
+import synth::Oscillators
+import synth::Parameters
+import synth::Renderer
+import synth::Outcomes
+import synth::Graphs
+
+arithmetic work =
+    handle Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    work ()
+
+chunk () = 480
+
+waved (f, wave) =
+    n = Components::sine (1, f)
+    n(parameters = listAppend n.parameters (synth::Parameter(key = "waveform", label = "waveform", unit = synth::Ratio, minimum = 0.0, maximum = 4.0, initial = wave, automatable = true)))
+
+graphOf (f, wave) = synth::Graph(nodes = [waved (f, wave), Components::output 2], cables = [synth::Cable(source = 1, outlet = 0, destination = 2, inlet = 0)], modulations = [])
+
+// The textbook per-sample phase accumulator (phase := wrap(phase + step)), judged against the one block engine.
+oscAccum (config, held, left, acc) = match left <= 0
+    true => acc
+    false =>
+        step = Oscillators::next (config, held)
+        oscAccum (config, step.next, satSub left 1, listAppend acc step.sample)
+
+perSample (f, wave, frames) =
+    use shape <- Outcomes::carried (Outcomes::chosen (wave, [synth::Sine, synth::Triangle, synth::Saw, synth::Pulse], "Unknown oscillator waveform."))
+    use config <- Outcomes::carried (Oscillators::configure (synth::OscillatorConfig(sampleRate = 48000.0, frequency = f, pulseWidth = 0.5, waveform = shape)))
+    Success(value = oscAccum (config, Oscillators::initial, frames, []))
+
+blocked (plan, controls, audio, left, acc) = match left <= 0
+    true => Success(value = acc)
+    false => Outcomes::carried (Renderer::block (plan, 48000.0, controls, audio, chunk ()), \next =>
+        blocked (plan, controls, next, left - chunk (), listConcat acc next.samples))
+
+printed (tag, xs) = forEachList (xs, \x => print "${tag} ${x}")
+
+rendered (f, wave, frames) =
+    graph = graphOf (f, wave)
+    controls = Parameters::initial graph
+    match Graphs::prepare graph
+        synth::Valid plan =>
+            use audio <- Outcomes::carried (Renderer::start graph)
+            use a <- Outcomes::carried (perSample (f, wave, frames))
+            use b <- Outcomes::carried (blocked (plan, controls, audio, frames, []))
+            printed ("A ${wave} ${f}", a)
+            printed ("B ${wave} ${f}", b)
+            Success(value = length a)
+        synth::Invalid _ => Error(message = Outcomes::indexOutOfBounds)
+
+runAll () = forEachList ([0.0, 1.0, 2.0, 3.0], \wave => forEachList ([440.0, 1000.0, 7040.0, 261.6255653], \f => print "${arithmetic (\() => rendered (f, wave, 24000))}"))

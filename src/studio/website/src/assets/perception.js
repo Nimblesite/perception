@@ -64,16 +64,17 @@
       );
       let shown = 0;
       filterItems.forEach((item) => {
-        const hide =
-          wanted !== "all" && item.getAttribute("data-category") !== wanted;
+        const tags = item.getAttribute("data-category").split(" ");
+        const hide = wanted !== "all" && !tags.includes(wanted);
         item.hidden = hide;
         if (!hide) shown += 1;
       });
       if (filterStatus) {
+        const label = btn.getAttribute("data-label");
         filterStatus.textContent =
           wanted === "all"
             ? `Showing all ${shown} modules`
-            : `Showing ${shown} ${wanted} module${shown === 1 ? "" : "s"}`;
+            : `Showing ${shown} ${label} module${shown === 1 ? "" : "s"}`;
       }
     });
   });

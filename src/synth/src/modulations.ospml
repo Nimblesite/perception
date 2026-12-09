@@ -62,24 +62,32 @@ module Modulations
         [] => true
         [first, ...rest] => !(repeated (rest, first)) && distinct rest
 
-    // The source's value on this frame, which the schedule renders before any parameter it moves.
-    sourced (frame, m) = match Seek::first (frame.values, \v => v.identity == m.source)
+    findIndex (sourceIds, id, idx) = match listGet sourceIds idx
         Error _ => Error(message = MissingResource(detail = "A modulation source has no value on this sample."))
-        Success v => Success(value = m.depth * v.value)
+        Success src => match src == id
+            true => Success(value = idx)
+            false => findIndex (sourceIds, id, satAdd idx 1)
 
-    offset (frame, into) = foldList (into, Success(value = 0.0), \(sum, m) => Outcomes::carried (sum, \total => Outcomes::carried (sourced (frame, m), \moved => Success(value = total + moved))))
+    // The source's value on this frame, which the schedule renders before any parameter it moves.
+    sourced (sourceIds: List<int>, values: List<float>, m) =
+        use idx <- Outcomes::carried (findIndex (sourceIds, m.source, 0))
+        match listGet values idx
+            Error _ => Error(message = MissingResource(detail = "A modulation source has no value on this sample."))
+            Success v => Success(value = m.depth * v)
+
+    offset (sourceIds, values, into) = foldList (into, Success(value = 0.0), \(sum, m) => Outcomes::carried (sum, \total => Outcomes::carried (sourced (sourceIds, values, m), \moved => Success(value = total + moved))))
 
     // `value` moved by every modulation of its parameter, clamped to the parameter's declared range.
-    moved (n, frame, into, value) = match Seek::first (n.parameters, \p => p.key == value.key)
+    moved (n, sourceIds, values, into, value) = match Seek::first (n.parameters, \p => p.key == value.key)
         Error _ => Success(value = value)
-        Success p => Outcomes::carried (offset (frame, filterList (into, \m => m.key == value.key)), \by => Success(value = value(value = FitMath::clip (value.value + by, p.minimum, p.maximum))))
+        Success p => Outcomes::carried (offset (sourceIds, values, filterList (into, \m => m.key == value.key)), \by => Success(value = value(value = FitMath::clip (value.value + by, p.minimum, p.maximum))))
 
     // `value`, moved when it is one of `n`'s parameters.
-    movedOne (n, frame, into, value) = match value.node == n.identity
-        true => moved (n, frame, into, value)
+    movedOne (n, sourceIds, values, into, value) = match value.node == n.identity
+        true => moved (n, sourceIds, values, into, value)
         false => Success(value = value)
 
-    movedAll (n, frame, into, values) = foldList (values, Success(value = []), \(done, value) => Outcomes::carried (done, \kept => Outcomes::carried (movedOne (n, frame, into, value), \next => Success(value = listAppend kept next))))
+    movedAll (n, sourceIds, values, into, params) = foldList (params, Success(value = []), \(done, value) => Outcomes::carried (done, \kept => Outcomes::carried (movedOne (n, sourceIds, values, into, value), \next => Success(value = listAppend kept next))))
 
     (** Whether any modulation moves a parameter of component `identity`.
     # Examples
@@ -94,24 +102,23 @@ module Modulations
     *)
     export targeted (graph, identity) = length (filterList (graph.modulations, \m => m.destination == identity)) != 0
 
-    (** `snapshot` with every modulation of component `n` added from the sources' values on `frame`, each parameter
-        clamped to its range. An unmodulated component keeps `snapshot` as it is.
+    (** `snapshot` with every modulation of component `n` added from `(sourceIds, values)`, each parameter
+        clamped to its range. An unmodulated component keeps `snapshot` as it is [SYNTH-RENDER-BLOCK].
     # Examples
     ```osprey
     m = Modulation(source = 1, outlet = 0, destination = 2, key = "gain", depth = 4.0)
     graph = Graph(modulations = [m], nodes = [Components::lfo (1, 2.0), Components::gain (2, 1.0)], cables = [])
     snapshot = Parameters::initial graph
-    frame = SampleFrame(states = [], values = [NodeSample(identity = 1, value = 0.5)])
     arithmetic = handler Arith
         overflow _ _ _ wrapped => wrapped
         divideByZero _ _ => 0.0
         remainderByZero _ => 0
-    print "${arithmetic (\() => "${Modulations::applied (graph, snapshot, frame, Components::gain (2, 1.0))} ${Modulations::applied (graph, snapshot, frame(values = [NodeSample(identity = 1, value = 3.0)]), Components::gain (2, 1.0))}")}"
+    print "${arithmetic (\() => "${Modulations::applied (graph, snapshot, [1], [0.5], Components::gain (2, 1.0))} ${Modulations::applied (graph, snapshot, [1], [3.0], Components::gain (2, 1.0))}")}"
     ```
     ```output
     Success({ revision: 0, samplePosition: 0, parameters: [{ node: 1, key: "frequency", value: 2.0 }, { node: 1, key: "shape", value: 0.0 }, { node: 1, key: "phase", value: 0.0 }, { node: 1, key: "width", value: 0.5 }, { node: 1, key: "depth", value: 1.0 }, { node: 1, key: "sync", value: 0.0 }, { node: 1, key: "division", value: 6.0 }, { node: 1, key: "tempo", value: 120.0 }, { node: 1, key: "fade", value: 0.0 }, { node: 1, key: "polarity", value: 0.0 }, { node: 1, key: "origin", value: 0.0 }, { node: 1, key: "retrigger", value: 1.0 }, { node: 2, key: "gain", value: 3.0 }], components: [] }) Success({ revision: 0, samplePosition: 0, parameters: [{ node: 1, key: "frequency", value: 2.0 }, { node: 1, key: "shape", value: 0.0 }, { node: 1, key: "phase", value: 0.0 }, { node: 1, key: "width", value: 0.5 }, { node: 1, key: "depth", value: 1.0 }, { node: 1, key: "sync", value: 0.0 }, { node: 1, key: "division", value: 6.0 }, { node: 1, key: "tempo", value: 120.0 }, { node: 1, key: "fade", value: 0.0 }, { node: 1, key: "polarity", value: 0.0 }, { node: 1, key: "origin", value: 0.0 }, { node: 1, key: "retrigger", value: 1.0 }, { node: 2, key: "gain", value: 8.0 }], components: [] })
     ```
     *)
-    export applied (graph, snapshot, frame, n) = match filterList (graph.modulations, \m => m.destination == n.identity)
+    export applied (graph, snapshot, sourceIds, values, n) = match filterList (graph.modulations, \m => m.destination == n.identity)
         [] => Success(value = snapshot)
-        into => Outcomes::carried (movedAll (n, frame, into, snapshot.parameters), \values => Success(value = snapshot(parameters = values)))
+        into => Outcomes::carried (movedAll (n, sourceIds, values, into, snapshot.parameters), \params => Success(value = snapshot(parameters = params)))

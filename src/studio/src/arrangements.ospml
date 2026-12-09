@@ -41,10 +41,19 @@ module Arrangements
             Error _ => Error(message = "The arrangement length is not finite.")
             Success count => Projects::limited (count, 1, 28800000, "An arrangement must last 1 to 28800000 frames.")
 
+    busedAt (existing, samples, offset, gain, i) =
+        base = listGet existing i ?: 0.0
+        added = match i >= offset
+            true => listGet samples (satSub i offset) ?: 0.0
+            false => 0.0
+        ArrangeMath::bused (base, gain, added)
+
     (** `samples` enter `offset` frames into the bus, scaled by `gain`; the bus grows to hold them. *)
-    export bused (existing, samples, offset, gain) = match length samples == 0 && offset <= length existing
-        true => existing
-        false => toList (map (range (0, longer (length existing, satAdd offset (length samples))), \index => ArrangeMath::bused (listGet existing index ?: 0.0, gain, listGet samples (satSub index offset) ?: 0.0)))
+    export bused (existing, samples, offset, gain) =
+        total = longer (length existing, satAdd offset (length samples))
+        match (length samples == 0 || gain == 0.0) && total == length existing
+            true => existing
+            false => toList (map (range (0, total), \i => busedAt (existing, samples, offset, gain, i)))
 
     (** Silent buses. *)
     export empty = Buses(left = [], right = [], groups = [], keys = [])
@@ -169,14 +178,24 @@ module Arrangements
         true => listGet samples (satSub at start) ?: 0.0
         false => 0.0
 
-    overlaid (sum, samples, start, from) = mapList (toList (range (0, length sum)), \i => (listGet sum i ?: 0.0) + heard (samples, start, satAdd from i))
+    overlaid (sum, samples, start, from) = toList (map (range (0, length sum), \i => (listGet sum i ?: 0.0) + heard (samples, start, satAdd from i)))
 
     layer (sum, voice, lane, from) = match listGet voice.lanes lane
         Error _ => sum
         Success samples => overlaid (sum, samples, voice.at, from)
 
     (** One lane of the sounding notes over song frames `from` up to `until`, summed. *)
-    export window (sounding, lane, from, until) = foldList (sounding, mapList (toList (range (from, longer (from, until))), \_ => 0.0), \(sum, voice) => layer (sum, voice, lane, from))
+    export window (sounding, lane, from, until) =
+        count = satSub (longer (from, until)) from
+        match sounding
+            [voice] => match voice.at == from
+                true => match listGet voice.lanes lane
+                    Success samples => match length samples == count
+                        true => samples
+                        false => overlaid (synth::Sequences::zeros count, samples, voice.at, from)
+                    Error _ => synth::Sequences::zeros count
+                false => foldList (sounding, synth::Sequences::zeros count, \(sum, v) => layer (sum, v, lane, from))
+            _ => foldList (sounding, synth::Sequences::zeros count, \(sum, voice) => layer (sum, voice, lane, from))
 
     (** Whether a sounding note still has sound after frame `until`. *)
     export lasting (until, voice) = match voice.driver
@@ -190,17 +209,28 @@ module Arrangements
         false => window (voices, lane, from, until)
 
     // Every sounding note makes exactly this block.
-    sounding (song, play, from, until) = Outcomes::carried (SendRenders::collect (play.sounding, \sound => SendRenders::window (sound, from, until, toFloat song.sampleRate)), \sounds => ok (play(sounding = sounds)))
+    sounding (song, play, from, until) = match play.sounding
+        [] => ok play
+        _ => Outcomes::carried (SendRenders::collect (play.sounding, \sound => SendRenders::window (sound, from, until, toFloat song.sampleRate)), \sounds => ok (play(sounding = sounds)))
 
     (** Advance one track over song frames `from` up to `until` into `buses`: notes due start sounding, each
         sounding note makes this block, each lane is summed and routed, and notes that have ended stop. *)
     export advanceWindow (song, buses, voice, play, from, until) = PatchVoices::named (voice.name, Outcomes::carried (begun (song, voice, play, until), \began =>
         Outcomes::carried (sounding (song, began, from, until), \next => mixedWindow (song, buses, voice, next, from, until))))
 
+    silentWindow (song, buses, voice, next) =
+        into = match BusMix::keys (song, voice.name)
+            true => buses(keys = listAppend buses.keys (Keyed(name = voice.name, samples = [])))
+            false => buses
+        ok (Advanced(play = next, buses = into, peak = 0.0))
+
     mixedWindow (song, buses, voice, next, from, until) =
         filled = length buses.left >= satSub until from && length buses.right >= satSub until from
-        lanes = toList (map (range (0, satAdd 2 (satMul 2 (length next.sends))), \lane => activeLane (next.sounding, lane, from, until, filled)))
-        Outcomes::carried (fed (song, buses, voice, next.sends, lanes), \into => ok (Advanced(play = next(sounding = filterList (next.sounding, \v => lasting (until, v))), buses = into, peak = level (voice, lanes))))
+        match filled && length next.sounding == 0
+            true => silentWindow (song, buses, voice, next)
+            false =>
+                lanes = toList (map (range (0, satAdd 2 (satMul 2 (length next.sends))), \lane => activeLane (next.sounding, lane, from, until, filled)))
+                Outcomes::carried (fed (song, buses, voice, next.sends, lanes), \into => ok (Advanced(play = next(sounding = filterList (next.sounding, \v => lasting (until, v))), buses = into, peak = level (voice, lanes))))
 
     // [DAW-TRANSPORT-OVERLOAD] The track's level after its fader and pan: the louder side's peak in this window.
     level (voice, lanes) = synth::TableMath::larger (Meters::peak (listGet lanes 0 ?: []) * ArrangeMath::scaled (voice.gain, ArrangeMath::balanceLeft voice.pan), Meters::peak (listGet lanes 1 ?: []) * ArrangeMath::scaled (voice.gain, ArrangeMath::balanceRight voice.pan))

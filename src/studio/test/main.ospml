@@ -636,7 +636,7 @@ pipeFixtures (root, command) =
     _p = writeFile "${root}/pipeline.sh" command
     _r = writeFile "${root}/run.sh" "#!/bin/sh\nexport FAIL_DEVICE=\"$1\" FAIL_RENDER=\"$2\"\ncmd=$(cat \"$3\")\nshift 3\nexec sh -c \"$cmd\" \"$@\"\n"
     _d = writeFile "${root}/render.sh" "#!/bin/sh\ni=0\nwhile [ \"$i\" -lt 8 ]; do printf 'block-%d\\n' \"$i\"; read -r ack || exit 2; [ \"$FAIL_RENDER\" = \"1\" ] && [ \"$i\" -eq 2 ] && exit 1; i=$((i+1)); done\n"
-    _w = writeFile "${root}/worker.sh" "#!/bin/sh\n[ \"$1\" = \"audio-device\" ] || exit 3\ni=0\nwhile read -r block; do j=0; while [ \"$j\" -lt 80 ]; do printf '{\"event\":\"audio.queue_empty\",\"count\":%d,\"acceptedFrames\":%d}\\n' \"$((i*80+j+1))\" \"$((i*160))\" >&2; j=$((j+1)); done; i=$((i+1)); [ \"$FAIL_DEVICE\" = \"1\" ] && [ \"$i\" -eq 2 ] && { printf '{\"event\":\"audio.failure\",\"message\":\"device disconnected\"}\\n' >&2; exit 1; }; printf '{\"status\":0,\"acceptedFrames\":%d,\"returnedFrames\":%d,\"queuedFrames\":0,\"channels\":2,\"emptyCallbacks\":%d,\"running\":true}\\n' \"$((i*160))\" \"$((i*160))\" \"$((i*80))\"; done\n"
+    _w = writeFile "${root}/worker.sh" "#!/bin/sh\n[ \"$1\" = \"audio-device\" ] || exit 3\ni=0; pending=\nwhile read -r block; do j=0; while [ \"$j\" -lt 80 ]; do printf '{\"event\":\"audio.queue_empty\",\"count\":%d,\"acceptedFrames\":%d}\\n' \"$((i*80+j+1))\" \"$((i*160))\" >&2; j=$((j+1)); done; i=$((i+1)); [ \"$FAIL_DEVICE\" = \"1\" ] && [ \"$i\" -eq 2 ] && { printf '{\"event\":\"audio.failure\",\"message\":\"device disconnected\"}\\n' >&2; exit 1; }; if [ \"$FAIL_DEVICE\" = 2 ] && [ \"$i\" -eq 3 ]; then pending=$i; continue; fi; for receipt in $pending \"$i\"; do printf '{\"status\":0,\"acceptedFrames\":%d,\"returnedFrames\":%d,\"queuedFrames\":0,\"channels\":2,\"emptyCallbacks\":%d,\"running\":true}\\n' \"$((receipt*160))\" \"$((receipt*160))\" \"$((receipt*80))\"; done; pending=; done\n"
     _x = daw::Shell::hosted (\() => daw::Shell::ran (20, "chmod +x ${daw::Shell::quoted "${root}/run.sh"} ${daw::Shell::quoted "${root}/render.sh"} ${daw::Shell::quoted "${root}/worker.sh"}"))
     root
 
@@ -664,6 +664,8 @@ livePipelineJourney step = match asked step
     [ui::Run _ given _ limit _ _, ui::Animate _] =>
         root = pipeFixtures ("${transportRoot ()}/pipe", listGet given 1 ?: "")
         pipeRun (root, "underruns", 0, 0, limit, true, "", "\"acceptedFrames\":1280")
+        // The device withholds its third receipt until the fourth packet arrives.
+        pipeRun (root, "overlap", 2, 0, limit, true, "", "\"acceptedFrames\":1280")
         pipeRun (root, "device-fail", 1, 0, limit, false, "device disconnected", "\"acceptedFrames\":160")
         pipeRun (root, "render-fail", 0, 1, limit, false, "", "\"acceptedFrames\":480")
     _ => countOf (step.requests, 2)
@@ -1131,6 +1133,7 @@ transportJourney () =
     streamsBars24 first
     livePipelineJourney first
     studioMetersJourney first.stepStore
+    forEachList ([32, 58, 64], \count => denseBusMetersJourney (first.stepStore, count))
     reductionJourney first.stepStore
     savedProject (song (), liveFolder ())
     busyPlay (first.stepStore, liveTicket ())

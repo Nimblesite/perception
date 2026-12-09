@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const [pluginFolder, scenario = 'dragonfly', mode = 'headless'] = process.argv.slice(2);
-assert(pluginFolder && ['dragonfly', 'tal', 'patch', 'latency'].includes(scenario), 'Pass the VST3 folder and dragonfly, tal, patch or latency');
+assert(pluginFolder && ['dragonfly', 'tal', 'patch', 'latency', 'song'].includes(scenario), 'Pass the VST3 folder and dragonfly, tal, patch, latency or song');
 assert(['headless', 'window'].includes(mode), 'Choose headless or window');
 const paired = scenario === 'patch';
 const reverbName = 'Dragonfly Room Reverb';
@@ -15,7 +15,7 @@ const output = join(root, 'target/pr-validation');
 mkdirSync(output, { recursive: true });
 const run = mkdtempSync(join(output, 'vst-spectrum-'));
 const profile = join(run, 'profile');
-mkdirSync(join(profile, '.studio'), { recursive: true });
+mkdirSync(join(profile, '.perception-studio'), { recursive: true });
 const preference = join(profile, '.perception-studio/vst3-folder');
 const emptyFolder = join(run, 'empty-plugins');
 mkdirSync(emptyFolder);
@@ -45,6 +45,10 @@ function edit(node, label, value) {
     press(node + ' ' + label);
     type(label, value);
 }
+function editModule(id, name, params) {
+    type('Module', id);
+    params.forEach(([label, value]) => edit(name + ' ' + id, label, value));
+}
 function playAndStop(frames) {
     press('Play Patch');
     wait('Playing the patch.');
@@ -61,8 +65,11 @@ function insert(name, id, node = 0) {
     add('vst:' + id);
     wait(name + ' ' + node);
 }
-press('Patch Controls');
-if (scenario === 'latency') {
+if (scenario !== 'song') press('Patch Controls');
+if (scenario === 'song') {
+    press('Play');
+    wait('Stopped');
+} else if (scenario === 'latency') {
     insert('CHOWTapeModel', 'ABCDEF019182FAEB43686F774A646F78');
     ['sine', 'stereo', 'split', 'mixer', 'stereo', 'stereo-output'].forEach(add);
     connect(1, 2);
@@ -72,9 +79,7 @@ if (scenario === 'latency') {
     connect(1, 4, 1);
     connect(4, 5);
     connect(5, 6);
-    type('Module', 4);
-    edit('Mixer 4', 'First input gain', 0.25);
-    edit('Mixer 4', 'Second input gain', 0.25);
+    editModule(4, 'Mixer', [['First input gain', 0.25], ['Second input gain', 0.25]]);
     audition();
 } else if (scenario === 'dragonfly') {
     const name = reverbName;
@@ -83,10 +88,7 @@ if (scenario === 'latency') {
     connect(1, 2);
     connect(2, 0);
     connect(0, 3);
-    type('Module', 0);
-    edit(name + ' 0', 'Early Level', 0);
-    edit(name + ' 0', 'Late Level', 0);
-    edit(name + ' 0', 'Dry Level', 1);
+    editModule(0, name, [['Early Level', 0], ['Late Level', 0], ['Dry Level', 1]]);
     audition();
     edit(name + ' 0', 'Dry Level', 0);
     audition();
@@ -129,10 +131,7 @@ if (scenario === 'latency') {
     connect(1, 0, 1);
     if (paired) {
         insert(reverbName, reverbId, 5);
-        type('Module', 5);
-        edit(reverbName + ' 5', 'Dry Level', 0.55);
-        edit(reverbName + ' 5', 'Late Level', 0.65);
-        edit(reverbName + ' 5', 'Decay', 0.45);
+        editModule(5, reverbName, [['Dry Level', 0.55], ['Late Level', 0.65], ['Decay', 0.45]]);
         connect(0, 5);
         connect(5, 4);
         wait('Cable 5:0 to 4:0');
@@ -156,16 +155,53 @@ if (scenario === 'latency') {
         playAndStop(mode === 'window' ? 960 : 85);
     }
 }
-function replay(name, actions) {
+function replay(name, actions, appArgs = ['--empty']) {
     const journey = join(run, name + '.json');
     writeFileSync(journey, JSON.stringify({ steps: actions }));
     execFileSync(process.env.FERROUI_HOST ?? resolve('src/studio/ferroui.sh'), [
         '--self-test', journey, run, ...(mode === 'headless' ? ['--headless'] : []), '--defer-processes', '--live-processes',
-        '--machine', 'src/osprey/packages/signal_flow/signal_flow.machine.json', '--empty', '--vst-worker', worker,
+        '--machine', resolve('src/osprey/packages/signal_flow/signal_flow.machine.json'), ...appArgs, '--vst-worker', worker,
     ], { stdio: 'inherit', timeout: 120000, env: { ...process.env, HOME: profile, CAPTURE: run,
         VST_WORKER: join(root, 'target/vst-worker/osprey-vst-worker') } });
 }
 
+const lines = file => readFileSync(file, 'utf8').trim().split('\n');
+if (scenario === 'song') {
+    const song = join(run, 'project.json');
+    const project = JSON.parse(readFileSync(process.env.PLAYBACK_SONG ?? 'src/studio/tracks/codex-version.json'));
+    const beats = 9 * (project.meterTop ?? 4) * 4 / (project.meterBottom ?? 4);
+    writeFileSync(song, JSON.stringify({ ...project, playhead: 0, endBeat: beats, loops: false }));
+    replay('song', steps, ['--song', song, '--renderer', resolve('target/daw/daw')]);
+    const sessions = lines(join(run, 'audio-device.order'));
+    assert.equal(sessions.length, 1);
+    const [device] = sessions;
+    const replies = readFileSync(device + '.out', 'utf8').trim();
+    assert(replies, 'Play ended before the device accepted any Master frames');
+    const receipt = JSON.parse(replies.split('\n').at(-1));
+    assert.equal(receipt.status, 0);
+    assert.equal(receipt.running, false);
+    assert.equal(receipt.returnedFrames, receipt.acceptedFrames);
+    const pcm = deviceAudio(device, true);
+    assert.equal(pcm.length, receipt.returnedFrames * 8);
+    renderWave(device, pcm, 'Live-Master.wav');
+    const beatFrames = 48000 * 60 / project.tempo;
+    assert(receipt.returnedFrames >= Math.ceil(beats * beatFrames), 'Device did not play nine bars');
+    let quietest = 1;
+    for (let beat = 0; beat < beats; beat += 0.25) {
+        const start = Math.floor(beat * beatFrames);
+        const end = Math.floor((beat + 0.25) * beatFrames);
+        for (const channel of [0, 1]) {
+            let energy = 0;
+            for (let i = start; i < end; ++i) energy += pcm.readFloatLE(i * 8 + channel * 4) ** 2;
+            const rms = Math.sqrt(energy / (end - start));
+            assert(rms > 0.001, 'Silent Master at beat ' + beat + ', channel ' + channel);
+            quietest = Math.min(quietest, rms);
+        }
+    }
+    console.log({ returnedFrames: receipt.returnedFrames, quietestRMS: quietest, emptyCallbacks: receipt.emptyCallbacks });
+    assert.equal(receipt.emptyCallbacks, 0, 'Live Master starved the audio device');
+    process.exit(0);
+}
 const pluginName = scenario === 'latency' ? 'CHOWTapeModel' : scenario === 'dragonfly' ? reverbName : 'TAL-NoiseMaker';
 replay('settings', [
     { invoke: 'Patch Controls' }, { gone: pluginName },
@@ -175,7 +211,6 @@ replay('settings', [
 assert.equal(readFileSync(preference, 'utf8'), resolve(pluginFolder));
 replay('journey', steps);
 
-const lines = file => readFileSync(file, 'utf8').trim().split('\n');
 function pluginPcm(line, latency) {
     const b = Buffer.from(line, 'hex');
     assert.equal(b.toString('ascii', 0, 4), 'OSV1');
@@ -229,7 +264,7 @@ function deviceAudio(device, drain) {
     }));
 }
 // Preserve the device's float WAV format while combining its blocks into one render.
-function renderWave(device, pcm) {
+function renderWave(device, pcm, filename = 'PerceptionModular-TAL-Dragonfly.wav') {
     const first = Buffer.from(lines(device + '.in')[0], 'hex');
     const data = first.indexOf('data');
     const fact = first.indexOf('fact');
@@ -241,7 +276,7 @@ function renderWave(device, pcm) {
     header.writeUInt32LE(header.length + pcm.length - 8, 4);
     header.writeUInt32LE(pcm.length / 8, fact + 8);
     header.writeUInt32LE(pcm.length, data + 4);
-    const path = join(run, 'PerceptionModular-TAL-Dragonfly.wav');
+    const path = join(run, filename);
     writeFileSync(path, Buffer.concat([header, pcm]));
     const rendered = readFileSync(path);
     assert.equal(rendered.length - 8, rendered.readUInt32LE(4));

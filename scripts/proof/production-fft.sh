@@ -31,14 +31,14 @@ cargo build --quiet --release --locked --manifest-path "$tools/reflect/Cargo.tom
 reflect() {
     local file
     local bodies=()
-    for file in "${source%/*}/delay_lines.ospml" "${source%/*}/fit_math.ospml" "${arrange%/*}/dial_math.ospml" "${arrange%/*}/canvas_geometry.ospml" "${arrange%/*}/timeline_geometry.ospml" "$arrange" "$table" "$waves" "$math" "$source" "$frames" "$strike" "$allpass" "${source%/*}/nonlinear_math.ospml" "$shaper" "$interpolation" "$phase_math" "$phase" "$grain_math" "$grain" "$streams"; do
+    for file in "${source%/*}/delay_lines.ospml" "${source%/*}/fit_math.ospml" "${arrange%/*}/dial_math.ospml" "${arrange%/*}/canvas_geometry.ospml" "${arrange%/*}/timeline_geometry.ospml" "${source%/*}/voice_math.ospml" "${source%/*}/physical_math.ospml" "${source%/*}/dynamics_math.ospml" "${source%/*}/wave_math.ospml" "${source%/*}/eq_math.ospml" "$arrange" "$table" "$waves" "$math" "$source" "$frames" "$strike" "$allpass" "${source%/*}/nonlinear_math.ospml" "$shaper" "$interpolation" "$phase_math" "$phase" "$grain_math" "$grain" "$streams"; do
         if [[ "$file" == "${1:-}" ]]; then file="$out/mutant.ospml"; fi
         bodies+=("$file")
     done
     "$reflector" "${bodies[@]}" > "$out/bodies"
     awk -v body="$out/bodies" '/^-- INSERT PRODUCTION BODIES$/ {while ((getline line < body) > 0) print line; next} {print}' \
         "$tools/ProductionFft.lean.in" > "$out/ProductionFft.lean"
-    cat "$tools/ProductionSpectral.lean.in" "$tools/ProductionTransform.lean.in" "$tools/ProductionWaveshaper.lean.in" >> "$out/ProductionFft.lean"
+    cat "$tools/ProductionSpectral.lean.in" "$tools/ProductionTransform.lean.in" "$tools/ProductionWaveshaper.lean.in" "$tools/ProductionDsp.lean.in" "$tools/ProductionControl.lean.in" >> "$out/ProductionFft.lean"
 }
 cd "$tools"
 lake build lean4export
@@ -68,7 +68,7 @@ for theorem in $SYNTHESIS_THEOREMS; do
         test "$result" = "PASS $name | axioms: none"
     done
 done
-for theorem in validatedTransformSchedule mixSuperposition mixPower panEqualPower panHardLeft negativeFrameRejected advertisedSizesAccepted shaperSymmetricInterval hardClipPositiveInterval tanhUpperPlateau upperClipRails wavefolderPair rotationComponents rotationUnitPower realSamplesConjugate addedDftBin grainAsrBoundarySamples grainAsrInterior windowedModulation windowedZeroIndex supportedTransformDepths transformSchedule overlapNecessary hannEnergyEighth hannEnergyQuarter delayPropagation delayFullTraversal heardTimeClamped dialMovement canvasGrabOffset macroLow macroHigh macroMonotone macroInRange envelopeSustain envelopeReleased stridedQuartet additiveSample additivePeriod rotationArithmetic combinedCorrect quartetCorrect conjugateComponents conjugateTwice combinedDftBins scaledComponents scaledDftBin rotationConjugate strikeDifference strikePeriodicNull allpassStateStep allpassFactoredStep allpassTransfer allpassSteadyMagnitude shaperBypass shaperMidpoint shaperQuotient shaperIntervalAverage shaperCurvePair shaperPrimitiveOffset shaperConstantSegment interpolationEndpoints interpolationInterior interpolationWeights interpolationConstant wavePulseZeroIndices phasePulse wavePulseSegments grainHannEndpoints grainHannInterior grainHannBoundarySamples overlapNormalization overlapReconstructs; do
+for theorem in validatedTransformSchedule mixSuperposition mixPower panEqualPower panHardLeft negativeFrameRejected advertisedSizesAccepted shaperSymmetricInterval hardClipPositiveInterval tanhUpperPlateau upperClipRails wavefolderPair rotationComponents rotationUnitPower realSamplesConjugate addedDftBin grainAsrBoundarySamples grainAsrInterior windowedModulation windowedZeroIndex supportedTransformDepths transformSchedule overlapNecessary hannEnergyEighth hannEnergyQuarter delayPropagation delayFullTraversal heardTimeClamped dialMovement canvasGrabOffset macroLow macroHigh macroMonotone macroInRange envelopeSustain envelopeReleased stridedQuartet additiveSample additivePeriod rotationArithmetic combinedCorrect quartetCorrect conjugateComponents conjugateTwice combinedDftBins scaledComponents scaledDftBin rotationConjugate strikeDifference strikePeriodicNull allpassStateStep allpassFactoredStep allpassTransfer allpassSteadyMagnitude shaperBypass shaperMidpoint shaperQuotient shaperIntervalAverage shaperCurvePair shaperPrimitiveOffset shaperConstantSegment interpolationEndpoints interpolationInterior interpolationWeights interpolationConstant wavePulseZeroIndices phasePulse wavePulseSegments grainHannEndpoints grainHannInterior grainHannBoundarySamples overlapNormalization overlapReconstructs svfConservation svfBandpassCircuit svfLowpassCircuit svfIntegratorEquilibrium svfIntegratorInvolution householderInvolution householderEnergyPreserving schroederAllpassClosedForm dampEndpointsAndDc dcBlockRejectsDc hilbertZeroCoeff shiftedQuadratureAxes coupledEnergyDecay lossDcAndBrightness waveguideDelayIdentity compressorBelowKnee compressorAboveKnee compressorLowerKneeJoin compressorUpperKneeJoin compressorMakeupUnity dynamicsEndpoints monoDownmixIdentities mixerLinearity playbackRateUnity panGainStereoLeft eqBellUnity eqAllPassMirror eqNotchSymmetric eqBandPassZeros eqFirstOrderComplementary eqTiltUnity timelineLaneStep timelineMeterEndpoints eqFlatUnity onePoleEquilibrium balanceCentreUnity excerptShiftInvariant heardSecondsStalled builtInVoiceSustain passBeatAndRangeEnd; do
     name="ProductionFft.$theorem"
     LEAN_PATH="$out:$lean_path" "$exporter" ProductionFft -- "$name" > "$out/$theorem.ndjson"
     for backend in gc arc wasm; do
@@ -152,6 +152,41 @@ reject_edit wavePulseSegments 's/breakpoint), second/breakpoint), first/' "$phas
 reject_edit grainHannInterior 's/last = duration - 1.0/last = duration/' "$grain"
 reject_edit overlapNormalization 's/8.0 [*] hop/4.0 * hop/' "$streams"
 reject_edit overlapReconstructs 's/sum + value [*] scale/sum - value * scale/' "$streams"
+reject_edit svfConservation 's/input - k [*] b - l/input - k * b + l/' "${source%/*}/voice_math.ospml"
+reject_edit svfBandpassCircuit 's/g [*] g [*] gainOne/g * gainOne/' "${source%/*}/voice_math.ospml"
+reject_edit svfLowpassCircuit 's/two + a2 [*] one + a3/two + a2 * one - a3/' "${source%/*}/voice_math.ospml"
+reject_edit svfIntegratorEquilibrium 's/2.0 [*] out - held/2.0 * out + held/' "${source%/*}/voice_math.ospml"
+reject_edit householderInvolution 's/value - floatDiv (2.0 [*] sum, count)/value - floatDiv (1.0 * sum, count)/' "${source%/*}/nonlinear_math.ospml"
+reject_edit householderEnergyPreserving 's/value - floatDiv (2.0 [*] sum, count)/value + floatDiv (2.0 * sum, count)/' "${source%/*}/nonlinear_math.ospml"
+reject_edit schroederAllpassClosedForm 's/delayed - gain [*] internal/delayed + gain * internal/' "${source%/*}/nonlinear_math.ospml"
+reject_edit dampEndpointsAndDc 's/(1.0 - damping) [*] input + damping [*] previous/(1.0 - damping) * input - damping * previous/' "${source%/*}/nonlinear_math.ospml"
+reject_edit dcBlockRejectsDc 's/input - previousInput + coefficient/input + previousInput + coefficient/' "${source%/*}/nonlinear_math.ospml"
+reject_edit hilbertZeroCoeff 's/coefficient [*] coefficient [*] (input + olderOutput) - olderInput/coefficient * coefficient * (input + olderOutput) + olderInput/' "${source%/*}/nonlinear_math.ospml"
+reject_edit shiftedQuadratureAxes 's/inPhase [*] cos (6.283185307179586 [*] phase) + quadrature/inPhase * cos (6.283185307179586 * phase) - quadrature/' "${source%/*}/nonlinear_math.ospml"
+reject_edit coupledEnergyDecay 's/cosine [*] real - sine [*] imag/cosine * real + sine * imag/' "${source%/*}/physical_math.ospml"
+reject_edit lossDcAndBrightness 's/0.5 [*] (1.0 - brightness)/0.5 * (1.0 + brightness)/' "${source%/*}/physical_math.ospml"
+reject_edit waveguideDelayIdentity 's/floatDiv (1.0 - a, 1.0 + a)/floatDiv (1.0 - a, 2.0 + a)/' "${source%/*}/physical_math.ospml"
+reject_edit compressorBelowKnee 's/2.0 [*] over < (-1.0) [*] knee/2.0 * over > (-1.0) * knee/' "${source%/*}/dynamics_math.ospml"
+reject_edit compressorUpperKneeJoin 's/2.0 [*] knee/4.0 * knee/' "${source%/*}/dynamics_math.ospml"
+reject_edit compressorMakeupUnity 's/(-1.0) [*] reduction/1.0 * reduction/' "${source%/*}/dynamics_math.ospml"
+reject_edit monoDownmixIdentities 's/(left + right) [*] 0.5/(left - right) * 0.5/' "${source%/*}/wave_math.ospml"
+reject_edit mixerLinearity 's/first [*] firstGain + second [*] secondGain/first * firstGain - second * secondGain/' "${source%/*}/wave_math.ospml"
+reject_edit playbackRateUnity 's/floatDiv (sourceRate, outputRate) [*] floatDiv (targetFrequency, rootFrequency)/floatDiv (sourceRate, outputRate) + floatDiv (targetFrequency, rootFrequency)/' "${source%/*}/wave_math.ospml"
+reject_edit panGainStereoLeft 's/distance >= 1.0/distance <= 1.0/' "${source%/*}/wave_math.ospml"
+reject_edit eqBellUnity 's/1.0 + al [*] a/1.0 - al * a/' "${source%/*}/eq_math.ospml"
+reject_edit eqAllPassMirror 's/1.0 - al, -2.0 [*] cos w, 1.0 + al/1.0 + al, -2.0 * cos w, 1.0 + al/' "${source%/*}/eq_math.ospml"
+reject_edit eqBandPassZeros 's/-1.0 [*] al/1.0 * al/' "${source%/*}/eq_math.ospml"
+reject_edit eqFirstOrderComplementary 's/normalised (1.0, -1.0, 0.0/normalised (1.0, 1.0, 0.0/' "${source%/*}/eq_math.ospml"
+reject_edit eqTiltUnity 's/a [*] k + 1.0, 1.0 - a [*] k/a * k + 1.0, a * k - 1.0/' "${source%/*}/eq_math.ospml"
+reject_edit timelineLaneStep 's/origin + index [*] height/origin - index * height/' "${arrange%/*}/timeline_geometry.ospml"
+reject_edit timelineMeterEndpoints 's/FitMath::clip (floatDiv (value, full), 0.0, 1.0) [*] width/FitMath::clip (floatDiv (value, full), 0.0, 1.0) * full/' "${arrange%/*}/timeline_geometry.ospml"
+reject_edit eqFlatUnity 's/treble [*] input + (mid - treble) [*] band/treble * input - (mid - treble) * band/' "$arrange"
+reject_edit onePoleEquilibrium 's/input + coefficient [*] (previous - input)/input + coefficient * (previous + input)/' "$arrange"
+reject_edit balanceCentreUnity 's/panLeft pan \/ panLeft 0.0/panLeft pan * panLeft 0.0/' "$arrange"
+reject_edit excerptShiftInvariant 's/start >= first/start > first/' "$arrange"
+reject_edit heardSecondsStalled 's/FitMath::clip (clock + elapsed, floatDiv (returned, rate), floatDiv (accepted, rate))/FitMath::clip (clock + elapsed, floatDiv (returned, rate), clock + elapsed)/' "${arrange%/*}/timeline_geometry.ospml"
+reject_edit builtInVoiceSustain 's/0.5 [*] velocity [*] gated/0.25 * velocity * gated/' "$arrange"
+reject_edit passBeatAndRangeEnd 's/finish > start/finish >= start/' "${arrange%/*}/timeline_geometry.ospml"
 # A source helper must never be silently interpreted as a primitive or as a
 # similarly named function from another module.
 reject_binding() {

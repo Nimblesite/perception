@@ -16,10 +16,15 @@ module MixView
 
     // A level meter `width` wide: the rail fills to the level heard while the song plays, with full scale
     // (0 dBFS) marked four fifths along, and its lamp at the end is lit red while the meter is held.
-    meter (editor, name, left, top, width) =
+    meter (editor, name, left, top, width) = sizedMeter (editor, name, left, top, width, 9.0)
+
+    sizedMeter (editor, name, left, top, width, span) =
+        thick = TimelineGeometry::busRailHeight span
+        lamp = FitMath::clip (7.0, 0.0, span)
+        mark = FitMath::clip (9.0, 0.0, span)
         heard = daw::Meters::of (editor.meters, name)
         level = ui::Pick::either (DawSession::phase editor == "Playing", heard.level, 0.0)
-        [TimelineView::box (left, top, width, 5.0, Scenes::rgb (52, 46, 84), 3), TimelineView::box (left, top, TimelineGeometry::meter (level, 1.25, width), 5.0, ui::Pick::either (heard.red, clipped (), TimelineView::lavender ()), 4), TimelineView::box (left + width * 0.8, top - 2.0, 1.0, 9.0, TimelineView::dim (), 5), TimelineView::box (left + width + 6.0, top - 1.0, 7.0, 7.0, ui::Pick::either (heard.red, clipped (), Scenes::rgb (52, 46, 84)), 4)]
+        [TimelineView::box (left, top, width, thick, Scenes::rgb (52, 46, 84), 3), TimelineView::box (left, top, TimelineGeometry::meter (level, 1.25, width), thick, ui::Pick::either (heard.red, clipped (), TimelineView::lavender ()), 4), TimelineView::box (left + width * 0.8, top - (mark - thick) / 2.0, 1.0, mark, TimelineView::dim (), 5), TimelineView::box (left + width + 6.0, top - (lamp - thick) / 2.0, lamp, lamp, ui::Pick::either (heard.red, clipped (), Scenes::rgb (52, 46, 84)), 4)]
 
     // [DAW-DYNAMICS] While the song plays, the decibels the bus compressor holds its bus down, to a tenth.
     reducing (editor, name) = match DawSession::phase editor == "Playing"
@@ -86,7 +91,9 @@ module MixView
             [tap] => Success(value = BeginSend(identity = tap.sendId))
             _ => Success(value = BrowseSends(offset = 0))
 
-    graphAt (editor, x, y) = synth::Outcomes::carried (daw::Projects::required (editor.song.tracks, editor.track, "Select a track first."), \voice =>
+    graphAt (editor, x, y) = stripAt (editor, x, y)
+
+    trackAt (editor, x, y) = synth::Outcomes::carried (daw::Projects::required (editor.song.tracks, editor.track, "Select a track first."), \voice =>
         match EditorView::areaAt (busAreas (editor, voice), x, y)
             0 => Success(value = OpenTrack(index = editor.track))
             1 => Success(value = BrowseBuses)
@@ -158,7 +165,33 @@ module MixView
 
     grid () = listConcat (mapList (toList (range (0, 37)), \i => TimelineView::box (711.0 + toFloat i * 20.0, 143.0, 1.0, 537.0, Scenes::rgb (30, 25, 44), 2))) (mapList (toList (range (0, 27)), \i => TimelineView::box (711.0, 143.0 + toFloat i * 20.0, 729.0, 1.0, Scenes::rgb (30, 25, 44), 2)))
 
-    side editor = ui::Lists::flatten [grid (), [TimelineView::box (710.0, 142.0, 1.0, 767.0, TimelineView::dim (), 3), TimelineView::box (711.0, 680.0, 729.0, 1.0, TimelineView::dim (), 3), label ("Signal flow", 736.0, 161.0, 19.0, TimelineView::ink (), 0), label ("BUS INSPECTOR", 738.0, 702.0, 11.0, TimelineView::dim (), 0)], picked editor]
+    side editor = ui::Lists::flatten [grid (), [TimelineView::box (710.0, 142.0, 1.0, 767.0, TimelineView::dim (), 3), TimelineView::box (711.0, 680.0, 729.0, 1.0, TimelineView::dim (), 3), label ("Signal flow", 736.0, 161.0, 19.0, TimelineView::ink (), 0), label ("BUS INSPECTOR", 738.0, 702.0, 11.0, TimelineView::dim (), 0)], busStrip editor, picked editor]
+
+    // [DAW-TRANSPORT-OVERLOAD] Every group bus's row in the strip above Master: its top and height.
+    busRow (editor, index) =
+        high = TimelineGeometry::busMixHeight (toFloat (length editor.song.buses))
+        top = TimelineGeometry::busMixY (toFloat index, high)
+        next = TimelineGeometry::busMixY (toFloat (satAdd index 1), high)
+        { top = top, high = next - top }
+
+    // One group bus's name and live meter, whichever track is selected.
+    busLane (editor, index, bus) =
+        lane = busRow (editor, index)
+        caption = match lane.high >= 20.0
+            true => label (bus.name, 1206.0, lane.top + 2.0, 11.0, TimelineView::dim (), 0)
+            false => label (bus.name, 1200.0, lane.top, FitMath::clip (lane.high, 0.0, 11.0), TimelineView::dim (), 2)
+        listPrepend (sizedMeter (editor, daw::Meters::busName bus.name, 1206.0, TimelineGeometry::busMeterY (lane.top, lane.high), 150.0, lane.high)) caption
+
+    busStrip editor = EditorView::indexed (editor.song.buses, [], \(bus, index) => busLane (editor, index, bus))
+
+    // Each bus row's hit area clears that bus's meter; rows never overlap.
+    stripAreas editor = EditorView::indexed (editor.song.buses, [], \(bus, index) =>
+        lane = busRow (editor, index)
+        [TimelineView::area ("Clear bus ${bus.name} level", 1200.0, lane.top, 176.0, lane.high, false)])
+
+    stripAt (editor, x, y) = match listGet editor.song.buses (EditorView::areaAt (stripAreas editor, x, y))
+        Success bus => Success(value = ClearMeter(name = daw::Meters::busName bus.name))
+        Error _ => trackAt (editor, x, y)
 
     picked editor = match listGet editor.song.tracks editor.track
         Error _ => []
@@ -210,7 +243,7 @@ module MixView
 
     (** Accessible row bounds for the mixer. *)
     export access editor = match listGet editor.song.tracks editor.track
-        Success voice => ui::Lists::flatten [rows editor, busAreas (editor, voice), sendAreas voice, meterAreas voice]
-        Error _ => rows editor
+        Success voice => ui::Lists::flatten [rows editor, busAreas (editor, voice), sendAreas voice, meterAreas voice, stripAreas editor]
+        Error _ => listConcat (rows editor) (stripAreas editor)
 
     rows editor = mapList (EditorView::indices editor.song.tracks, \index => TimelineView::area ("Mix track ${satAdd index 1}", 0.0, TimelineGeometry::mixY (toFloat index, height editor), 710.0, height editor, index == editor.track))

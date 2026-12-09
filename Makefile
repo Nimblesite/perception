@@ -3,7 +3,7 @@
 # osprey-native's hosts from brew or scoop. Recipes live in scripts/make/perception.mk.
 # Everyday targets have plain names; the rest start with `_`.
 RUN = $(MAKE) -f scripts/make/perception.mk BIN="$(shell scripts/osprey-compiler.sh)"
-RARE := studio-bundle synth-proofs perception-hunt perception-test synth synth-headless synth-vst synth-vst-ui synth-vst-ui-headless synth-vst-spectrum synth-vst-editors daw-models daw-render daw-play daw-playback-rate pocket-orchestra pocket-orchestra-headless
+RARE := studio-bundle synth-proofs ir-lean-proofs spectral-judge perception-hunt perception-test synth synth-headless synth-vst synth-vst-ui synth-vst-ui-headless synth-vst-spectrum synth-vst-editors daw-models daw-render daw-play daw-playback-rate daw-master-test pocket-orchestra pocket-orchestra-headless
 
 .PHONY: help packages studio lint test ci website $(addprefix _,$(RARE))
 

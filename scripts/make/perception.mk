@@ -2,6 +2,7 @@
 # scripts/osprey-version [REPO-SPLIT-DISTRIBUTION]: make -f scripts/make/perception.mk BIN=<osprey> <goal>.
 BIN ?= $(shell scripts/osprey-compiler.sh)
 UNAME_S := $(shell uname -s)
+DAW_MEMORY := $(if $(filter Darwin,$(UNAME_S)),gc,arc)
 DAW_MAKE = $(MAKE) -f scripts/make/perception.mk BIN="$(BIN)"
 
 .PHONY: synth-proofs perception-ci perception-lint perception-hunt canary perception-test synth synth-headless synth-vst daw-models studio daw-render daw-play \
@@ -24,13 +25,14 @@ canary:
 	$(if $(filter Windows_NT,$(OS)),,node scripts/make/daw-loop-switch.mjs target/daw/daw src/studio/tracks/elise-motif.json 0 2)
 	$(if $(filter Darwin,$(UNAME_S)),OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --smoke)
 
-## perception-lint: Every Perception project checked with warnings as errors (one check per core at once), and every Osprey source
+## perception-lint: Every Perception project checked with warnings as errors, and every Osprey source
 ##                  formatted: one warning or one unformatted file fails the build [CI-LINT]. scripts/lint.sh checks everything else.
 HUNT_DRIVERS := src/synth/hunt/wave:24 src/synth/hunt/worker:16 src/studio/hunt/project:3 src/studio/hunt/plugin:8 src/osc/hunt/packet:16 src/studio/hunt/osc:12
 # Heaviest first, so the longest checks start at once and the slowest bounds the step, not the last one queued.
-LINT_PROJECTS := src/studio/test src/studio/.osprey/build $(foreach driver,$(HUNT_DRIVERS),$(firstword $(subst :, ,$(driver)))) src/studio/render src/synth/tests src/synth src/osc/tests src/osc src/osprey/examples/pocket_orchestra/test src/osprey/examples/pocket_orchestra/kernel
+LINT_JOBS ?= $(if $(GITHUB_ACTIONS),$(shell getconf _NPROCESSORS_ONLN),1)
+LINT_PROJECTS := src/studio/test src/studio/.osprey/build $(foreach driver,$(HUNT_DRIVERS),$(firstword $(subst :, ,$(driver)))) src/studio/render src/synth/tests src/synth src/osc/tests src/osc src/osprey/examples/pocket_orchestra/test src/osprey/examples/pocket_orchestra/kernel scripts/proof/spectral src/proofs/ir/drive
 perception-lint: _studio-app
-	printf '%s\n' $(LINT_PROJECTS) | xargs -P $$(getconf _NPROCESSORS_ONLN) -I{} nice $(BIN) --check --warnings-as-errors {}
+	printf '%s\n' $(LINT_PROJECTS) | xargs -P $(LINT_JOBS) -I{} nice $(BIN) --check --warnings-as-errors {}
 	$(BIN) fmt --check src/osc src/synth $(STUDIO_SOURCES) src/osprey/examples/pocket_orchestra
 
 # Perception Studio is a registry project [REPO-SPLIT-DISTRIBUTION]: its packages are src/studio/osprey.toml's
@@ -106,6 +108,24 @@ _vst_worker_live_latency:
 SYNTHESIS_THEOREMS := weightedOverlapAdd travelingWavePropagation additivePeriod overlapNormalizationNecessary interpolatorFactor interpolatorEndpoints interpolatorConstant zeroPulseIndices hannEndpoints
 SYNTHESIS_THEOREMS += allpassMagnitude allpassRecurrence antiderivativeAverage antiderivativeOffset antiderivativeConstantCurve hannQuarterEnergy hannEighthEnergy
 SYNTHESIS_THEOREMS += radixTwoSplit radixTwoUpper realBinConjugate binAdditive binHomogeneous
+SYNTHESIS_THEOREMS += accumulatedPhaseDrift blockPhaseDrift accumulatorClosedForm blockPartitionExact blockLoopIsScan delayLineBlock shiftLineBlock chunkedTapExact anchoredRampPartition rampRunSplit waveguideHistoryTap stereoPacketSplit stereoFrameAt balancedMasterTail
+## ir-lean-proofs: [IR-LEAN] [SYNTH-RENDER-BLOCK] Theorems about the LLVM IR the released compiler emits for
+##                  Renderer::sooner, through Osprey's IR to Lean, replayed in Osprey's proof kernel (gc, arc, wasm,
+##                  no axioms); a mutated binary must lose its theorem. Needs Lean (elan), LLVM's MLIR tools and node.
+.PHONY: ir-lean-proofs
+ir-lean-proofs:
+	OSPREY_BIN="$(abspath $(BIN))" bash scripts/proof/ir-lean.sh
+
+## spectral-judge: [SYNTH-RENDER-BLOCK] Render every oscillator waveform through the per-sample and the block renderer
+##                  and judge both against the exact signal (40-digit phase, same polyBLEP shapes): error RMS, SNR,
+##                  error spectrum and spurious floor. A golden is an oracle only once proven; this says which output is right.
+.PHONY: spectral-judge
+spectral-judge:
+	mkdir -p target/spectral
+	$(BIN) build scripts/proof/spectral -o target/spectral/judge
+	nice target/spectral/judge > target/spectral/renders.txt
+	uv run -q --no-project --with numpy==2.3.5 --with mpmath==1.3.0 python -I scripts/proof/spectral/analyse.py target/spectral/renders.txt
+
 .PHONY: synth-proofs
 synth-proofs: export SYNTHESIS_THEOREMS := $(SYNTHESIS_THEOREMS)
 synth-proofs:
@@ -154,16 +174,21 @@ SONG_WAV = $(SONG_DIR)/song.wav
 daw-render: _daw-renderer
 	target/daw/daw "$(SONG)" "$(SONG_DIR)"
 
-# Shared song renderer for the interactive DAW and the offline bounce; ARC, as GC scans of the held mix tripled render time.
+# macOS ships the memory mode exercised by the real-device Play gate.
 .PHONY: _daw-renderer
 _daw-renderer:
 	mkdir -p target/daw
-	$(BIN) build src/studio/render --memory=arc -o target/daw/daw
+	$(BIN) build src/studio/render --memory=$(DAW_MEMORY) -o target/daw/daw
 
 ## daw-play: Play SONG's rendered WAV with afplay; it never renders (run daw-render first).
 daw-play:
 	@test -f "$(SONG_WAV)" || { echo "daw-play: $(SONG_WAV) is missing; run make _daw-render"; exit 1; }
 	timeout 3600 afplay "$(SONG_WAV)"
+
+## daw-master-test: Press Play in Studio and verify nine bars on both Master channels through the macOS device.
+.PHONY: daw-master-test
+daw-master-test: studio-bundle
+	FERROUI_HOST="$(CURDIR)/$(STUDIO_APP)/Contents/MacOS/ferroui-osprey-native" node src/toolchain/hosts/synth_vst/spectrum.mjs . song
 
 ## daw-playback-rate: Verify cold live rendering at 1.5× real time and report start time and longest block gap.
 DAW_RATE_RENDERER ?= target/daw-profile/rate-renderer
@@ -173,7 +198,7 @@ DAW_RATE_BEATS ?= 2
 .PHONY: daw-playback-rate
 daw-playback-rate:
 	mkdir -p target/daw-profile
-	nice -n 10 $(BIN) build src/studio/render --memory=arc -o "$(DAW_RATE_RENDERER)"
+	nice -n 10 $(BIN) build src/studio/render --memory=$(DAW_MEMORY) -o "$(DAW_RATE_RENDERER)"
 	node scripts/make/daw-playback-rate.mjs "$(DAW_RATE_RENDERER)" "$(DAW_RATE_SONG)" "$(DAW_RATE_FROM)" "$(DAW_RATE_BEATS)"
 
 .PHONY: synth-vst-ui synth-vst-ui-headless

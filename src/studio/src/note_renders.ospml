@@ -63,21 +63,27 @@ module NoteRenders
 
     bow (note, noteSpan, rate, capacity, pressure, brightness, depth, age) = synth::BowConfig(sampleRate = rate, frequency = ArrangeMath::vibrato (hertz note, age, depth, rate), decay = 0.6, brightness = brightness, position = 0.12, pressure = pressure, velocity = ArrangeMath::bowSpeed (note.velocity, age, noteSpan.gate, rate), capacity = capacity)
 
-    impulse (strength, frame) = match frame == 0
-        true => strength
-        false => 0.0
-
     voice (note, noteSpan, rate, tone, frequency, age) = synth::OperatorConfig(sampleRate = rate, frequency = frequency, shape = synth::DistortedPhase(breakpoint = ArrangeMath::bloomed (tone.breakpoint, age, tone.bloom, rate)), depth = 0.0, spread = 0.0, feedback = tone.feedback, amplitude = ArrangeMath::operatorLevel (note.velocity, age, noteSpan.gate, tone.attack, tone.release, rate))
 
     body (note, rate, hit, age) = synth::OperatorConfig(sampleRate = rate, frequency = ArrangeMath::swept (hertz note, hit.sweep, age, rate), shape = synth::PlainPhase, depth = 0.0, spread = 0.0, feedback = 0.0, amplitude = ArrangeMath::drumBody (note.velocity, hit.noise, age, hit.decay, rate))
 
     rattle (note, noteSpan, hit) = synth::ExciterConfig(strength = ArrangeMath::scaled (note.velocity, hit.noise), duration = noteSpan.total, interval = 0, excitation = synth::NoiseExcitation(colour = hit.colour))
 
-    operatorStep (note, noteSpan, rate, tone, upper, lower, run, frame) =
-        config = voice (note, noteSpan, rate, tone, upper, toFloat frame)
-        one = synth::PhaseOperators::next (config, run.held.one, 0.0, 0.0)
-        other = synth::PhaseOperators::next (config(frequency = lower), run.held.other, 0.0, 0.0)
-        ran (run, VoicePair(one = one.next, other = other.next), one.sample + other.sample)
+    // Keep phase and the two feedback samples in scalar locals until the block ends.
+    operatorScan (note, pair, rate, up, down, i, stop, p, q, lastP, olderP, lastQ, olderQ, samples) = match i >= stop
+        true =>
+            one = synth::OperatorState(phase = p, previous = lastP, older = olderP, sync = 0.0)
+            other = synth::OperatorState(phase = q, previous = lastQ, older = olderQ, sync = 0.0)
+            NoteRun(held = VoicePair(one = one, other = other), samples = samples, fault = "")
+        false =>
+            age = toFloat i
+            shape = synth::DistortedPhase(breakpoint = ArrangeMath::bloomed (pair.tone.breakpoint, age, pair.tone.bloom, rate))
+            a = pairedCarrier (shape, p, lastP, olderP, pair.tone.feedback)
+            b = pairedCarrier (shape, q, lastQ, olderQ, pair.tone.feedback)
+            gain = ArrangeMath::operatorLevel (note.velocity, age, pair.span.gate, pair.tone.attack, pair.tone.release, rate)
+            operatorScan (note, pair, rate, up, down, satAdd i 1, stop, synth::Waves::wrap (p + up), synth::Waves::wrap (q + down), a, lastP, b, lastQ, listAppend samples (gain * a + gain * b))
+
+    pairedCarrier (shape, phase, last, older, feedback) = synth::PhaseMath::carrier (synth::PhaseMath::modulated (synth::PhaseOperators::shaped (shape, phase), 0.0, 0.0, last, older, feedback))
 
     toneValid tone = tone.attack >= 0.001 && tone.attack <= 10.0 && tone.release >= 0.001 && tone.release <= 10.0 && tone.bloom >= 0.001 && tone.bloom <= 10.0 && abs tone.detune <= 100.0
 
@@ -92,7 +98,10 @@ module NoteRenders
                 Success(value = ActiveOperator(span = noteSpan, tone = tone, firstHz = first, secondHz = second, phases = VoicePair(one = synth::PhaseOperators::initial, other = synth::PhaseOperators::initial), sends = sends)))
 
     (** The operator pair's frames at note ages `first` up to `stop`, from its current state. *)
-    export operatorFrames (note, pair, rate, first, stop) = frames (first, stop, pair.phases, \(run, frame) => operatorStep (note, pair.span, rate, pair.tone, pair.firstHz, pair.secondHz, run, frame))
+    export operatorFrames (note, pair, rate, first, stop) =
+        one = pair.phases.one
+        other = pair.phases.other
+        operatorScan (note, pair, rate, pair.firstHz / rate, pair.secondHz / rate, first, stop, one.phase, other.phase, one.previous, one.older, other.previous, other.older, [])
 
     plucked (note, noteSpan, rate, capacity, brightness, decay) = synth::Outcomes::carried (PatchVoices::told (synth::Waveguides::configure (string (note, noteSpan, rate, capacity, brightness, decay, 0))), \config =>
         synth::Outcomes::carried (PatchVoices::told (synth::Waveguides::initial config), \guide =>
@@ -139,10 +148,6 @@ module NoteRenders
         Error why => run(fault = why)
         Success step => ran (run, Bowed(strand = step.next, capacity = capacity, pressure = pressure, brightness = brightness, depth = depth), step.sample)
 
-    modalStep (note, run, frame, bank, modes) = match PatchVoices::told (synth::ModalBanks::next (bank, modes, impulse (note.velocity, frame)))
-        Error why => run(fault = why)
-        Success step => ran (run, Rung(bank = bank, modes = step.next), step.sample)
-
     drumStep (note, rate, run, frame, toneState, burstState, noise, hit) =
         tone = synth::PhaseOperators::next (body (note, rate, hit, toFloat frame), toneState, 0.0, 0.0)
         burst = synth::Exciters::next (noise, burstState)
@@ -153,8 +158,16 @@ module NoteRenders
         true => match run.held
             Plucked guide burst capacity brightness decay => pluckStep (note, noteSpan, rate, run, frame, guide, burst, capacity, brightness, decay)
             Bowed string capacity pressure brightness depth => bowStep (note, noteSpan, rate, run, frame, string, capacity, pressure, brightness, depth)
-            Rung bank modes => modalStep (note, run, frame, bank, modes)
             Drummed tone burst noise hit => drumStep (note, rate, run, frame, tone, burst, noise, hit)
+            Rung _ _ => run(fault = "A modal instrument needs its block driver.")
 
     (** The built-in voice's frames at note ages `first` up to `stop`, from its current state. *)
-    export voiceFrames (note, built, rate, first, stop) = frames (first, stop, built.current, \(run, frame) => voiceStep (note, built.span, rate, run, frame))
+    export voiceFrames (note, built, rate, first, stop) = match built.current
+        Rung bank modes =>
+            input = match first == 0
+                true => [note.velocity]
+                false => []
+            match PatchVoices::told (synth::ModalBanks::block (bank, modes, input, max 0 (satSub stop first)))
+                Success result => NoteRun(held = Rung(bank = bank, modes = result.next), samples = result.samples, fault = "")
+                Error why => NoteRun(held = built.current, samples = [], fault = why)
+        _ => frames (first, stop, built.current, \(run, frame) => voiceStep (note, built.span, rate, run, frame))

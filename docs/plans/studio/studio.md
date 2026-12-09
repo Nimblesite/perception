@@ -66,6 +66,13 @@ The project is one graph of cables and a patch is a subgraph of it: tracks, buse
 - [ ] **Resizing never changes the zoom**: one scene unit is one point at 100% zoom on every page, the scene drawn unscaled by the host (or the region's size in points given to the app) and every page laid out from the region's width and height instead of 1440 × 940; only the user's zoom commands change the scale.
 - [ ] **Song pages use the whole window**: the Timeline and Bus routing pages lay out to the region's real width and height (more lanes, a taller roll and routing table), replacing the fixed widths and heights in `timeline_view.ospml`, `header_view.ospml`, `timeline_geometry.ospml` and `mix_view.ospml` with values measured from the viewport; a window smaller than the page scrolls instead of cutting it off.
 - [ ] **The patch canvas pans and zooms**: drag on empty canvas or two-finger scroll pans, pinch or Cmd-wheel zooms, Zoom to Fit shows the whole patch; needs the wheel and pinch events the host does not send yet.
+- [ ] **Visible zoom and pan controls ([DAW-ZOOM-PAN-CONTROLS])**. The patch canvas, the Timeline lanes and the piano roll each need:
+  - an on-surface zoom bar: −, the zoom percentage, + and Fit;
+  - scrollbars on both axes;
+  - panning by dragging empty canvas;
+  - the zoom kept per project and per patch.
+
+  None of this exists today: the Airlock hatch patch window of 2026-12-08 cuts its modules off at the right edge with no way to reach them. A journey test must zoom, fit and pan each surface with the controls alone and assert that the modules and notes that were off-screen come into view.
 - [ ] **Lists and lanes scroll**: lanes one row at a time with the wheel (the scrollbar already does), and the track list, lanes and routing table scroll with the wheel when they hold more rows than fit.
 - [ ] **Timeline zoom**: pinch, Cmd-wheel, Zoom to Selection, dragging the song strip's frame, row height with Alt, the piano roll's own zoom, zoom kept per project (Zoom In, Out and Fit with keys in all three keymaps are built) [DAW-TIMELINE-ZOOM].
 - [ ] A journey test at three window shapes (wide, square, tall) asserts each page's body reaches the bottom of its region and a module dragged to the bottom edge lands there.
@@ -186,7 +193,7 @@ Profiled with `sample` at 1 ms through `daw-profile`, which returns with osprey-
 
 - [ ] A song with basic tracks and routing renders in at most a fifth of its length and no project in `tracks/` takes more than half (Phosphor Drift: 5.4× its length; bowed, additive, pitchShifter and spectral are the first kernels to optimise) [DAW-PERF-RENDER].
 - [ ] Bars 9 and 10 of the codex project (`target/daw/daw tracks/codex-version.json <out> 32 8`, ARC) render in under 14 s (today 36 s) [DAW-PERF-RENDER].
-- [ ] Block kernels for oscillator, filter, gain, mixer and output, bit-identical to the reference renderer, which stays as the oracle; then the remaining kernels and the daw player rendering through blocks [SYNTH-RENDER-BLOCK].
+- [ ] Block kernels for oscillator, filter, gain, mixer and output, judged against the exact signal, not the per-sample renderer: closed-form phase is proved to drift once per block instead of once per sample (`accumulatedPhaseDrift`, `blockPhaseDrift`); kernels that run the same float operations in the same order are proved identical; goldens are regenerated from the more exact output; then the remaining kernels and the daw player rendering through blocks [SYNTH-RENDER-BLOCK].
 - [ ] States kept in schedule order and folded, so one node costs one state; `RenderInputs::parameter`, `input`, `held` and `Graphs::node` resolved once per block into the plan; `Renderer::finished` finds the sink once per render, collects a block's samples in one builder and meters once per block; `daw::BusMix` and `Arrangements::bused` fold into a builder once per side; before and after times reported.
 - [ ] Ring delay lines: a `FloatBuffer` primitive in C with a checked index, behind a `Result` (an Osprey list has no in-place update).
 

@@ -2,7 +2,12 @@
 
 **Perception:** the transparent modular DAW in Osprey: Perception Studio (DAW + modular patch editor), song renderer, FerroUI host, Perception Modular (isolated VST3 worker), website. 🌐 <https://perceptionsynth.studio/>
 
-- 🎼🚫 **Music is hand-written.** ❌ generate notes, patterns, arrangements or project files with a script, loop or generator; every note of a song in `src/studio/tracks/` is composed and written by hand
+## 📐 Formal verification first
+- ✅ **Prove it** in [Osprey's proof kernel](https://www.ospreylang.dev/docs/proofs/formal-verification/) (`make _synth-proofs`, no axioms); compiled code via [IR→Lean](https://www.ospreylang.dev/spec/irtolean/) (`make _ir-lean-proofs`). Tests cover only what proofs can't
+- 🎯 **Goldens are change detectors, not oracles**, until proven. Judge changed output against the exact signal (spectral analysis, exact arithmetic, proofs); keep the more correct, regenerate the golden. ❌ revert code to match a golden
+
+## 🎛️ Project
+- 🎼🚫 **Music is hand-written.** ❌ generate notes, patterns, arrangements or project files with a script, loop or generator; every note of a song in `src/studio/tracks/` is composed and written by hand. use music models with ollama that are good at writing music
 - 🎚️ `@osprey/synth` lives here (`src/synth`); `@osprey/signal-flow` is osprey-native's, fetched from the registry (`scripts/packages/osprey.lock`)
 - 🧪 `make ci` = compiler, canary, website. `make test` = the canary: Studio's host-free journeys, ARC song renderer
 - 🚫 **GPUI is banned. FerroUI is the only legal UI host** [DAW-HOST-FERROUI]: no GPUI host, build, test, script or fallback, ever. FerroUI comes from osprey-native's release (`brew trust --formula nimblesite/tap/osprey nimblesite/tap/osprey-pkg nimblesite/tap/osprey-native`, then `brew install nimblesite/tap/osprey-native` / `scoop install osprey-native`, then `osprey-native run --host ferroui`): hosts are kits, never packages
@@ -20,7 +25,7 @@
 - 🎛️ Here: [audio synthesis](https://perceptionsynth.studio/learn/) · [reactive signals](https://www.ospreylang.dev/docs/reactive-signals/)
 
 ## 🏗️ Workspace
-- 📍 Builds run from this checkout alone: the released compiler (`scripts/osprey-compiler.sh`), registry packages laid into the gitignored `src/osprey/packages` (`make packages`), hosts from brew/scoop. ❌ clone, overlay or copy ospreylang. Sole exception until ospreylang ships a proof kit: `make _synth-proofs` fetches the pinned proof kernel and `osprey-syntax`
+- 📍 Builds run from this checkout alone: the released compiler (`scripts/osprey-compiler.sh`), registry packages laid into the gitignored `src/osprey/packages` (`make packages`), hosts from brew/scoop. ❌ clone, overlay or copy ospreylang. Sole exception until ospreylang ships a proof kit: `make _synth-proofs` and `make _ir-lean-proofs` fetch the pinned proof kernel, `osprey-syntax` and IR to Lean
 - 🎯 `make help` first. 3–7 everyday targets in `Makefile`; rarely used ones start with `_` (`make _synth-vst` runs that recipe from `scripts/make/perception.mk`)
 - 🐤 `make test` (`perception.mk canary`) = what ospreylang's CI runs from this repo's `main` on Linux, macOS and Windows. 🔴 Canary broken → fix it here on `main` first
 - 🚨 **Released Osprey only** [REPO-SPLIT-DISTRIBUTION] (`docs/specs/ci/osprey-distribution.md`): packages come ONLY from the standard package manager (`osprey-pkg`, packages-api). Hosts come ONLY from brew and scoop (`osprey-native` and its kits). ❌ the compiler tarball's bundled registry, the `packages` kit, or any checkout or copy of ospreylang or osprey-native

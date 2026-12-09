@@ -275,4 +275,252 @@ theorem binHomogeneous {α ι : Type} (add mul : α → α → α) (zero z gain 
     simp only [bin, ih, dist]
     rw [← assoc z gain, comm z gain, assoc]
 
+/-- [SYNTH-RENDER-BLOCK] `n` copies of a per-step error bound `u`, summed. -/
+def copies {α : Type} (add : α → α → α) (zero u : α) : Nat → α
+  | 0 => zero
+  | n + 1 => add (copies add zero u n) u
+
+/-- The total error after `n` steps, each adding its own rounding error `δ k`. -/
+def drift {α : Type} (add : α → α → α) (zero : α) (δ : Nat → α) : Nat → α
+  | 0 => zero
+  | n + 1 => add (drift add zero δ n) (δ n)
+
+/-- [SYNTH-RENDER-BLOCK] Rounding drift of the per-sample phase accumulator `phase := wrap (phase + step)`
+    (Higham, Accuracy and Stability of Numerical Algorithms, 2nd ed., §2.2 and §4.2: recursive summation).
+    The wrap subtracts an integer exactly (Sterbenz), so each sample adds exactly one rounding error
+    `δ k` with `size (δ k) ≤ u`. After `n` samples the phase can be up to `n` copies of `u` off: the bound grows
+    with the length of the song. -/
+theorem accumulatedPhaseDrift {α : Type} (add : α → α → α) (zero u : α) (size : α → α)
+    (le : α → α → Prop) (trans : ∀ a b c, le a b → le b c → le a c)
+    (triangle : ∀ a b, le (size (add a b)) (add (size a) (size b)))
+    (monotone : ∀ a b c d, le a b → le c d → le (add a c) (add b d))
+    (sizeZero : le (size zero) zero) (δ : Nat → α) (rounding : ∀ k, le (size (δ k)) u) (n : Nat) :
+    le (size (drift add zero δ n)) (copies add zero u n) := by
+  induction n with
+  | zero => exact sizeZero
+  | succ n ih => exact trans _ _ _ (triangle _ _) (monotone _ _ _ _ ih (rounding n))
+
+/-- [SYNTH-RENDER-BLOCK] Rounding error of the block renderer's closed-form phase `wrap (start + i * step)`.
+    Sample `i` of block `j` is off by the drift its block start carried in (one rounding `carry k` per earlier
+    block, each at most `c`), plus this sample's own rounded product (at most `m`) and rounded sum (at most `r`).
+    Nothing depends on `i`: inside a block the error never builds up, and between blocks it grows once per
+    block, not once per sample. -/
+theorem blockPhaseDrift {α : Type} (add : α → α → α) (zero c m r : α) (size : α → α)
+    (le : α → α → Prop) (trans : ∀ a b c, le a b → le b c → le a c)
+    (triangle : ∀ a b, le (size (add a b)) (add (size a) (size b)))
+    (monotone : ∀ a b c d, le a b → le c d → le (add a c) (add b d))
+    (sizeZero : le (size zero) zero) (carry : Nat → α) (carried : ∀ k, le (size (carry k)) c)
+    (product sum : α) (multiplied : le (size product) m) (added : le (size sum) r) (block : Nat) :
+    le (size (add (drift add zero carry block) (add product sum))) (add (copies add zero c block) (add m r)) :=
+  trans _ _ _ (triangle _ _)
+    (monotone _ _ _ _ (accumulatedPhaseDrift add zero c size le trans triangle monotone sizeZero carry carried block)
+      (trans _ _ _ (triangle _ _) (monotone _ _ _ _ multiplied added)))
+
+/-- The per-sample phase accumulator before rounding: `n` additions of `step` to `start`. -/
+def accumulate {α : Type} (add : α → α → α) (step start : α) : Nat → α
+  | 0 => start
+  | n + 1 => add (accumulate add step start n) step
+
+/-- [SYNTH-RENDER-BLOCK] In exact arithmetic the accumulator is the closed form: adding `step` `n` times
+    to `start` is `start + n * step`. The per-sample renderer and the block renderer aim at one ideal phase,
+    so every difference between their outputs is rounding (bounded by the two drift theorems above). -/
+theorem accumulatorClosedForm {α : Type} (add : α → α → α) (zero step start : α)
+    (rightZero : ∀ a, add a zero = a) (assoc : ∀ a b c, add (add a b) c = add a (add b c)) (n : Nat) :
+    accumulate add step start n = add start (copies add zero step n) := by
+  induction n with
+  | zero => exact (rightZero start).symm
+  | succ n ih => exact (congrArg (fun q => add q step) ih).trans (assoc start (copies add zero step n) step)
+
+/-- `B + i` steps are `B` steps followed by `i` steps. -/
+theorem copiesSplit {α : Type} (add : α → α → α) (zero step : α)
+    (rightZero : ∀ a, add a zero = a) (assoc : ∀ a b c, add (add a b) c = add a (add b c)) (B i : Nat) :
+    copies add zero step (B + i) = add (copies add zero step B) (copies add zero step i) := by
+  induction i with
+  | zero => exact (rightZero _).symm
+  | succ i ih => exact (congrArg (fun q => add q step) ih).trans (assoc _ _ step)
+
+/-- [SYNTH-RENDER-BLOCK] Block size never changes the ideal signal: sample `i` of the block that starts
+    `B` samples in, `(start + B * step) + i * step`, is sample `B + i` of one long block. -/
+theorem blockPartitionExact {α : Type} (add : α → α → α) (zero step start : α)
+    (rightZero : ∀ a, add a zero = a) (assoc : ∀ a b c, add (add a b) c = add a (add b c)) (B i : Nat) :
+    add (add start (copies add zero step B)) (copies add zero step i) =
+      add start (copies add zero step (B + i)) :=
+  (assoc start _ _).trans (congrArg (add start) (copiesSplit add zero step rightZero assoc B i).symm)
+
+/-- The reference renderer's view of a stateful kernel: one `step` per sample, each output in order. -/
+def scan {σ β γ : Type} (step : σ → β → σ × γ) : σ → List β → σ × List γ
+  | held, [] => (held, [])
+  | held, x :: xs => ((scan step (step held x).1 xs).1, (step held x).2 :: (scan step (step held x).1 xs).2)
+
+/-- The block renderer's loop: thread the state through the block, appending each output. -/
+def blockLoop {σ β γ : Type} (step : σ → β → σ × γ) : σ → List γ → List β → σ × List γ
+  | held, done, [] => (held, done)
+  | held, done, x :: xs => blockLoop step (step held x).1 (done ++ [(step held x).2]) xs
+
+theorem appendNil {γ : Type} : ∀ (xs : List γ), xs ++ [] = xs
+  | [] => rfl
+  | x :: xs => congrArg (List.cons x) (appendNil xs)
+
+theorem appendAssoc {γ : Type} : ∀ (xs ys zs : List γ), (xs ++ ys) ++ zs = xs ++ (ys ++ zs)
+  | [], _, _ => rfl
+  | x :: xs, ys, zs => congrArg (List.cons x) (appendAssoc xs ys zs)
+
+/-- [SYNTH-RENDER-BLOCK] The block loop is the per-sample scan, for ANY step and any arithmetic: same state
+    out, same samples in the same order. A block kernel that calls the reference's own per-sample operations
+    in the reference's order (the filter's `VoiceMath` integrators, the modal bank's coupled form) is
+    therefore bit-identical to the per-sample renderer, IEEE rounding included. -/
+theorem blockLoopIsScan {σ β γ : Type} (step : σ → β → σ × γ) :
+    ∀ (xs : List β) (held : σ) (done : List γ),
+      blockLoop step held done xs = ((scan step held xs).1, done ++ (scan step held xs).2)
+  | [], held, done => congrArg (Prod.mk held) (appendNil done).symm
+  | x :: xs, held, done =>
+    (blockLoopIsScan step xs (step held x).1 (done ++ [(step held x).2])).trans
+      (congrArg (Prod.mk _) (appendAssoc done [(step held x).2] _))
+
+/-- [SYNTH-RENDER-BLOCK] One sample of a delay line holding `line`: play its oldest sample, append the input. -/
+def delayStep {α : Type} : List α → α → List α × α
+  | [], x => ([], x)
+  | h :: t, x => (t ++ [x], h)
+
+/-- The first `n` samples. -/
+def takeN {α : Type} : Nat → List α → List α
+  | 0, _ => []
+  | _ + 1, [] => []
+  | n + 1, x :: xs => x :: takeN n xs
+
+/-- All but the first `n` samples. -/
+def dropN {α : Type} : Nat → List α → List α
+  | 0, xs => xs
+  | _ + 1, [] => []
+  | n + 1, _ :: xs => dropN n xs
+
+/-- [SYNTH-RENDER-BLOCK] `BlockKernels::delayBlock` is the per-sample delay line, exactly: a block plays the
+    first `n` samples of the held line followed by its input, and keeps the rest. Holds for every line length
+    (an empty line passes the input through) and every block size, so block splits never change a delay. -/
+theorem delayLineBlock {α : Type} : ∀ (xs line : List α),
+    scan delayStep line xs = (dropN xs.length (line ++ xs), takeN xs.length (line ++ xs))
+  | [], line => congrArg (fun s => (s, ([] : List α))) (appendNil line).symm
+  | x :: xs, [] => congrArg (fun p => (p.1, x :: p.2)) (delayLineBlock xs [])
+  | x :: xs, h :: t =>
+    (congrArg (fun p => (p.1, h :: p.2)) (delayLineBlock xs (t ++ [x]))).trans
+      (congrArg (fun l => (dropN xs.length l, h :: takeN xs.length l)) (appendAssoc t [x] xs))
+
+/-- [SYNTH-RENDER-BLOCK] Indexing a list at offset `n`, returning `none` past the end. -/
+def atN {α : Type} : List α → Nat → Option α
+  | [], _ => none
+  | x :: _, 0 => some x
+  | _ :: xs, n + 1 => atN xs n
+
+/-- One per-sample delay-line shift: discard the oldest sample and append the new write. -/
+def shiftOne {α : Type} : List α → α → List α
+  | [], _ => []
+  | _ :: t, w => t ++ [w]
+
+/-- `n` per-sample shifts in sequence, writing each sample of `ws` in order. -/
+def shiftMany {α : Type} : List α → List α → List α
+  | line, [] => line
+  | line, w :: ws => shiftMany (shiftOne line w) ws
+
+theorem dropNPrefix {α : Type} : ∀ (xs ys : List α), dropN xs.length (xs ++ ys) = ys
+  | [], _ => rfl
+  | _ :: xs, ys => dropNPrefix xs ys
+
+theorem atNPrefix {α : Type} : ∀ (xs : List α) (x : α) (ys : List α),
+    atN (xs ++ x :: ys) xs.length = some x
+  | [], _, _ => rfl
+  | _ :: xs, x, ys => atNPrefix xs x ys
+
+theorem shiftManyDrop {α : Type} : ∀ (ws line : List α),
+    shiftMany line ws = dropN ws.length (line ++ ws)
+  | [], line => (appendNil line).symm
+  | _ :: ws, [] => shiftManyDrop ws []
+  | w :: ws, _ :: t =>
+    (shiftManyDrop ws (t ++ [w])).trans (congrArg (dropN ws.length) (appendAssoc t [w] ws))
+
+/-- [SYNTH-RENDER-BLOCK] `BlockInstrumentKernels::shiftLine` is `ws.length` per-sample shifts: when a chunk
+    is no longer than the delay line (`line = dropped ++ kept` with `ws.length = dropped.length`), shifting
+    once at the end of the chunk gives the exact same line as shifting on every sample. -/
+theorem shiftLineBlock {α : Type} (dropped kept ws : List α) (same : ws.length = dropped.length) :
+    shiftMany (dropped ++ kept) ws = kept ++ ws := by
+  rw [shiftManyDrop, same, appendAssoc, dropNPrefix]
+
+/-- [SYNTH-RENDER-BLOCK] `BlockInstrumentKernels::tapAt` is the per-sample delay tap: after `ws.length`
+    shifts of `line = dropped ++ mid ++ x :: tail` (with `ws.length = dropped.length`), reading index
+    `mid.length` of the shifted line returns `some x` — the exact same sample as reading index
+    `(dropped ++ mid).length` of the unshifted line, for every chunk write sequence `ws`. That makes
+    chunked `Reverb`, `Waveguide`, `Bowed`, `FractionalDelay`, and `StrikeComb` bit-exact. -/
+theorem chunkedTapExact {α : Type} (dropped mid tail ws : List α) (x : α)
+    (same : ws.length = dropped.length) :
+    atN (shiftMany ((dropped ++ mid) ++ x :: tail) ws) mid.length =
+      atN ((dropped ++ mid) ++ x :: tail) (dropped ++ mid).length := by
+  have shifted : shiftMany ((dropped ++ mid) ++ x :: tail) ws = mid ++ x :: (tail ++ ws) := by
+    rw [appendAssoc, shiftLineBlock dropped (mid ++ x :: tail) ws same, appendAssoc]
+    rfl
+  rw [shifted, atNPrefix mid x (tail ++ ws), atNPrefix (dropped ++ mid) x tail]
+
+-- [SYNTH-RENDER-BLOCK] An anchored ramp: frame k of a block that starts `frames` into the ramp sits at
+-- `pos (frames + k)`, so blocks of any sizes play the same positions as one block.
+def rampRun {α : Type} (pos : Nat → α) : Nat → Nat → List α
+  | _, 0 => []
+  | s, n + 1 => pos s :: rampRun pos (s + 1) n
+
+theorem anchoredRampPartition {α : Type} (pos : Nat → α) (frames a k : Nat) :
+    pos ((frames + a) + k) = pos (frames + (a + k)) :=
+  congrArg pos (Nat.add_assoc frames a k)
+
+theorem rampRunSplit {α : Type} (pos : Nat → α) :
+    ∀ (a b s : Nat), rampRun pos s (a + b) = rampRun pos s a ++ rampRun pos (s + a) b
+  | 0, b, s => by rw [Nat.zero_add, Nat.add_zero]; rfl
+  | a + 1, b, s => by
+    rw [Nat.add_right_comm a 1 b]
+    show pos s :: rampRun pos (s + 1) (a + b) = pos s :: (rampRun pos (s + 1) a ++ rampRun pos (s + (a + 1)) b)
+    rw [rampRunSplit pos a b (s + 1), Nat.add_assoc s 1 a, Nat.add_comm 1 a]
+
+/-- Looking up a sample in a trimmed history is the same read at an absolute offset. -/
+theorem tapAfterDrop {α : Type} : ∀ (n j : Nat) (xs : List α),
+    atN (dropN n xs) j = atN xs (n + j)
+  | 0, j, xs => by rw [Nat.zero_add]; rfl
+  | _ + 1, _, [] => rfl
+  | n + 1, j, _ :: xs => by
+    rw [Nat.succ_add]
+    exact tapAfterDrop n j xs
+
+/-- [SYNTH-RENDER-BLOCK] At EVERY sample in the block, the waveguide's combined history
+    reads exactly the per-sample FIFO tap, even after several wraps. Instantiating at both
+    interpolation endpoints gives the same pair of samples for the tuned and pickup taps. -/
+theorem waveguideHistoryTap {α : Type} (line writes : List α) (tap : Nat) :
+    atN (shiftMany line writes) tap = atN (line ++ writes) (writes.length + tap) := by
+  rw [shiftManyDrop, tapAfterDrop]
+
+/-- Serialize the two PCM sample words of each Master frame in device order. -/
+def stereoWords {α : Type} : List (α × α) → List α
+  | [] => []
+  | (l, r) :: xs => l :: r :: stereoWords xs
+
+/-- [DAW-TRANSPORT-LIVE] Every split of Master into device packets preserves both channels
+    and all their sample words in order. The split may fall on any frame. -/
+theorem stereoPacketSplit {α : Type} : ∀ (xs ys : List (α × α)),
+    stereoWords (xs ++ ys) = stereoWords xs ++ stereoWords ys
+  | [], _ => rfl
+  | (l, r) :: xs, ys => congrArg (List.cons l) (congrArg (List.cons r) (stereoPacketSplit xs ys))
+
+/-- [DAW-TRANSPORT-LIVE] After any number of stereo frames, the next frame's two words
+    occupy exactly the two offsets inspected by the live Master regression. -/
+theorem stereoFrameAt {α : Type} : ∀ (xs ys : List (α × α)) (l r : α),
+    atN (stereoWords (xs ++ (l, r) :: ys)) (xs.length * 2) = some l ∧
+    atN (stereoWords (xs ++ (l, r) :: ys)) (xs.length * 2 + 1) = some r
+  | [], _, _, _ => ⟨rfl, rfl⟩
+  | (_, _) :: xs, ys, l, r => by
+    simp only [List.length_cons, Nat.succ_mul]
+    exact stereoFrameAt xs ys l r
+
+/-- Given a half-packet and its one-bit remainder, balancing the tail preserves its
+    frame count and bounds both packets, including odd-length tails. -/
+theorem balancedMasterTail (half block q r : Nat) (lo : half ≤ q) (hi : q < block) (bit : r ≤ 1) :
+    q + (q + r) = 2 * q + r ∧ half ≤ q ∧ q + r ≤ block ∧
+    q ≤ q + r ∧ q + r ≤ q + 1 := by
+  rw [Nat.two_mul, Nat.add_assoc]
+  exact ⟨rfl, lo, Nat.le_trans (Nat.add_le_add_left bit q) hi,
+    Nat.le_add_right q r, Nat.add_le_add_left bit q⟩
+
 end Synthesis

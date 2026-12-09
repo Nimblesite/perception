@@ -33,8 +33,16 @@ module Shifters
     *)
     export configure config = Outcomes::requiring (Ranges::audioRate config.sampleRate && Ranges::within (config.shift, -5000.0, 5000.0) && Ranges::within (config.mix, 0.0, 1.0), \() => config, InvalidConfiguration(detail = "Invalid shifter rate, shift or mix."))
 
-    // Section memory: input = x[n-1], older = x[n-2], output = y[n-1], oldest = y[n-2].
-    section (coefficient, held, input) =
+    (** Advance one second-order Hilbert allpass section by one sample [SYNTH-ADVANCED-NONLINEAR].
+    # Examples
+    ```osprey
+    print "${(Shifters::stepSection (0.5, HilbertSection(input = 0.0, older = 0.0, output = 0.0, oldest = 0.0), 1.0)).output}"
+    ```
+    ```output
+    0.25
+    ```
+    *)
+    export stepSection (coefficient, held, input) =
         value = NonlinearMath::hilbert (coefficient, input, held.older, held.oldest)
         HilbertSection(input = input, older = held.input, output = value, oldest = held.output)
 
@@ -43,7 +51,7 @@ module Shifters
         [held, ...rest] => match coefficients
             [] => done
             [coefficient, ...others] =>
-                stepped = section (coefficient, held, input)
+                stepped = stepSection (coefficient, held, input)
                 run (rest, others, stepped.output, listAppend done stepped)
 
     last (sections, fallback) = foldList (sections, fallback, \(_value, s) => s.output)
@@ -70,3 +78,57 @@ module Shifters
             true => input * Waves::sine held.phase
             false => NonlinearMath::shifted (held.delayed, quadrature, held.phase)
         Success(value = ShifterSample(sample = Interpolation::linear (input, wet, config.mix), next = ShifterState(first = first, second = second, delayed = last (first, 0.0), phase = Waves::wrap (held.phase + config.shift / config.sampleRate)))))
+
+    // Four cascaded allpass sections. Carry scalar history between frames and materialise the sections once.
+    hilbertScan (xs, i, count, c0, c1, c2, c3, x0, xx0, y0, yy0, x1, xx1, y1, yy1, x2, xx2, y2, yy2, x3, xx3, y3, yy3, samples) = match i >= count
+        true => { sections = [section (x0, xx0, y0, yy0), section (x1, xx1, y1, yy1), section (x2, xx2, y2, yy2), section (x3, xx3, y3, yy3)], samples = samples, last = y3 }
+        false =>
+            x = BlockKernels::sampleAt (xs, i)
+            a = NonlinearMath::hilbert (c0, x, xx0, yy0)
+            b = NonlinearMath::hilbert (c1, a, xx1, yy1)
+            c = NonlinearMath::hilbert (c2, b, xx2, yy2)
+            d = NonlinearMath::hilbert (c3, c, xx3, yy3)
+            hilbertScan (xs, satAdd i 1, count, c0, c1, c2, c3, x, x0, a, y0, a, x1, b, y1, b, x2, c, y2, c, x3, d, y3, listAppend samples d)
+
+    section (x, xx, y, yy) = HilbertSection(input = x, older = xx, output = y, oldest = yy)
+
+    hilbertBlock (xs, count, c0, c1, c2, c3, a, b, c, d) = hilbertScan (xs, 0, count, c0, c1, c2, c3, a.input, a.older, a.output, a.oldest, b.input, b.older, b.output, b.oldest, c.input, c.older, c.output, c.oldest, d.input, d.older, d.output, d.oldest, [])
+
+    shifterMix (config, xs, i, phase, first, second, delayed) =
+        x = BlockKernels::sampleAt (xs, i)
+        wet = match config.ring
+            true => x * Waves::sine phase
+            false =>
+                aligned = match i == 0
+                    true => delayed
+                    false => BlockKernels::sampleAt (first, satSub i 1)
+                NonlinearMath::shifted (aligned, BlockKernels::sampleAt (second, i), phase)
+        Interpolation::linear (x, wet, config.mix)
+
+    shifterBuffers (config, xs, count, sh, f0, f1, f2, f3, g0, g1, g2, g3) =
+        first = hilbertBlock (xs, count, 0.6923878, 0.9360654322959, 0.9882295226860, 0.9987488452737, f0, f1, f2, f3)
+        second = hilbertBlock (xs, count, 0.4021921162426, 0.8561710882420, 0.9722909545651, 0.9952884791278, g0, g1, g2, g3)
+        step = config.shift / config.sampleRate
+        samples = toList (map (range (0, count), \i => shifterMix (config, xs, i, BlockKernels::advancePhase (sh.phase, i, step), first.samples, second.samples, sh.delayed)))
+        last = match count > 0
+            true => first.last
+            false => sh.delayed
+        { st = ShifterState(first = first.sections, second = second.sections, delayed = last, phase = BlockKernels::advancePhase (sh.phase, count, step)), samples = samples }
+
+    (** Shift a block through both four-section chains, carrying their history across packet boundaries.
+    # Examples
+    ```osprey
+    config = ShifterConfig(sampleRate = 48000.0, shift = 100.0, ring = true, mix = 0.0)
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ _ => 0
+    print "${arithmetic (\() => Outcomes::carried (Shifters::block (config, [0.5], 1, Shifters::initial), \block => Success(value = block.samples)))}"
+    ```
+    ```output
+    Success([0.5])
+    ```
+    *)
+    export block (config, xs, count, sh) = match [sh.first, sh.second]
+        [[f0, f1, f2, f3], [g0, g1, g2, g3]] => Success(value = shifterBuffers (config, xs, count, sh, f0, f1, f2, f3, g0, g1, g2, g3))
+        _ => Error(message = IncompatibleLayout(detail = "Shifter state does not have two four-section chains."))

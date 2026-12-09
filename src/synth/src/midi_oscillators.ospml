@@ -58,36 +58,44 @@ module MidiOscillators
         true => voice.velocity
         false => Waves::velocitySample (voice.velocity, Waves::releaseGain (toFloat voice.releaseRemaining, toFloat voice.releaseLength))
 
-    advanced voice = match voice.active
-        true => voice
-        false => match voice.releaseRemaining <= 1
-            true => voice(velocity = 0.0, releaseRemaining = 0, releaseLength = 0)
-            false => voice(releaseRemaining = satSub voice.releaseRemaining 1)
-
     parameter (voice, p) = match p.key == "frequency"
         true => p(initial = Waves::midiFrequency (toFloat voice.pitch))
         false => p
 
-    rendered (plan, rate, n, voice, samples) =
-        snapshot = Parameters::initial (Graph(modulations = [], nodes = [n(parameters = mapList (n.parameters, \p => parameter (voice, p)))], cables = []))
-        frame = SampleFrame(states = [voice.kernel], values = [])
-        match RenderKernels::step (plan, rate, snapshot, frame, n.identity)
-            Error why => Error(message = why)
-            Success next => match RenderInputs::held (next, n.identity)
-                Error why => Error(message = why)
-                Success kernel => Outcomes::carried (RenderInputs::sample (next, n.identity), \value => Success(value = ClipKernel(heldKernel = advanced (voice(kernel = kernel)), kernelSamples = listPrepend samples (Waves::velocitySample (value, gain voice)))))
+    // The frames a voice sounds for, of `frames`: all of them while held, what is left of its release after.
+    sounding (voice, frames) = match voice.active
+        true => frames
+        false => min frames voice.releaseRemaining
 
-    sample (plan, rate, n, notes, outcome, index) = match outcome
-        Error why => Error(message = why)
-        Success held =>
-            voice = foldList (filterList (notes, \note => note.offset == index), held.heldKernel, \(v, note) => event (release rate, v, note))
-            match voice.active || voice.releaseRemaining > 0
-                false => Success(value = held(heldKernel = voice, kernelSamples = listPrepend held.kernelSamples 0.0))
-                true => rendered (plan, rate, n, voice, held.kernelSamples)
+    // Sounding frame k's gain: the velocity while held, the release curve k frames on.
+    gainAt (voice, k) = gain (voice(releaseRemaining = satSub voice.releaseRemaining k))
 
-    ordered (notes, previous) = match notes
-        [] => true
-        [note, ...rest] => note.offset >= previous && ordered (rest, note.offset)
+    // The voice `count` sounding frames on: the release counts down and ends silent.
+    advancedBy (voice, count) = match voice.active
+        true => voice
+        false => match voice.releaseRemaining <= count
+            true => voice(velocity = 0.0, releaseRemaining = 0, releaseLength = 0)
+            false => voice(releaseRemaining = satSub voice.releaseRemaining count)
+
+    // [SYNTH-RENDER-BLOCK] One stretch with no note event: the oscillator renders its sounding frames as one
+    // block in BlockRenderer at the voice's pitch, then silence; a silent voice keeps its phase.
+    stretch (plan, rate, n, voice, frames) = match sounding (voice, frames) <= 0
+        true => Success(value = { voice = voice, samples = Sequences::zeros frames })
+        false =>
+            count = sounding (voice, frames)
+            snapshot = Parameters::initial (Graph(modulations = [], nodes = [n(parameters = mapList (n.parameters, \p => parameter (voice, p)))], cables = []))
+            // No inlets: an empty entry list typed by its one filtered-out record (a bare `[]` leaves the field untyped).
+            Outcomes::carried (BlockRenderer::channel (plan, rate, snapshot, voice.kernel, [], filterList ([{ sourceId = n.identity, orderIdx = 0 }], \entry => entry.orderIdx < 0), -1, -1, count), \ran =>
+                heard = Sequences::mapIndexed (ran.samples, \(k, value) => Waves::velocitySample (value, gainAt (voice, k)))
+                Success(value = { voice = advancedBy (voice(kernel = ran.held), count), samples = listConcat heard (Sequences::zeros (satSub frames count)) }))
+
+    // The block from frame `at`: the events on `at` strike, then the stretch to the next event renders whole.
+    played (plan, rate, n, notes, voice, at, frames, parts) = match at >= frames
+        true => Success(value = ClipKernel(heldKernel = voice, kernelSamples = Sequences::flattened (listReverse parts)))
+        false =>
+            struck = foldList (filterList (notes, \note => note.offset == at), voice, \(v, note) => event (release rate, v, note))
+            until = foldList (notes, frames, \(soonest, note) => Renderer::sooner (soonest, note.offset, at))
+            Outcomes::carried (stretch (plan, rate, n, struck, satSub until at), \part => played (plan, rate, n, notes, part.voice, until, frames, listPrepend parts part.samples))
 
     (** Retain note ownership and oscillator phase across blocks; events at a boundary belong to the next block.
     # Examples
@@ -106,6 +114,6 @@ module MidiOscillators
         false => Error(message = InvalidConfiguration(detail = "Invalid MIDI oscillator state or frame capacity."))
         true => match ClipInputs::routed (plan.graph, clips, n.identity, 0)
             Error why => Error(message = why)
-            Success clip => match length clip.clipNotes <= 1024 && ordered (clip.clipNotes, 0) && length (filterList (clip.clipNotes, \note => HostPackets::validNote (frames, note))) == length clip.clipNotes
+            Success clip => match HostPackets::clipNotes (frames, clip.clipNotes)
                 false => Error(message = InvalidConfiguration(detail = "Invalid or unordered MIDI oscillator events."))
-                true => Outcomes::carried (foldList (toList (range (0, frames)), Success(value = ClipKernel(heldKernel = voice, kernelSamples = [])), \(held, index) => sample (plan, rate, n, clip.clipNotes, held, index)), \rendered => Success(value = rendered(kernelSamples = listReverse rendered.kernelSamples)))
+                true => played (plan, rate, n, clip.clipNotes, voice, 0, frames, [])
