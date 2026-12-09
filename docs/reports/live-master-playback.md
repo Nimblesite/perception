@@ -1,0 +1,28 @@
+# Live Master playback profile
+
+[DAW-TRANSPORT-LIVE] [DAW-TRANSPORT-OVERLOAD] [SYNTH-RENDER-BLOCK]
+
+On December 9, 2026, pressing Play on the stock *Broken Circuitry: Reassembly* arrangement delivered nonzero stereo Master samples for nine bars while the macOS device queue repeatedly ran empty. Real-time playback remains unverified until the device completes the same journey with zero empty callbacks.
+
+| Live Play run | Device frames returned | Lowest RMS across both channels and all sixteenth notes | Empty callbacks |
+| --- | ---: | ---: | ---: |
+| Stock arrangement, ARC, 160-frame interactive packets | 1,293,093 | 0.005316 | 2,542 |
+| Saved arrangement, experimental GC build, 2,048-frame packets and revised DSP/encoder | 1,293,093 | 0.011434 | 619 |
+
+Both runs used Osprey 0.38.0 on macOS arm64 with an Audient iD4 output. The device received 48 kHz stereo float32. At 97.5 BPM in 4/4 the nine measured bars occupy 22.15 seconds. The returned frame count includes the release tail. Track gain settings differed between the two runs and other processes shared the CPU. The table records failures, not a controlled comparison of renderer speeds.
+
+## Reproduce and inspect the capture
+
+Run `make _daw-master-test` on macOS. The FerroUI self-test presses Studio’s Play button and waits for playback to stop. A tee records the PCM passed to the actual audio-device worker and its replies. The test requires both channels to exceed RMS 0.001 in every sixteenth note, sufficient frames for all nine bars, matching submitted and returned frame counts, successful drain, and zero empty callbacks. The evidence is in `target/pr-validation/vst-spectrum-*/`, including `Live-Master.wav` and `audio-device.*.out`. This capture measures the digital Master at the device boundary. The physical speaker output was not recorded.
+
+The macOS Studio CI job runs this same test. GitHub requires its named status for every merge to main, including when the branch must be brought up to date. [Merge ruleset](https://github.com/Nimblesite/perception/rules/29089601)
+
+## Sampled stacks and compiler reproduction
+
+A 2 ms sampling profile of the experimental GC renderer during device playback captured 1,297 samples. The main thread traversed the playback graph, graph delay channels, list builders, and the stereo encoder. One stack contained 509 consecutive calls to the same WaveFiles.encodeStereoLoop symbol. Separate captures before and after the modal and waveguide changes matched across all 2,586,186 float32 words for the saved arrangement.
+
+The reduced encoder benchmark emitted a native recursive call on arm64. At 131,072 frames both GC and ARC executables exited 71 with stack exhaustion. A bulk-map control printed the expected 2,097,152 characters in both modes. The live packets in this profile were 2,048 frames and the renderer completed the run. The large-input reproduction establishes stack growth independently of the observed queue underruns. The upstream issue includes both source programs, the complete emitted LLVM IR, its checksum, the compiler commands, and the native call instruction. [Osprey critical issue 507](https://github.com/Nimblesite/osprey/issues/507)
+
+## Formal checks
+
+The proof kernel accepted waveguideHistoryTap, stereoPacketSplit and stereoFrameAt with zero axioms on GC, ARC and WASM. These prove equivalence of the FIFO history tap at every sample, preservation of stereo words under arbitrary packet splits, and the positions of each frame’s left and right words in the serialization model. Scheduling deadlines and device delivery require the live measurement above.
