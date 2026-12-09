@@ -97,6 +97,15 @@ The emitted IR (`osprey quad.ospml --memory=arc --llvm`) shows why. In each iter
 The fix belongs in Osprey: field moves on last use, plus reuse of a dying unique record. It is reported
 upstream with this IR as [Nimblesite/osprey#508](https://github.com/Nimblesite/osprey/issues/508).
 
+## Fixed in this repo: the output check allocated per sample (df85f2e)
+
+With the team's other fixes applied, a fresh profile of bars 21–24 put `RenderInputs::checkRange` at **1,334 of about
+3,000 busy samples (44%)**. It validated every rendered sample through `Outcomes::carried`, which costs a `Success`
+and a closure per sample. It is now one allocation-free boolean scan. On the dense window the renderer's CPU time
+fell from 9.4 s to 6.3 s (−33%) and wall time from 14.5 s to 8.1 s, for 12.1 s of audio. Master is byte-identical
+(SHA-256 `b43cb85c…` before and after). The semantics were checked on seven inputs: finite, NaN, over 1e6,
+a partial count, an empty list, 65,536 samples, and a count past the end.
+
 ## Machine load is a second, compounding cause
 
 While these runs were measured, the load average was 63–83 on 14 cores, from other agents' builds and LSP
