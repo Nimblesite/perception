@@ -514,4 +514,13 @@ theorem stereoFrameAt {α : Type} : ∀ (xs ys : List (α × α)) (l r : α),
     simp only [List.length_cons, Nat.succ_mul]
     exact stereoFrameAt xs ys l r
 
+/-- Given a half-packet and its one-bit remainder, balancing the tail preserves its
+    frame count and bounds both packets, including odd-length tails. -/
+theorem balancedMasterTail (q r : Nat) (lo : 2048 ≤ q) (hi : q < 4096) (bit : r ≤ 1) :
+    q + (q + r) = 2 * q + r ∧ 2048 ≤ q ∧ q + r ≤ 4096 ∧
+    q ≤ q + r ∧ q + r ≤ q + 1 := by
+  rw [Nat.two_mul, Nat.add_assoc]
+  exact ⟨rfl, lo, Nat.le_trans (Nat.add_le_add_left bit q) hi,
+    Nat.le_add_right q r, Nat.add_le_add_left bit q⟩
+
 end Synthesis
