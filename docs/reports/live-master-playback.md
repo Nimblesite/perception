@@ -31,3 +31,7 @@ The proof kernel accepted waveguideHistoryTap, stereoPacketSplit and stereoFrame
 
 
 The passing stock capture has PCM SHA-256 `7b78b99d34787b5df3545a8a6dff4f2ef673d4b5d592b42aa774246ff7000b12`, identical to the original failing stock capture. An independent exact-arithmetic check decoded each float32 word as an integer multiple of 2⁻¹⁴⁹. In all 288 channel-windows, one million times the sum of the squared integers exceeded the frame count times 2²⁹⁸. The minimum RMS on the left was 0.00623916 and on the right 0.00531584. Neither channel had two consecutive zero samples anywhere in those nine bars. The differing device receipts demonstrate why a correct waveform alone cannot certify uninterrupted playback.
+
+## Device recovery after an intentional stall
+
+A separate device-only reproduction fed 4,096-frame packets from the verified stock Master WAV directly to the production AudioQueue worker. The first 45 packets played with zero empty callbacks. After a deliberate two-second producer pause, the worker reported 184,320 frames returned and an empty queue. The next 125 precomputed packets contained 10.667 seconds of audio, yet the final drain arrived 9.025 seconds after the pause. The worker reported 35 empty callbacks, including new ones after the producer resumed. This rules out nine or more seconds of expensive synthesis as an explanation for that run: the samples were already available. It also establishes that a returned-frame receipt after starvation can advance faster than real time. The experiment did not measure the analog waveform.
