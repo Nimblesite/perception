@@ -53,3 +53,16 @@ A later installed 4,096-frame build passed stock but recorded 16 empty callbacks
 The installed 8,192-frame renderer played the saved project from beat 12 through the end. The Audient iD4 worker accepted and returned all 4,481,289 frames (93.36 s) with zero empty callbacks. The full PCM SHA-256 matched the 4,096-frame capture above. Both channels carried signal in every one of the 148 measured beats. The stock nine-bar test also passed on the installed app.
 
 For two negative controls, a renderer wrapper preserved the packet headers, frame count, opposite channel and device handshake, and zeroed the selected float32 channel starting at beat four. The unchanged test failed at beat four and correctly named channel 0 on the first run and channel 1 on the second. The hosted macOS gate previously failed with 1,132 underruns and subsequently passed with zero. [Hosted passing job](https://github.com/Nimblesite/perception/actions/runs/48269446522/job/148185817674) · [PR evidence](https://github.com/Nimblesite/perception/pull/18#issuecomment-7546582460)
+
+## Release-candidate device underrun
+
+The required macOS gate rejected commit `7953b67`. Its 1,293,093 stereo frames matched the passing stock capture byte for byte (PCM SHA-256 `7b78b99d34787b5df3545a8a6dff4f2ef673d4b5d592b42aa774246ff7000b12`). The quietest sixteenth-note window had RMS 0.00531584148. The same commit passed locally with zero empty callbacks. [Hosted failure](https://github.com/Nimblesite/perception/actions/runs/48284780100/job/148238798944) · [Master WAV and 159 receipts](https://github.com/Nimblesite/perception/actions/runs/48284780100/artifacts/16273573246)
+
+| Device receipt, zero-based | Accepted frames | Returned frames | Queued frames | Empty callbacks |
+| --- | ---: | ---: | ---: | ---: |
+| 27 | 229,376 | 196,608 | 32,768 | 0 |
+| 28 | 237,568 | 229,376 | 8,192 | 1 |
+| 29 | 245,760 | 229,376 | 16,384 | 1 |
+| 158 (drained) | 1,293,093 | 1,293,093 | 0 | 1 |
+
+All four queued packets returned between receipts 27 and 28. This places the underrun 4.779 seconds into the audio, well before the final packet. The receipts give frame counts without wall-clock timestamps. On the local GC producer with a 32 MiB heap and immediate control acknowledgments, packet 28 took 49.9 ms. Packets 24–31 ranged from 33.0 to 85.6 ms. These measurements leave the cause of the hosted gap open.
