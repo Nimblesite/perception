@@ -43,7 +43,7 @@ The FFT changes kept their Lean theorems (`combinedCorrect`, `butterflyHalves`, 
 `transformSchedule`) and are still axiom-free, with mutations retargeted to the new code.
 
 Tried and reverted: splitting the reverb chunk into a damping pass plus built lists was 5% slower. Appends
-inside a tail-recursive loop are already cheap; the extra records and maps cost more. Raising the GC heap from
+inside a tail-recursive loop are already cheap; the extra records and maps cost more. A radix-4 combine stage computed in floats (one allocation per output instead of two) was bit-identical but no faster: each output recomputes three twiddles, which cancels the saved allocations. Raising the GC heap from
 32 MB to 256 MB saves only 3–5% and multiplies resident memory by 6.
 
 ## Where the time goes now
