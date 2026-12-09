@@ -99,9 +99,47 @@ module BlockKernels
             out = step (st, i)
             scanPure (count, satAdd i 1, out.next, listAppend acc out.sample, step)
 
-    scanTry (count, i, st, acc, step) = match i >= count
+    (** Scan `count` frames with a fallible `step (state, index)` returning `{ next, sample }` [SYNTH-RENDER-BLOCK].
+    # Examples
+    ```osprey
+    print "${Outcomes::carried (BlockKernels::scanTry (2, 0, 0.0, [], \(st, _) => Success(value = { next = st + 1.0, sample = st })), \r => Success(value = r.samples))}"
+    ```
+    ```output
+    Success([0.0, 1.0])
+    ```
+    *)
+    export scanTry (count, i, st, acc, step) = match i >= count
         true => Success(value = { st = st, samples = acc })
         false => Outcomes::carried (step (st, i), \out => scanTry (count, satAdd i 1, out.next, listAppend acc out.sample, step))
+
+    (** Package a block's updated `KernelMemory` and rendered `samples` [SYNTH-RENDER-BLOCK].
+    # Examples
+    ```osprey
+    s = RenderInputs::initialState (Components::gain (1, 1.0))
+    print "${Outcomes::carried (BlockKernels::withMemory (s, KernelIdle, [0.5]), \r => Success(value = r.samples))}"
+    ```
+    ```output
+    Success([0.5])
+    ```
+    *)
+    export withMemory (held, memory, samples) = Success(value = { held = held(memory = memory), samples = samples })
+
+    (** Load `keys` for `held` from `snapshot` and pass the values into `next` [SYNTH-RENDER-BLOCK].
+    # Examples
+    ```osprey
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    g = Graph(nodes = [Components::gain (1, 0.5)], cables = [], modulations = [])
+    s = RenderInputs::initialState (Components::gain (1, 0.5))
+    print "${arithmetic (\() => BlockKernels::withSettings (Parameters::initial g, s, ["gain"], \vs => Success(value = vs)))}"
+    ```
+    ```output
+    Success([0.5])
+    ```
+    *)
+    export withSettings (snapshot, held, keys, next) = Outcomes::carried (RenderInputs::settings (snapshot, held.identity, keys), next)
 
     withOneState (held, one, samples) = Success(value = { held = held(integratorOne = one), samples = samples })
 
@@ -110,7 +148,7 @@ module BlockKernels
     withTripleState (held, ph, one, two, samples) = Success(value = { held = held(phase = ph, integratorOne = one, integratorTwo = two), samples = samples })
 
     pairSetting (snapshot, held, a, b, next) =
-        use values <- Outcomes::carried (RenderInputs::settings (snapshot, held.identity, [a, b]))
+        use values <- withSettings (snapshot, held, [a, b])
         match values
             [first, second] => next (first, second)
             _ => incompleteParam
@@ -172,7 +210,7 @@ module BlockKernels
         withOneState (held, ran.st, ran.samples))
 
     resonatorBlock (rate, snapshot, held, xs, count) =
-        use values <- Outcomes::carried (RenderInputs::settings (snapshot, held.identity, ["frequency", "decay", "gain", "response"]))
+        use values <- withSettings (snapshot, held, ["frequency", "decay", "gain", "response"])
         match values
             [freq, decay, gain, sel] =>
                 use scale <- Outcomes::carried (Outcomes::chosen (sel, [PeakScale, ImpulseScale], "Response must be 0 (peak, band-pass) or 1 (impulse, struck)."))
@@ -214,19 +252,20 @@ module BlockKernels
                         withTripleState (held(delay = listConcat ran.st.up ran.st.down), s.previous, s.blockerInput, s.blockerOutput, ran.samples)
             _ => incompleteParam
 
-    shifterState memory = match memory
-        KernelIdle => Success(value = Shifters::initial)
+    unwrapShifter m = match m
         ShifterRunning sh => Success(value = sh)
-        _ => Error(message = IncompatibleLayout(detail = "Frequency shifter requires its two allpass chains."))
+        _ => Error(message = Outcomes::indexOutOfBounds)
+
+    shifterState memory = BlockInstrumentKernels::kernelMemory (memory, \() => Success(value = Shifters::initial), unwrapShifter, "Frequency shifter requires its two allpass chains.")
 
     shifterBlock (rate, snapshot, held, xs, count) =
-        use values <- Outcomes::carried (RenderInputs::settings (snapshot, held.identity, ["shift", "ring", "mix"]))
+        use values <- withSettings (snapshot, held, ["shift", "ring", "mix"])
         match values
             [shift, ring, mix] =>
                 use config <- Outcomes::carried (Shifters::configure (ShifterConfig(sampleRate = rate, shift = shift, ring = ring >= 0.5, mix = mix)))
                 use sh <- Outcomes::carried (shifterState held.memory)
                 use ran <- Outcomes::carried (Shifters::block (config, xs, count, sh))
-                Success(value = { held = held(memory = ShifterRunning(shifter = ran.st)), samples = ran.samples })
+                withMemory (held, ShifterRunning(shifter = ran.st), ran.samples)
             _ => incompleteParam
 
     findLane (sourceIds, laneIdxs, id, idx) = match listGet sourceIds idx
@@ -299,9 +338,11 @@ module BlockKernels
 
     specOf (ctx, key) = modSpec (ctx.plan, ctx.snap, ctx.node, ctx.sids, ctx.lidxs, ctx.outs, key)
 
+    withSpec (ctx, key, next) = Outcomes::carried (specOf (ctx, key), next)
+
     modParamFilter (ctx, rate, held, in0, in1, count) =
-        use cutSpec <- Outcomes::carried (specOf (ctx, "cutoff"))
-        use resSpec <- Outcomes::carried (specOf (ctx, "resonance"))
+        use cutSpec <- withSpec (ctx, "cutoff")
+        use resSpec <- withSpec (ctx, "resonance")
         withInlet (ctx.outs, in0, \xs => withOptional (ctx.outs, in1, count, \cs => runModFilter (rate, cutSpec, resSpec, held, xs, in1 >= 0, cs, count)))
 
     waveAt (selectableWave, waveSpec, i) = match selectableWave
@@ -313,7 +354,7 @@ module BlockKernels
         true => specOf (ctx, "waveform")
 
     modOscBlock (ctx, rate, selectableWave, held, count) =
-        use freqSpec <- Outcomes::carried (specOf (ctx, "frequency"))
+        use freqSpec <- withSpec (ctx, "frequency")
         use waveSpec <- Outcomes::carried (waveSpecFor (ctx, selectableWave))
         use ran <- Outcomes::carried (scanTry (count, 0, OscillatorState(phase = held.phase), [], \(st, i) =>
             use wave <- Outcomes::carried (waveAt (selectableWave, waveSpec, i))
@@ -328,7 +369,7 @@ module BlockKernels
             Ranges::guard (Ranges::within (g, 0.0, 8.0), "Invalid gain.", \() => modAmpLoop (gainSpec, xs, satAdd i 1, count, listAppend acc (sampleAt (xs, i) * g)))
 
     modAmpBlock (ctx, held, in0, count) =
-        use gainSpec <- Outcomes::carried (specOf (ctx, "gain"))
+        use gainSpec <- withSpec (ctx, "gain")
         withInlet (ctx.outs, in0, \xs => Outcomes::carried (modAmpLoop (gainSpec, xs, 0, count, []), \samples => Success(value = { held = held, samples = samples })))
 
     (** Render a `TableOscillator` block resolving all four optional control inlets from `sourceIds`/`laneIdxs` [SYNTH-RENDER-BLOCK].

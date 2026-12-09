@@ -6,10 +6,6 @@ namespace synth
 module BlockInstrumentKernels
     outsideLine = InvalidConfiguration(detail = "Delay read is outside the prepared line.")
 
-    scanInstTry (count, i, st, acc, step) = match i >= count
-        true => Success(value = { st = st, samples = acc })
-        false => Outcomes::carried (step (st, i), \out => scanInstTry (count, satAdd i 1, out.next, listAppend acc out.sample, step))
-
     (** Prepare an O(1) linear-interpolated tap into a delay line of length `len` at `delay` samples.
     # Examples
     ```osprey
@@ -100,7 +96,7 @@ module BlockInstrumentKernels
             y = Interpolation::linear (dry, (v0 - v1 + v2 - v3) * 0.5, cfg.mix)
             reverbChunk (xs, ls, tps, cfg, nd0, nd1, nd2, nd3, off, satAdd i 1, n, listAppend wd0 st0.write, listAppend wd1 st1.write, listAppend w0 (fdnWrite (inS, p0, sum)), listAppend w1 (fdnWrite (inS, p1, sum)), listAppend w2 (fdnWrite (inS, p2, sum)), listAppend w3 (fdnWrite (inS, p3, sum)), listAppend out y)
 
-    prepTaps pairs = foldList (pairs, Success(value = []), \(acc, pair) => Outcomes::carried (acc, \done => Outcomes::carried (tapPrep (pair.len, pair.delay), \tp => Success(value = listAppend done tp))))
+    prepTaps pairs = Outcomes::every (pairs, \pair => tapPrep (pair.len, pair.delay))
 
     reverbLoop (xs, ls, cfg, d0, d1, d2, d3, off, count, out) = match off >= count
         true => Success(value = { reverb = ReverbState(lines = [DelayLine(samples = ls.s0), DelayLine(samples = ls.s1), DelayLine(samples = ls.s2), DelayLine(samples = ls.s3)], damped = [d0, d1, d2, d3], diffusers = [DelayLine(samples = ls.df0), DelayLine(samples = ls.df1)]), samples = out })
@@ -119,10 +115,26 @@ module BlockInstrumentKernels
 
     reverbGain (config, delay) = pickFloat (config.freeze, 1.0, PhysicalMath::decayGain (config.decay, delay, config.sampleRate))
 
-    reverbState (held, config) = match held.memory
-        KernelIdle => Reverbs::initial config
+    (** Initialize idle `KernelMemory` or unwrap an active variant, reporting `detail` on layout mismatch [SYNTH-RENDER-BLOCK].
+    # Examples
+    ```osprey
+    print "${BlockInstrumentKernels::kernelMemory (KernelIdle, \() => Success(value = 1), \_ => Error(message = Outcomes::indexOutOfBounds), "bad")}"
+    ```
+    ```output
+    Success(1)
+    ```
+    *)
+    export kernelMemory (memory, init, extract, detail) = match memory
+        KernelIdle => init ()
+        _ => match extract memory
+            Success found => Success(value = found)
+            Error _ => Error(message = IncompatibleLayout(detail = detail))
+
+    unwrapReverb m = match m
         ReverbRunning reverb => Success(value = reverb)
-        _ => Error(message = IncompatibleLayout(detail = "Reverb requires its feedback and diffusion lines."))
+        _ => Error(message = Outcomes::indexOutOfBounds)
+
+    reverbState (held, config) = kernelMemory (held.memory, \() => Reverbs::initial config, unwrapReverb, "Reverb requires its feedback and diffusion lines.")
 
     runReverbLines (config, held, xs, count, scale, dd0, dd1, l0, l1, l2, l3, d0, d1, d2, d3, df0, df1) =
         fd0 = 1123.0 * scale
@@ -131,7 +143,7 @@ module BlockInstrumentKernels
         fd3 = 2251.0 * scale
         cfg = { dd0 = dd0, dd1 = dd1, diff = config.diffusion, fd0 = fd0, fd1 = fd1, fd2 = fd2, fd3 = fd3, g0 = reverbGain (config, fd0), g1 = reverbGain (config, fd1), g2 = reverbGain (config, fd2), g3 = reverbGain (config, fd3), damp = pickFloat (config.freeze, 0.0, config.damping), inj = pickFloat (config.freeze, 0.0, 0.5), mix = config.mix }
         ls = { df0 = df0.samples, df1 = df1.samples, s0 = l0.samples, s1 = l1.samples, s2 = l2.samples, s3 = l3.samples }
-        Outcomes::carried (reverbLoop (xs, ls, cfg, d0, d1, d2, d3, 0, count, []), \ran => Success(value = { held = held(memory = ReverbRunning(reverb = ran.reverb)), samples = ran.samples }))
+        Outcomes::carried (reverbLoop (xs, ls, cfg, d0, d1, d2, d3, 0, count, []), \ran => BlockKernels::withMemory (held, ReverbRunning(reverb = ran.reverb), ran.samples))
 
     badVerbLayout = Error(message = IncompatibleLayout(detail = "Reverb state does not have four lines and two diffusers."))
 
@@ -163,7 +175,7 @@ module BlockInstrumentKernels
     ```
     *)
     export reverbBlock (rate, snapshot, held, xs, count) =
-        use values <- Outcomes::carried (RenderInputs::settings (snapshot, held.identity, ["size", "decay", "damping", "diffusion", "mix", "freeze"]))
+        use values <- BlockKernels::withSettings (snapshot, held, ["size", "decay", "damping", "diffusion", "mix", "freeze"])
         match values
             [size, decay, damping, diffusion, mix, freeze] =>
                 use config <- Outcomes::carried (Reverbs::configure (ReverbConfig(sampleRate = rate, size = size, decay = decay, damping = damping, diffusion = diffusion, mix = mix, freeze = freeze >= 0.5)))
@@ -240,10 +252,11 @@ module BlockInstrumentKernels
                     bowLoop (step.neck, step.bridge, cfg, step.lPrev, satAdd off n, count, step.out)
                 _ => Error(message = outsideLine)
 
-    bowMemory (held, config) = match held.memory
-        KernelIdle => BowedStrings::initial config
+    unwrapBow m = match m
         BowRunning bow => Success(value = bow)
-        _ => Error(message = IncompatibleLayout(detail = "Bowed string requires its two delay lines."))
+        _ => Error(message = Outcomes::indexOutOfBounds)
+
+    bowMemory (held, config) = kernelMemory (held.memory, \() => BowedStrings::initial config, unwrapBow, "Bowed string requires its two delay lines.")
 
     (** Render one bowed-string waveguide block with chunked neck/bridge shifts [SYNTH-RENDER-BLOCK].
     # Examples
@@ -261,7 +274,7 @@ module BlockInstrumentKernels
     ```
     *)
     export bowedBlock (rate, snapshot, held, capacity, count) =
-        use values <- Outcomes::carried (RenderInputs::settings (snapshot, held.identity, ["frequency", "decay", "brightness", "position", "pressure", "velocity"]))
+        use values <- BlockKernels::withSettings (snapshot, held, ["frequency", "decay", "brightness", "position", "pressure", "velocity"])
         match values
             [frequency, decay, brightness, position, pressure, velocity] =>
                 use config <- Outcomes::carried (BowedStrings::configure (BowConfig(sampleRate = rate, frequency = frequency, decay = decay, brightness = brightness, position = position, pressure = pressure, velocity = velocity, capacity = capacity)))
@@ -270,7 +283,7 @@ module BlockInstrumentKernels
                 loopD = config.sampleRate / config.frequency - smooth
                 cfg = { neckD = (1.0 - config.position) * loopD, bridgeD = config.position * loopD, gain = PhysicalMath::decayGain (config.decay, config.sampleRate / config.frequency, config.sampleRate), smooth = smooth, slope = PhysicalMath::bowSlope config.pressure, vel = config.velocity }
                 use ran <- Outcomes::carried (bowLoop (bow.neck.samples, bow.bridge.samples, cfg, bow.loss.previous, 0, count, []))
-                Success(value = { held = held(memory = BowRunning(bow = ran.bow)), samples = ran.samples })
+                BlockKernels::withMemory (held, BowRunning(bow = ran.bow), ran.samples)
             _ => BlockKernels::incompleteParam
 
     opPrepared (rate, snapshot, identity, prepared) = match prepared
@@ -278,6 +291,8 @@ module BlockInstrumentKernels
         LiveOperator => OperatorKernels::configure (rate, snapshot, identity)
 
     opResult (held, op, history, samples) = Success(value = { held = held(phase = op.phase, integratorOne = op.previous, integratorTwo = op.older, delay = history), samples = samples })
+
+    opScan (count, start, mods, syncs, step) = BlockKernels::scanTry (count, 0, start, [], \(st, i) => step (st, BlockKernels::sampleAt (mods, i), BlockKernels::sampleAt (syncs, i)))
 
     (** Render one phase-operator block with optional audio-rate modulation and sync blocks [SYNTH-RENDER-BLOCK].
     # Examples
@@ -300,17 +315,15 @@ module BlockInstrumentKernels
         startOp = OperatorState(phase = held.phase, previous = held.integratorOne, older = held.integratorTwo, sync = prevSync)
         match opCfg.oversample >= 0.5
             false =>
-                use ran <- Outcomes::carried (scanInstTry (count, 0, startOp, [], \(st, i) => Success(value = PhaseOperators::next (opCfg.config, st, BlockKernels::sampleAt (mods, i), BlockKernels::sampleAt (syncs, i)))))
+                use ran <- Outcomes::carried (opScan (count, startOp, mods, syncs, \(st, m, s) => Success(value = PhaseOperators::next (opCfg.config, st, m, s))))
                 history = match floatBits prevSync == floatBits ran.st.sync
                     true => held.delay
                     false => listPrepend (Sequences::drop (held.delay, 1)) ran.st.sync
                 opResult (held, ran.st, history, ran.samples)
             true =>
                 over = OversampledOperator(operator = startOp, down = Sequences::drop (held.delay, 1))
-                use ran <- Outcomes::carried (scanInstTry (count, 0, over, [], \(st, i) => PhaseOperators::oversampled (opCfg.config, st, BlockKernels::sampleAt (mods, i), BlockKernels::sampleAt (syncs, i))))
+                use ran <- Outcomes::carried (opScan (count, over, mods, syncs, \(st, m, s) => PhaseOperators::oversampled (opCfg.config, st, m, s)))
                 opResult (held, ran.st.operator, listPrepend ran.st.down ran.st.operator.sync, ran.samples)
-
-    tableLevel (frame, limit) = listGet (filterList (frame.levels, \l => toFloat l.harmonics <= limit)) 0
 
     sampleLevel (levelOpt, ph) = match levelOpt
         Error _ => Success(value = 0.0)
@@ -323,27 +336,21 @@ module BlockInstrumentKernels
                 false => Error(message = InvalidConfiguration(detail = "Wavetable phase is outside the table."))
                 true => Success(value = Interpolation::linear (BlockKernels::sampleAt (samples, idx), BlockKernels::sampleAt (samples, (satAdd idx 1) % n), GrainMath::fraction pos))
 
+    blendLevels (levels, ph, amp, frac) =
+        use pair <- Outcomes::carried (Outcomes::every (levels, \lvl => sampleLevel (lvl, ph)))
+        match pair
+            [a, b] => Success(value = amp * Interpolation::linear (a, b, frac))
+            _ => BlockKernels::incompleteParam
+
     tableStatic (table, config, held, count) =
-        scaled = config.position * toFloat (satSub (length table.frames) 1)
-        match floatToInt (floor scaled)
-            Error _ => Error(message = NumericalFailure(detail = "Wavetable position is not finite."))
-            Success lower =>
-                frac = GrainMath::fraction scaled
-                upperIdx = match frac > 0.0
-                    true => satAdd lower 1
-                    false => lower
-                use fA <- Outcomes::carried (BlockKernels::itemAt (table.frames, lower, "Wavetable frame is missing."))
-                use fB <- Outcomes::carried (BlockKernels::itemAt (table.frames, upperIdx, "Wavetable frame is missing."))
-                limit = TableMath::harmonicLimit (config.frequency, config.sampleRate)
-                lvlA = tableLevel (fA, limit)
-                lvlB = tableLevel (fB, limit)
-                step = config.frequency / config.sampleRate
-                use ran <- Outcomes::carried (scanInstTry (count, 0, 0, [], \(st, i) =>
-                    ph = BlockKernels::advancePhase (held.phase, i, step)
-                    use a <- Outcomes::carried (sampleLevel (lvlA, ph))
-                    use b <- Outcomes::carried (sampleLevel (lvlB, ph))
-                    Success(value = { next = st, sample = config.amplitude * Interpolation::linear (a, b, frac) })))
-                Success(value = { held = held(phase = BlockKernels::advancePhase (held.phase, count, step)), samples = ran.samples })
+        use pair <- Outcomes::carried (Wavetables::framePair (table, config.position))
+        limit = TableMath::harmonicLimit (config.frequency, config.sampleRate)
+        levels = mapList ([pair.first, pair.second], \f => Wavetables::selectLevel (f.levels, limit))
+        step = config.frequency / config.sampleRate
+        use ran <- Outcomes::carried (BlockKernels::scanTry (count, 0, 0, [], \(st, i) =>
+            use sample <- Outcomes::carried (blendLevels (levels, BlockKernels::advancePhase (held.phase, i, step), config.amplitude, pair.fraction))
+            Success(value = { next = st, sample = sample })))
+        Success(value = { held = held(phase = BlockKernels::advancePhase (held.phase, count, step)), samples = ran.samples })
 
     validUnit (has, xs, i) = match has
         false => true
@@ -365,7 +372,7 @@ module BlockInstrumentKernels
         true => Success(value = [])
         false => BlockKernels::inletAt (outs, idx)
 
-    optTableInlets (outs, idxs) = foldList (idxs, Success(value = []), \(acc, idx) => Outcomes::carried (acc, \done => Outcomes::carried (optTableInlet (outs, idx), \xs => Success(value = listAppend done xs))))
+    optTableInlets (outs, idxs) = Outcomes::every (idxs, \idx => optTableInlet (outs, idx))
 
     (** Render one wavetable oscillator block: pre-selected mipmap + closed-form phase when unmodulated, or 4-inlet scan [SYNTH-RENDER-BLOCK].
     # Examples
@@ -384,7 +391,7 @@ module BlockInstrumentKernels
     ```
     *)
     export tableBlock (rate, snapshot, held, table, in0, in1, in2, in3, outs, count) =
-        use values <- Outcomes::carried (RenderInputs::settings (snapshot, held.identity, ["frequency", "position", "amplitude"]))
+        use values <- BlockKernels::withSettings (snapshot, held, ["frequency", "position", "amplitude"])
         match values
             [freq, pos, amp] => match in0 < 0 && in1 < 0 && in2 < 0 && in3 < 0
                 true =>
@@ -393,6 +400,6 @@ module BlockInstrumentKernels
                 false =>
                     use lanes <- Outcomes::carried (optTableInlets (outs, [in0, in1, in2, in3]))
                     has = { h0 = in0 >= 0, h1 = in1 >= 0, h2 = in2 >= 0, h3 = in3 >= 0 }
-                    use ran <- Outcomes::carried (scanInstTry (count, 0, held.phase, [], \(ph, i) => tableCtrlStep (table, rate, freq, pos, amp, has, lanes, ph, i)))
+                    use ran <- Outcomes::carried (BlockKernels::scanTry (count, 0, held.phase, [], \(ph, i) => tableCtrlStep (table, rate, freq, pos, amp, has, lanes, ph, i)))
                     Success(value = { held = held(phase = ran.st), samples = ran.samples })
             _ => Error(message = MissingResource(detail = "Incomplete wavetable controls."))
