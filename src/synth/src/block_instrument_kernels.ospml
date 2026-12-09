@@ -171,39 +171,33 @@ module BlockInstrumentKernels
                 runReverb (config, held, reverb, xs, count)
             _ => BlockKernels::incompleteParam
 
-    guideChunk (xs, lineXs, tp, pickTp, hasPick, gain, smooth, disp, lPrev, aIn, aOut, off, i, n, writes, out) = match i >= n
-        true => { line = shiftOrdered (lineXs, n, writes), lPrev = lPrev, aIn = aIn, aOut = aOut, out = out }
+    // Taps address the original line followed by the writes from this block. Keep the final capacity
+    // samples once, including history still needed if a live edit lengthens the tuned delay.
+    guideScan (xs, history, c, smooth, tp, pickTp, lPrev, aIn, aOut, i, count, out) = match i >= count
+        true => { line = Sequences::drop (history, count), lPrev = lPrev, aIn = aIn, aOut = aOut, samples = out }
         false =>
-            read = tapAt (lineXs, i, tp)
-            y = match hasPick
-                false => read
-                true => read - tapAt (lineXs, i, pickTp)
-            lost = PhysicalMath::loss (read, lPrev, gain, smooth)
-            dOut = disp * lost + aIn - disp * aOut
-            w = PhysicalMath::flushed (BlockKernels::sampleAt (xs, satAdd off i) + dOut)
-            guideChunk (xs, lineXs, tp, pickTp, hasPick, gain, smooth, disp, read, lost, dOut, off, satAdd i 1, n, listAppend writes w, listAppend out y)
+            read = tapAt (history, i, tp)
+            y = match c.pickup == 0.0
+                true => read
+                false => read - tapAt (history, i, pickTp)
+            lost = PhysicalMath::loss (read, lPrev, c.attenuation.gain, smooth)
+            dOut = c.dispersion * lost + aIn - c.dispersion * aOut
+            write = PhysicalMath::flushed (BlockKernels::sampleAt (xs, i) + dOut)
+            guideScan (xs, listAppend history write, c, smooth, tp, pickTp, read, lost, dOut, satAdd i 1, count, listAppend out y)
 
-    maybeTapPrep (hasPick, len, pickDelay, fallbackTp) = match hasPick
-        true => tapPrep (len, pickDelay)
-        false => Success(value = fallbackTp)
-
-    guideLoop (xs, lineXs, c, smooth, lPrev, aIn, aOut, off, count, out) = match off >= count
-        true => Success(value = { line = lineXs, lPrev = lPrev, aIn = aIn, aOut = aOut, samples = out })
+    guideLoop (xs, held, c, count) = match count == 0
+        true => Success(value = { line = held.delay, lPrev = held.integratorOne, aIn = held.integratorTwo, aOut = held.phase, samples = [] })
         false =>
-            hasPick = c.pickup != 0.0
-            pickDelay = c.tuning * (1.0 - c.pickup)
-            minDelay = pickFloat (hasPick, min c.tuning pickDelay, c.tuning)
-            n = chunkSize (satSub count off, minDelay)
-            use tp <- Outcomes::carried (tapPrep (length lineXs, c.tuning))
-            use pickTp <- Outcomes::carried (maybeTapPrep (hasPick, length lineXs, pickDelay, tp))
-            step = guideChunk (xs, lineXs, tp, pickTp, hasPick, c.attenuation.gain, smooth, c.dispersion, lPrev, aIn, aOut, off, 0, n, [], out)
-            guideLoop (xs, step.line, c, smooth, step.lPrev, step.aIn, step.aOut, satAdd off n, count, step.out)
+            len = length held.delay
+            use tp <- Outcomes::carried (tapPrep (len, c.tuning))
+            use pickTp <- Outcomes::carried (tapPrep (len, c.tuning * (1.0 - c.pickup)))
+            Success(value = guideScan (xs, held.delay, c, PhysicalMath::smoothing c.attenuation.brightness, tp, pickTp, held.integratorOne, held.integratorTwo, held.phase, 0, count, []))
 
     guideCoeffs (rate, snapshot, identity, capacity, prepared) = match prepared
         FixedGuide c => Success(value = c)
         _ => Outcomes::carried (PhysicalKernels::configureGuide (rate, snapshot, identity, capacity), \cfg => Success(value = Waveguides::coefficients cfg))
 
-    (** Render one Karplus–Strong waveguide block with chunked delay-line shifts [SYNTH-RENDER-BLOCK].
+    (** Render one Karplus–Strong waveguide block with one delay-line shift [SYNTH-RENDER-BLOCK].
     # Examples
     ```osprey
     n = Components::waveguide (1, 220.0, 480)
@@ -220,8 +214,7 @@ module BlockInstrumentKernels
     *)
     export waveguideBlock (rate, snapshot, held, xs, capacity, prepared, count) =
         use c <- Outcomes::carried (guideCoeffs (rate, snapshot, held.identity, capacity, prepared))
-        smooth = PhysicalMath::smoothing c.attenuation.brightness
-        use ran <- Outcomes::carried (guideLoop (xs, held.delay, c, smooth, held.integratorOne, held.integratorTwo, held.phase, 0, count, []))
+        use ran <- Outcomes::carried (guideLoop (xs, held, c, count))
         Success(value = { held = held(delay = ran.line, integratorOne = ran.lPrev, integratorTwo = ran.aIn, phase = ran.aOut), samples = ran.samples })
 
     bowChunk (neckXs, bridgeXs, nTp, bTp, gain, smooth, slope, vel, lPrev, i, n, wN, wB, out) = match i >= n
