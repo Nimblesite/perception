@@ -47,7 +47,7 @@ blockLevelsJourney () =
     playBlock (timeline [playedKick [playedNote (2.0, 0.05)]], 4096, \silent =>
         expect (mapList (silent.levels, \l => l.peak), [0.0, 0.0]))
 
-// Which meters are red, in order: of the glow track, the pad and Master; then of three tracks and Master.
+// Which meters are red, in order: of the glow track, the pad and Master (or the pads, drums and fx buses); then of three tracks and Master.
 glowAndMaster () = [true, false, true]
 
 masterOnly () = [false, false, true]
@@ -158,6 +158,92 @@ studioMetersJourney playing =
     expect (redsOf (levelsSaid (cleared, "200\t1\ttrack:0\n999\t0\ttrack:1\n1000\t0\ttrack:2\n150\t1\tmaster\nend\n")), [false, false, false, true])
     expect (redsOf (levelsSaid (cleared, "1100\t2\ttrack:0\n999\t0\ttrack:1\n1000\t0\ttrack:2\n150\t1\tmaster\nend\n")), glowAndMasterOfFour ())
     expect (redsOf (synth::DawSession::unlit (cleared, "master")), noneRed ())
+    groupBusMetersJourney dark
+
+// Row geometry for group bus `index` in a strip of `count` buses.
+busGeom (count, index) =
+    high = synth::TimelineGeometry::busMixHeight (toFloat count)
+    top = synth::TimelineGeometry::busMixY (toFloat index, high)
+    nextTop = synth::TimelineGeometry::busMixY (toFloat (satAdd index 1), high)
+    span = nextTop - top
+    railY = synth::TimelineGeometry::busMeterY (top, span)
+    thick = synth::TimelineGeometry::busRailHeight span
+    lamp = synth::FitMath::clip (7.0, 0.0, span)
+    { top = top, nextTop = nextTop, railY = railY, thick = thick, lamp = lamp, lampTop = railY - (lamp - thick) / 2.0 }
+
+// A lit red overload lamp for group bus `index` in the Mix page's all-buses strip.
+busLamp (editor, index) =
+    g = busGeom (length editor.song.buses, index)
+    synth::TimelineView::box (1362.0, g.lampTop, g.lamp, g.lamp, ui::Scenes::rgb (236, 70, 70), 4)
+
+// A quiet lavender level bar for group bus `index` at `level` while playing.
+busFill (editor, index, level) =
+    g = busGeom (length editor.song.buses, index)
+    synth::TimelineView::box (1206.0, g.railY, synth::TimelineGeometry::meter (level, 1.25, 150.0), g.thick, synth::TimelineView::lavender (), 4)
+
+// Route the first three tracks to `pads`, `drums`, and Master so Mix shows mixed destinations.
+routedThree tracks = match tracks
+    [a, b, c, ...rest] => listConcat [a(bus = "pads"), b(bus = "drums"), c(bus = "")] rest
+    other => other
+
+// All three group buses draw live meters and clear areas across every track selection and after Stop.
+checkThreeBuses heard =
+    forEachList ([0, 1, 2], \selected =>
+        view = heard(track = selected)
+        expect (mapList ([0, 1, 2], \i => drawn (view, busLamp (view, i))), glowAndMaster ())
+        expect (drawn (view, busFill (view, 1, 0.42)), true)
+        expect (drawn (view(songTicket = ""), busFill (view(songTicket = ""), 1, 0.42)), false)
+        expect (mapList ([0, 1, 2], \i => drawn (view(songTicket = ""), busLamp (view(songTicket = ""), i))), glowAndMaster ())
+        tapIs (view, "Clear bus pads level", 0.5, synth::ClearMeter(name = "bus:pads"))
+        tapIs (view, "Clear bus drums level", 0.5, synth::ClearMeter(name = "bus:drums"))
+        tapIs (view, "Clear bus fx level", 0.5, synth::ClearMeter(name = "bus:fx")))
+
+// Confirm each bus row's rail, lamp, and click area stay inside [top, nextTop] and above Master.
+checkBusBounds (count, areas) =
+    forEachList (toList (range (0, count)), \i =>
+        g = busGeom (count, i)
+        expect (g.railY >= g.top && g.railY + g.thick <= g.nextTop && g.lampTop >= g.top && g.lampTop + g.lamp <= g.nextTop, true)
+        area = listGet areas i ?: synth::TimelineView::area ("", 0.0, 0.0, 0.0, 0.0, false)
+        expect (area.accessTop >= 195.0 && area.accessTop + area.accessHeight <= 490.0, true))
+    forEachList (toList (range (0, satSub count 1)), \i =>
+        above = listGet areas i ?: synth::TimelineView::area ("", 0.0, 0.0, 0.0, 0.0, false)
+        below = listGet areas (satAdd i 1) ?: synth::TimelineView::area ("", 0.0, 0.0, 0.0, 0.0, false)
+        expect (above.accessTop + above.accessHeight <= below.accessTop, true))
+
+// Verify `count` buses all fit above Master (y in [195, 490]) with disjoint click areas and disjoint rail/lamp bounds.
+checkBusStrip (dark, tracks, base, count) =
+    many = mapList (toList (range (0, count)), \i => base(name = "b${i}"))
+    score = dark.song
+    hot = "1080\t1\tbus:b0\n600\t0\tbus:b${satSub count 1}\nend\n"
+    crowded = levelsSaid (dark(page = synth::MixPage, track = 2, song = score(buses = many, tracks = tracks)), hot)
+    areas = mapList (toList (range (0, count)), \i => Semantics::element (synth::MixView::access crowded, "Clear bus b${i} level"))
+    expect (drawn (crowded, busLamp (crowded, 0)), true)
+    expect (drawn (crowded, busFill (crowded, satSub count 1, 0.6)), true)
+    checkBusBounds (count, areas)
+    forEachList ([0, intDiv count 2, satSub count 1], \i => tapIs (crowded, "Clear bus b${i} level", 0.5, synth::ClearMeter(name = "bus:b${i}")))
+
+// Packed bus counts (9, 32, and 64 — above the 58-row 5px rail threshold) all stay disjoint above Master.
+crowdedBusesJourney (dark, tracks, base) = forEachList ([9, 32, 64], \count => checkBusStrip (dark, tracks, base, count))
+
+// [DAW-TRANSPORT-OVERLOAD] Every group bus in the song shows a simultaneous live level meter on the Mix page
+// regardless of which track is selected (including a track routed straight to Master), holds red past 0 dBFS
+// independently, clears on a click on its own meter, and fits many buses above Master without overlap.
+groupBusMetersJourney dark =
+    score = dark.song
+    base = padsBus (4.0, "")
+    three = [base, base(name = "drums"), base(name = "fx")]
+    tracks = routedThree score.tracks
+    page = dark(page = synth::MixPage, track = 2, song = score(buses = three, tracks = tracks))
+    heard = levelsSaid (page, "1120\t1\tbus:pads\n420\t0\tbus:drums\n1050\t1\tbus:fx\n850\t0\tmaster\nend\n")
+    checkThreeBuses heard
+    tapIs (heard(track = 0), "Clear pads level", 0.5, synth::ClearMeter(name = "bus:pads"))
+    padsCleared = synth::DawSession::unlit (heard, "bus:pads")
+    expect (mapList ([0, 1, 2], \i => drawn (padsCleared, busLamp (padsCleared, i))), [false, false, true])
+    bothCleared = synth::DawSession::unlit (padsCleared, "bus:fx")
+    expect (mapList ([0, 1, 2], \i => drawn (bothCleared, busLamp (bothCleared, i))), [false, false, false])
+    drumsHot = levelsSaid (bothCleared, "400\t1\tbus:pads\n1040\t1\tbus:drums\n300\t1\tbus:fx\n800\t0\tmaster\nend\n")
+    expect (mapList ([0, 1, 2], \i => drawn (drumsHot, busLamp (drumsHot, i))), [false, true, false])
+    crowdedBusesJourney (dark, tracks, base)
 
 // The Mix page's reduction readout for the selected track's bus.
 reductionShown (editor, words) = drawn (editor, synth::TimelineView::label (words, 1410.0, 871.0, 12.0, synth::TimelineView::dim (), 2, 8))
