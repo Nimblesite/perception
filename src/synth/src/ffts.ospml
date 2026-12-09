@@ -91,11 +91,46 @@ module Ffts
     *)
     export forward samples = match valid (length samples)
         false => Error(message = InvalidConfiguration(detail = "FFT size must be a power of two from 64 to 4096."))
-        true => Outcomes::carried (transform (mapList (samples, \x => Complex(re = x, im = 0.0)), 0, 1, length samples, -1.0), \bins => Success(value = Sequences::take (bins, satAdd (intDiv (length samples) 2) 1)))
+        true =>
+            half = intDiv (length samples) 2
+            packed = toList (map (range (0, half), \k => Complex(re = sampleAt (samples, satMul k 2), im = sampleAt (samples, satAdd (satMul k 2) 1))))
+            Outcomes::carried (transform (packed, 0, 1, half, -1.0), \mixed => Success(value = toList (map (range (0, satAdd half 1), \k => split (mixed, k, half)))))
 
     conjugate value = Complex(re = value.re, im = 0.0 - value.im)
 
-    (** Bins 0..size/2 back to a real frame, rebuilding the conjugate-symmetric upper half.
+    halved value = Complex(re = 0.5 * value.re, im = 0.5 * value.im)
+
+    sampleAt (samples, index) = listGet samples index ?: 0.0
+
+    binAt (bins, index) = listGet bins index ?: Complex(re = 0.0, im = 0.0)
+
+    // [DAW-TRANSPORT-LIVE-SPEED] A real frame's even and odd samples ride as one complex frame of half the
+    // size. Bin k of the whole frame is the even spectrum plus the twiddled odd spectrum, each separated from
+    // the mixed bins k and half - k by conjugate symmetry: half the transform work for the same bins.
+    split (mixed, k, half) =
+        a = binAt (mixed, k % half)
+        b = conjugate (binAt (mixed, (satSub half k) % half))
+        even = halved (added (a, b))
+        difference = halved (subtracted (a, b))
+        odd = Complex(re = difference.im, im = 0.0 - difference.re)
+        added (even, rotated (odd, SpectralMath::twiddle (-1.0, toFloat k, toFloat (satMul half 2))))
+
+    // The inverse of `split`: bins k and half - k rebuild mixed bin k for the half-size inverse transform.
+    joined (bins, k, half) =
+        a = binAt (bins, k)
+        b = conjugate (binAt (bins, satSub half k))
+        even = halved (added (a, b))
+        odd = rotated (halved (subtracted (a, b)), SpectralMath::twiddle (1.0, toFloat k, toFloat (satMul half 2)))
+        Complex(re = even.re - odd.im, im = even.im + odd.re)
+
+    unpacked (mixed, index, half) =
+        value = binAt (mixed, intDiv index 2)
+        part = match index % 2 == 0
+            true => value.re
+            false => value.im
+        part / toFloat half
+
+    (** Bins 0..size/2 back to a real frame through a half-size inverse transform.
     # Examples
     ```osprey
     arithmetic = handler Arith
@@ -111,5 +146,6 @@ module Ffts
     export inverse (bins, size) = match valid size && length bins == satAdd (intDiv size 2) 1
         false => Error(message = InvalidConfiguration(detail = "Inverse FFT needs size/2 + 1 bins of a supported size."))
         true =>
-            mirrored = listReverse (mapList (Sequences::drop (Sequences::take (bins, intDiv size 2), 1), conjugate))
-            Outcomes::carried (transform (listConcat bins mirrored, 0, 1, size, 1.0), \values => Success(value = mapList (values, \value => value.re / toFloat size)))
+            half = intDiv size 2
+            mixed = toList (map (range (0, half), \k => joined (bins, k, half)))
+            Outcomes::carried (transform (mixed, 0, 1, half, 1.0), \values => Success(value = toList (map (range (0, size), \index => unpacked (values, index, half)))))
