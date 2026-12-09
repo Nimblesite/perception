@@ -476,4 +476,42 @@ theorem rampRunSplit {α : Type} (pos : Nat → α) :
     show pos s :: rampRun pos (s + 1) (a + b) = pos s :: (rampRun pos (s + 1) a ++ rampRun pos (s + (a + 1)) b)
     rw [rampRunSplit pos a b (s + 1), Nat.add_assoc s 1 a, Nat.add_comm 1 a]
 
+/-- Looking up a sample in a trimmed history is the same read at an absolute offset. -/
+theorem tapAfterDrop {α : Type} : ∀ (n j : Nat) (xs : List α),
+    atN (dropN n xs) j = atN xs (n + j)
+  | 0, j, xs => by rw [Nat.zero_add]; rfl
+  | _ + 1, _, [] => rfl
+  | n + 1, j, _ :: xs => by
+    rw [Nat.succ_add]
+    exact tapAfterDrop n j xs
+
+/-- [SYNTH-RENDER-BLOCK] At EVERY sample in the block, the waveguide's combined history
+    reads exactly the per-sample FIFO tap, even after several wraps. Instantiating at both
+    interpolation endpoints gives the same pair of samples for the tuned and pickup taps. -/
+theorem waveguideHistoryTap {α : Type} (line writes : List α) (tap : Nat) :
+    atN (shiftMany line writes) tap = atN (line ++ writes) (writes.length + tap) := by
+  rw [shiftManyDrop, tapAfterDrop]
+
+/-- Serialize the two PCM sample words of each Master frame in device order. -/
+def stereoWords {α : Type} : List (α × α) → List α
+  | [] => []
+  | (l, r) :: xs => l :: r :: stereoWords xs
+
+/-- [DAW-TRANSPORT-LIVE] Every split of Master into device packets preserves both channels
+    and all their sample words in order. The split may fall on any frame. -/
+theorem stereoPacketSplit {α : Type} : ∀ (xs ys : List (α × α)),
+    stereoWords (xs ++ ys) = stereoWords xs ++ stereoWords ys
+  | [], _ => rfl
+  | (l, r) :: xs, ys => congrArg (List.cons l) (congrArg (List.cons r) (stereoPacketSplit xs ys))
+
+/-- [DAW-TRANSPORT-LIVE] After any number of stereo frames, the next frame's two words
+    occupy exactly the two offsets inspected by the live Master regression. -/
+theorem stereoFrameAt {α : Type} : ∀ (xs ys : List (α × α)) (l r : α),
+    atN (stereoWords (xs ++ (l, r) :: ys)) (xs.length * 2) = some l ∧
+    atN (stereoWords (xs ++ (l, r) :: ys)) (xs.length * 2 + 1) = some r
+  | [], _, _, _ => ⟨rfl, rfl⟩
+  | (_, _) :: xs, ys, l, r => by
+    simp only [List.length_cons, Nat.succ_mul]
+    exact stereoFrameAt xs ys l r
+
 end Synthesis
