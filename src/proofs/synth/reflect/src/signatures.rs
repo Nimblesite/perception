@@ -237,7 +237,7 @@ const SIGNATURES: &[(&str, &[Signature])] = &[
             ),
             (
                 "combined",
-                &["List (Bin α)", "List (Bin α)", "Nat", "Nat", "α"],
+                &["List (Bin α)", "List (Bin α)", "Nat", "α"],
                 "Halves α",
             ),
             (
