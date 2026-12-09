@@ -115,7 +115,7 @@ reject_edit phasePulse 's/sin (3.141592653589793 \* t)/cos (3.141592653589793 * 
 reject_edit windowedModulation 's/6.283185307179586 \* ratio \* phase/6.283185307179586 * phase * ratio/' "$phase_math"
 reject_edit supportedTransformDepths 's/2048, 4096]/2048, 2048]/'
 reject_edit transformSchedule 's/step = satAdd stride stride/step = satAdd stride 1/'
-reject_edit transformSchedule 's/listConcat halves.lower halves.upper/listConcat halves.upper halves.lower/'
+reject_edit transformSchedule 's/combined (evens, odds, size, sign)/combined (odds, evens, size, sign)/'
 reject_edit hannEnergyQuarter 's/0.5 - 0.5 [*] cos/0.5 - 1.0 * cos/' "$math"
 reject_edit delayPropagation 's/listAppend rest sample/listPrepend rest sample/' "${source%/*}/delay_lines.ospml"
 reject_edit heardTimeClamped 's/floatDiv (returned, rate), floatDiv (accepted, rate)/floatDiv (accepted, rate), floatDiv (returned, rate)/' "${arrange%/*}/timeline_geometry.ospml"
@@ -137,7 +137,7 @@ reject_edit additiveSample 's/h.amplitude, toFloat h.number, h.phase/h.phase, to
 reject_edit rotationArithmetic 's/ar [*] br - ai [*] bi/ar * br + ai * bi/' "$math"
 reject_edit rotationArithmetic 's/ar [*] bi + ai [*] br/ar * br + ai * bi/' "$math"
 reject_edit rotationArithmetic 's/floatDiv (sign [*] 6.283185307179586 [*] index, size)/floatDiv (sign * 6.283185307179586 * size, index)/' "$math"
-reject_edit combinedCorrect 's/=> subtracted (e, t))/=> added (e, t))/'
+reject_edit combinedCorrect 's/=> subtracted (e, rotated/=> added (e, rotated/'
 reject_edit combinedCorrect 's/toFloat k, toFloat size/toFloat 0, toFloat size/'
 reject_edit quartetCorrect 's/re = a.re - evenRe + differenceRe/re = a.re + evenRe - sumRe/'
 reject_edit conjugateComponents 's/im = 0.0 - value.im/im = value.im/'

@@ -1,7 +1,6 @@
 typeDiagram
 type Complex { re: Float im: Float }
 type ComplexSplit { evens: List<Complex> odds: List<Complex> }
-type ComplexHalves { lower: List<Complex> upper: List<Complex> }
 union MorphMode { Blend {} Envelope {} Partial {} }
 union SpectralTransform { SpectralPass {} SpectralFreeze { held: Bool } SpectralBand { low: Float high: Float } SpectralShift { bins: Int } SpectralSmear { amount: Float } SpectralMorph { amount: Float mode: MorphMode } SpectralPitch { ratio: Float formant: Float } SpectralSeries { steps: List<SpectralTransform> } }
 type SpectralConfig { sampleRate: Float size: Int hop: Int transform: SpectralTransform mix: Float }

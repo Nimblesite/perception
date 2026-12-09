@@ -136,9 +136,8 @@ fn callee(e: &Expr, module: &str) -> Result<String, String> {
                 "SpectralMath::productIm" => Ok("SpectralMath.productIm ops".into()),
                 "SpectralMath::unitRe" => Ok("SpectralMath.unitRe ops".into()),
                 "SpectralMath::unitIm" => Ok("SpectralMath.unitIm ops".into()),
-                "Sequences::mapIndexed" => Ok("(fun items apply => mapFrom apply 0 items)".into()),
-                "Sequences::combined" => {
-                    Ok("(fun one other apply => zipped apply one other)".into())
+                "Sequences::halved" => {
+                    Ok("(fun one other lower upper => halved lower upper one other)".into())
                 }
                 other => Err(format!("unsupported qualified call {other}")),
             };
@@ -217,7 +216,6 @@ fn constructor(
         "AllpassState" => "AllpassState",
         "AllpassSample" => "AllpassSample",
         "Complex" => "Bin",
-        "ComplexHalves" => "Halves",
         "DelayLine" => "DelayLine",
         "Biquad" => "Biquad",
         _ => return Err(format!("unsupported constructor {name}")),

@@ -26,19 +26,14 @@ def readBin (values : List (Bin α)) (index : Nat) : Except Unit (Bin α) :=
   | some b => .ok b
   | none => .error ()
 
-/-- `Sequences::mapIndexed`: `apply` over each item with its position, counted from `index`. -/
-def mapFrom {β γ : Type} (apply : Nat → β → γ) : Nat → List β → List γ
-  | _, [] => []
-  | index, x :: rest => apply index x :: mapFrom apply (index + 1) rest
+/-- `apply` over each position, counted from `index`, and the pair at it, up to the shorter list. -/
+def zippedFrom {β γ δ : Type} (apply : Nat → β → γ → δ) : Nat → List β → List γ → List δ
+  | index, x :: xs, y :: ys => apply index x y :: zippedFrom apply (index + 1) xs ys
+  | _, _, _ => []
 
-/-- `Sequences::combined`: `apply` over the items at the same positions, up to the shorter list. -/
-def zipped {β γ δ : Type} (apply : β → γ → δ) : List β → List γ → List δ
-  | x :: xs, y :: ys => apply x y :: zipped apply xs ys
-  | _, _ => []
-
-structure Halves (α : Type) where
-  lower : List (Bin α)
-  upper : List (Bin α)
+/-- `Sequences::halved`: `lower` over every position and pair, then `upper` over the same. -/
+def halved {β γ δ : Type} (lower upper : Nat → β → γ → δ) (one : List β) (other : List γ) : List δ :=
+  zippedFrom lower 0 one other ++ zippedFrom upper 0 one other
 
 structure Biquad (α : Type) where
   b0 : α
@@ -148,14 +143,13 @@ def butterflies (ops : Ops α) (size : Nat) (sign : α) (index : Nat) :
     butterfly ops e o (SpectralMath.twiddle ops sign (ops.toFloat index) (ops.toFloat size)) ::
       butterflies ops size sign (index + 1) rest
 
-/-- Twiddling the odd bins by their position from `index`, then adding and subtracting them pairwise,
-    is the reference butterfly list's two halves. -/
+/-- Adding and subtracting each odd bin, twiddled by its position from `index`, to its even bin is the
+    reference butterfly list's two halves. -/
 theorem combinedShifted (ops : Ops α) (size : Nat) (sign : α) (index : Nat) (even odd : List (Bin α)) :
-    let twiddled := mapFrom (fun k o => rotated ops o
-      (SpectralMath.twiddle ops sign (ops.toFloat k) (ops.toFloat size))) index odd
+    let twiddle := fun k => SpectralMath.twiddle ops sign (ops.toFloat k) (ops.toFloat size)
     let bins := butterflies ops size sign index (even.zip odd)
-    zipped (fun e t => added ops e t) even twiddled = bins.map Prod.fst ∧
-    zipped (fun e t => subtracted ops e t) even twiddled = bins.map Prod.snd := by
+    zippedFrom (fun k e o => added ops e (rotated ops o (twiddle k))) index even odd = bins.map Prod.fst ∧
+    zippedFrom (fun k e o => subtracted ops e (rotated ops o (twiddle k))) index even odd = bins.map Prod.snd := by
   induction even generalizing index odd with
   | nil => cases odd <;> exact ⟨rfl, rfl⟩
   | cons e es ih =>
@@ -167,9 +161,9 @@ theorem combinedShifted (ops : Ops α) (size : Nat) (sign : α) (index : Nat) (e
 theorem combinedCorrect (ops : Ops α) (even odd : List (Bin α)) (size : Nat) (sign : α) :
     combined ops even odd size sign =
       let bins := butterflies ops size sign 0 (even.zip odd)
-      ⟨bins.map Prod.fst, bins.map Prod.snd⟩ :=
-  (congrArg (fun lower => Halves.mk lower _) (combinedShifted ops size sign 0 even odd).1).trans
-    (congrArg (Halves.mk _) (combinedShifted ops size sign 0 even odd).2)
+      bins.map Prod.fst ++ bins.map Prod.snd :=
+  (congrArg (· ++ _) (combinedShifted ops size sign 0 even odd).1).trans
+    (congrArg (_ ++ ·) (combinedShifted ops size sign 0 even odd).2)
 
 /-- The fused four-sample base case preserves the four output positions of
     the two radix-two stages, including their separate floating twiddles. -/
@@ -211,13 +205,13 @@ theorem combinedDftBins (ops : Ops α) (mul : Bin α → Bin α → Bin α) (neg
     let even := Synthesis.bin (added ops) mul zero (mul z z) Prod.fst frame
     let odd := Synthesis.bin (added ops) mul zero (mul z z) Prod.snd frame
     combined ops [even] [odd] size sign =
-      ⟨[Synthesis.pairedBin (added ops) mul zero z frame],
-       [Synthesis.pairedBin (added ops) mul zero (neg z) frame]⟩ := by
+      [Synthesis.pairedBin (added ops) mul zero z frame,
+       Synthesis.pairedBin (added ops) mul zero (neg z) frame] := by
   dsimp only
   rw [Synthesis.radixTwoSplit (added ops) mul zero z plusZero timesZero assoc comm mulAssoc dist,
       Synthesis.radixTwoUpper (added ops) mul neg zero z plusZero timesZero assoc comm mulAssoc dist negSquare negMul]
   have step (e o : Bin α) : combined ops [e] [o] size sign =
-      ⟨[added ops e (mul z o)], [added ops e (neg (mul z o))]⟩ := by
+      [added ops e (mul z o), added ops e (neg (mul z o))] := by
     rw [← rotation o, ← subtract]
     rfl
   exact step _ _
