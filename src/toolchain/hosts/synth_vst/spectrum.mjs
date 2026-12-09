@@ -172,9 +172,18 @@ if (scenario === 'song') {
     const beats = 9 * (project.meterTop ?? 4) * 4 / (project.meterBottom ?? 4);
     writeFileSync(song, JSON.stringify({ ...project, playhead: 0, endBeat: beats, loops: false }));
     replay('song', steps, ['--song', song, '--renderer', resolve('target/daw/daw')]);
-    const [device] = lines(join(run, 'audio-device.order'));
-    const receipt = lines(device + '.out').map(JSON.parse).at(-1);
+    const sessions = lines(join(run, 'audio-device.order'));
+    assert.equal(sessions.length, 1);
+    const [device] = sessions;
+    const replies = readFileSync(device + '.out', 'utf8').trim();
+    assert(replies, 'Play ended before the device accepted any Master frames');
+    const receipt = JSON.parse(replies.split('\n').at(-1));
+    assert.equal(receipt.status, 0);
+    assert.equal(receipt.running, false);
+    assert.equal(receipt.returnedFrames, receipt.acceptedFrames);
     const pcm = deviceAudio(device, true);
+    assert.equal(pcm.length, receipt.returnedFrames * 8);
+    renderWave(device, pcm, 'Live-Master.wav');
     const beatFrames = 48000 * 60 / project.tempo;
     assert(receipt.returnedFrames >= Math.ceil(beats * beatFrames), 'Device did not play nine bars');
     let quietest = 1;
@@ -255,7 +264,7 @@ function deviceAudio(device, drain) {
     }));
 }
 // Preserve the device's float WAV format while combining its blocks into one render.
-function renderWave(device, pcm) {
+function renderWave(device, pcm, filename = 'PerceptionModular-TAL-Dragonfly.wav') {
     const first = Buffer.from(lines(device + '.in')[0], 'hex');
     const data = first.indexOf('data');
     const fact = first.indexOf('fact');
@@ -267,7 +276,7 @@ function renderWave(device, pcm) {
     header.writeUInt32LE(header.length + pcm.length - 8, 4);
     header.writeUInt32LE(pcm.length / 8, fact + 8);
     header.writeUInt32LE(pcm.length, data + 4);
-    const path = join(run, 'PerceptionModular-TAL-Dragonfly.wav');
+    const path = join(run, filename);
     writeFileSync(path, Buffer.concat([header, pcm]));
     const rendered = readFileSync(path);
     assert.equal(rendered.length - 8, rendered.readUInt32LE(4));

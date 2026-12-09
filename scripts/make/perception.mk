@@ -183,6 +183,11 @@ daw-play:
 	@test -f "$(SONG_WAV)" || { echo "daw-play: $(SONG_WAV) is missing; run make _daw-render"; exit 1; }
 	timeout 3600 afplay "$(SONG_WAV)"
 
+## daw-master-test: Press Play in Studio and verify nine bars on both Master channels through the macOS device.
+.PHONY: daw-master-test
+daw-master-test: studio-bundle
+	FERROUI_HOST="$(abspath $(STUDIO_APP))/Contents/MacOS/ferroui-osprey-native" node src/toolchain/hosts/synth_vst/spectrum.mjs . song
+
 ## daw-playback-rate: Verify cold live rendering at 1.5× real time and report start time and longest block gap.
 DAW_RATE_RENDERER ?= target/daw-profile/rate-renderer
 DAW_RATE_SONG ?= src/studio/tracks/codex-version.json
