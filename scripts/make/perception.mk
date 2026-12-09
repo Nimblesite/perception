@@ -25,13 +25,14 @@ canary:
 	$(if $(filter Windows_NT,$(OS)),,node scripts/make/daw-loop-switch.mjs target/daw/daw src/studio/tracks/elise-motif.json 0 2)
 	$(if $(filter Darwin,$(UNAME_S)),OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --smoke)
 
-## perception-lint: Every Perception project checked with warnings as errors (one check per core at once), and every Osprey source
+## perception-lint: Every Perception project checked with warnings as errors, and every Osprey source
 ##                  formatted: one warning or one unformatted file fails the build [CI-LINT]. scripts/lint.sh checks everything else.
 HUNT_DRIVERS := src/synth/hunt/wave:24 src/synth/hunt/worker:16 src/studio/hunt/project:3 src/studio/hunt/plugin:8 src/osc/hunt/packet:16 src/studio/hunt/osc:12
 # Heaviest first, so the longest checks start at once and the slowest bounds the step, not the last one queued.
+LINT_JOBS ?= $(if $(GITHUB_ACTIONS),$(shell getconf _NPROCESSORS_ONLN),1)
 LINT_PROJECTS := src/studio/test src/studio/.osprey/build $(foreach driver,$(HUNT_DRIVERS),$(firstword $(subst :, ,$(driver)))) src/studio/render src/synth/tests src/synth src/osc/tests src/osc src/osprey/examples/pocket_orchestra/test src/osprey/examples/pocket_orchestra/kernel scripts/proof/spectral src/proofs/ir/drive
 perception-lint: _studio-app
-	printf '%s\n' $(LINT_PROJECTS) | xargs -P $$(getconf _NPROCESSORS_ONLN) -I{} nice $(BIN) --check --warnings-as-errors {}
+	printf '%s\n' $(LINT_PROJECTS) | xargs -P $(LINT_JOBS) -I{} nice $(BIN) --check --warnings-as-errors {}
 	$(BIN) fmt --check src/osc src/synth $(STUDIO_SOURCES) src/osprey/examples/pocket_orchestra
 
 # Perception Studio is a registry project [REPO-SPLIT-DISTRIBUTION]: its packages are src/studio/osprey.toml's
@@ -108,18 +109,18 @@ SYNTHESIS_THEOREMS := weightedOverlapAdd travelingWavePropagation additivePeriod
 SYNTHESIS_THEOREMS += allpassMagnitude allpassRecurrence antiderivativeAverage antiderivativeOffset antiderivativeConstantCurve hannQuarterEnergy hannEighthEnergy
 SYNTHESIS_THEOREMS += radixTwoSplit radixTwoUpper realBinConjugate binAdditive binHomogeneous
 SYNTHESIS_THEOREMS += accumulatedPhaseDrift blockPhaseDrift accumulatorClosedForm blockPartitionExact blockLoopIsScan delayLineBlock shiftLineBlock chunkedTapExact anchoredRampPartition rampRunSplit waveguideHistoryTap stereoPacketSplit stereoFrameAt balancedMasterTail
-## _ir-lean-proofs: [IR-LEAN] [SYNTH-RENDER-BLOCK] Theorems about the LLVM IR the released compiler emits for
+## ir-lean-proofs: [IR-LEAN] [SYNTH-RENDER-BLOCK] Theorems about the LLVM IR the released compiler emits for
 ##                  Renderer::sooner, through Osprey's IR to Lean, replayed in Osprey's proof kernel (gc, arc, wasm,
 ##                  no axioms); a mutated binary must lose its theorem. Needs Lean (elan), LLVM's MLIR tools and node.
-.PHONY: _ir-lean-proofs
-_ir-lean-proofs:
+.PHONY: ir-lean-proofs
+ir-lean-proofs:
 	OSPREY_BIN="$(abspath $(BIN))" bash scripts/proof/ir-lean.sh
 
-## _spectral-judge: [SYNTH-RENDER-BLOCK] Render every oscillator waveform through the per-sample and the block renderer
+## spectral-judge: [SYNTH-RENDER-BLOCK] Render every oscillator waveform through the per-sample and the block renderer
 ##                  and judge both against the exact signal (40-digit phase, same polyBLEP shapes): error RMS, SNR,
 ##                  error spectrum and spurious floor. A golden is an oracle only once proven; this says which output is right.
-.PHONY: _spectral-judge
-_spectral-judge:
+.PHONY: spectral-judge
+spectral-judge:
 	mkdir -p target/spectral
 	$(BIN) build scripts/proof/spectral -o target/spectral/judge
 	nice target/spectral/judge > target/spectral/renders.txt
