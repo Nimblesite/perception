@@ -101,7 +101,7 @@ upstream with this IR as [Nimblesite/osprey#508](https://github.com/Nimblesite/o
 
 With the team's other fixes applied, a fresh profile of bars 21–24 put `RenderInputs::checkRange` at **1,334 of about
 3,000 busy samples (44%)**. It validated every rendered sample through `Outcomes::carried`, which costs a `Success`
-and a closure per sample. It is now one allocation-free boolean scan. On the dense window the renderer's CPU time
+and a closure per sample. It is now one allocation-free boolean scan. The root cause is in the compiler: a lambda passed to an inlined `Result` bind is heap-allocated and called indirectly for each element, 17× slower than direct recursion. It is reported as [Nimblesite/osprey#512](https://github.com/Nimblesite/osprey/issues/512). On the dense window the renderer's CPU time
 fell from 9.4 s to 6.3 s (−33%) and wall time from 14.5 s to 8.1 s, for 12.1 s of audio. Master is byte-identical
 (SHA-256 `b43cb85c…` before and after). The semantics were checked on seven inputs: finite, NaN, over 1e6,
 a partial count, an empty list, 65,536 samples, and a count past the end.
@@ -150,3 +150,18 @@ printf '1\n' > $S/controls; printf '1\n0\n' > $S/controls.1; printf 'once\n' > $
 yes next | head -200000 > $S/nexts.txt
 target/daw/daw $S/user.json $S 0 164 live $S/controls < $S/nexts.txt | <per-bar timer>
 ```
+
+## Osprey issues filed from this investigation
+
+All of these are critical, and every one carries IR evidence:
+
+- [#507](https://github.com/Nimblesite/osprey/issues/507): self-tail recursion in the checked stereo packet loop grows the native stack (Codex8).
+- [#508](https://github.com/Nimblesite/osprey/issues/508): a record update allocates a new record per iteration and never moves fields out of the dying record, 4× slower (Claude1).
+- [#509](https://github.com/Nimblesite/osprey/issues/509): module-scoped constant lists and records are reallocated on every call (Antigravity2).
+- [#510](https://github.com/Nimblesite/osprey/issues/510): string interpolation calls `vsnprintf` twice (Antigravity2).
+- [#511](https://github.com/Nimblesite/osprey/issues/511): expose the O(1) `osprey_list_drop`, 175× faster on delay lines (Antigravity2).
+- [#512](https://github.com/Nimblesite/osprey/issues/512): a lambda in a `Result` bind is heap-allocated and called indirectly per element, 17× slower (Claude1).
+
+Osprey is not fast enough yet. The renderer reaches 2.26× real time only because we wrote around these defects by hand,
+and 79% of its CPU was in ARC/allocation runtime calls. Each of these issues, once fixed upstream, should give the
+whole engine headroom with no change to Perception's code.
