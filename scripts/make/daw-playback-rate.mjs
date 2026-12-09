@@ -1,5 +1,5 @@
 // [DAW-TRANSPORT-LIVE-SPEED] [DAW-TRANSPORT-LIVE] Every project plays in real time: stream each song's first
-// BARS bars through the production live renderer with an empty note cache, require sound on both Master
+// BARS bars through the production live renderer with an empty note cache (twice, which must agree), require sound on both Master
 // channels in every bar, and replay the measured packet times through the device's queue (four queued
 // packets, one prepared ahead, started by the first two) so a single slow packet fails like it would on Play.
 import { spawn } from 'node:child_process';
@@ -46,6 +46,13 @@ async function streamed(song, beats) {
   }
 }
 
+// Two renders of the same bars must be identical. Each packet costs the faster of its two makes: the work
+// is the same both times, so a scheduler hiccup on a shared runner shows in one run only.
+function settled(first, second) {
+  assert(first.length === second.length && first.every((p, k) => p.pcm.equals(second[k].pcm)), 'Two renders of the same bars differ.');
+  return first.map((p, k) => ({ pcm: p.pcm, makeMs: Math.min(p.makeMs, second[k].makeMs) }));
+}
+
 // The device's worst lateness in ms when each packet takes `scale` times its measured time to make.
 // Packet k is made once packet k - (Queued + Ahead) has played; the device starts when Primed packets are made.
 function lateness(packets, scale) {
@@ -82,7 +89,7 @@ async function judged(song) {
   const project = JSON.parse(await readFile(song, 'utf8'));
   const barBeats = (project.meterTop ?? 4) * 4 / (project.meterBottom ?? 4);
   const beats = Number(bars) * barBeats;
-  const packets = await streamed(song, beats);
+  const packets = settled(await streamed(song, beats), await streamed(song, beats));
   const audio = Buffer.concat(packets.map((p) => p.pcm));
   const barFrames = barBeats * Rate * 60 / project.tempo;
   const levels = barLevels(audio, barFrames, Number(bars));

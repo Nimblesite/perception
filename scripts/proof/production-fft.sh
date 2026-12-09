@@ -137,8 +137,9 @@ reject_edit additiveSample 's/h.amplitude, toFloat h.number, h.phase/h.phase, to
 reject_edit rotationArithmetic 's/ar [*] br - ai [*] bi/ar * br + ai * bi/' "$math"
 reject_edit rotationArithmetic 's/ar [*] bi + ai [*] br/ar * br + ai * bi/' "$math"
 reject_edit rotationArithmetic 's/floatDiv (sign [*] 6.283185307179586 [*] index, size)/floatDiv (sign * 6.283185307179586 * size, index)/' "$math"
-reject_edit combinedCorrect 's/listPrepend rest.upper (subtracted (e, t))/listPrepend rest.upper (added (e, t))/'
-reject_edit quartetCorrect 's/added (upper, difference), subtracted (lower, sum)/subtracted (lower, sum), added (upper, difference)/'
+reject_edit combinedCorrect 's/=> subtracted (e, t))/=> added (e, t))/'
+reject_edit combinedCorrect 's/toFloat k, toFloat size/toFloat 0, toFloat size/'
+reject_edit quartetCorrect 's/re = a.re - evenRe + differenceRe/re = a.re + evenRe - sumRe/'
 reject_edit conjugateComponents 's/im = 0.0 - value.im/im = value.im/'
 reject_edit scaledComponents 's/im = value.im [*] gain/im = value.re * gain/' "$frames"
 reject_edit strikeDifference 's/delay config + 1.0/delay config + 0.0/' "$strike"
