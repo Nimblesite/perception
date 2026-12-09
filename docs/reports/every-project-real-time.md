@@ -42,7 +42,7 @@ measured 3.31 on one run and 2.25 on another. Every PCM SHA-256 matches between 
 The FFT changes kept their Lean theorems (`combinedCorrect`, `butterflyHalves`, `combinedDftBins`,
 `transformSchedule`) and are still axiom-free, with mutations retargeted to the new code.
 
-Tried and reverted: splitting the reverb chunk into a damping pass plus built lists was 5% slower. Appends
+Tried and reverted: an FFT over interleaved float lists with one twiddle table per call (no `Complex` record per bin, ~1/4 of the trig) was bit-identical and no faster (2.23× vs 2.24× locally): the allocation count is not the cost, the per-allocation lock is. Splitting the reverb chunk into a damping pass plus built lists was 5% slower. Appends
 inside a tail-recursive loop are already cheap; the extra records and maps cost more. A radix-4 combine stage computed in floats (one allocation per output instead of two) was bit-identical but no faster: each output recomputes three twiddles, which cancels the saved allocations. Raising the GC heap from
 32 MB to 256 MB saves only 3–5% and multiplies resident memory by 6.
 
@@ -67,7 +67,7 @@ In airlock-09, ~15% of CPU is the grain path, and much of the rest is per-sample
 
 ## Remaining gap and its owner
 
-Seven of eight projects pass on the hosted runner. elise-unbound needs ~1.25× more speed, and airlock-09 passes with almost no margin. The cost that remains
+Seven of eight projects pass on the hosted runner. At d999974 elise-unbound averaged 1.29× real time on CI but its headroom was 0.71 (late 211.2 ms): the average hides a sustained section. Locally, packets 58–111 (about 9 s of audio, while Throat morph's chords play) each take 110–200 ms per 170.8 ms packet, so on the 2× slower runner that stretch runs below real time and no queue absorbs it. It needs ~1.4× more speed there. airlock-09 passed at 1.0 headroom. The cost that remains
 is per-allocation overhead in the Osprey GC runtime, not Perception's algorithms:
 
 - [Nimblesite/osprey#516](https://github.com/Nimblesite/osprey/issues/516): every allocation calls
