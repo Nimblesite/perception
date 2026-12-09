@@ -110,4 +110,8 @@ async function judged(song) {
 
 const failures = [];
 for (const song of songs) failures.push(...await judged(song));
-assert.deepEqual(failures, [], failures.join('\n'));
+// Exit explicitly: on the hosted macOS runner an uncaught assertion left the step open until the job timed out.
+if (failures.length) {
+  console.error(failures.join('\n'));
+  process.exit(1);
+}
