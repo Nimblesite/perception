@@ -59,7 +59,7 @@ module Grains
     *)
     export prepare (source, capacity) =
         pool = GrainPool(region = fullRegion (source, LoopSource), source = source, retiredSource = [], retiredBefore = 0, capacity = capacity, voices = [], revision = 0, position = 0, nextIdentity = 0)
-        match layout pool && length (filterList (source, sourceSample)) == length source
+        match layout pool && Seek::count (source, \item => sourceSample item) == length source
             true => Success(value = pool)
             false => invalidSource ()
 
@@ -141,16 +141,13 @@ module Grains
             next = voice(cursor = GrainMath::regionCursor (voice.cursor, c.rate, toFloat voice.region.first, toFloat voice.region.limit, voice.region.boundary == LoopSource), age = satAdd voice.age 1)
             Success(value = GrainContribution(left = GrainMath::placed (shaped, GrainMath::leftGain c.pan), right = GrainMath::placed (shaped, GrainMath::rightGain c.pan), next = next))
 
-    mixed (outcome, voice) = match outcome
-        Error why => Error(message = why)
-        Success mix => match contribution (voiceSource (mix.next, voice), voice)
-            Error why => Error(message = why)
-            Success part =>
-                held = mix.next
-                voices = match part.next.age < part.next.controls.duration && inside (part.next.region, part.next.cursor)
-                    true => listPrepend held.voices part.next
-                    false => held.voices
-                Success(value = GrainSample(left = GrainMath::summed (mix.left, part.left), right = GrainMath::summed (mix.right, part.right), next = held(voices = voices)))
+    summedPart (outcome, part) = Outcomes::carried (outcome, \mix => Outcomes::carried (part, \p => Success(value = mix(left = GrainMath::summed (mix.left, p.left), right = GrainMath::summed (mix.right, p.right)))))
+
+    advancedVoice (part, voice) = match part
+        Success p => p.next
+        Error _ => voice
+
+    alive voice = voice.age < voice.controls.duration && inside (voice.region, voice.cursor)
 
     releaseRetired pool = match length pool.retiredSource == 0
         true => pool
@@ -161,13 +158,16 @@ module Grains
             Error _ => pool(retiredSource = [], retiredBefore = 0)
 
     // Private: layout/voice validity and available sample-clock capacity are established by the caller.
+    // [DAW-TRANSPORT-LIVE-SPEED] Every voice's contribution is built in one pass and summed in voice order;
+    // prepending each survivor path-copied the voice list once per voice per sample. The survivors are read
+    // only once every contribution has succeeded.
     advanced pool =
-        initial = GrainSample(left = 0.0, right = 0.0, next = pool(voices = [], position = satAdd pool.position 1))
-        match foldList (pool.voices, Success(value = initial), mixed)
+        parts = mapList (pool.voices, \voice => contribution (voiceSource (pool, voice), voice))
+        match foldList (parts, Success(value = GrainSample(left = 0.0, right = 0.0, next = pool)), summedPart)
             Error why => Error(message = why)
             Success rendered =>
-                held = rendered.next
-                Success(value = rendered(next = releaseRetired (held(voices = listReverse held.voices))))
+                survivors = filterList (Sequences::combined (parts, pool.voices, advancedVoice), alive)
+                Success(value = rendered(next = releaseRetired (pool(voices = survivors, position = satAdd pool.position 1))))
 
     (** Render one sample with a periodic source and its latched window. Summed peaks can exceed unity; gain staging belongs to the caller.
     # Examples
