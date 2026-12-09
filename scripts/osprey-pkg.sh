@@ -5,14 +5,19 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 tag=$(tr -d '[:space:]' < "$here/scripts/osprey-pkg-version")
+# Windows (Git Bash, MSYS2, Cygwin) gets the release's zip and its osprey-pkg.exe.
+binary=osprey-pkg
+packed=tar.gz
+runnable=(-perm -u+x)
 case "$(uname -s)-$(uname -m)" in
     Darwin-arm64) platform=darwin-arm64 ;;
     Linux-x86_64) platform=linux-x64 ;;
+    MINGW*-x86_64 | MSYS*-x86_64 | CYGWIN*-x86_64) platform=win32-x64 binary=osprey-pkg.exe packed=zip runnable=() ;;
     *) echo "no released osprey-pkg for $(uname -s)-$(uname -m)" >&2; exit 1 ;;
 esac
 dir=$HOME/.cache/perception/osprey-pkg/$tag
-archive=osprey-pkg-$tag-$platform.tar.gz
-if [ -z "$(find "$dir" -type f -name osprey-pkg -perm -u+x 2>/dev/null)" ]; then
+archive=osprey-pkg-$tag-$platform.$packed
+if [ -z "$(find "$dir" -type f -name "$binary" "${runnable[@]}" 2>/dev/null)" ]; then
     want=$(awk -v f="$archive" '$2 == f { print $1 }' "$here/scripts/osprey-pkg-version.sha256")
     [ -n "$want" ] || { echo "$archive has no SHA-256 in scripts/osprey-pkg-version.sha256" >&2; exit 1; }
     fetch=$(mktemp -d)
@@ -22,6 +27,9 @@ if [ -z "$(find "$dir" -type f -name osprey-pkg -perm -u+x 2>/dev/null)" ]; then
     got=$("${sum[@]}" "$fetch/$archive" | cut -d' ' -f1)
     [ "$got" = "$want" ] || { echo "$archive SHA-256 is $got, not the pinned $want" >&2; exit 1; }
     mkdir -p "$dir"
-    tar -xzf "$fetch/$archive" -C "$dir"
+    case "$packed" in
+        zip) unzip -q -o "$fetch/$archive" -d "$dir" ;;
+        *) tar -xzf "$fetch/$archive" -C "$dir" ;;
+    esac
 fi
-find "$dir" -type f -name osprey-pkg -perm -u+x | head -1
+find "$dir" -type f -name "$binary" "${runnable[@]}" | head -1
