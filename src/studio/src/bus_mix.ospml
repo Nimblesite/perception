@@ -19,41 +19,42 @@ module BusMix
 
     rest = BandState(low = 0.0, band = 0.0, level = 0.0)
 
-    silent held = NoteRun(held = held, samples = [], fault = "")
+    eqStep (lowPole, highPole, bass, mid, treble, run, input) =
+        nextLow = ArrangeMath::onePole (run.held.low, input, lowPole)
+        nextBand = ArrangeMath::onePole (run.held.band, input, highPole)
+        y = treble * input + (mid - treble) * nextBand + (bass - mid) * nextLow
+        NoteRun(held = BandState(low = nextLow, band = nextBand, level = 0.0), fault = "", samples = listAppend run.samples y)
 
-    banded (eq, lowPole, highPole, run, input) =
-        low = ArrangeMath::onePole (run.held.low, input, lowPole)
-        band = ArrangeMath::onePole (run.held.band, input, highPole)
-        NoteRun(held = BandState(low = low, band = band, level = run.held.level), fault = "", samples = listAppend run.samples (ArrangeMath::banded (input, low, band, eq.low, eq.mid, eq.high)))
-
-    // One side through the EQ, its filters starting where the last block left them.
+    // One side through the EQ, its filters starting where the last block left them; EQ gains computed once per block.
     equalised (rate, eq, side, held) =
         lowPole = ArrangeMath::poleCoefficient (lowCorner, rate)
         highPole = ArrangeMath::poleCoefficient (highCorner, rate)
-        foldList (side, silent held, \(run, input) => banded (eq, lowPole, highPole, run, input))
+        bass = exp (eq.low * 0.1151292546497023)
+        mid = exp (eq.mid * 0.1151292546497023)
+        treble = exp (eq.high * 0.1151292546497023)
+        foldList (side, NoteRun(held = held, samples = [], fault = ""), \(run, input) => eqStep (lowPole, highPole, bass, mid, treble, run, input))
 
-    // The compressor's linear gain after one detector sample: the reduction smoothed in dB, attack when it deepens.
-    reduced (c, attack, release, run, key) =
-        target = synth::DynamicsMath::reduction (synth::DynamicsMath::decibels key, c.threshold, c.ratio, c.knee)
-        level = synth::DynamicsMath::smoothed (run.held.level, target, attack, release)
-        NoteRun(held = BandState(low = run.held.low, band = run.held.band, level = level), fault = "", samples = listAppend run.samples (synth::DynamicsMath::linear level))
+    gainStep (c, attack, release, key, run, index) =
+        target = synth::DynamicsMath::reduction (synth::DynamicsMath::decibels (listGet key index ?: 0.0), c.threshold, c.ratio, c.knee)
+        next = synth::DynamicsMath::smoothed (run.held.level, target, attack, release)
+        NoteRun(held = rest(level = next), fault = "", samples = listAppend run.samples (synth::DynamicsMath::linear next))
 
     // One gain per bus frame, the reduction continuing from `level`; the key is silent where it has ended.
     gains (rate, c, key, count, level) =
         attack = synth::DynamicsMath::coefficient (c.attack, rate)
         release = synth::DynamicsMath::coefficient (c.release, rate)
-        foldList (toList (range (0, count)), silent (rest(level = level)), \(run, index) => reduced (c, attack, release, run, listGet key index ?: 0.0))
+        fold (range (0, count), NoteRun(held = rest(level = level), samples = [], fault = ""), \(run, index) => gainStep (c, attack, release, key, run, index))
 
     louder (group, index) = synth::DynamicsMath::truePeak (synth::DynamicsMath::truePeak (0.0, listGet group.left index ?: 0.0), listGet group.right index ?: 0.0)
 
     // The detector: the sidechain track's signal, or the bus itself, both sides linked.
     detector (buses, bus, group) = match bus.compressor.sidechain == ""
-        true => Success(value = mapList (toList (range (0, length group.left)), \index => louder (group, index)))
+        true => Success(value = toList (map (range (0, length group.left), \i => louder (group, i))))
         false => match listGet (filterList (buses.keys, \k => k.name == bus.compressor.sidechain)) 0
             Success keyed => Success(value = keyed.samples)
             Error _ => Error(message = "Bus ${bus.name}: sidechain ${bus.compressor.sidechain} is not a track in the song.")
 
-    applied (side, gain) = mapList (toList (range (0, length side)), \index => ArrangeMath::scaled (listGet side index ?: 0.0, listGet gain index ?: 1.0))
+    applied (side, gain) = toList (map (range (0, length side), \i => ArrangeMath::scaled (listGet side i ?: 0.0, listGet gain i ?: 1.0)))
 
     // A bus's EQ and compressor state as the last block left it, or at rest before its first.
     stateOf (states, name) = listGet (filterList (states, \s => s.name == name)) 0 ?: BusState(name = name, leftBand = rest, rightBand = rest, level = 0.0)

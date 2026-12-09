@@ -132,9 +132,19 @@ module Wavetables
     *)
     export reset _ = initial
 
-    selected (levels, limit) = listGet (filterList (levels, \l => toFloat l.harmonics <= limit)) 0
+    (** Pick the highest band-limited mipmap level whose harmonic count does not exceed `limit`.
+    # Examples
+    ```osprey
+    levels = [TableLevel(harmonics = 4, samples = [0.0]), TableLevel(harmonics = 1, samples = [1.0])]
+    print "${Outcomes::carried (Wavetables::selectLevel (levels, 2.0), \l => Success(value = l.harmonics))}"
+    ```
+    ```output
+    Success(1)
+    ```
+    *)
+    export selectLevel (levels, limit) = listGet (filterList (levels, \l => toFloat l.harmonics <= limit)) 0
 
-    read (frame, limit, phase) = match selected (frame.levels, limit)
+    read (frame, limit, phase) = match selectLevel (frame.levels, limit)
         Error _ => Success(value = 0.0)
         Success chosen =>
             position = phase * toFloat (length chosen.samples)
@@ -146,27 +156,39 @@ module Wavetables
                         Error _ => Error(message = InvalidConfiguration(detail = "Wavetable phase is outside the table."))
                         Success b => Success(value = Interpolation::linear (a, b, GrainMath::fraction position))
 
-    frameAt (table, index) = match listGet table.frames index
-        Error _ => Error(message = MissingResource(detail = "Wavetable frame is missing."))
-        Success found => Success(value = found)
+    frameAt (table, index) = BlockKernels::itemAt (table.frames, index, "Wavetable frame is missing.")
 
     upper (lower, fraction) = match fraction > 0.0
         true => satAdd lower 1
         false => lower
 
-    blended (table, config, held, lower, fraction) = match frameAt (table, lower)
-        Error why => Error(message = why)
-        Success one => match frameAt (table, upper (lower, fraction))
-            Error why => Error(message = why)
-            Success other =>
-                limit = TableMath::harmonicLimit (config.frequency, config.sampleRate)
-                // The phase offset moves the read point only; the running phase is unaffected.
-                reading = Waves::wrap (held.phase + config.phase)
-                match read (one, limit, reading)
-                    Error why => Error(message = why)
-                    Success a => match read (other, limit, reading)
-                        Error why => Error(message = why)
-                        Success b => Success(value = WavetableSample(sample = config.amplitude * Interpolation::linear (a, b, fraction), next = WavetableState(phase = Waves::wrap (held.phase + config.frequency / config.sampleRate))))
+    (** Resolve the two adjacent frames and crossfade fraction at `position` inside `table`.
+    # Examples
+    ```osprey
+    table = Wavetable(size = 2, harmonics = 1, frames = [TableFrame(levels = [TableLevel(harmonics = 1, samples = [0.0, 1.0])])])
+    print "${Outcomes::carried (Wavetables::framePair (table, 0.0), \p => Success(value = p.fraction))}"
+    ```
+    ```output
+    Success(0.0)
+    ```
+    *)
+    export framePair (table, position) =
+        place = position * toFloat (satSub (length table.frames) 1)
+        match floatToInt (floor place)
+            Error _ => Error(message = NumericalFailure(detail = "Wavetable position is not finite."))
+            Success lower =>
+                fraction = GrainMath::fraction place
+                use one <- Outcomes::carried (frameAt (table, lower))
+                use other <- Outcomes::carried (frameAt (table, upper (lower, fraction)))
+                Success(value = { first = one, second = other, fraction = fraction })
+
+    blended (one, other, config, held, fraction) =
+        limit = TableMath::harmonicLimit (config.frequency, config.sampleRate)
+        // The phase offset moves the read point only; the running phase is unaffected.
+        reading = Waves::wrap (held.phase + config.phase)
+        use a <- Outcomes::carried (read (one, limit, reading))
+        use b <- Outcomes::carried (read (other, limit, reading))
+        Success(value = WavetableSample(sample = config.amplitude * Interpolation::linear (a, b, fraction), next = WavetableState(phase = Waves::wrap (held.phase + config.frequency / config.sampleRate))))
 
     (** One sample: linear interpolation within the table, linear crossfade between adjacent frames.
     # Examples
@@ -183,8 +205,4 @@ module Wavetables
     Success({ sample: 0.0, next: { phase: 0.25 } })
     ```
     *)
-    export next (table, config, held) =
-        place = config.position * toFloat (satSub (length table.frames) 1)
-        match floatToInt (floor place)
-            Error _ => Error(message = NumericalFailure(detail = "Wavetable position is not finite."))
-            Success lower => blended (table, config, held, lower, GrainMath::fraction place)
+    export next (table, config, held) = Outcomes::carried (framePair (table, config.position), \pair => blended (pair.first, pair.second, config, held, pair.fraction))

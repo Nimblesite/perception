@@ -195,13 +195,7 @@ module GraphClips
         Error why => Error(message = why)
         Success clip => match clip.clipChannels == 2
             false => Error(message = IncompatibleLayout(detail = "Stereo-to-mono requires two audio channels."))
-            true => Success(value = pairs clip.clipSamples)
-
-    pairs samples = match samples
-        [] => []
-        [left, ...rest] => match rest
-            [] => []
-            [right, ...more] => listPrepend (pairs more) (WaveMath::mono (left, right))
+            true => Success(value = ClipKernels::downmixPairs clip.clipSamples)
 
     // [SYNTH-GRAPH-CHANNELS] Split's one interleaved clip serves every outlet: an outlet indexes its channel.
     splitClip (graph, clips, n) = match ClipInputs::routed (graph, clips, n.identity, 0)
@@ -216,9 +210,9 @@ module GraphClips
 
     joinedInlets (graph, clips, n) = foldList (toList (range (0, length n.inputs)), Success(value = []), \(outcome, index) => withInlet (graph, clips, n, outcome, index))
 
-    woven (sources, outcome, frame) = match outcome
-        Error why => Error(message = why)
-        Success samples => foldList (sources, Success(value = samples), \(outcome, clip) => Outcomes::carried (outcome, \values => ClipInputs::appended (values, listGet clip.clipSamples frame)))
+    joinAt (sources, width, k) = match listGet sources (k % width)
+        Error _ => 0.0
+        Success clip => listGet clip.clipSamples (intDiv k width) ?: 0.0
 
     (** Interleave N one-channel inputs into one N-channel clip, in inlet order. *)
     joined (graph, clips, n) = match joinedInlets (graph, clips, n)
@@ -227,32 +221,38 @@ module GraphClips
             [] => Error(message = InvalidConfiguration(detail = "A join needs at least one input."))
             [first, ..._] => match length (filterList (sources, \clip => clip.clipChannels == 1 && length clip.clipSamples == length first.clipSamples)) == length sources
                 false => Error(message = IncompatibleLayout(detail = "Join inputs need one channel each and equal sample counts."))
-                true => foldList (toList (range (0, length first.clipSamples)), Success(value = []), \(outcome, frame) => woven (sources, outcome, frame))
+                true => Success(value = toList (map (range (0, satMul (length first.clipSamples) (length sources)), \k => joinAt (sources, length sources, k))))
 
-    entrySample (clip, frame, entry) = match (entry < 0)
-        true => Success(value = 0.0)
-        false => listGet clip.clipSamples (satAdd (satMul frame clip.clipChannels) entry)
-
-    remapped (clip, entries, outcome, frame) = match outcome
-        Error why => Error(message = why)
-        Success samples => foldList (entries, Success(value = samples), \(outcome, entry) => Outcomes::carried (outcome, \values => ClipInputs::appended (values, entrySample (clip, frame, entry))))
+    routeAt (clip, entries, width, k) =
+        entry = listGet entries (k % width) ?: -1
+        match entry < 0
+            true => 0.0
+            false => listGet clip.clipSamples (satAdd (satMul (intDiv k width) clip.clipChannels) entry) ?: 0.0
 
     (** Copy each mapped input channel (or silence) per frame; the map length fixes the output width. *)
     routing (graph, clips, n, entries) = match ClipInputs::routed (graph, clips, n.identity, 0)
         Error why => Error(message = why)
-        Success clip => foldList (toList (range (0, intDiv (length clip.clipSamples) clip.clipChannels)), Success(value = []), \(outcome, frame) => remapped (clip, entries, outcome, frame))
+        Success clip => match length (filterList (entries, \e => e < clip.clipChannels)) == length entries
+            false => Error(message = Outcomes::indexOutOfBounds)
+            true => Success(value = toList (map (range (0, satMul (intDiv (length clip.clipSamples) clip.clipChannels) (length entries)), \k => routeAt (clip, entries, length entries, k))))
 
     copied (plan, clips, held, frames, n, channels, remaining, useSnap, snap, outcome) = Outcomes::carried (outcome, \samples => emitted (plan, clips, held, frames, n, channels, samples, [], remaining, useSnap, snap))
+
+    pannedSamples (samples, gains) = match gains
+        [g0, g1] => ClipKernels::stereoScale (samples, g0, g1)
+        _ => Sequences::flattened (mapList (samples, \sample => mapList (gains, \gain => GrainMath::placed (sample, gain))))
 
     panned (graph, clips, n, channels) = Outcomes::carried (Seek::first (n.parameters, \p => p.key == "pan"), \pan =>
         match Ranges::within (pan.initial, -1.0, 1.0)
             false => Error(message = InvalidConfiguration(detail = "Pan must be between -1 and 1."))
             true =>
                 gains = mapList (toList (range (0, channels)), \lane => WaveMath::panGain (toFloat channels, toFloat lane, pan.initial))
-                Outcomes::carried (ClipInputs::routed (graph, clips, n.identity, 0), \input => Success(value = Sequences::flattened (mapList (input.clipSamples, \sample => mapList (gains, \gain => GrainMath::placed (sample, gain)))))))
+                Outcomes::carried (ClipInputs::routed (graph, clips, n.identity, 0), \input => Success(value = pannedSamples (input.clipSamples, gains))))
+
+    stereoCopied (graph, clips, n) = Outcomes::carried (ClipInputs::routed (graph, clips, n.identity, 0), \clip => Success(value = ClipKernels::stereoScale (clip.clipSamples, 1.0, 1.0)))
 
     routed (plan, clips, held, frames, n, channels, remaining, useSnap, snap) = match n.processor
-        Stereo => copied (plan, clips, held, frames, n, channels, remaining, useSnap, snap, routing (plan.graph, clips, n, [0, 0]))
+        Stereo => copied (plan, clips, held, frames, n, channels, remaining, useSnap, snap, stereoCopied (plan.graph, clips, n))
         Panner => copied (plan, clips, held, frames, n, channels, remaining, useSnap, snap, panned (plan.graph, clips, n, channels))
         Split => copied (plan, clips, held, frames, n, channels, remaining, useSnap, snap, splitClip (plan.graph, clips, n))
         Join => copied (plan, clips, held, frames, n, channels, remaining, useSnap, snap, joined (plan.graph, clips, n))
@@ -292,7 +292,8 @@ module GraphClips
         Error _ => Success(value = acc)
         Success s =>
             use lane <- Outcomes::carried (ClipKernels::deinterleave (srcClip, ch, frames))
-            advanceDelayChannels (srcClip, saved, frames, satAdd ch 1, listAppend acc (s(delay = listConcat (Sequences::drop (s.delay, frames)) lane)))
+            nextDelay = Sequences::joined (Sequences::drop (s.delay, frames), lane)
+            advanceDelayChannels (srcClip, saved, frames, satAdd ch 1, listAppend acc (s(delay = nextDelay)))
 
     advanceLoopedNode (plan, spanClips, frames, outcome, n) =
         use held <- Outcomes::carried outcome
@@ -412,6 +413,19 @@ module GraphClips
     ```
     *)
     export next (graph, held, frames) = checked (graph, [], held, frames)
+
+    (** Continue an already-prepared graph without re-preparing sample resources on every block [SYNTH-RENDER-BLOCK].
+    # Examples
+    ```osprey
+    print "${GraphClips::nextPrepared (Prepared(graph = Graphs::empty, order = [], feedback = []), GraphClips::origin 48000.0, 0)}"
+    ```
+    ```output
+    Error(IncompatibleLayout { detail: "The block needs valid bounded frame count and graph clock." })
+    ```
+    *)
+    export nextPrepared (plan, held, frames) = match frames >= 1 && frames <= 2048 && Ranges::audioRate held.graphRate && held.graphPosition >= 0 && held.graphPosition <= satSub 9223372036854775807 frames
+        false => Error(message = IncompatibleLayout(detail = "The block needs valid bounded frame count and graph clock."))
+        true => runPlan (plan, [], held, frames, false, emptyObservation)
 
     (** A graph clock at sample zero rendering at `rate`; `next` refuses a rate outside 8–384 kHz.
     # Examples

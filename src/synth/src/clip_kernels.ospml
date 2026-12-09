@@ -3,9 +3,33 @@ namespace synth
 
 (** Run a built-in component against previously completed graph inputs. *)
 module ClipKernels
-    deinterleaveLoop (samples, stride, pos, remaining, acc) = match remaining <= 0
-        true => acc
-        false => deinterleaveLoop (samples, stride, satAdd pos stride, satSub remaining 1, listAppend acc (listGet samples pos ?: 0.0))
+    (** Downmix interleaved stereo `[l0, r0, l1, r1, ...]` to mono `(l + r) / 2` in one flat iterative pass [SYNTH-ADVANCED-CORE-PORTS].
+    # Examples
+    ```osprey
+    print "${ClipKernels::downmixPairs [1.0, -1.0, 0.5, 0.5]}"
+    ```
+    ```output
+    [0.0, 0.5]
+    ```
+    *)
+    export downmixPairs samples = toList (map (range (0, shiftRight (length samples) 1), \f => WaveMath::mono (listGet samples (shiftLeft f 1) ?: 0.0, listGet samples (satAdd (shiftLeft f 1) 1) ?: 0.0)))
+
+    stereoSample (samples, leftGain, rightGain, k) =
+        s = listGet samples (shiftRight k 1) ?: 0.0
+        match bitAnd k 1 == 0
+            true => GrainMath::placed (s, leftGain)
+            false => GrainMath::placed (s, rightGain)
+
+    (** Expand mono `samples` into interleaved stereo scaled by `(leftGain, rightGain)` [SYNTH-GRAPH-CHANNELS].
+    # Examples
+    ```osprey
+    print "${ClipKernels::stereoScale ([0.5, -1.0], 1.0, 0.5)}"
+    ```
+    ```output
+    [0.5, 0.25, -1.0, -0.5]
+    ```
+    *)
+    export stereoScale (samples, leftGain, rightGain) = toList (map (range (0, shiftLeft (length samples) 1), \k => stereoSample (samples, leftGain, rightGain, k)))
 
     (** Extract channel `selected` for `frames` samples from an interleaved `NodeClip` [SYNTH-RENDER-BLOCK].
     # Examples
@@ -27,15 +51,13 @@ module ClipKernels
             true => match length clip.clipSamples == frames
                 true => Success(value = clip.clipSamples)
                 false => Success(value = Sequences::take (clip.clipSamples, frames))
-            false => Success(value = deinterleaveLoop (clip.clipSamples, clip.clipChannels, selected, frames, []))
+            false => Success(value = toList (map (range (0, frames), \f => listGet clip.clipSamples (satAdd (satMul f clip.clipChannels) selected) ?: 0.0)))
 
     cabled (plan, clips, channel, frames, cable) = Outcomes::carried (ClipInputs::completed (clips, cable.source), \clip =>
         Outcomes::carried (ClipInputs::sourceChannel (plan.graph, cable, channel), \selected => deinterleave (clip, selected, frames)))
 
     // [DAW-MODULATORS] A modulator's mono control block, beside the cabled inputs.
     modulating (clips, frames, m) = Outcomes::carried (ClipInputs::completed (clips, m.source), \clip => deinterleave (clip, 0, frames))
-
-    gathered (outcome, lane) = Outcomes::carried (outcome, \lanes => Outcomes::carried (lane, \samples => Success(value = listAppend lanes samples)))
 
     // The lane feeding `inlet`, or -1 when nothing is cabled to it.
     inletLane (cables, inlet) = match Seek::first (Sequences::mapIndexed (cables, \(index, c) => { lane = index, inlet = c.inlet }), \e => e.inlet == inlet)
@@ -48,18 +70,17 @@ module ClipKernels
         mods = filterList (plan.graph.modulations, \m => m.destination == n.identity)
         sources = listConcat (mapList (cables, \c => c.source)) (mapList (mods, \m => m.source))
         entries = mapList (toList (range (0, length sources)), \index => { sourceId = listGet sources index ?: -1, orderIdx = index })
-        withCables = foldList (cables, Success(value = []), \(outcome, c) => gathered (outcome, cabled (plan, clips, channel, frames, c)))
-        match foldList (mods, withCables, \(outcome, m) => gathered (outcome, modulating (clips, frames, m)))
+        match Outcomes::every (cables, \c => cabled (plan, clips, channel, frames, c))
             Error why => Error(message = why)
-            Success lanes => match BlockRenderer::channel (plan, rate, snapshot, saved, lanes, entries, inletLane (cables, 0), inletLane (cables, 1), frames)
+            Success cableLanes => match Outcomes::every (mods, \m => modulating (clips, frames, m))
                 Error why => Error(message = why)
-                Success r => Success(value = ClipKernel(heldKernel = r.held, kernelSamples = r.samples))
+                Success modLanes => match BlockRenderer::channel (plan, rate, snapshot, saved, listConcat cableLanes modLanes, entries, inletLane (cables, 0), inletLane (cables, 1), frames)
+                    Error why => Error(message = why)
+                    Success r => Success(value = ClipKernel(heldKernel = r.held, kernelSamples = r.samples))
 
-    channel (plan, rate, snapshot, clips, n, frames, states, outcome, channel) = match outcome
-        Error why => Error(message = why)
-        Success buffers => match listGet states channel
-            Error _ => Error(message = Outcomes::indexOutOfBounds)
-            Success saved => Outcomes::carried (channelRun (plan, rate, snapshot, clips, n, frames, saved, channel), \result => Success(value = listAppend buffers result))
+    channelOne (plan, rate, snapshot, clips, n, frames, states, channel) = match listGet states channel
+        Error _ => Error(message = Outcomes::indexOutOfBounds)
+        Success saved => channelRun (plan, rate, snapshot, clips, n, frames, saved, channel)
 
     interleaveStereo (ls, rs, i, frames, acc) = match i >= frames
         true => acc
@@ -67,13 +88,11 @@ module ClipKernels
             withL = listAppend acc (listGet ls i ?: 0.0)
             interleaveStereo (ls, rs, satAdd i 1, frames, listAppend withL (listGet rs i ?: 0.0))
 
-    interleave (buffers, channels, outcome, index) = match outcome
-        Error why => Error(message = why)
-        Success samples => match listGet buffers (index % channels)
+    interleaveAt (buffers, channels, index) = match listGet buffers (index % channels)
+        Error _ => Error(message = Outcomes::indexOutOfBounds)
+        Success ch => match listGet ch.kernelSamples (intDiv index channels)
             Error _ => Error(message = Outcomes::indexOutOfBounds)
-            Success ch => match listGet ch.kernelSamples (intDiv index channels)
-                Error _ => Error(message = Outcomes::indexOutOfBounds)
-                Success sample => Success(value = listAppend samples sample)
+            Success sample => Success(value = sample)
 
     capacity (frames, channels) = channels >= 1 && channels <= 64 && frames > 0 && satMul frames channels <= 65536
 
@@ -94,10 +113,10 @@ module ClipKernels
     export packed (buffers, frames) = match buffers
         [only] => Success(value = ClipKernel(heldKernel = [only.heldKernel], kernelSamples = only.kernelSamples))
         [left, right] => Success(value = ClipKernel(heldKernel = [left.heldKernel, right.heldKernel], kernelSamples = interleaveStereo (left.kernelSamples, right.kernelSamples, 0, frames, [])))
-        _ => Outcomes::carried (foldList (toList (range (0, satMul frames (length buffers))), Success(value = []), \(outcome, index) => interleave (buffers, length buffers, outcome, index)), \samples => Success(value = ClipKernel(heldKernel = mapList (buffers, \buffer => buffer.heldKernel), kernelSamples = samples)))
+        _ => Outcomes::carried (Outcomes::every (toList (range (0, satMul frames (length buffers))), \index => interleaveAt (buffers, length buffers, index)), \samples => Success(value = ClipKernel(heldKernel = mapList (buffers, \buffer => buffer.heldKernel), kernelSamples = samples)))
 
     continued (plan, rate, snapshot, clips, n, frames, states) =
-        match foldList (toList (range (0, length states)), Success(value = []), \(outcome, index) => channel (plan, rate, snapshot, clips, n, frames, states, outcome, index))
+        match Outcomes::every (toList (range (0, length states)), \index => channelOne (plan, rate, snapshot, clips, n, frames, states, index))
             Error why => Error(message = why)
             Success buffers => packed (buffers, frames)
 

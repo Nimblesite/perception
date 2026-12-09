@@ -34,7 +34,9 @@ module SendRenders
     // One channel of the output's interleaved clip.
     channelOf (clip, channel) = match clip.clipChannels > channel && channel >= 0
         false => Error(message = synth::IncompatibleLayout(detail = "The output has no such channel."))
-        true => Success(value = toList (map (range (0, intDiv (length clip.clipSamples) clip.clipChannels), \frame => listGet clip.clipSamples (satAdd (satMul frame clip.clipChannels) channel) ?: 0.0)))
+        true => match clip.clipChannels == 1
+            true => Success(value = clip.clipSamples)
+            false => Success(value = toList (map (range (0, intDiv (length clip.clipSamples) clip.clipChannels), \frame => listGet clip.clipSamples (satAdd (satMul frame clip.clipChannels) channel) ?: 0.0)))
 
     fromClip (graph, clips, port) = match port.tapOutlet < 0
         true => PatchVoices::told (Outcomes::carried (synth::ClipInputs::completed (clips, port.tapNode), \clip => channelOf (clip, port.tapChannel)))
@@ -47,12 +49,12 @@ module SendRenders
                 Success prior => ok (listConcat prior samples)
                 Error _ => Error(message = "A send lane is missing."))
 
-    block (graph, ports, progress, count) = match count > 0
+    block (plan, ports, progress, count) = match count > 0
         false => ok progress
-        true => Outcomes::carried (PatchVoices::told (synth::GraphClips::next (graph, progress.captureState, count)), \step =>
+        true => Outcomes::carried (PatchVoices::told (synth::GraphClips::nextPrepared (plan, progress.captureState, count)), \step =>
             match step
                 synth::BlockWaiting _ _ => Error(message = "An external plug-in needs its audio worker.")
-                synth::BlockReady held clips => Outcomes::carried (collect (toList (range (0, length ports)), \i => extend (graph, clips, ports, progress.captureLanes, i)), \buffers => ok (Capture(captureState = held, captureLanes = buffers))))
+                synth::BlockReady held clips => Outcomes::carried (collect (toList (range (0, length ports)), \i => extend (plan.graph, clips, ports, progress.captureLanes, i)), \buffers => ok (Capture(captureState = held, captureLanes = buffers))))
 
     // [DAW-MODULAR-LAYOUT] A one-channel voice sits in the centre of both channels at equal power, and so do its sends.
     centred (samples, level) = [mapList (samples, \v => ArrangeMath::scaled (v, ArrangeMath::scaled (level, ArrangeMath::panLeft 0.0))), mapList (samples, \v => ArrangeMath::scaled (v, ArrangeMath::scaled (level, ArrangeMath::panRight 0.0)))]
@@ -134,7 +136,7 @@ module SendRenders
         ScalarNote audio => scalarBlock (patch, audio, size, rate)
         MultichannelNote clock =>
             empty = mapList (patch.ports, \_ => [])
-            Outcomes::carried (block (patch.plan.graph, patch.ports, Capture(captureState = clock, captureLanes = empty), size), \next =>
+            Outcomes::carried (block (patch.plan, patch.ports, Capture(captureState = clock, captureLanes = empty), size), \next =>
                 ok (Capture(captureState = MultichannelNote(clock = next.captureState), captureLanes = next.captureLanes)))
 
     joinedLane (samples, block) = match length samples == 0
@@ -152,15 +154,38 @@ module SendRenders
                         Error _ => Error(message = "The rendered note lost an output lane.")
                         Success block => ok (joinedLane (samples, block))), \lanes => ok (next(captureLanes = lanes))))
 
+    shapedSamples (patch, samples, offset, rate, gain) =
+        count = length samples
+        attackFrames = patch.attack * rate
+        releaseFrames = patch.release * rate
+        sustain = toFloat offset >= attackFrames && toFloat (satAdd offset count) <= patch.span.gate
+        match sustain
+            true => match gain == 1.0
+                true => samples
+                false => toList (map (range (0, count), \i => ArrangeMath::scaled (listGet samples i ?: 0.0, gain)))
+            false => toList (map (range (0, count), \i => ArrangeMath::scaled ((listGet samples i ?: 0.0) * ArrangeMath::gated (toFloat (satAdd offset i), patch.span.gate, attackFrames, releaseFrames), gain)))
+
     shapedLane (patch, lanes, offset, rate, index) = Outcomes::carried (Projects::required (patch.ports, index, "The sounding note lost an output port."), \port =>
         Outcomes::carried (Projects::required (lanes, index, "The sounding note lost its audio lane."), \samples =>
-            ok (toList (map (range (0, length samples), \i => ArrangeMath::scaled (ArrangeMath::enveloped (listGet samples i ?: 0.0, toFloat (satAdd offset i), patch.span.gate, patch.attack, patch.release, rate), port.tapGain))))))
+            ok (shapedSamples (patch, samples, offset, rate, port.tapGain))))
 
-    portion (sound, patch, first, count, rate) =
-        initial = Capture(captureState = patch.memory, captureLanes = mapList (patch.ports, \_ => []))
-        Outcomes::carried (foldList (PatchVoices::counts (count, 1024), ok initial, \(result, size) => Outcomes::carried (result, \prior => accumulated (patch, rate, prior, size))), \played =>
-            Outcomes::carried (collect (toList (range (0, length patch.ports)), \i => shapedLane (patch, played.captureLanes, satSub first sound.cue.due, rate, i)), \lanes =>
-                ok (sound(at = first, lanes = lanes, driver = PerformingNote(patch = patch(memory = played.captureState))))))
+    shapedAll (patch, lanes, offset, rate) = match patch.ports
+        [left, right] => match left.tapNode == right.tapNode && left.tapChannel == right.tapChannel && left.tapGain == right.tapGain
+            true => Outcomes::carried (shapedLane (patch, lanes, offset, rate, 0), \dry => ok [dry, dry])
+            false => collect (toList (range (0, 2)), \i => shapedLane (patch, lanes, offset, rate, i))
+        _ => collect (toList (range (0, length patch.ports)), \i => shapedLane (patch, lanes, offset, rate, i))
+
+    renderedPortion (patch, count, rate) = match count <= 0
+        true => ok (Capture(captureState = patch.memory, captureLanes = mapList (patch.ports, \_ => [])))
+        false => match count <= 2048
+            true => capturedBlock (patch, patch.memory, count, rate)
+            false =>
+                initial = Capture(captureState = patch.memory, captureLanes = mapList (patch.ports, \_ => []))
+                foldList (PatchVoices::counts (count, 2048), ok initial, \(result, size) => Outcomes::carried (result, \prior => accumulated (patch, rate, prior, size)))
+
+    portion (sound, patch, first, count, rate) = Outcomes::carried (renderedPortion (patch, count, rate), \played =>
+        Outcomes::carried (shapedAll (patch, played.captureLanes, satSub first sound.cue.due, rate), \lanes =>
+            ok (sound(at = first, lanes = lanes, driver = PerformingNote(patch = patch(memory = played.captureState))))))
 
     (** Start a built-in voice at its first frame; it makes only the blocks the graph asks for. *)
     export voiceStarted (song, voice, sends, cue) = builtinStarted (song, voice, cue, \(note, span, rate, instrument) => NoteRenders::voiceStarted (note, span, rate, instrument, sends), \built => PerformingVoice(voice = built))
