@@ -68,7 +68,7 @@ for theorem in $SYNTHESIS_THEOREMS; do
         test "$result" = "PASS $name | axioms: none"
     done
 done
-for theorem in validatedTransformSchedule mixSuperposition mixPower panEqualPower panHardLeft negativeFrameRejected advertisedSizesAccepted shaperSymmetricInterval hardClipPositiveInterval tanhUpperPlateau upperClipRails wavefolderPair rotationComponents rotationUnitPower realSamplesConjugate addedDftBin grainAsrBoundarySamples grainAsrInterior windowedModulation windowedZeroIndex supportedTransformDepths transformSchedule overlapNecessary hannEnergyEighth hannEnergyQuarter delayPropagation delayFullTraversal heardTimeClamped dialMovement canvasGrabOffset macroLow macroHigh macroMonotone macroInRange envelopeSustain envelopeReleased stridedQuartet additiveSample additivePeriod rotationArithmetic combinedCorrect quartetCorrect conjugateComponents conjugateTwice combinedDftBins scaledComponents scaledDftBin rotationConjugate strikeDifference strikePeriodicNull allpassStateStep allpassFactoredStep allpassTransfer allpassSteadyMagnitude shaperBypass shaperMidpoint shaperQuotient shaperIntervalAverage shaperCurvePair shaperPrimitiveOffset shaperConstantSegment interpolationEndpoints interpolationInterior interpolationWeights interpolationConstant wavePulseZeroIndices phasePulse wavePulseSegments grainHannEndpoints grainHannInterior grainHannBoundarySamples overlapNormalization overlapReconstructs svfConservation svfBandpassCircuit svfLowpassCircuit svfIntegratorEquilibrium svfIntegratorInvolution householderInvolution householderEnergyPreserving schroederAllpassClosedForm dampEndpointsAndDc dcBlockRejectsDc hilbertZeroCoeff shiftedQuadratureAxes coupledEnergyDecay lossDcAndBrightness waveguideDelayIdentity compressorBelowKnee compressorAboveKnee compressorLowerKneeJoin compressorUpperKneeJoin compressorMakeupUnity dynamicsEndpoints monoDownmixIdentities mixerLinearity playbackRateUnity panGainStereoLeft eqBellUnity eqAllPassMirror eqNotchSymmetric eqBandPassZeros eqFirstOrderComplementary eqTiltUnity timelineLaneStep timelineMeterEndpoints eqFlatUnity onePoleEquilibrium balanceCentreUnity excerptShiftInvariant heardSecondsStalled builtInVoiceSustain passBeatAndRangeEnd; do
+for theorem in validatedTransformSchedule mixSuperposition mixPower panEqualPower panHardLeft negativeFrameRejected advertisedSizesAccepted shaperSymmetricInterval hardClipPositiveInterval tanhUpperPlateau upperClipRails wavefolderPair rotationComponents rotationUnitPower realSamplesConjugate addedDftBin grainAsrBoundarySamples grainAsrInterior windowedModulation windowedZeroIndex supportedTransformDepths transformSchedule overlapNecessary hannEnergyEighth hannEnergyQuarter delayPropagation delayFullTraversal heardTimeClamped dialMovement canvasGrabOffset macroLow macroHigh macroMonotone macroInRange envelopeSustain envelopeReleased stridedQuartet additiveSample additivePeriod rotationArithmetic butterflyHalves combinedCorrect quartetCorrect conjugateComponents conjugateTwice combinedDftBins scaledComponents scaledDftBin rotationConjugate strikeDifference strikePeriodicNull allpassStateStep allpassFactoredStep allpassTransfer allpassSteadyMagnitude shaperBypass shaperMidpoint shaperQuotient shaperIntervalAverage shaperCurvePair shaperPrimitiveOffset shaperConstantSegment interpolationEndpoints interpolationInterior interpolationWeights interpolationConstant wavePulseZeroIndices phasePulse wavePulseSegments grainHannEndpoints grainHannInterior grainHannBoundarySamples overlapNormalization overlapReconstructs svfConservation svfBandpassCircuit svfLowpassCircuit svfIntegratorEquilibrium svfIntegratorInvolution householderInvolution householderEnergyPreserving schroederAllpassClosedForm dampEndpointsAndDc dcBlockRejectsDc hilbertZeroCoeff shiftedQuadratureAxes coupledEnergyDecay lossDcAndBrightness waveguideDelayIdentity compressorBelowKnee compressorAboveKnee compressorLowerKneeJoin compressorUpperKneeJoin compressorMakeupUnity dynamicsEndpoints monoDownmixIdentities mixerLinearity playbackRateUnity panGainStereoLeft eqBellUnity eqAllPassMirror eqNotchSymmetric eqBandPassZeros eqFirstOrderComplementary eqTiltUnity timelineLaneStep timelineMeterEndpoints eqFlatUnity onePoleEquilibrium balanceCentreUnity excerptShiftInvariant heardSecondsStalled builtInVoiceSustain passBeatAndRangeEnd; do
     name="ProductionFft.$theorem"
     LEAN_PATH="$out:$lean_path" "$exporter" ProductionFft -- "$name" > "$out/$theorem.ndjson"
     for backend in gc arc wasm; do
@@ -108,7 +108,7 @@ reject_edit wavefolderPair 's/0.6366197723675814/0.6366197723675815/' "${source%
 reject_edit rotationComponents 's/re \* re + im \* im/re * re - im * im/' "$math"
 reject_edit rotationComponents 's/unitised (im, magnitude/unitised (re, magnitude/' "$math"
 reject_edit realSamplesConjugate 's/im = 0.0 - value.im/im = value.im/'
-reject_edit addedDftBin 's/im = e.im + t.im/im = e.im - t.im/'
+reject_edit butterflyHalves 's/im = e.im + SpectralMath::productIm/im = e.im - SpectralMath::productIm/'
 reject_edit grainAsrBoundarySamples 's/age >= duration - 1.0/age > duration - 1.0/' "$grain_math"
 reject_edit grainAsrInterior 's/floatDiv (duration - 1.0 - age, release/floatDiv (duration - 1.0 - age, attack/' "$grain_math"
 reject_edit phasePulse 's/sin (3.141592653589793 \* t)/cos (3.141592653589793 * t)/' "$phase_math"
@@ -137,7 +137,7 @@ reject_edit additiveSample 's/h.amplitude, toFloat h.number, h.phase/h.phase, to
 reject_edit rotationArithmetic 's/ar [*] br - ai [*] bi/ar * br + ai * bi/' "$math"
 reject_edit rotationArithmetic 's/ar [*] bi + ai [*] br/ar * br + ai * bi/' "$math"
 reject_edit rotationArithmetic 's/floatDiv (sign [*] 6.283185307179586 [*] index, size)/floatDiv (sign * 6.283185307179586 * size, index)/' "$math"
-reject_edit combinedCorrect 's/=> subtracted (e, rotated/=> added (e, rotated/'
+reject_edit combinedCorrect 's/=> upperBin (e, o,/=> lowerBin (e, o,/'
 reject_edit combinedCorrect 's/toFloat k, toFloat size/toFloat 0, toFloat size/'
 reject_edit quartetCorrect 's/re = a.re - evenRe + differenceRe/re = a.re + evenRe - sumRe/'
 reject_edit conjugateComponents 's/im = 0.0 - value.im/im = value.im/'
@@ -217,7 +217,7 @@ function definition(name) {
     const id = rows.find(r => r.str?.pre === prefix && r.str.str === name).in;
     return rows.find(r => r.def?.name === id).def;
 }
-const add = definition("added"), subtract = definition("subtracted");
+const add = definition("lowerBin"), subtract = definition("upperBin");
 if (add.type !== subtract.type || add.value === subtract.value) throw Error("expected distinct butterfly operations of the same type");
 subtract.value = add.value;
 fs.writeFileSync(dir + "/stale.ndjson", rows.map(r => JSON.stringify(r)).join("\n") + "\n");

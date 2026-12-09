@@ -222,9 +222,9 @@ const SIGNATURES: &[(&str, &[Signature])] = &[
             ("valid", &["Int"], "Bool"),
             ("incomplete", &[], "Except ops.Fault (List (Bin α))"),
             ("conjugate", &["Bin α"], "Bin α"),
-            ("added", &["Bin α", "Bin α"], "Bin α"),
-            ("subtracted", &["Bin α", "Bin α"], "Bin α"),
             ("rotated", &["Bin α", "α"], "Bin α"),
+            ("lowerBin", &["Bin α", "Bin α", "α"], "Bin α"),
+            ("upperBin", &["Bin α", "Bin α", "α"], "Bin α"),
             (
                 "quartet",
                 &["Bin α", "Bin α", "Bin α", "Bin α", "α"],
