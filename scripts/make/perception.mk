@@ -2,6 +2,7 @@
 # scripts/osprey-version [REPO-SPLIT-DISTRIBUTION]: make -f scripts/make/perception.mk BIN=<osprey> <goal>.
 BIN ?= $(shell scripts/osprey-compiler.sh)
 UNAME_S := $(shell uname -s)
+DAW_MEMORY := $(if $(filter Darwin,$(UNAME_S)),gc,arc)
 DAW_MAKE = $(MAKE) -f scripts/make/perception.mk BIN="$(BIN)"
 
 .PHONY: synth-proofs perception-ci perception-lint perception-hunt canary perception-test synth synth-headless synth-vst daw-models studio daw-render daw-play \
@@ -172,11 +173,11 @@ SONG_WAV = $(SONG_DIR)/song.wav
 daw-render: _daw-renderer
 	target/daw/daw "$(SONG)" "$(SONG_DIR)"
 
-# Shared song renderer for the interactive DAW and the offline bounce; ARC, as GC scans of the held mix tripled render time.
+# macOS ships the memory mode exercised by the real-device Play gate.
 .PHONY: _daw-renderer
 _daw-renderer:
 	mkdir -p target/daw
-	$(BIN) build src/studio/render --memory=arc -o target/daw/daw
+	$(BIN) build src/studio/render --memory=$(DAW_MEMORY) -o target/daw/daw
 
 ## daw-play: Play SONG's rendered WAV with afplay; it never renders (run daw-render first).
 daw-play:
@@ -186,7 +187,7 @@ daw-play:
 ## daw-master-test: Press Play in Studio and verify nine bars on both Master channels through the macOS device.
 .PHONY: daw-master-test
 daw-master-test: studio-bundle
-	FERROUI_HOST="$(abspath $(STUDIO_APP))/Contents/MacOS/ferroui-osprey-native" node src/toolchain/hosts/synth_vst/spectrum.mjs . song
+	FERROUI_HOST="$(CURDIR)/$(STUDIO_APP)/Contents/MacOS/ferroui-osprey-native" node src/toolchain/hosts/synth_vst/spectrum.mjs . song
 
 ## daw-playback-rate: Verify cold live rendering at 1.5× real time and report start time and longest block gap.
 DAW_RATE_RENDERER ?= target/daw-profile/rate-renderer
@@ -196,7 +197,7 @@ DAW_RATE_BEATS ?= 2
 .PHONY: daw-playback-rate
 daw-playback-rate:
 	mkdir -p target/daw-profile
-	nice -n 10 $(BIN) build src/studio/render --memory=arc -o "$(DAW_RATE_RENDERER)"
+	nice -n 10 $(BIN) build src/studio/render --memory=$(DAW_MEMORY) -o "$(DAW_RATE_RENDERER)"
 	node scripts/make/daw-playback-rate.mjs "$(DAW_RATE_RENDERER)" "$(DAW_RATE_SONG)" "$(DAW_RATE_FROM)" "$(DAW_RATE_BEATS)"
 
 .PHONY: synth-vst-ui synth-vst-ui-headless
