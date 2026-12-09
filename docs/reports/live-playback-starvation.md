@@ -121,9 +121,9 @@ The measurement used the working tree at 71919f6 + df85f2e: the same song, insta
 The whole song took 44.5 s of wall time for 100.7 s of audio (2.26×, up from 0.63×), and no bar fell below real time.
 Bar 9, at 1.27×, is still under the spec's 1.5× headroom target ([DAW-TRANSPORT-LIVE-SPEED]); osprey#508 is the next large win.
 
-## Proof through the real device (make daw-master-test, installed Studio, 2026-12-09 20:17)
+## Extended Play capture on the installed Studio (2026-12-09 20:17)
 
-The test pressed Play in the installed Perception Studio, built from sources identical to HEAD in `render_inputs`,
+An extended variant of the nine-bar harness pressed Play in the installed Perception Studio, built from sources identical to HEAD in `render_inputs`,
 `graph_clips`, `modal_banks` and `stream`. It captured the Master PCM the macOS device actually played
 (`Live-Master.wav`) and played the saved song from its saved beat to the end.
 
@@ -131,8 +131,8 @@ The test pressed Play in the installed Perception Studio, built from sources ide
 - Every bar has non-zero RMS on both channels; the quietest bar-channel is 0.034 and the loudest bar 0.59.
 - No silent run (|x| < 1e-4) in bars 2–37. Bar 1 opens with 656 ms of rest, which is the score's own entry.
 
-The gate is `92c2361`/`fdfec70`: nine bars, both channels, RMS > 0.001 per beat, zero empty callbacks. It was
-red at the baseline, with 2,542 underruns, and is green now.
+The gate is `92c2361`/`fdfec70`: nine bars, both channels, RMS > 0.001 per sixteenth note, zero empty callbacks. It was
+red at the local baseline with 2,542 underruns. The unchanged nine-bar test passed locally on stock and saved projects.
 
 ## Machine load is a second, compounding cause
 
