@@ -49,6 +49,13 @@ Remaining hotspot in `airlock-09.json` (0.46x ARC): `GraphClips::copied` (`routi
 | [Nimblesite/osprey#510](https://github.com/Nimblesite/osprey/issues/510) | String interpolation `"${a}${b}"` of known `string` values emits two C `vsnprintf` calls (`@osp_format_size` + `@osp_format_into`) | 454 / 484 samples (94% of `WaveFiles::interleaved`) in `_vsnprintf` |
 | [Nimblesite/osprey#511](https://github.com/Nimblesite/osprey/issues/511) | Runtime already implements O(1) `@osprey_list_drop`, but stdlib exposes no `listDrop`/`listTake`/`listSlice` | 175× speedup (`4 µs` vs `700 µs`) and 39% lower RSS on 24,000-float delay lines |
 
+### Upstream `Nimblesite/osprey-native` FerroUI host issues filed
+
+| Issue | Host defect | Evidence |
+|---|---|---|
+| [Nimblesite/osprey-native#44](https://github.com/Nimblesite/osprey-native/issues/44) | `ui::Run` lacks interactive/audio QoS scheduling policy and kills long-lived streaming processes when stderr exceeds `outputLimit` | Needed `/usr/sbin/taskpolicy -a -l 0 -t 0` (`e4706fa`) + `2>device.err` shell wrapper to eliminate 145–2,542 underruns on macOS |
+| [Nimblesite/osprey-native#45](https://github.com/Nimblesite/osprey-native/issues/45) | FerroUI host lacks native binary PCM audio output & clock telemetry | Forced hex WAV over stdout (6.4% CPU), `/bin/sh` FIFO handshake (11.0% wall time), `played.json` frame polling, and legacy C++ worker |
+
 ## 4. Formal verification eliminating non-throughput dropout causes
 
 Seven new zero-axiom theorems derived directly from production `src/studio/src/arrange_math.ospml` and `src/studio/src/timeline_geometry.ospml` were added to `src/proofs/synth/ProductionControl.lean.in` (and `scripts/proof/production-fft.sh`), replayed in Osprey's proof kernel on **GC, ARC, and Wasm32** with `axioms: none`, each guarded by a source-mutation rejection test:
