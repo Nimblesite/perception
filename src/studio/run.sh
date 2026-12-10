@@ -21,13 +21,13 @@ if [ "${1:-}" = --goldens ] || [ "${1:-}" = --update-goldens ]; then
     flag=()
     [ "${1:-}" = --update-goldens ] && flag=(--update)
     if [ -n "${FERROUI_HOST:-}" ]; then
-        exec node "$repo/scripts/make/studio-goldens.mjs" "$FERROUI_HOST" "${flag[@]}"
+        exec node "$repo/scripts/make/studio-goldens.mjs" "$FERROUI_HOST" ${flag[@]+"${flag[@]}"}
     fi
     (cd "$here" && osprey-native build --host ferroui >/dev/null)
     ver=$(osprey-native --version | awk '{print $2}')
     bin="${OSPREY_NATIVE_HOME:-$HOME/.osprey}/hosts/ferroui/$ver/bin/ferroui-osprey-native"
     OSPREY_NATIVE_APP="$here/build/native/ferroui/libOspreyApp.dylib" \
-        exec node "$repo/scripts/make/studio-goldens.mjs" "$bin" "${flag[@]}"
+        exec node "$repo/scripts/make/studio-goldens.mjs" "$bin" ${flag[@]+"${flag[@]}"}
 fi
 # [DAW-HOST-FERROUI] The window settings osprey-native's FerroUI host reads.
 export OSPREY_NATIVE_TITLE="Perception Studio" OSPREY_NATIVE_WINDOW=1152x756 OSPREY_NATIVE_APPEARANCE=dark
