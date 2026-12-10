@@ -30,7 +30,9 @@ grep -rhoE 'uses: [^./][^ ]*@[^ ]+' .github | sort -u | while read -r _ ref; do
   repo=$(cut -d/ -f1,2 <<<"${ref%@*}")
   ver=${ref#*@}
   if [[ "$ver" =~ ^[0-9a-f]{40}$ ]]; then
-    git ls-remote "https://github.com/$repo" | grep -q "^${ver}[[:space:]]" || { echo "unresolvable: $ref"; exit 1; }
+    # Read every ref first: `grep -q` stops at its match, and under pipefail the SIGPIPE it leaves ls-remote fails the check.
+    refs=$(git ls-remote "https://github.com/$repo") || { echo "unreachable: $repo"; exit 1; }
+    grep -q "^${ver}[[:space:]]" <<<"$refs" || { echo "unresolvable: $ref"; exit 1; }
   else
     git ls-remote --exit-code "https://github.com/$repo" "refs/tags/$ver" "refs/heads/$ver" >/dev/null || { echo "unresolvable: $ref"; exit 1; }
   fi
