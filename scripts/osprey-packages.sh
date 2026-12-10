@@ -10,7 +10,6 @@ dest=$root/src/osprey/packages
 lock=$here/scripts/packages/osprey.lock
 stamp=$(cksum < "$lock")
 [ "$(cat "$dest/.lock" 2>/dev/null)" = "$stamp" ] && exit 0
-pkg=$(bash "$here/scripts/osprey-pkg.sh")
 store=$HOME/.cache/perception/packages
 mkdir -p "$store"
 cp "$here/scripts/packages/osprey.toml" "$lock" "$store/"
@@ -20,14 +19,104 @@ quiet() { local out; out=$(cd "$store" && "$pkg" "$@" 2>&1) || { echo "osprey-pk
 probe() {
     local api=https://packages-api.ospreylang.dev digest
     curl -sS -o /dev/null -w "%{http_code} %{size_download}B %{time_total}s /v1/packages\n" "$api/v1/packages" || true
-    for digest in $(python3 -c 'import json,sys; [print(p["release"]["digest"]) for p in json.load(open(sys.argv[1]))["packages"]]' "$lock"); do
+    for digest in $(python3 -c 'import json,sys; [print(p["release"]["digest"]) for p in json.load(open(sys.argv[1]))["packages"]]' "$lock" | tr -d '\r'); do
         curl -sS -o /dev/null -w "%{http_code} %{size_download}B %{time_total}s $digest\n" "$api/v1/releases/$digest/source" || true
     done
 }
-quiet fetch
-quiet verify --offline
+# Windows: released osprey-pkg.exe cannot run fetch/verify yet (osprey-packages#127 POSIX shell host,
+# osprey#492 HTTPS CA store, osprey#493 filesystem builtins). Fetch each locked release from packages-api
+# and verify its exact canonical [PACKAGE-SOURCE-CANONICAL] SourceDigest SHA-256 against the lock.
+fetch_windows() {
+    python3 - "$lock" "$store" <<'PY'
+import base64, hashlib, json, os, pathlib, shutil, struct, subprocess, sys, tempfile
+
+API = "https://packages-api.ospreylang.dev"
+
+def valid_rel(rel: str) -> None:
+    bad_ctrl = any(ord(c) < 32 or ord(c) == 127 for c in rel)
+    if not rel or rel.startswith("/") or "\\" in rel or bad_ctrl or any(p in ("", ".", "..") for p in rel.split("/")):
+        raise SystemExit(f"unsafe package path: {rel!r}")
+
+def source_digest(entries: list[tuple[bytes, bytes]]) -> str:
+    entries.sort(key=lambda item: item[0])
+    h = hashlib.sha256(b"osprey.source.v1\x00" + struct.pack(">I", len(entries)))
+    for path_b, raw in entries:
+        h.update(struct.pack(">I", len(path_b)) + path_b + b"\x00" + struct.pack(">Q", len(raw)) + hashlib.sha256(raw).digest())
+    return "sha256:" + h.hexdigest()
+
+def verify_dir(tree: pathlib.Path, want: str) -> bool:
+    if not tree.is_dir():
+        return False
+    entries: list[tuple[bytes, bytes]] = []
+    for p in tree.rglob("*"):
+        if p.is_symlink():
+            return False
+        if p.is_file():
+            rel = p.relative_to(tree).as_posix()
+            valid_rel(rel)
+            entries.append((rel.encode("utf-8"), p.read_bytes()))
+    return source_digest(entries) == want
+
+def decode_entries(served: dict) -> list[tuple[bytes, bytes]]:
+    entries, seen = [], set()
+    for item in served["files"]:
+        rel = item["path"]
+        valid_rel(rel)
+        if rel in seen:
+            raise SystemExit(f"duplicate package path: {rel!r}")
+        seen.add(rel)
+        raw = base64.b64decode(item["base64"]) if "base64" in item else item["text"].encode("utf-8")
+        entries.append((rel.encode("utf-8"), raw))
+    return entries
+
+def write_verified(target: pathlib.Path, entries: list[tuple[bytes, bytes]], want: str, name: str) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    stage = pathlib.Path(tempfile.mkdtemp(dir=target.parent))
+    try:
+        for path_b, raw in entries:
+            out = stage / path_b.decode("utf-8")
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(raw)
+        if not verify_dir(stage, want):
+            raise SystemExit(f"{name}: staged tree failed SourceDigest verification")
+        if target.exists():
+            shutil.rmtree(target)
+        os.replace(stage, target)
+    except Exception:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
+
+def install_pkg(store_root: pathlib.Path, pkg: dict) -> None:
+    name, want = pkg["release"]["package"]["name"], pkg["release"]["digest"]
+    algo, hex_digest = want.split(":", 1)
+    if algo != "sha256":
+        raise SystemExit(f"unsupported digest algorithm: {want}")
+    target = store_root / ".osprey" / "packages" / "@osprey" / name / hex_digest
+    if verify_dir(target, want):
+        return
+    served = json.loads(subprocess.check_output(["curl", "-fsSL", "--retry", "3", f"{API}/v1/releases/{want}/source"]))
+    entries = decode_entries(served)
+    got = source_digest(entries)
+    if got != want:
+        raise SystemExit(f"{name}: SourceDigest {got} != locked {want}")
+    write_verified(target, entries, want, name)
+
+lock = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+store_root = pathlib.Path(sys.argv[2])
+for pkg in lock["packages"]:
+    install_pkg(store_root, pkg)
+PY
+}
+case "$(uname -s)" in
+    MINGW* | MSYS* | CYGWIN*) fetch_windows ;;
+    *)
+        pkg=$(bash "$here/scripts/osprey-pkg.sh")
+        quiet fetch
+        quiet verify --offline
+        ;;
+esac
 rm -rf "${root:?}/src/osprey/packages"
 mkdir -p "$dest"
-python3 -c 'import json,sys; [print(p["release"]["package"]["name"], p["release"]["digest"].split(":")[1]) for p in json.load(open(sys.argv[1]))["packages"]]' "$lock" |
+python3 -c 'import json,sys; [print(p["release"]["package"]["name"], p["release"]["digest"].split(":")[1]) for p in json.load(open(sys.argv[1]))["packages"]]' "$lock" | tr -d '\r' |
     while read -r name digest; do cp -R "$store/.osprey/packages/@osprey/$name/$digest" "$dest/${name//-/_}"; done
 echo "$stamp" > "$dest/.lock"
