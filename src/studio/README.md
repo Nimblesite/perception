@@ -6,16 +6,16 @@ is saved in the one project file. [Specification](../../docs/specs/studio/studio
 [Designs](../../docs/designs/studio-timeline/README.md) · [Patch editor](../../docs/specs/studio/patch-editor.md#patch-editor-studio-routing-editor)
 
 ```sh
-make -C src/toolchain/targets/macos studio          # installs /Applications/Perception Studio.app for Spotlight
-make -C src/toolchain/targets/macos daw-render     # renders the whole SONG to target/daw/<project>/song.wav
-make -C src/toolchain/targets/macos daw-play       # plays that WAV; never renders
-make -C src/toolchain/targets/tests synth          # the app's tests, with no host
-make -C src/toolchain/targets/tests synth-vst      # Perception Modular against real SDK plug-ins, headless
-make -C src/toolchain/targets/macos/tests synth-headless   # the module journey through real host events, no window
-make -C src/toolchain/targets/macos/tests synth            # the same journey in a window
-make -C src/toolchain/targets/macos/tests synth-vst-headless   # the native menu against real plug-ins and workers
-make -C src/toolchain/targets/windows synth        # in its sandbox on Windows
-make -C src/toolchain/targets/windows/tests synth  # the Windows self-test against goldens/windows
+make studio                              # installs /Applications/Perception Studio.app for Spotlight
+make _daw-render SONG=src/studio/tracks/codex-version.json  # renders SONG to target/daw/<project>/song.wav
+make _daw-play                           # plays that WAV; never renders
+make _daw-master-test                    # proves >=8 audible bars in real time on every project
+make test                                # synth + Studio host-free journeys, renderer, and 72 Studio goldens
+bash src/studio/run.sh --goldens         # diffs all 72 headless FerroUI journeys against goldens/ferroui
+bash src/studio/run.sh --update-goldens  # regenerates every golden in goldens/ferroui
+make _synth-vst                          # Perception Modular against real SDK plug-ins, headless
+make _synth-headless                     # standalone Patch editor self-test headless
+make _synth-vst-ui-headless              # native menu against real plug-ins and workers
 ```
 
 | Page | What it does |
@@ -35,7 +35,7 @@ Every song in [tracks/](tracks/) is composed by hand: each note, pattern, patch 
 [Silt Relay](tracks/silt-relay.json) is an original 18-bar arrangement at 138 BPM. The pressure kick ducks the sub. Struck wire answers the bass on the offbeats, and the bowed breakdown gives way to a five-hit hi-hat roll. Open **Throat / metal** for a two-source spectral morph, **Spore wheel** for a seeded granular patch, or **Rivet pulse** to follow a MIDI note through the split, delay, join and channel swap. On **Glass pins**, the FFT pitch shifter mixes a perfect fifth into the metallic strike at 22% wet and keeps the original formants. Glass pins, Glass filament and Porcelain bell share a gentle high lift and compression in Pin bed before they meet the struck wire on Objects. **Rivet pulse** sends 6% of its stereo channel-swap outlet straight to the kick-keyed Undertow bus. Its dry signal still goes through Objects, and its 19% Space send stays audible between hits. [Follow Glass pins through both buses](screens/silt-pin-bed.png) · [Inspect Undertow](screens/silt-relay.png) · [Trace the three Rivet pulse routes](screens/silt-rivet.png)
 
 ```sh
-make -C src/toolchain/targets/macos studio SONG=src/studio/tracks/silt-relay.json
+make studio SONG=src/studio/tracks/silt-relay.json
 ```
 
 In **Bus routing**, choose **Routing → Bus outputs…** to feed a group into another group. Pick the source and stereo output to see its whole path to Master. A cycle displays the names of the groups involved and keeps the last saved route. [Group outputs](screens/bus-outputs.png)
