@@ -1,0 +1,100 @@
+// [DAW-HOST-FERROUI] [STUDIO-GOLDENS] Capture and verify Perception Studio goldens across every page,
+// dialog, keymap, patch interaction and hand-written project in src/studio/tracks/*.json.
+// Compares every emitted file (.access.txt today, plus .png once Nimblesite/osprey-native#53 ships).
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join, resolve } from 'node:path';
+
+const args = process.argv.slice(2);
+const update = args.includes('--update');
+const requirePng = args.includes('--require-png');
+const host = args.find((a) => !a.startsWith('--'));
+assert(host, 'usage: node scripts/make/studio-goldens.mjs <ferroui-host-bin> [--update] [--require-png]');
+
+const root = process.cwd();
+const machine = resolve(root, 'src/osprey/packages/signal_flow/signal_flow.machine.json');
+const goldensDir = resolve(root, 'src/studio/goldens/ferroui');
+const tracksDir = resolve(root, 'src/studio/tracks');
+const songs = readdirSync(tracksDir).filter((f) => f.endsWith('.json')).sort();
+
+function runJourney(scriptPath, outDir, extraArgs = []) {
+  const res = spawnSync(host, ['--machine', machine, ...extraArgs, '--self-test', scriptPath, outDir, '--headless'], {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: 120_000,
+    env: { ...process.env, OSPREY_NATIVE_TITLE: 'Perception Studio', OSPREY_NATIVE_WINDOW: '1152x756', OSPREY_NATIVE_APPEARANCE: 'dark' },
+  });
+  assert.equal(res.status, 0, `${scriptPath} failed (${res.status}):\n${res.stderr}\n${res.stdout}`);
+}
+
+const work = mkdtempSync(join(tmpdir(), 'studio-goldens-'));
+const shots = join(work, 'shots');
+mkdirSync(shots, { recursive: true });
+
+try {
+  // 1. Standalone Patch editor editing journey (11 shots).
+  runJourney(resolve(root, 'src/studio/self-test.json'), shots);
+  // 2. Full multi-page Studio journey on codex-version (Timeline, Patch, Mix, dialogs, keymaps).
+  runJourney(resolve(root, 'src/studio/goldens/journeys/studio-pages.json'), shots, ['--song', join(tracksDir, 'codex-version.json')]);
+  // 3. Every remaining hand-written song across Timeline, Track patch and Bus routing (+ Patch sends on silt-relay).
+  for (const song of songs) {
+    if (song === 'codex-version.json') continue;
+    const slug = basename(song, '.json');
+    const steps = [
+      { wait: 'Timeline' },
+      { shot: `${slug}-timeline` },
+      { invoke: 'Track patch' },
+      { shot: `${slug}-patch` },
+      { invoke: 'Bus routing' },
+      { shot: `${slug}-mix` },
+    ];
+    if (slug === 'silt-relay') {
+      steps.push(
+        { invoke: 'Mix track 14' },
+        { invoke: 'Patch sends…' },
+        { shot: 'silt-relay-patch-sends' },
+        { invoke: 'Edit send 1 · Undertow…' },
+        { shot: 'silt-relay-edit-send' },
+        { invoke: 'Cancel' },
+      );
+    }
+    const script = join(work, `${slug}.json`);
+    writeFileSync(script, JSON.stringify({ steps }, null, 2));
+    runJourney(script, shots, ['--song', join(tracksDir, song)]);
+  }
+
+  const produced = readdirSync(shots).sort();
+  const accessFiles = produced.filter((f) => f.endsWith('.access.txt'));
+  const pngFiles = produced.filter((f) => f.endsWith('.png'));
+  assert(accessFiles.length >= 55, `Expected at least 55 golden shots, got ${accessFiles.length}`);
+  for (const file of accessFiles) {
+    const text = readFileSync(join(shots, file), 'utf8');
+    assert(text.trim().length > 0 && !text.includes('diagnostics:'), `${file} is empty or has host diagnostics:\n${text}`);
+  }
+  if (requirePng) {
+    assert.equal(pngFiles.length, accessFiles.length, `Expected ${accessFiles.length} PNG goldens, got ${pngFiles.length}`);
+  }
+
+  if (update) {
+    mkdirSync(goldensDir, { recursive: true });
+    for (const file of readdirSync(goldensDir)) {
+      if (file.endsWith('.access.txt') || (pngFiles.length > 0 && file.endsWith('.png'))) rmSync(join(goldensDir, file));
+    }
+    for (const file of produced) copyFileSync(join(shots, file), join(goldensDir, file));
+    console.log(`Updated ${accessFiles.length} access goldens and ${pngFiles.length} PNG goldens in ${goldensDir}`);
+  } else {
+    const expected = readdirSync(goldensDir).filter((f) => f.endsWith('.access.txt') || f.endsWith('.png')).sort();
+    const diffs = [];
+    for (const file of new Set([...expected, ...produced])) {
+      if (!expected.includes(file)) { diffs.push(`extra shot: ${file}`); continue; }
+      if (!produced.includes(file)) { diffs.push(`missing shot: ${file}`); continue; }
+      if (!readFileSync(join(goldensDir, file)).equals(readFileSync(join(shots, file)))) diffs.push(`changed golden: ${file}`);
+    }
+    assert.equal(diffs.length, 0, `Studio golden mismatch:\n  ${diffs.join('\n  ')}`);
+    console.log(`PASS ${accessFiles.length} access goldens, ${pngFiles.length} PNG goldens`);
+  }
+} finally {
+  rmSync(work, { recursive: true, force: true });
+}
