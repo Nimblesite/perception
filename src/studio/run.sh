@@ -20,7 +20,8 @@ fi
 if [ "${1:-}" = --goldens ] || [ "${1:-}" = --update-goldens ]; then
     flag=()
     [ "${1:-}" = --update-goldens ] && flag=(--update)
-    if [ -n "${FERROUI_HOST:-}" ]; then
+    # Our own ferroui.sh would fetch the kit and rebuild the app inside every journey's private HOME: use the built host.
+    if [ -n "${FERROUI_HOST:-}" ] && [ "$FERROUI_HOST" != "$here/ferroui.sh" ]; then
         exec node "$repo/scripts/make/studio-goldens.mjs" "$FERROUI_HOST" ${flag[@]+"${flag[@]}"}
     fi
     (cd "$here" && osprey-native build --host ferroui >/dev/null)

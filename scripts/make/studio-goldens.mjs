@@ -41,7 +41,7 @@ function runJourney(scriptPath, outDir, extraArgs = []) {
       OSPREY_NATIVE_APPEARANCE: 'dark',
     },
   });
-  assert.equal(res.status, 0, `${scriptPath} failed (${res.status}):\n${res.stderr}\n${res.stdout}`);
+  assert.equal(res.status, 0, `${scriptPath} failed (status ${res.status}, signal ${res.signal}${res.error ? `, ${res.error.message}` : ''}):\n${res.stderr}\n${res.stdout}`);
 }
 
 function stagedSong(song) {
