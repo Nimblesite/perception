@@ -19,42 +19,47 @@ module BusMix
 
     rest = BandState(low = 0.0, band = 0.0, level = 0.0)
 
-    eqStep (lowPole, highPole, bass, mid, treble, run, input) =
-        nextLow = ArrangeMath::onePole (run.held.low, input, lowPole)
-        nextBand = ArrangeMath::onePole (run.held.band, input, highPole)
-        y = treble * input + (mid - treble) * nextBand + (bass - mid) * nextLow
-        NoteRun(held = BandState(low = nextLow, band = nextBand, level = 0.0), fault = "", samples = listAppend run.samples y)
+    // [DAW-TRANSPORT-LIVE-SPEED] Scalar-register EQ + gain application + peak meter in one pass: eliminates
+    // per-sample BandState/NoteRun allocations and the intermediate pre-gain sample lists.
+    eqGainLoop (lowPole, highPole, bass, mid, treble, side, gainSamples, i, count, low, band, peak, acc) = match i >= count
+        true => { held = BandState(low = low, band = band, level = 0.0), peak = peak, samples = acc }
+        false =>
+            input = listGet side i ?: 0.0
+            nextLow = ArrangeMath::onePole (low, input, lowPole)
+            nextBand = ArrangeMath::onePole (band, input, highPole)
+            y = treble * input + (mid - treble) * nextBand + (bass - mid) * nextLow
+            scaled = ArrangeMath::scaled (y, listGet gainSamples i ?: 1.0)
+            eqGainLoop (lowPole, highPole, bass, mid, treble, side, gainSamples, satAdd i 1, count, nextLow, nextBand, synth::DynamicsMath::truePeak (peak, scaled), listAppend acc scaled)
 
-    // One side through the EQ, its filters starting where the last block left them; EQ gains computed once per block.
-    equalised (rate, eq, side, held) =
-        lowPole = ArrangeMath::poleCoefficient (lowCorner, rate)
-        highPole = ArrangeMath::poleCoefficient (highCorner, rate)
-        bass = exp (eq.low * 0.1151292546497023)
-        mid = exp (eq.mid * 0.1151292546497023)
-        treble = exp (eq.high * 0.1151292546497023)
-        foldList (side, NoteRun(held = held, samples = [], fault = ""), \(run, input) => eqStep (lowPole, highPole, bass, mid, treble, run, input))
+    gainLoop (c, attack, release, key, i, count, level, acc) = match i >= count
+        true => { level = level, samples = acc }
+        false =>
+            target = synth::DynamicsMath::reduction (synth::DynamicsMath::decibels (listGet key i ?: 0.0), c.threshold, c.ratio, c.knee)
+            next = synth::DynamicsMath::smoothed (level, target, attack, release)
+            gainLoop (c, attack, release, key, satAdd i 1, count, next, listAppend acc (synth::DynamicsMath::linear next))
 
-    gainStep (c, attack, release, key, run, index) =
-        target = synth::DynamicsMath::reduction (synth::DynamicsMath::decibels (listGet key index ?: 0.0), c.threshold, c.ratio, c.knee)
-        next = synth::DynamicsMath::smoothed (run.held.level, target, attack, release)
-        NoteRun(held = rest(level = next), fault = "", samples = listAppend run.samples (synth::DynamicsMath::linear next))
+    gainSelfLoop (c, attack, release, left, right, i, count, level, acc) = match i >= count
+        true => { level = level, samples = acc }
+        false =>
+            loud = synth::DynamicsMath::truePeak (synth::DynamicsMath::truePeak (0.0, listGet left i ?: 0.0), listGet right i ?: 0.0)
+            target = synth::DynamicsMath::reduction (synth::DynamicsMath::decibels loud, c.threshold, c.ratio, c.knee)
+            next = synth::DynamicsMath::smoothed (level, target, attack, release)
+            gainSelfLoop (c, attack, release, left, right, satAdd i 1, count, next, listAppend acc (synth::DynamicsMath::linear next))
 
-    // One gain per bus frame, the reduction continuing from `level`; the key is silent where it has ended.
-    gains (rate, c, key, count, level) =
+    // One gain per bus frame, the reduction continuing from `level`; self-keyed buses read group L/R directly.
+    gains (rate, c, key, group, selfKeyed, count, level) =
         attack = synth::DynamicsMath::coefficient (c.attack, rate)
         release = synth::DynamicsMath::coefficient (c.release, rate)
-        fold (range (0, count), NoteRun(held = rest(level = level), samples = [], fault = ""), \(run, index) => gainStep (c, attack, release, key, run, index))
+        match selfKeyed
+            true => gainSelfLoop (c, attack, release, group.left, group.right, 0, count, level, [])
+            false => gainLoop (c, attack, release, key, 0, count, level, [])
 
-    louder (group, index) = synth::DynamicsMath::truePeak (synth::DynamicsMath::truePeak (0.0, listGet group.left index ?: 0.0), listGet group.right index ?: 0.0)
-
-    // The detector: the sidechain track's signal, or the bus itself, both sides linked.
-    detector (buses, bus, group) = match bus.compressor.sidechain == ""
-        true => Success(value = toList (map (range (0, length group.left), \i => louder (group, i))))
+    // The detector: empty for a self-keyed bus (read inline), or the sidechain track's signal.
+    detector (buses, bus) = match bus.compressor.sidechain == ""
+        true => Success(value = [])
         false => match listGet (filterList (buses.keys, \k => k.name == bus.compressor.sidechain)) 0
             Success keyed => Success(value = keyed.samples)
             Error _ => Error(message = "Bus ${bus.name}: sidechain ${bus.compressor.sidechain} is not a track in the song.")
-
-    applied (side, gain) = toList (map (range (0, length side), \i => ArrangeMath::scaled (listGet side i ?: 0.0, listGet gain i ?: 1.0)))
 
     // A bus's EQ and compressor state as the last block left it, or at rest before its first.
     stateOf (states, name) = listGet (filterList (states, \s => s.name == name)) 0 ?: BusState(name = name, leftBand = rest, rightBand = rest, level = 0.0)
@@ -66,20 +71,24 @@ module BusMix
     // EQ, then the compressor's gain on both sides, then into the selected destination at the bus gain.
     joined (rate, mastering, bus, group, key) =
         held = stateOf (mastering.states, bus.name)
-        gain = gains (rate, bus.compressor, key, length group.left, held.level)
-        left = equalised (rate, bus.equaliser, group.left, held.leftBand)
-        right = equalised (rate, bus.equaliser, group.right, held.rightBand)
-        next = BusState(name = bus.name, leftBand = left.held, rightBand = right.held, level = gain.held.level)
-        outLeft = applied (left.samples, gain.samples)
-        outRight = applied (right.samples, gain.samples)
-        heard = [Level(name = Meters::busName bus.name, peak = Meters::pair (outLeft, outRight) * bus.gain), Level(name = Meters::reductionName bus.name, peak = 1.0 - synth::DynamicsMath::linear next.level)]
-        Mastering(buses = destined (mastering.buses, bus, outLeft, outRight), states = listAppend (filterList (mastering.states, \s => s.name != bus.name)) next, levels = listConcat mastering.levels heard)
+        count = length group.left
+        gain = gains (rate, bus.compressor, key, group, bus.compressor.sidechain == "", count, held.level)
+        lowPole = ArrangeMath::poleCoefficient (lowCorner, rate)
+        highPole = ArrangeMath::poleCoefficient (highCorner, rate)
+        bass = exp (bus.equaliser.low * 0.1151292546497023)
+        mid = exp (bus.equaliser.mid * 0.1151292546497023)
+        treble = exp (bus.equaliser.high * 0.1151292546497023)
+        left = eqGainLoop (lowPole, highPole, bass, mid, treble, group.left, gain.samples, 0, count, held.leftBand.low, held.leftBand.band, 0.0, [])
+        right = eqGainLoop (lowPole, highPole, bass, mid, treble, group.right, gain.samples, 0, length group.right, held.rightBand.low, held.rightBand.band, 0.0, [])
+        next = BusState(name = bus.name, leftBand = left.held, rightBand = right.held, level = gain.level)
+        heard = [Level(name = Meters::busName bus.name, peak = synth::TableMath::larger (left.peak, right.peak) * bus.gain), Level(name = Meters::reductionName bus.name, peak = 1.0 - synth::DynamicsMath::linear next.level)]
+        Mastering(buses = destined (mastering.buses, bus, left.samples, right.samples), states = listAppend (filterList (mastering.states, \s => s.name != bus.name)) next, levels = listConcat mastering.levels heard)
 
     processed (rate, mastering, bus) = match listGet (filterList (mastering.buses.groups, \g => g.name == bus.name)) 0
         Error _ => Success(value = mastering)
         Success group => match ArrangeMath::busValid (bus.gain, bus.equaliser.low, bus.equaliser.mid, bus.equaliser.high, bus.compressor.ratio, bus.compressor.knee, bus.compressor.attack, bus.compressor.release)
             false => Error(message = "Bus ${bus.name}: gain must be 0 to 4, EQ -24 to 24 dB, ratio 1 to 20, knee 0 to 24 dB, attack and release 0 to 2 s.")
-            true => synth::Outcomes::carried (detector (mastering.buses, bus, group), \key => Success(value = joined (rate, mastering, bus, group, key)))
+            true => synth::Outcomes::carried (detector (mastering.buses, bus), \key => Success(value = joined (rate, mastering, bus, group, key)))
 
     (** One block of every group, from its inputs to Master: each group's EQ, compressor and gain run once,
         continuing from `states` (the last block's), and the result carries this block's states on. *)
