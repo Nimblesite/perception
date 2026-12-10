@@ -51,9 +51,30 @@ function stagedSong(song) {
 }
 
 try {
+  // 0. Empty startup canvas built from scratch (4 shots).
+  const emptyScript = join(work, 'empty-studio.json');
+  writeFileSync(emptyScript, JSON.stringify({
+    steps: [
+      { wait: 'Modules' },
+      { shot: 'empty-studio' },
+      { invoke: 'Modules' },
+      { shot: 'empty-studio-modules' },
+      { invoke: 'Add Sine oscillator' },
+      { wait: 'Canvas Oscillator 0' },
+      { shot: 'empty-studio-with-sine' },
+      { invoke: 'Modules' },
+      { invoke: 'Add Audio output' },
+      { wait: 'Canvas Output 1' },
+      { invoke: 'Canvas output 0:0' },
+      { invoke: 'Canvas input 1:0' },
+      { wait: 'Cable 0:0 to 1:0' },
+      { shot: 'empty-studio-wired' },
+    ],
+  }, null, 2));
+  runJourney(emptyScript, shots, ['--empty']);
   // 1. Standalone Patch editor editing journey (11 shots).
   runJourney(resolve(root, 'src/studio/self-test.json'), shots);
-  // 2. Full multi-page Studio journey on codex-version (Timeline, Patch, Mix, dialogs, keymaps).
+  // 2. Full multi-page Studio journey on codex-version (Timeline, Patch, Mix, live edits, dialogs, keymaps).
   runJourney(resolve(root, 'src/studio/goldens/journeys/studio-pages.json'), shots, ['--song', stagedSong('codex-version.json')]);
   // 3. Every remaining hand-written song across Timeline, Track patch and Bus routing (+ Patch sends on silt-relay).
   for (const song of songs) {
@@ -85,7 +106,7 @@ try {
   const produced = readdirSync(shots).sort();
   const accessFiles = produced.filter((f) => f.endsWith('.access.txt'));
   const pngFiles = produced.filter((f) => f.endsWith('.png'));
-  assert(accessFiles.length >= 55, `Expected at least 55 golden shots, got ${accessFiles.length}`);
+  assert(accessFiles.length >= 70, `Expected at least 70 golden shots, got ${accessFiles.length}`);
   for (const file of accessFiles) {
     const text = readFileSync(join(shots, file), 'utf8');
     assert(text.trim().length > 0 && !text.includes('diagnostics:'), `${file} is empty or has host diagnostics:\n${text}`);
