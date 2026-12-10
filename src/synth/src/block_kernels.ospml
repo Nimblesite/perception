@@ -232,72 +232,29 @@ module BlockKernels
         FixedExciter config => Success(value = config)
         _ => PhysicalKernels::configureExciter (snapshot, identity)
 
-    excAge (dur, iv, age) = match iv == 0.0
-        true => min (age + 1.0) dur
-        false => match age + 1.0 >= iv
-            true => 0.0
-            false => age + 1.0
-
-    impLoop (strength, dur, iv, i, count, age, acc) = match i >= count
-        true => { age = age, samples = acc }
-        false =>
-            y = match age == 0.0
-                true => strength
-                false => 0.0
-            impLoop (strength, dur, iv, satAdd i 1, count, excAge (dur, iv, age), listAppend acc y)
-
-    noiseLoop (strength, dur, iv, amount, i, count, age, seed, sm, acc) = match i >= count
-        true => { age = age, seed = seed, sm = sm, samples = acc }
-        false =>
-            nextSm = PhysicalMath::coloured (sm, PhysicalMath::bipolar seed, amount)
-            noiseLoop (strength, dur, iv, amount, satAdd i 1, count, excAge (dur, iv, age), GrainMath::nextSeed seed, nextSm, listAppend acc (nextSm * PhysicalMath::burst (strength, age, dur)))
-
     exciterBlock (snapshot, held, prepared, count) =
         use config <- Outcomes::carried (exciterCfg (snapshot, held.identity, prepared))
-        dur = toFloat config.duration
-        iv = toFloat config.interval
-        match config.excitation
-            ImpulseExcitation => match count > 0 && config.interval == 0 && held.phase >= dur
-                true => withTripleState (held, dur, held.integratorOne, held.integratorTwo, Sequences::zeros count)
-                false =>
-                    ran = impLoop (config.strength, dur, iv, 0, count, held.phase, [])
-                    withTripleState (held, ran.age, held.integratorOne, held.integratorTwo, ran.samples)
-            NoiseExcitation amount =>
-                ran = noiseLoop (config.strength, dur, iv, amount, 0, count, held.phase, held.integratorOne, held.integratorTwo, [])
-                withTripleState (held, ran.age, ran.seed, ran.sm, ran.samples)
+        ran = Exciters::block (config, ExciterState(age = held.phase, seed = held.integratorOne, smoothed = held.integratorTwo), count)
+        withTripleState (held, ran.next.age, ran.next.seed, ran.next.smoothed, ran.samples)
 
     shaperReady (rate, snapshot, identity, prepared) = match prepared
         FixedShaper _ _ => Success(value = prepared)
         _ => EffectKernels::configure (rate, snapshot, identity)
 
-    shaperLoop (cfg, dc, xs, i, count, prev, bIn, bOut, acc) = match i >= count
-        true => { prev = prev, bIn = bIn, bOut = bOut, samples = acc }
-        false =>
-            driven = cfg.drive * sampleAt (xs, i) + cfg.bias
-            value = Waveshapers::curve (cfg.curve, driven)
-            blocked = NonlinearMath::dcBlock (value, bIn, bOut, dc)
-            shaperLoop (cfg, dc, xs, satAdd i 1, count, driven, value, blocked, listAppend acc (cfg.level * blocked))
-
-    shaperAaLoop (cfg, xs, i, count, st, acc) = match i >= count
-        true => { prev = st.previous, bIn = st.blockerInput, bOut = st.blockerOutput, samples = acc }
-        false =>
-            out = Waveshapers::next (cfg, st, sampleAt (xs, i))
-            shaperAaLoop (cfg, xs, satAdd i 1, count, out.next, listAppend acc out.sample)
-
     shaperBlock (rate, snapshot, held, xs, prepared, count) =
         use ready <- Outcomes::carried (shaperReady (rate, snapshot, held.identity, prepared))
         match ready
-            FixedShaper config weights => match length weights == 0
-                true =>
-                    ran = match config.antialias
-                        false => shaperLoop (config, NonlinearMath::dcCoefficient (5.0, config.sampleRate), xs, 0, count, held.phase, held.integratorOne, held.integratorTwo, [])
-                        true => shaperAaLoop (config, xs, 0, count, ShaperState(previous = held.phase, blockerInput = held.integratorOne, blockerOutput = held.integratorTwo), [])
-                    withTripleState (held, ran.prev, ran.bIn, ran.bOut, ran.samples)
-                false =>
-                    over0 = OversampledState(shaper = ShaperState(previous = held.phase, blockerInput = held.integratorOne, blockerOutput = held.integratorTwo), up = Sequences::take (held.delay, Oversamplers::taps), down = Sequences::drop (held.delay, Oversamplers::taps))
-                    use ran <- Outcomes::carried (scanTry (count, 0, over0, [], \(st, i) => Oversamplers::prepared (config, st, sampleAt (xs, i), weights)))
-                    s = ran.st.shaper
-                    withTripleState (held(delay = listConcat ran.st.up ran.st.down), s.previous, s.blockerInput, s.blockerOutput, ran.samples)
+            FixedShaper config weights =>
+                st0 = ShaperState(previous = held.phase, blockerInput = held.integratorOne, blockerOutput = held.integratorTwo)
+                match length weights == 0
+                    true =>
+                        ran = Waveshapers::block (config, st0, xs, count)
+                        withTripleState (held, ran.next.previous, ran.next.blockerInput, ran.next.blockerOutput, ran.samples)
+                    false =>
+                        over0 = OversampledState(shaper = st0, up = Sequences::take (held.delay, Oversamplers::taps), down = Sequences::drop (held.delay, Oversamplers::taps))
+                        use ran <- Outcomes::carried (scanTry (count, 0, over0, [], \(st, i) => Oversamplers::prepared (config, st, sampleAt (xs, i), weights)))
+                        s = ran.st.shaper
+                        withTripleState (held(delay = listConcat ran.st.up ran.st.down), s.previous, s.blockerInput, s.blockerOutput, ran.samples)
             _ => incompleteParam
 
     unwrapShifter m = match m

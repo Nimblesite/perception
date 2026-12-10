@@ -16,7 +16,7 @@ module Grains
 
     sourceSample value = Ranges::within (value, -1.0, 1.0)
 
-    sourceSize source = length source >= 2 && length source <= 1048576
+    sourceSize source = Ranges::lengthWithin (source, 2, 1048576)
 
     voiceSource (pool, voice) = match voice.identity < pool.retiredBefore
         true => pool.retiredSource
@@ -242,7 +242,7 @@ module Grains
     // [DAW-TRANSPORT-LIVE-SPEED] Voice-major rendering across event-free sub-spans: hoists pan gains and source
     // metadata per voice, keeps cursor/age in scalar registers, and eliminates per-sample GrainPool/GrainVoice/Result
     // allocations while preserving exact voice-order summation and every error condition.
-    admitAt (pool, events, evIdx, pos) = match listGet events evIdx
+    admitAt (pool, events: List<GrainEvent>, evIdx, pos) = match listGet events evIdx
         Error _ => Success(value = { pool = pool, evIdx = evIdx })
         Success event => match event.position == pos
             false => Success(value = { pool = pool, evIdx = evIdx })
@@ -264,6 +264,10 @@ module Grains
         true => listGet prev k ?: 0.0
         false => 0.0
 
+    badWhole = Error(message = NumericalFailure(detail = "A whole-number value is not finite or is out of range."))
+
+    badSource = Error(message = NumericalFailure(detail = "A grain read a nonfinite or unnormalised source sample."))
+
     voiceSpanLoop (src, srcLen, first, lastIdx, firstF, limitF, looping, win, rate, dur, amp, lGain, rGain, prevL, prevR, hasPrev, k, span, cursor, age, accL, accR) = match k >= span
         true => Success(value = { cursor = cursor, age = age, left = accL, right = accR })
         false => match age < dur && cursor >= firstF && cursor < limitF
@@ -271,7 +275,7 @@ module Grains
             true =>
                 fl = floor cursor
                 match floatToInt fl
-                    Error _ => Error(message = NumericalFailure(detail = "A whole-number value is not finite or is out of range."))
+                    Error _ => badWhole
                     Success index =>
                         following = nextIndex (index, lastIdx, first, looping)
                         match index >= 0 && index < srcLen && following >= 0 && following < srcLen
@@ -280,12 +284,10 @@ module Grains
                                 a = listGet src index ?: 2.0
                                 b = listGet src following ?: 2.0
                                 match sourceSample a && sourceSample b
-                                    false => Error(message = NumericalFailure(detail = "A grain read a nonfinite or unnormalised source sample."))
+                                    false => badSource
                                     true =>
                                         shaped = GrainMath::weighted (Interpolation::linear (a, b, cursor - fl), amp, GrainWindows::value (win, age, dur))
-                                        nextL = listAppend accL (GrainMath::summed (baseSample (prevL, hasPrev, k), GrainMath::placed (shaped, lGain)))
-                                        nextR = listAppend accR (GrainMath::summed (baseSample (prevR, hasPrev, k), GrainMath::placed (shaped, rGain)))
-                                        voiceSpanLoop (src, srcLen, first, lastIdx, firstF, limitF, looping, win, rate, dur, amp, lGain, rGain, prevL, prevR, hasPrev, satAdd k 1, span, GrainMath::regionCursor (cursor, rate, firstF, limitF, looping), satAdd age 1, nextL, nextR)
+                                        voiceSpanLoop (src, srcLen, first, lastIdx, firstF, limitF, looping, win, rate, dur, amp, lGain, rGain, prevL, prevR, hasPrev, satAdd k 1, span, GrainMath::regionCursor (cursor, rate, firstF, limitF, looping), satAdd age 1, listAppend accL (GrainMath::summed (baseSample (prevL, hasPrev, k), GrainMath::placed (shaped, lGain))), listAppend accR (GrainMath::summed (baseSample (prevR, hasPrev, k), GrainMath::placed (shaped, rGain))))
 
     runVoiceSpan (pool, voice, prevL, prevR, hasPrev, span) =
         src = voiceSource (pool, voice)
@@ -308,7 +310,7 @@ module Grains
         true => added
         false => listConcat prior added
 
-    scheduledLoop (pool, events, evIdx, pos, end, outL, outR) = match pos >= end
+    scheduledLoop (pool, events: List<GrainEvent>, evIdx, pos, end, outL, outR) = match pos >= end
         true => Success(value = GrainBlock(left = outL, right = outR, next = pool))
         false => match admitAt (pool, events, evIdx, pos)
             Error why => Error(message = why)
