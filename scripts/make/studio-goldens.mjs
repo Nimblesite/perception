@@ -19,25 +19,42 @@ const goldensDir = resolve(root, 'src/studio/goldens/ferroui');
 const tracksDir = resolve(root, 'src/studio/tracks');
 const songs = readdirSync(tracksDir).filter((f) => f.endsWith('.json')).sort();
 
+const work = mkdtempSync(join(tmpdir(), 'studio-goldens-'));
+const shots = join(work, 'shots');
+const songCopies = join(work, 'tracks');
+mkdirSync(shots, { recursive: true });
+mkdirSync(songCopies, { recursive: true });
+
 function runJourney(scriptPath, outDir, extraArgs = []) {
+  const home = mkdtempSync(join(work, 'home-'));
   const res = spawnSync(host, ['--machine', machine, ...extraArgs, '--self-test', scriptPath, outDir, '--headless'], {
     cwd: root,
     encoding: 'utf8',
     timeout: 120_000,
-    env: { ...process.env, OSPREY_NATIVE_TITLE: 'Perception Studio', OSPREY_NATIVE_WINDOW: '1152x756', OSPREY_NATIVE_APPEARANCE: 'dark' },
+    env: {
+      ...process.env,
+      HOME: home,
+      USERPROFILE: home,
+      XDG_CONFIG_HOME: join(home, '.config'),
+      OSPREY_NATIVE_TITLE: 'Perception Studio',
+      OSPREY_NATIVE_WINDOW: '1152x756',
+      OSPREY_NATIVE_APPEARANCE: 'dark',
+    },
   });
   assert.equal(res.status, 0, `${scriptPath} failed (${res.status}):\n${res.stderr}\n${res.stdout}`);
 }
 
-const work = mkdtempSync(join(tmpdir(), 'studio-goldens-'));
-const shots = join(work, 'shots');
-mkdirSync(shots, { recursive: true });
+function stagedSong(song) {
+  const copy = join(songCopies, song);
+  copyFileSync(join(tracksDir, song), copy);
+  return copy;
+}
 
 try {
   // 1. Standalone Patch editor editing journey (11 shots).
   runJourney(resolve(root, 'src/studio/self-test.json'), shots);
   // 2. Full multi-page Studio journey on codex-version (Timeline, Patch, Mix, dialogs, keymaps).
-  runJourney(resolve(root, 'src/studio/goldens/journeys/studio-pages.json'), shots, ['--song', join(tracksDir, 'codex-version.json')]);
+  runJourney(resolve(root, 'src/studio/goldens/journeys/studio-pages.json'), shots, ['--song', stagedSong('codex-version.json')]);
   // 3. Every remaining hand-written song across Timeline, Track patch and Bus routing (+ Patch sends on silt-relay).
   for (const song of songs) {
     if (song === 'codex-version.json') continue;
@@ -62,7 +79,7 @@ try {
     }
     const script = join(work, `${slug}.json`);
     writeFileSync(script, JSON.stringify({ steps }, null, 2));
-    runJourney(script, shots, ['--song', join(tracksDir, song)]);
+    runJourney(script, shots, ['--song', stagedSong(song)]);
   }
 
   const produced = readdirSync(shots).sort();
