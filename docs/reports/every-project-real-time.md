@@ -77,6 +77,8 @@ is per-allocation overhead in the Osprey GC runtime, not Perception's algorithms
 - [Nimblesite/osprey#517](https://github.com/Nimblesite/osprey/issues/517): `listPrepend` path-copies a vector
   node on every call, and `listAppend` copies a dead accumulator outside tail loops. This is the per-sample
   accumulation pattern in every kernel.
+- [Nimblesite/osprey#520](https://github.com/Nimblesite/osprey/issues/520): every `listGet` is two out-of-line
+  runtime calls (`osprey_list_in_bounds`, then `osprey_list_get`, which checks bounds again): ~17% of the hot section.
 
 ## Reproduce
 
