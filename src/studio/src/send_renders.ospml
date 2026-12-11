@@ -54,7 +54,7 @@ module SendRenders
         true => Outcomes::carried (PatchVoices::told (synth::GraphClips::nextPrepared (plan, progress.captureState, count)), \step =>
             match step
                 synth::BlockWaiting _ _ => Error(message = "An external plug-in needs its audio worker.")
-                synth::BlockReady held clips => Outcomes::carried (collect (toList (range (0, length ports)), \i => extend (plan.graph, clips, ports, progress.captureLanes, i)), \buffers => ok (Capture(captureState = held, captureLanes = buffers))))
+                synth::BlockReady held clips => Outcomes::carried (collect (ArrangeMath::indices ports, \i => extend (plan.graph, clips, ports, progress.captureLanes, i)), \buffers => ok (Capture(captureState = held, captureLanes = buffers))))
 
     // [DAW-MODULAR-LAYOUT] A one-channel voice sits in the centre of both channels at equal power, and so do its sends.
     centred (samples, level) = [mapList (samples, \v => ArrangeMath::scaled (v, ArrangeMath::scaled (level, ArrangeMath::panLeft 0.0))), mapList (samples, \v => ArrangeMath::scaled (v, ArrangeMath::scaled (level, ArrangeMath::panRight 0.0)))]
@@ -95,9 +95,15 @@ module SendRenders
             ok (Sounding(cue = cue, at = cue.due, lanes = [], driver = PerformingNote(patch = ActivePatch(plan = plan, ports = ports, span = span, attack = routing.attack, release = routing.release, memory = held)))))
 
     (** Prepare a routed note for the blocks the playhead actually reaches. *)
-    export started (song, voice, sends, routing, cue, sounding) = match ui::Lists::find (sounding, \sound => performing sound)
+    export started (song, voice, sends, routing, cue, sounding, shapes) = match ui::Lists::find (sounding, \sound => performing sound)
         Success sound => starting (song, voice, sends, routing, cue, rebuilt (sound, cue.note, routing))
-        Error _ => starting (song, voice, sends, routing, cue, PatchVoices::patched (cue.note, routing))
+        Error _ => starting (song, voice, sends, routing, cue, fromShape (cue.note, routing, shapes))
+
+    // With nothing sounding, a note repatches the track's prepared shape when it has one.
+    fromShape : (Note, Routing, List<synth::Graph>) -> Result<synth::Graph, string>
+    fromShape (note, routing, shapes) = match shapes
+        [graph] => PatchVoices::repatched (note, routing, graph)
+        _ => PatchVoices::patched (note, routing)
 
     performing sound = match sound.driver
         PerformingNote _ => true
@@ -149,7 +155,7 @@ module SendRenders
     accumulated (patch, rate, prior, size) = match size > 0
         false => ok prior
         true => Outcomes::carried (capturedBlock (patch, prior.captureState, size, rate), \next =>
-            Outcomes::carried (collect (toList (range (0, length patch.ports)), \i =>
+            Outcomes::carried (collect (ArrangeMath::indices patch.ports, \i =>
                 match listGet prior.captureLanes i
                     Error _ => Error(message = "The sounding note lost an output lane.")
                     Success samples => match listGet next.captureLanes i
@@ -175,15 +181,15 @@ module SendRenders
         [left, right] => match left.tapNode == right.tapNode && left.tapChannel == right.tapChannel && left.tapGain == right.tapGain
             true => Outcomes::carried (shapedLane (patch, lanes, offset, rate, 0), \dry => ok [dry, dry])
             false => collect (toList (range (0, 2)), \i => shapedLane (patch, lanes, offset, rate, i))
-        _ => collect (toList (range (0, length patch.ports)), \i => shapedLane (patch, lanes, offset, rate, i))
+        _ => collect (ArrangeMath::indices patch.ports, \i => shapedLane (patch, lanes, offset, rate, i))
+
+    silence patch = Capture(captureState = patch.memory, captureLanes = mapList (patch.ports, \_ => []))
 
     renderedPortion (patch, count, rate) = match count <= 0
-        true => ok (Capture(captureState = patch.memory, captureLanes = mapList (patch.ports, \_ => [])))
+        true => ok (silence patch)
         false => match count <= 2048
             true => capturedBlock (patch, patch.memory, count, rate)
-            false =>
-                initial = Capture(captureState = patch.memory, captureLanes = mapList (patch.ports, \_ => []))
-                foldList (PatchVoices::counts (count, 2048), ok initial, \(result, size) => Outcomes::carried (result, \prior => accumulated (patch, rate, prior, size)))
+            false => foldList (PatchVoices::counts (count, 2048), ok (silence patch), \(result, size) => Outcomes::carried (result, \prior => accumulated (patch, rate, prior, size)))
 
     portion (sound, patch, first, count, rate) = Outcomes::carried (renderedPortion (patch, count, rate), \played =>
         Outcomes::carried (shapedAll (patch, played.captureLanes, satSub first sound.cue.due, rate), \lanes =>

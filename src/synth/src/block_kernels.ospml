@@ -93,12 +93,6 @@ module BlockKernels
 
     withOptional (outs, idx, count, next) = Outcomes::carried (optionalInlet (outs, idx, count), next)
 
-    scanPure (count, i, st, acc, step) = match i >= count
-        true => { st = st, samples = acc }
-        false =>
-            out = step (st, i)
-            scanPure (count, satAdd i 1, out.next, listAppend acc out.sample, step)
-
     (** Scan `count` frames with a fallible `step (state, index)` returning `{ next, sample }` [SYNTH-RENDER-BLOCK].
     # Examples
     ```osprey
@@ -191,23 +185,38 @@ module BlockKernels
         ran = allpassLoop (c, xs, 0, count, held.integratorOne, held.integratorTwo, [])
         withPairState (held, ran.a, ran.b, ran.samples)
 
+    // [DAW-TRANSPORT-LIVE-SPEED] Scalar-register block loops eliminate per-sample state/sample/Result/closure allocations.
+    lossLoop (xs, gain, smooth, i, count, prev, acc) = match i >= count
+        true => { st = prev, samples = acc }
+        false =>
+            x = sampleAt (xs, i)
+            lossLoop (xs, gain, smooth, satAdd i 1, count, x, listAppend acc (PhysicalMath::loss (x, prev, gain, smooth)))
+
     lossBlock (snapshot, held, xs, count) = pairSetting (snapshot, held, "gain", "brightness", \(gain, brightness) =>
         use config <- Outcomes::carried (LossFilters::configure (LossConfig(gain = gain, brightness = brightness)))
-        smooth = PhysicalMath::smoothing config.brightness
-        ran = scanPure (count, 0, held.integratorOne, [], \(prev, i) =>
-            x = sampleAt (xs, i)
-            { next = x, sample = PhysicalMath::loss (x, prev, config.gain, smooth) })
+        ran = lossLoop (xs, config.gain, PhysicalMath::smoothing config.brightness, 0, count, held.integratorOne, [])
         withOneState (held, ran.st, ran.samples))
+
+    smoothLoop (xs, linear, time, rate, coeff, i, count, val, acc) = match i >= count
+        true => { st = val, samples = acc }
+        false =>
+            x = sampleAt (xs, i)
+            next = match linear
+                true => PhysicalMath::slewed (val, x, time, rate)
+                false => val + coeff * (x - val)
+            smoothLoop (xs, linear, time, rate, coeff, satAdd i 1, count, next, listAppend acc next)
 
     smootherBlock (rate, snapshot, held, xs, count) = pairSetting (snapshot, held, "time", "linear", \(time, mode) =>
         use config <- Outcomes::carried (Smoothers::configure (SmootherConfig(sampleRate = rate, time = time, linear = mode >= 0.5)))
-        coeff = PhysicalMath::smoothingCoefficient (config.time, config.sampleRate)
-        ran = scanPure (count, 0, held.integratorOne, [], \(val, i) =>
-            next = match config.linear
-                true => PhysicalMath::slewed (val, sampleAt (xs, i), config.time, config.sampleRate)
-                false => val + coeff * (sampleAt (xs, i) - val)
-            { next = next, sample = next })
+        ran = smoothLoop (xs, config.linear, config.time, config.sampleRate, PhysicalMath::smoothingCoefficient (config.time, config.sampleRate), 0, count, held.integratorOne, [])
         withOneState (held, ran.st, ran.samples))
+
+    resLoop (xs, c, i, count, re, im, acc) = match i >= count
+        true => { re = re, im = im, samples = acc }
+        false =>
+            nextIm = PhysicalMath::flushed (PhysicalMath::coupledImag (re, im, c.cosine, c.sine))
+            nextRe = PhysicalMath::flushed (PhysicalMath::coupledReal (re, im, c.cosine, c.sine, c.input * sampleAt (xs, i)))
+            resLoop (xs, c, satAdd i 1, count, nextRe, nextIm, listAppend acc nextIm)
 
     resonatorBlock (rate, snapshot, held, xs, count) =
         use values <- withSettings (snapshot, held, ["frequency", "decay", "gain", "response"])
@@ -215,11 +224,8 @@ module BlockKernels
             [freq, decay, gain, sel] =>
                 use scale <- Outcomes::carried (Outcomes::chosen (sel, [PeakScale, ImpulseScale], "Response must be 0 (peak, band-pass) or 1 (impulse, struck)."))
                 use c <- Outcomes::carried (Resonators::configure (ResonatorConfig(sampleRate = rate, frequency = freq, decay = decay, gain = gain, scale = scale)))
-                ran = scanPure (count, 0, { re = held.integratorOne, im = held.integratorTwo }, [], \(st, i) =>
-                    nextIm = PhysicalMath::flushed (PhysicalMath::coupledImag (st.re, st.im, c.cosine, c.sine))
-                    nextRe = PhysicalMath::flushed (PhysicalMath::coupledReal (st.re, st.im, c.cosine, c.sine, c.input * sampleAt (xs, i)))
-                    { next = { re = nextRe, im = nextIm }, sample = nextIm })
-                withPairState (held, ran.st.re, ran.st.im, ran.samples)
+                ran = resLoop (xs, c, 0, count, held.integratorOne, held.integratorTwo, [])
+                withPairState (held, ran.re, ran.im, ran.samples)
             _ => incompleteParam
 
     exciterCfg (snapshot, identity, prepared) = match prepared
@@ -228,9 +234,8 @@ module BlockKernels
 
     exciterBlock (snapshot, held, prepared, count) =
         use config <- Outcomes::carried (exciterCfg (snapshot, held.identity, prepared))
-        start = ExciterState(age = held.phase, seed = held.integratorOne, smoothed = held.integratorTwo)
-        ran = scanPure (count, 0, start, [], \(st, _) => Exciters::next (config, st))
-        withTripleState (held, ran.st.age, ran.st.seed, ran.st.smoothed, ran.samples)
+        ran = Exciters::block (config, ExciterState(age = held.phase, seed = held.integratorOne, smoothed = held.integratorTwo), count)
+        withTripleState (held, ran.next.age, ran.next.seed, ran.next.smoothed, ran.samples)
 
     shaperReady (rate, snapshot, identity, prepared) = match prepared
         FixedShaper _ _ => Success(value = prepared)
@@ -243,8 +248,8 @@ module BlockKernels
                 st0 = ShaperState(previous = held.phase, blockerInput = held.integratorOne, blockerOutput = held.integratorTwo)
                 match length weights == 0
                     true =>
-                        ran = scanPure (count, 0, st0, [], \(st, i) => Waveshapers::next (config, st, sampleAt (xs, i)))
-                        withTripleState (held, ran.st.previous, ran.st.blockerInput, ran.st.blockerOutput, ran.samples)
+                        ran = Waveshapers::block (config, st0, xs, count)
+                        withTripleState (held, ran.next.previous, ran.next.blockerInput, ran.next.blockerOutput, ran.samples)
                     false =>
                         over0 = OversampledState(shaper = st0, up = Sequences::take (held.delay, Oversamplers::taps), down = Sequences::drop (held.delay, Oversamplers::taps))
                         use ran <- Outcomes::carried (scanTry (count, 0, over0, [], \(st, i) => Oversamplers::prepared (config, st, sampleAt (xs, i), weights)))
@@ -313,25 +318,36 @@ module BlockKernels
             true => FitMath::clip (raw, spec.low, spec.high)
             false => raw
 
-    filterCutoff (cutSpec, hasIn1, cs, i) =
-        base = modAt (cutSpec, i)
-        match hasIn1
-            false => Success(value = base)
-            true =>
-                ctrl = sampleAt (cs, i)
-                Ranges::guard (ctrl >= 0.0 && ctrl <= 1.0, "Cutoff modulation must stay between zero and one.", \() => Success(value = Waves::controlledCutoff (base, ctrl)))
+    invalidCfg detail = Error(message = InvalidConfiguration(detail = detail))
 
-    modFilterLoop (rate, cutSpec, resSpec, xs, hasIn1, cs, i, count, s1, s2, acc) = match i >= count
+    ctrlAt (hasIn1, cs, i) = match hasIn1
+        true => sampleAt (cs, i)
+        false => 0.0
+
+    controlledCut (hasIn1, base, ctrl) = match hasIn1
+        true => Waves::controlledCutoff (base, ctrl)
+        false => base
+
+    modFilterLoop (rate, maxCut, validRate, cutSpec, resSpec, xs, hasIn1, cs, i, count, s1, s2, acc) = match i >= count
         true => Success(value = { s1 = s1, s2 = s2, samples = acc })
         false =>
-            use cut <- Outcomes::carried (filterCutoff (cutSpec, hasIn1, cs, i))
-            use c <- Outcomes::carried (Filters::configure (FilterConfig(sampleRate = rate, cutoff = cut, resonance = modAt (resSpec, i))))
-            v = sampleAt (xs, i)
-            band = VoiceMath::bandpass (c.a1, c.a2, s1, s2, v)
-            low = VoiceMath::lowpass (c.a2, c.a3, s1, s2, v)
-            modFilterLoop (rate, cutSpec, resSpec, xs, hasIn1, cs, satAdd i 1, count, VoiceMath::integrated (band, s1), VoiceMath::integrated (low, s2), listAppend acc low)
+            ctrl = ctrlAt (hasIn1, cs, i)
+            match hasIn1 && !(ctrl >= 0.0 && ctrl <= 1.0)
+                true => invalidCfg "Cutoff modulation must stay between zero and one."
+                false =>
+                    cut = controlledCut (hasIn1, modAt (cutSpec, i), ctrl)
+                    res = modAt (resSpec, i)
+                    match validRate && cut > 0.0 && cut < maxCut && Ranges::within (res, 0.1, 20.0)
+                        false => invalidCfg "Invalid filter rate, cutoff or Q."
+                        true =>
+                            g = VoiceMath::warped (cut, rate)
+                            k = VoiceMath::damping res
+                            v = sampleAt (xs, i)
+                            band = VoiceMath::bandpass (VoiceMath::gainOne (g, k), VoiceMath::gainTwo (g, k), s1, s2, v)
+                            low = VoiceMath::lowpass (VoiceMath::gainTwo (g, k), VoiceMath::gainThree (g, k), s1, s2, v)
+                            modFilterLoop (rate, maxCut, validRate, cutSpec, resSpec, xs, hasIn1, cs, satAdd i 1, count, VoiceMath::integrated (band, s1), VoiceMath::integrated (low, s2), listAppend acc low)
 
-    runModFilter (rate, cutSpec, resSpec, held, xs, hasIn1, cs, count) = Outcomes::carried (modFilterLoop (rate, cutSpec, resSpec, xs, hasIn1, cs, 0, count, held.integratorOne, held.integratorTwo, []), \ran => withPairState (held, ran.s1, ran.s2, ran.samples))
+    runModFilter (rate, cutSpec, resSpec, held, xs, hasIn1, cs, count) = Outcomes::carried (modFilterLoop (rate, rate * 0.49, Ranges::audioRate rate, cutSpec, resSpec, xs, hasIn1, cs, 0, count, held.integratorOne, held.integratorTwo, []), \ran => withPairState (held, ran.s1, ran.s2, ran.samples))
 
     modFilterBlock (rate, snapshot, held, xs, hasIn1, cs, count) = pairSetting (snapshot, held, "cutoff", "resonance", \(cutoff, res) =>
         runModFilter (rate, fixedSpec cutoff, fixedSpec res, held, xs, hasIn1, cs, count))
@@ -366,7 +382,9 @@ module BlockKernels
         true => Success(value = acc)
         false =>
             g = modAt (gainSpec, i)
-            Ranges::guard (Ranges::within (g, 0.0, 8.0), "Invalid gain.", \() => modAmpLoop (gainSpec, xs, satAdd i 1, count, listAppend acc (sampleAt (xs, i) * g)))
+            match Ranges::within (g, 0.0, 8.0)
+                false => invalidCfg "Invalid gain."
+                true => modAmpLoop (gainSpec, xs, satAdd i 1, count, listAppend acc (sampleAt (xs, i) * g))
 
     modAmpBlock (ctx, held, in0, count) =
         use gainSpec <- withSpec (ctx, "gain")

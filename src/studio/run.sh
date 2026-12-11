@@ -5,6 +5,8 @@
 #   run.sh            build, bundle and open
 #   run.sh --bundle   build and bundle only; prints the bundle's path
 #   run.sh --smoke    replay smoke.jsonl through the host without a window
+#   run.sh --goldens         run every Studio golden journey headless and diff against goldens/ferroui
+#   run.sh --update-goldens  regenerate every Studio golden in goldens/ferroui
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -12,6 +14,21 @@ host=${FERROUI_HOST:-$here/ferroui.sh}
 machine="$repo/src/osprey/packages/signal_flow/signal_flow.machine.json"
 if [ "${1:-}" = --smoke ]; then
     exec "$host" --smoke --machine "$machine" --journey "$here/smoke.jsonl"
+fi
+# [DAW-HOST-FERROUI] [STUDIO-GOLDENS] Every Studio golden journey (Patch editor, Timeline, Mix, dialogs, keymaps,
+# and all projects in src/studio/tracks/*.json) verified against goldens/ferroui with one build.
+if [ "${1:-}" = --goldens ] || [ "${1:-}" = --update-goldens ]; then
+    flag=()
+    [ "${1:-}" = --update-goldens ] && flag=(--update)
+    # Our own ferroui.sh would fetch the kit and rebuild the app inside every journey's private HOME: use the built host.
+    if [ -n "${FERROUI_HOST:-}" ] && [ "$FERROUI_HOST" != "$here/ferroui.sh" ]; then
+        exec node "$repo/scripts/make/studio-goldens.mjs" "$FERROUI_HOST" ${flag[@]+"${flag[@]}"}
+    fi
+    (cd "$here" && osprey-native build --host ferroui >/dev/null)
+    ver=$(osprey-native --version | awk '{print $2}')
+    bin="${OSPREY_NATIVE_HOME:-$HOME/.osprey}/hosts/ferroui/$ver/bin/ferroui-osprey-native"
+    OSPREY_NATIVE_APP="$here/build/native/ferroui/libOspreyApp.dylib" \
+        exec node "$repo/scripts/make/studio-goldens.mjs" "$bin" ${flag[@]+"${flag[@]}"}
 fi
 # [DAW-HOST-FERROUI] The window settings osprey-native's FerroUI host reads.
 export OSPREY_NATIVE_TITLE="Perception Studio" OSPREY_NATIVE_WINDOW=1152x756 OSPREY_NATIVE_APPEARANCE=dark

@@ -8,8 +8,11 @@ import ui::Scenes
 
 (** Numbered alternatives in component metadata are discrete choices. Other qualifiers describe a continuous control. *)
 module ParameterModes
-    (** Binary switches declared by the built-in processors. Plug-ins own their parameter semantics. *)
-    export binary (n, p) = match n.processor
+    (** Binary switches: the "enabled" bypass any module's card adds, and those the built-in processors declare.
+        Plug-ins own their other parameters' semantics. *)
+    export binary (n, p) = p.key == "enabled" || declaredSwitch (n, p)
+
+    declaredSwitch (n, p) = match n.processor
         Shaper => p.key == "oversample" || p.key == "antialias"
         PhaseOperator => p.key == "oversample"
         Reverb => p.key == "freeze"
@@ -33,7 +36,7 @@ module ParameterModes
                 false => plain
                 true =>
                     parts = split (substring detail 0 (satSub (length detail) 1) ?: "") ", " ?: []
-                    options = foldList (toList (range (0, length parts)), [], \(choices, i) => numbered (parts, i, choices))
+                    options = foldList (daw::ArrangeMath::indices parts, [], \(choices, i) => numbered (parts, i, choices))
                     match length options > 1 && length options == length parts && p.maximum == toFloat (satSub (length options) 1)
                         true => { title = title, options = options }
                         false => plain
@@ -112,24 +115,28 @@ module Dials
 
     stroke width = ui::Line(width = width, dashes = [], bevel = false)
 
-    // The arc from the minimum round to `turned`.
-    arc (cx, cy, turned, colour, depth) = Scenes::path ([ui::MoveTo(toX = DialMath::tipX (cx, radius (), 0.0), toY = DialMath::tipY (cy, radius (), 0.0)), ui::ArcTo(radiusX = radius (), radiusY = radius (), rotation = 0.0, large = turned > 0.6667, sweep = true, toX = DialMath::tipX (cx, radius (), turned), toY = DialMath::tipY (cy, radius (), turned))], stroke 3.0, paint colour, depth)
+    // The arc of radius `r` from the minimum round to `turned`.
+    arcAt (cx, cy, r, turned, width, colour, depth) = Scenes::path ([ui::MoveTo(toX = DialMath::tipX (cx, r, 0.0), toY = DialMath::tipY (cy, r, 0.0)), ui::ArcTo(radiusX = r, radiusY = r, rotation = 0.0, large = turned > 0.6667, sweep = true, toX = DialMath::tipX (cx, r, turned), toY = DialMath::tipY (cy, r, turned))], stroke width, paint colour, depth)
+
+    // The pale radial pointer from the dial's hub toward `turned`.
+    needle (cx, cy, r, turned, depth) = Scenes::path ([ui::MoveTo(toX = DialMath::tipX (cx, r * 0.25, turned), toY = DialMath::tipY (cy, r * 0.25, turned)), ui::LineTo(toX = DialMath::tipX (cx, r - 4.5, turned), toY = DialMath::tipY (cy, r - 4.5, turned))], stroke 2.2, ui::Solid(tint = Scenes::hex (16774632, 1.0)), depth)
 
     // The ring round the dial being turned.
-    ring (cx, cy, depth) =
-        r = radius () + 6.0
-        Scenes::path ([ui::MoveTo(toX = cx - r, toY = cy), ui::ArcTo(radiusX = r, radiusY = r, rotation = 0.0, large = false, sweep = true, toX = cx + r, toY = cy), ui::ArcTo(radiusX = r, radiusY = r, rotation = 0.0, large = false, sweep = true, toX = cx - r, toY = cy)], stroke 1.5, paint (Scenes::rgb (167, 139, 250)), depth)
+    ring (cx, cy, r, depth) =
+        outer = r + 6.0
+        Scenes::path ([ui::MoveTo(toX = cx - outer, toY = cy), ui::ArcTo(radiusX = outer, radiusY = outer, rotation = 0.0, large = false, sweep = true, toX = cx + outer, toY = cy), ui::ArcTo(radiusX = outer, radiusY = outer, rotation = 0.0, large = false, sweep = true, toX = cx - outer, toY = cy)], stroke 1.5, paint (Scenes::rgb (167, 139, 250)), depth)
 
-    dial (p, cx, cy, lit, depth) =
+    (** [DAW-CONTROLS-DIAL] The Instrument dial at `cx`, `cy` with outer arc radius `r`, shared by Patch Controls
+        and compact module cards. *)
+    export knob (p, cx, cy, r, lit, depth) =
         turned = DialMath::turn (p.initial, p.minimum, p.maximum)
-        body = [arc (cx, cy, 1.0, Scenes::rgb (74, 66, 110), depth), Scenes::disc (cx, cy, radius () - 4.0, Scenes::rgb (40, 35, 66), depth + 1), Scenes::strip ([DialMath::tipX (cx, 3.0, turned), DialMath::tipY (cy, 3.0, turned), DialMath::tipX (cx, radius () - 5.0, turned), DialMath::tipY (cy, radius () - 5.0, turned)], TimelineView::ink (), 2.0, depth + 2)]
-        value = match turned > 0.01
-            true => [arc (cx, cy, turned, TimelineView::accent (), depth + 1)]
-            false => []
-        halo = match lit
-            true => [ring (cx, cy, depth + 1)]
-            false => []
+        trackWidth = ui::Pick::either (r >= 15.0, 3.0, 2.5)
+        body = [arcAt (cx, cy, r, 1.0, trackWidth, Scenes::rgb (76, 64, 95), depth), Scenes::disc (cx, cy, r - 2.5, Scenes::rgb (24, 15, 39), depth + 1), Scenes::disc (cx, cy, r - 4.0, Scenes::rgb (56, 43, 77), depth + 1), needle (cx, cy, r, turned, depth + 2)]
+        value = ui::Pick::either (turned > 0.01, [arcAt (cx, cy, r, turned, trackWidth, TimelineView::accent (), depth + 1)], [])
+        halo = ui::Pick::either (lit, [ring (cx, cy, r, depth + 1)], [])
         listConcat body (listConcat value halo)
+
+    dial (p, cx, cy, lit, depth) = knob (p, cx, cy, radius (), lit, depth)
 
     // The dial of `p` on module `n` is the one being turned.
     lit (editor, n, p) = match editor.dial
@@ -149,14 +156,14 @@ module Dials
         true =>
             on = p.initial >= 0.5
             right = x + width - 2.0
-            colour = ui::Pick::either (on, TimelineView::accent (), TimelineView::dim ())
-            listConcat (caption (p.label, x, cy, depth)) [Scenes::rect (right - 21.0, cy, 42.0, 22.0, 11.0, colour, depth), Scenes::disc (ui::Pick::either (on, right - 11.0, right - 31.0), cy, 8.0, TimelineView::ink (), depth + 1)]
+            colour = TimelineView::lit on
+            listConcat (caption (p.label, x, cy, depth)) [EditorView::rounded (right - 42.0, cy - 11.0, 42.0, 22.0, 11.0, ui::Fill, paint colour, depth), Scenes::disc (ui::Pick::either (on, right - 11.0, right - 31.0), cy, 8.0, TimelineView::ink (), depth + 1)]
         false => parameterRow (editor, n, p, x, cy, width, depth)
 
     parameterRow (editor, n, p, x, cy, width, depth) =
         mode = ParameterModes::describe p
         match mode.options
-            [] => ui::Lists::flatten [caption (p.label, x, cy, depth), dial (p, x + width - 78.0, cy, lit (editor, n, p), depth), [Scenes::lettering (reading p, x + width, cy - 8.0, 13.0, TimelineView::ink (), 2, 600.0, depth)], fineCue (editor, n, p, x + width - 60.0, cy, depth)]
+            [] => ui::Lists::flatten [caption (p.label, x, cy, depth), dial (p, x + width - 104.0, cy, lit (editor, n, p), depth), [Scenes::lettering (reading p, x + width, cy - 8.0, 13.0, TimelineView::ink (), 2, 600.0, depth)], fineCue (editor, n, p, x + width - 86.0, cy, depth)]
             _ =>
                 [EditorView::text (mode.title, x, cy - 8.0, 13.0, 225, depth), EditorView::panel (x + width - 100.0, cy - 16.0, 104.0, 32.0, shiftRight (Scenes::rgb (40, 35, 66)) 8, depth), EditorView::text (current (p, mode), x + width - 92.0, cy - 8.0, 12.0, 235, depth + 1), Scenes::lettering ("⌄", x + width - 3.0, cy - 8.0, 13.0, TimelineView::dim (), 2, 500.0, depth + 1)]
 
@@ -166,7 +173,7 @@ module Dials
         ui::Lists::flatten (listConcat rows (mapList (pages (editor, n, x, top, width), \a => pageShape (a, depth))))
 
     area (editor, n, p, x, cy, width) =
-        plain = EditorView::accessible ("${EditorView::componentName (editor, n)} ${(ParameterModes::describe p).title}", x + width - 100.0, cy - pitch () / 2.0, 104.0, pitch (), ParameterModes::binary (n, p) && p.initial >= 0.5)
+        plain = EditorView::accessible ("${EditorView::componentName (editor, n)} ${(ParameterModes::describe p).title}", x + width - 124.0, cy - pitch () / 2.0, 128.0, pitch (), ParameterModes::binary (n, p) && p.initial >= 0.5)
         plain(accessValue = p.initial, accessMin = p.minimum, accessMax = p.maximum)
 
     (** Each dial with its number as one hit area, named after the module and the parameter and carrying its value and range. *)
@@ -215,7 +222,7 @@ module Dials
                         start = offset (editor, n)
                         next = ui::Pick::either (a.accessLabel == previous (), satSub start (pageSize ()), satAdd start (pageSize ()))
                         Success(value = editor(dialOffset = next, dialEntry = "", dial = DialButtonDown))
-                    Error _ => match px >= x + width - 100.0 && px <= x + width + 4.0
+                    Error _ => match px >= x + width - 124.0 && px <= x + width + 4.0
                         true => pressed (editor, n, top, py)
                         false => Error(message = "")
 

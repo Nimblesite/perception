@@ -1,0 +1,170 @@
+// [DAW-LAYOUT-FIXED-SCALE] Resizing a window fills it horizontally and vertically at one fixed 1:1 scale:
+// Timeline adds or hides whole track lanes and piano rows without stretching controls; Mix grows both the routing
+// table and the signal flow without inverting meters or leaving voids; Header and Patch fill every edge cleanly.
+
+import uitest::Drive
+
+// A 10-track song routed through one named bus so Timeline scrolling and Mix bus inspector both exercise every size.
+tenTrackSong () =
+    bus = daw::Bus(name = "pads", output = "", gain = 1.0, equaliser = daw::Equaliser(low = 0.0, mid = 0.0, high = 0.0), compressor = daw::Compressor(threshold = -20.0, ratio = 2.0, knee = 0.0, attack = 0.01, release = 0.1, sidechain = ""))
+    tracks = mapList (toList (range (0, 10)), \i =>
+        base = ui::Pick::either (i % 2 == 0, bellTrack (), keysTrack ())
+        base(name = "t${satAdd i 1}", bus = ui::Pick::either (i == 1, "pads", "")))
+    song = timeline tracks
+    song(buses = [bus])
+
+// The sketch of the scene bound to `wanted`, or an empty dummy sketch if missing.
+sceneSketch (d, wanted) =
+    sketches = (ui::Surfaces::seen (d.drivenSurface, d.drivenProgram)).walkSketches
+    match listGet (filterList (daw::ArrangeMath::indices d.drivenSeen.renderedScenes, \index => boundTo (d, listGet d.drivenSeen.renderedScenes index ?: -1, wanted))) 0
+        Error _ => ui::Sketch(sketchWidth = 0.0, sketchHeight = 0.0, sketchZoom = 0.0, sketchAtlas = [], sketchShapes = [], sketchAccess = [])
+        Success index => match listGet sketches index
+            Error _ => ui::Sketch(sketchWidth = 0.0, sketchHeight = 0.0, sketchZoom = 0.0, sketchAtlas = [], sketchShapes = [], sketchAccess = [])
+            Success found => found.sketchedAs
+
+// Click the centre of accessible area `label` on `wanted`.
+tapAccess (d, wanted, label) =
+    area = uitest::Semantics::element (sceneAccess (d, wanted), label)
+    x = area.accessLeft + area.accessWidth / 2.0
+    y = area.accessTop + area.accessHeight / 2.0
+    sceneEvent (sceneEvent (d, wanted, ui::Hosting::pointer, x, y, true, false), wanted, ui::Hosting::pointer, x, y, false, false)
+
+// Every Rect in `shapes` has non-negative width and height (never inverted on narrow windows).
+noInvertedRects shapes = forEachList (shapes, \shape =>
+    match shape
+        ui::Rect _ _ w h _ _ _ => expect (w >= 0.0 && h >= 0.0, true)
+        _ => expect (true, true))
+
+// True when `shape` is a dark horizontal rule at `y` spanning at least `minWidth`.
+ruleAt (shape, y, minWidth) = match shape
+    ui::Rect _ cy w h _ _ _ => abs (cy - (y + 0.5)) < 1.0 && h == 1.0 && w >= minWidth
+    _ => false
+
+// True when `shape` is the overview bars path (fill rgb 96,86,150) extending right of `limit`.
+overviewPast (shape, limit) = match shape
+    ui::Path steps _ paint mx _ k _ => structuralEquals (paint, ui::Solid(tint = ui::Scenes::hex (6313622, 1.0))) && ui::Lists::any (steps, \step => stepPast (step, mx, k, limit))
+    _ => false
+
+stepPast (step, mx, k, limit) = match step
+    ui::Polygon corners _ => ui::Lists::any (daw::ArrangeMath::indices corners, \i => i % 2 == 0 && mx + k * (listGet corners i ?: 0.0) >= limit)
+    _ => false
+
+// True when `shape` is a wide square-lamp-sized rect (7x7 clip lamp never stretched horizontally).
+stretchedLamp shape = match shape
+    ui::Rect _ _ w h _ colour _ => h == 7.0 && w > 8.0 && (colour == ui::Scenes::rgb (52, 46, 84) || colour == ui::Scenes::rgb (236, 70, 70))
+    _ => false
+
+// True when `shape` is a horizontal Signal Flow grid line (y >= 143) below `minY` spanning right of `minRight`.
+gridBelow (shape, minY, minRight) = match shape
+    ui::Rect cx cy w h _ colour _ => h == 1.0 && colour == ui::Scenes::rgb (30, 25, 44) && cy >= minY && cx + w / 2.0 >= minRight
+    _ => false
+
+isTrackLane a = startsWith a.accessLabel "Track " && a.accessLabel != "Track patch" && a.accessLabel != "Track gain" && a.accessLabel != "Track pan"
+
+// Verify Timeline fills `(w, h)` at 1:1 fixed scale: exact lane count, fixed 31px row height, pinned inspector & footer,
+// overview clear of BPM, and live header clicks (Loop, Edit BPM) working at the rendered access coordinates.
+checkTimelineSize (d, w, h, expectedLanes) =
+    sized = regionViewed (d, synth::Surface, w, h)
+    sketch = sceneSketch (sized, synth::Surface)
+    expect ([sketch.sketchWidth, sketch.sketchHeight, sketch.sketchZoom], [w, h, -1.0])
+    noInvertedRects sketch.sketchShapes
+    expect (ui::Lists::any (sketch.sketchShapes, \s => ruleAt (s, h - 31.0, w - 1.0)), true)
+    tracks = filterList (sketch.sketchAccess, isTrackLane)
+    expect (length tracks, expectedLanes)
+    forEachList (tracks, \t => expect ([t.accessWidth, t.accessHeight], [w - 308.0, 31.0]))
+    gain = uitest::Semantics::element (sketch.sketchAccess, "Track gain")
+    expect ([gain.accessLeft, gain.accessWidth], [w - 286.0, 262.0])
+    bpm = uitest::Semantics::element (sketch.sketchAccess, "Edit BPM")
+    expect (ui::Lists::any (sketch.sketchShapes, \s => overviewPast (s, bpm.accessLeft - 4.0)), false)
+    toggled = tapAccess (sized, synth::Surface, "Loop")
+    expect ((Drive::holding toggled).looping, !(Drive::holding sized).looping)
+    restored = tapAccess (toggled, synth::Surface, "Loop")
+    expect ((Drive::holding restored).looping, (Drive::holding sized).looping)
+    restored
+
+// Verify Mix fills `(w, h)` at 1:1 fixed scale with zero inverted meters, unstretched clip lamps, full grid height,
+// and working row & bus meter clicks at the rendered access coordinates.
+checkMixSize (d, w, h) =
+    sized = regionViewed (d, synth::Surface, w, h)
+    sketch = sceneSketch (sized, synth::Surface)
+    expect ([sketch.sketchWidth, sketch.sketchHeight, sketch.sketchZoom], [w, h, -1.0])
+    noInvertedRects sketch.sketchShapes
+    expect (ui::Lists::any (sketch.sketchShapes, stretchedLamp), false)
+    expect (ui::Lists::any (sketch.sketchShapes, \s => ruleAt (s, h - 31.0, w - 1.0)), true)
+    expect (ui::Lists::any (sketch.sketchShapes, \s => gridBelow (s, h - 290.0, w - 2.0)), true)
+    picked = tapAccess (sized, synth::Surface, "Mix track 2")
+    expect ((Drive::holding picked).track, 1)
+    picked
+
+// Verify Patch page at wide/tall size extends the legend past x=1210 even with docked inspector, extends palette
+// hit/fill with spareHeight, and keeps status message anchored above the legend.
+checkPatchFill () =
+    built = patched starterChain
+    wide = regionViewed (built, synth::Surface, 1600.0, 1080.0)
+    held = Drive::holding wide
+    spareH = ui::Machines::number (held.skin, "spareHeight")
+    expect (spareH > 200.0, true)
+    // Legend extension marks (x >= 1210, y >= 789 + spareH) survive when docked inspector is shown.
+    bg = synth::StudioArt::background (held(detailsShown = true))
+    expect (ui::Lists::any (bg, \s => legendFill (s, spareH)), true)
+    // Palette drawer extends down with spareHeight.
+    expect (synth::EditorView::paletteAt (held(paletteShown = true), 50.0, 780.0 + spareH - 20.0), true)
+    // Status message sits above the moved legend, not stranded at y = 767.
+    sketch = sceneSketch (wide, synth::Surface)
+    expect (ui::Lists::any (sketch.sketchShapes, \s => messageAt (s, held.message, 767.0 + spareH)), true)
+    paletteHeading (tapAccess (wide, synth::Surface, "Modules"))
+
+// [DAW-PAGES-PATCH] The Modules drawer's title and hint each end above what follows: the title above the hint and
+// the hint above the first module's button, at 1.25 em a line.
+paletteHeading opened =
+    shapes = (sceneSketch (opened, synth::Surface)).sketchShapes
+    title = topOf (shapes, "MODULES")
+    hint = topOf (shapes, "Click or drag to add")
+    expect (title >= 66.0 && hint > title, true)
+    expect (title + 15.0 * 1.25 <= hint, true)
+    expect (hint + 12.0 * 1.25 <= synth::CanvasGeometry::paletteY 0.0 - 17.0, true)
+
+// The top of the first lettering that reads `words`, or -1.
+topOf (shapes, words) = foldList (shapes, -1.0, \(found, shape) => firstTop (found, shape, words))
+
+firstTop (found, shape, words) = match shape
+    ui::Lettering text _ y _ _ _ _ _ => ui::Pick::either (found < 0.0 && text == words, y, found)
+    _ => found
+
+legendStep (step, mx, my, k, spareH) = match step
+    ui::LineTo x y => mx + k * x >= 1500.0 && my + k * y >= 789.0 + spareH
+    ui::MoveTo x y => mx + k * x >= 1500.0 && my + k * y >= 789.0 + spareH
+    _ => false
+
+legendFill (shape, spareH) = match shape
+    ui::Rect cx cy w _ _ _ _ => cx + w / 2.0 >= 1500.0 && cy >= 789.0 + spareH
+    ui::Path steps _ _ mx my k _ => ui::Lists::any (steps, \step => legendStep (step, mx, my, k, spareH))
+    _ => false
+
+messageAt (shape, text, y) = match shape
+    ui::Lettering words _ at _ _ _ _ _ => words == text && abs (at - y) < 1.0
+    _ => false
+
+responsiveFillJourney () =
+    place = madeRoom "responsive-fill"
+    succeeds (daw::Projects::saved (tenTrackSong (), "${place}/song.json"), \_ =>
+        session = editorLaunched ["--song", "${place}/song.json"]
+        // Timeline at compact (1152x756), design (1440x940), 1080p (1920x1080), and 1440p (2560x1440).
+        t1 = checkTimelineSize (session, 1152.0, 756.0, 4)
+        t2 = checkTimelineSize (t1, 1440.0, 940.0, 7)
+        t3 = checkTimelineSize (t2, 1920.0, 1080.0, 9)
+        t4 = checkTimelineSize (t3, 2560.0, 1440.0, 10)
+        // Detached patch window open: resizing the song window STILL invalidates and redraws the song scene!
+        lane = uitest::Semantics::element (sceneAccess (t4, synth::Surface), "Track 2")
+        apart = sceneEvent (sceneEvent (t4, synth::Surface, ui::Hosting::pointer, 100.0, lane.accessTop + 15.0, true, false), synth::Surface, ui::Hosting::pointer, 100.0, lane.accessTop + 15.0, false, false)
+        expect ((Drive::holding apart).patchWindowSerial > 0, true)
+        resizedApart = regionViewed (apart, synth::Surface, 1920.0, 1080.0)
+        expect ((sceneSketch (resizedApart, synth::Surface)).sketchWidth, 1920.0)
+        // Mix at every size.
+        mix = tapAccess (resizedApart, synth::Surface, "Bus routing")
+        pageIs (mix, synth::MixPage)
+        m1 = checkMixSize (mix, 1152.0, 756.0)
+        m2 = checkMixSize (m1, 1440.0, 940.0)
+        m3 = checkMixSize (m2, 1920.0, 1080.0)
+        _m4 = checkMixSize (m3, 2560.0, 1440.0)
+        checkPatchFill ())

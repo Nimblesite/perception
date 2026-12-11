@@ -23,6 +23,7 @@ const SIGNATURES: &[(&str, &[Signature])] = &[
             ("laneY", &["α", "α", "α"], "α"),
             ("rowY", &["α", "α"], "α"),
             ("mixY", &["α", "α"], "α"),
+            ("rollXIn", &["α", "α", "α", "α"], "α"),
             ("rollX", &["α", "α", "α"], "α"),
             ("rollWidth", &["α", "α", "α", "α"], "α"),
             ("meter", &["α", "α", "α"], "α"),
@@ -222,9 +223,9 @@ const SIGNATURES: &[(&str, &[Signature])] = &[
             ("valid", &["Int"], "Bool"),
             ("incomplete", &[], "Except ops.Fault (List (Bin α))"),
             ("conjugate", &["Bin α"], "Bin α"),
-            ("added", &["Bin α", "Bin α"], "Bin α"),
-            ("subtracted", &["Bin α", "Bin α"], "Bin α"),
             ("rotated", &["Bin α", "α"], "Bin α"),
+            ("lowerBin", &["Bin α", "Bin α", "α"], "Bin α"),
+            ("upperBin", &["Bin α", "Bin α", "α"], "Bin α"),
             (
                 "quartet",
                 &["Bin α", "Bin α", "Bin α", "Bin α", "α"],
@@ -237,8 +238,8 @@ const SIGNATURES: &[(&str, &[Signature])] = &[
             ),
             (
                 "combined",
-                &["List (Bin α)", "List (Bin α)", "Nat", "Nat", "α"],
-                "Halves α",
+                &["List (Bin α)", "List (Bin α)", "Nat", "α"],
+                "List (Bin α)",
             ),
             (
                 "transform",

@@ -59,12 +59,15 @@ module DawSession
                     Invalid fault => ready(message = EditorState::faultText fault)
                     Valid plan => ready(graph = graph, positions = track.positions, flowPositions = EditorLayout::flow (plan, track.positions), panX = 0.0, panY = 0.0, panning = PanIdle, pluginBindings = mapList (Plugins::projectBindings graph, \binding => Plugins::resolved (editor.catalog, binding)), gesture = [], selected = -1, source = -1, selectedCable = -1, dragging = -1, nextIdentity = satAdd (highest graph) 1, revision = satAdd editor.revision 1, patchTrack = index, page = PatchPage, message = "${track.name}'s patch.")
 
+    (** The editor after a file it needed could not be read. *)
+    export unread (editor, path, why) = editor(message = "Could not read ${path}: ${why}")
+
     (** Read and decode a song project; the session keeps its old song when this one is refused. *)
     export loaded (editor, path) = match readFile path
-        Error why => editor(message = "Could not read ${path}: ${why}")
+        Error why => unread (editor, path, why)
         Success source => match daw::SongFiles::decode source
             Error why => editor(message = "${path}: ${why}")
-            Success song => Markers::opened (editor(song = song, past = [], future = [], gesture = [], laneZoom = 1.0, laneStart = 0.0, laneTop = 0, laneTraces = TimelineView::traces (song, 1.0, 0.0, 0), overview = Header::overview song, songPath = path, track = 0, patchTrack = -1, rollBar = 0, page = TimelinePage))
+            Success song => Markers::opened (editor(song = song, past = [], future = [], gesture = [], laneZoom = 1.0, laneStart = 0.0, laneTop = 0, laneTraces = TimelineView::tracesIn (song, 1.0, 0.0, 0, (SongLayout::timeline editor).lanesSpan), overview = Header::overview song, songPath = path, track = 0, patchTrack = -1, rollBar = 0, page = TimelinePage))
 
     stem path =
         name = daw::PatchVoices::fileName path
@@ -122,6 +125,8 @@ module DawSession
 
     busy editor = editor.songTicket != "" || editor.songPath == "" || editor.renderer == ""
 
+    couldNot (editor, action, why) = Runtime::step (editor(message = "Could not ${action}: ${why}"))
+
     (** [DAW-TRANSPORT-LIVE] Play in real time from the start marker to the end marker, as the project stands
         now, edits included: the renderer's blocks go straight to the audio device and nothing is rendered first. *)
     export play editor = match busy editor
@@ -159,7 +164,7 @@ module DawSession
         _made = makeDir (folder editor)
         _place = makeDir place
         match writeFile audio ""
-            Error why => Runtime::step (editor(message = "Could not prepare ${audio}: ${why}"))
+            Error why => couldNot (editor, "prepare ${audio}", why)
             Success _ => match writeFile (snapshot place) text
                 Error why => Runtime::step (editor(message = "Could not write ${snapshot place}: ${why}"))
                 Success _ => launch editor
@@ -194,7 +199,7 @@ module DawSession
     focus editor = ui::Pick::either (editor.page == PatchPage, editor.patchTrack, editor.track)
 
     streamed editor = match daw::LiveControls::reset (controls editor, focus editor)
-        Error why => Runtime::step (editor(message = "Could not open live controls: ${why}"))
+        Error why => couldNot (editor, "open live controls", why)
         Success _ => streaming editor
 
     streaming editor =
@@ -241,7 +246,7 @@ module DawSession
         match startsWith editor.songTicket liveTicket
             false => Runtime::step (next(message = ui::Pick::either (next.looping, "Loop on: Play repeats from the start marker to the end marker.", "Loop off: Play runs once to the end marker.")))
             true => match daw::Loops::switched (controls editor, next.looping)
-                Error why => Runtime::step (editor(message = "Could not change Loop: ${why}"))
+                Error why => couldNot (editor, "change Loop", why)
                 Success heard => Runtime::step (next(message = heard))
 
     (** [DAW-TRANSPORT-RANGE] Put the end marker on bar line `bar` (from 0); a bar at or before the start marker,
@@ -379,7 +384,7 @@ module DawSession
     (** Commit a released note drag. The arrangement trace and overview follow pitch and time edits. *)
     export dragged (editor, motion: RollMotion, note: daw::Note) = match motion.stem
         true => velocity (editor, note.velocity)
-        false => committedEdit (editor, daw::Projects::editedNote (editor.song, editor.track, editor.selectedNote, \_ => note), \next => ui::Runtime::step (next(laneTraces = TimelineView::traces (next.song, next.laneZoom, next.laneStart, next.laneTop), overview = Header::overview next.song, revision = satAdd next.revision 1)))
+        false => committedEdit (editor, daw::Projects::editedNote (editor.song, editor.track, editor.selectedNote, \_ => note), \next => ui::Runtime::step (next(laneTraces = TimelineView::tracesFor next, overview = Header::overview next.song, revision = satAdd next.revision 1)))
 
     // Commit `result`'s song to the project and go on with the committed editor, or stay put and say why not.
     committedEdit (editor, result, done) = match result
@@ -431,7 +436,7 @@ module DawSession
 
     // Undo from Patch may target a lane that was edited before it had ever been opened as a patch.
     historyView (editor, song) =
-        ready = editor(song = song, laneTraces = TimelineView::traces (song, editor.laneZoom, editor.laneStart, editor.laneTop), overview = Header::overview song)
+        ready = editor(song = song, laneTraces = TimelineView::tracesIn (song, editor.laneZoom, editor.laneStart, editor.laneTop, (SongLayout::timeline editor).lanesSpan), overview = Header::overview song)
         match ready.page == PatchPage && ready.patchTrack != ready.track
             false => Success(value = ready)
             true =>
@@ -461,14 +466,16 @@ module DawSession
             true => Success(value = editor)
             false => written (editor, song)
 
+    unsaved (editor, why) = ui::Runtime::step (editor(page = PatchPage, message = "${why} The patch stays open."))
+
     (** Run `next` on the editor with its patch saved, or stay put and say why it could not be saved. *)
     export saving (editor, next) = match synced editor
         Success saved => next saved
-        Error why => ui::Runtime::step (editor(page = PatchPage, message = "${why} The patch stays open."))
+        Error why => unsaved (editor, why)
 
     (** Show another page, the patch saved into the project first. *)
     export shown (editor, page) = match synced (editor(rollDrag = RollIdle))
-        Error why => ui::Runtime::step (editor(page = PatchPage, message = "${why} The patch stays open."))
+        Error why => unsaved (editor, why)
         Success ready => match page
             PatchPage => match ready.songPath == ""
                 true => ui::Runtime::step (ready(page = PatchPage))
@@ -477,7 +484,7 @@ module DawSession
 
     (** What a tap on the Timeline or Mix page does, if anything. *)
     export tappedAt (editor, x, y) = match editor.outputEdit
-        ChoosingOutput offset => RoutingPicker::at (editor, offset, x - Header::shift editor, y)
+        ChoosingOutput offset => RoutingPicker::at (editor, offset, x, y)
         BrowsingSends _ => Error(message = "Close the patch sends inspector first.")
         EditingBus _ => Error(message = "Close the bus output inspector first.")
         EditingSend _ => Error(message = "Finish editing the send first.")
@@ -488,15 +495,17 @@ module DawSession
     workspaceAt (editor, x, y) =
         index = EditorView::areaAt (TimelineView::headerAreas editor, x, y)
         match index < 0
-            true => match Header::overviewAt (editor, x - Header::shift editor, y)
+            true => match Header::overviewAt (editor, x, y)
                 Success scrub => Success(value = scrub)
-                Error _ => pageAt (editor, x - Header::shift editor, y)
+                Error _ => pageAt (editor, x, y)
             false => Success(value = Header::songAction (editor, index))
 
     pageAt (editor, x, y) = match editor.page
         MixPage => MixView::rowAt (editor, x, y)
-        _ => match x >= 1132.0 && y < 700.0
-            true => TimelineView::inspectorAt (editor, x, y)
-            false => match y >= 542.0
-                true => TimelineView::rollAt (editor, x, y)
-                false => TimelineView::laneAt (editor, x, y)
+        _ =>
+            m = SongLayout::timeline editor
+            match x >= m.inspLeft && y < m.noteTop + 35.0
+                true => TimelineView::inspectorAt (editor, x, y)
+                false => match y >= m.rollTop
+                    true => TimelineView::rollAt (editor, x, y)
+                    false => TimelineView::laneAt (editor, x, y)

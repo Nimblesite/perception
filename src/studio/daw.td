@@ -1,6 +1,6 @@
 typeDiagram
 # osprey namespace daw
-# osprey import synth::Prepared synth::Rendered synth::OperatorState synth::GraphState synth::ProcessorMemory synth::KernelState synth::WaveguideState synth::ExciterState synth::BowState synth::ModalBank synth::ModalState synth::ExciterConfig
+# osprey import synth::Graph synth::Prepared synth::Rendered synth::OperatorState synth::GraphState synth::ProcessorMemory synth::KernelState synth::WaveguideState synth::ExciterState synth::BowState synth::ModalBank synth::ModalState synth::ExciterConfig
 type Request { project: String folder: String from: Float beats: Float }
 type Written { parts: List<String> fault: String }
 type Tone { breakpoint: Float feedback: Float attack: Float release: Float bloom: Float detune: Float }
@@ -38,7 +38,8 @@ type Sounding { cue: Cue at: Int lanes: List<List<Float>> driver: NoteDriver }
 # [DAW-TRANSPORT-LIVE-SPEED] A prepared note: one distinct note's dry and send lanes, made ahead of the play head.
 type Made { struck: Note chord: List<List<Float>> }
 type NoteJob { track: Int due: Int note: Note }
-type TrackPlay { pending: List<Cue> sounding: List<Sounding> sends: List<AudioSend> made: List<Made> }
+# [DAW-TRANSPORT-LIVE-SPEED] shapes: the track's patch once, so a note starting alone keeps its loaded samples.
+type TrackPlay { pending: List<Cue> sounding: List<Sounding> sends: List<AudioSend> made: List<Made> shapes: List<Graph> }
 type Advanced { play: TrackPlay buses: Buses peak: Float }
 type Heard { plays: List<TrackPlay> buses: Buses peaks: List<Float> }
 type BusState { name: String leftBand: BandState rightBand: BandState level: Float }

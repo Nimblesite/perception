@@ -32,12 +32,27 @@ fn pattern(p: &Pattern, module: &str) -> Result<String, String> {
             Expr::Bool(b) => Ok(b.to_string()),
             _ => Err("unsupported literal pattern".into()),
         },
-        Pattern::Binding(name) if matches!(name.as_str(), "TanhCurve" | "HardCurve" | "CubicCurve" | "FoldCurve") => {
+        Pattern::Binding(name)
+            if matches!(
+                name.as_str(),
+                "TanhCurve" | "HardCurve" | "CubicCurve" | "FoldCurve"
+            ) =>
+        {
             Ok(format!("Curve.{name}"))
         }
-        Pattern::List { elements, rest: None } if elements.is_empty() => Ok("[]".into()),
-        Pattern::List { elements, rest: Some(tail) } => match elements.as_slice() {
-            [Pattern::Binding(head)] => Ok(format!("{} :: {}", binder(head, module)?, binder(tail, module)?)),
+        Pattern::List {
+            elements,
+            rest: None,
+        } if elements.is_empty() => Ok("[]".into()),
+        Pattern::List {
+            elements,
+            rest: Some(tail),
+        } => match elements.as_slice() {
+            [Pattern::Binding(head)] => Ok(format!(
+                "{} :: {}",
+                binder(head, module)?,
+                binder(tail, module)?
+            )),
             _ => Err("unsupported list head".into()),
         },
         Pattern::Constructor {
@@ -121,6 +136,9 @@ fn callee(e: &Expr, module: &str) -> Result<String, String> {
                 "SpectralMath::productIm" => Ok("SpectralMath.productIm ops".into()),
                 "SpectralMath::unitRe" => Ok("SpectralMath.unitRe ops".into()),
                 "SpectralMath::unitIm" => Ok("SpectralMath.unitIm ops".into()),
+                "Sequences::halved" => {
+                    Ok("(fun one other lower upper => halved lower upper one other)".into())
+                }
                 other => Err(format!("unsupported qualified call {other}")),
             };
         }
@@ -198,7 +216,6 @@ fn constructor(
         "AllpassState" => "AllpassState",
         "AllpassSample" => "AllpassSample",
         "Complex" => "Bin",
-        "ComplexHalves" => "Halves",
         "DelayLine" => "DelayLine",
         "Biquad" => "Biquad",
         _ => return Err(format!("unsupported constructor {name}")),

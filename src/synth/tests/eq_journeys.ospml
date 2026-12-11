@@ -6,19 +6,21 @@ import synth::Equalisers
 // frequency, gain, Q and slope. The filter itself is then held to that response on swept tones.
 cx (re, im) = { re = re, im = im }
 
-cxMul (a, b) = cx (a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re)
+cxMul (a, b) = cx (synth::SpectralMath::productRe (a.re, a.im, b.re, b.im), synth::SpectralMath::productIm (a.re, a.im, b.re, b.im))
 
 cxDiv (a, b) =
     size = b.re * b.re + b.im * b.im
     cx ((a.re * b.re + a.im * b.im) / size, (a.im * b.re - a.re * b.im) / size)
 
-cxSize a = sqrt (a.re * a.re + a.im * a.im)
+cxSize a = synth::SpectralMath::magnitude (a.re, a.im)
 
 // `c2 s² + c1 s + c0` at `s = jΩ`.
 cxQuad (c2, c1, c0, w) = cx (c0 - c2 * w * w, c1 * w)
 
+quadAt (xs, w) = cxQuad (listGet xs 0 ?: 0.0, listGet xs 1 ?: 0.0, listGet xs 2 ?: 0.0, w)
+
 // A second-order prototype `(n2 s² + n1 s + n0) / (d2 s² + d1 s + d0)` at `jΩ`.
-proto (n, d, w) = cxDiv (cxQuad (listGet n 0 ?: 0.0, listGet n 1 ?: 0.0, listGet n 2 ?: 0.0, w), cxQuad (listGet d 0 ?: 0.0, listGet d 1 ?: 0.0, listGet d 2 ?: 0.0, w))
+proto (n, d, w) = cxDiv (quadAt (n, w), quadAt (d, w))
 
 warped (rate, f0, f) = tan (pi * f / rate) / tan (pi * f0 / rate)
 
@@ -77,13 +79,15 @@ eqDecibels h = decibels (cxSize h)
 
 eqAt (rate, band, f, check) = succeeds (Equalisers::response (rate, [band], f), check)
 
+eqMark (shape, at, level) = { shape = shape, at = at, level = level }
+
 // The landmarks each shape promises, in dB at its centre and at Nyquist.
 eqMarks (f0, nyquist, gain) = [
-{ shape = synth::Bell, at = f0, level = gain }, { shape = synth::Bell, at = nyquist, level = 0.0 },
-{ shape = synth::LowShelf, at = f0, level = gain / 2.0 }, { shape = synth::LowShelf, at = nyquist, level = 0.0 },
-{ shape = synth::HighShelf, at = f0, level = gain / 2.0 }, { shape = synth::HighShelf, at = nyquist, level = gain },
-{ shape = synth::Tilt, at = f0, level = 0.0 }, { shape = synth::Tilt, at = nyquist, level = gain / 2.0 },
-{ shape = synth::BandPass, at = f0, level = 0.0 }]
+eqMark (synth::Bell, f0, gain), eqMark (synth::Bell, nyquist, 0.0),
+eqMark (synth::LowShelf, f0, gain / 2.0), eqMark (synth::LowShelf, nyquist, 0.0),
+eqMark (synth::HighShelf, f0, gain / 2.0), eqMark (synth::HighShelf, nyquist, gain),
+eqMark (synth::Tilt, f0, 0.0), eqMark (synth::Tilt, nyquist, gain / 2.0),
+eqMark (synth::BandPass, f0, 0.0)]
 
 eqLandmarks (rate, f0, gain, q) =
     forEachList (eqMarks (f0, rate / 2.0, gain), \m => eqAt (rate, eqBand (m.shape, f0, gain, q, 12), m.at, \h => near (eqDecibels h, m.level, 0.000001)))
@@ -103,7 +107,7 @@ eqWindow = 4800
 eqInput i = foldList (eqTones, 0.0, \(sum, f) => sum + 0.1 * sin (2.0 * pi * f * toFloat i / rate))
 
 // The first `count` frames of the input.
-eqSignalOf count = mapList (toList (range (0, count)), eqInput)
+eqSignalOf count = synth::Sequences::mapIndices (count, eqInput)
 
 eqSignal () = eqSignalOf (eqSettle + eqWindow)
 
@@ -119,8 +123,8 @@ halfOf samples = mapList (samples, \x => 0.5 * x)
 // Each tone leaves the filter at the response's magnitude and phase within 0.1% (0.0087 dB), and the second
 // channel, the first at half level, comes out at exactly half.
 eqFiltered (bands, signal) = succeeds (Equalisers::filtered ([signal, halfOf signal], rate, bands), \out =>
-    left = listGet out 0 ?: []
-    right = listGet out 1 ?: []
+    left = ch0 out
+    right = ch1 out
     expect (length out, 2)
     expect (length left, length signal)
     samplesNear (right, halfOf left, 0.000000000001)
@@ -147,14 +151,14 @@ eqChained (bands, f) = succeeds (Equalisers::response (rate, bands, f), \whole =
 eqFlat () =
     signal = eqSignalOf 2400
     forEachList ([synth::Bell, synth::LowShelf, synth::HighShelf, synth::Tilt], \shape => forEachList ([10.0, 90.0, 1000.0, 12000.0, 23500.0], \f0 => forEachList ([0.1, 1.0, 40.0], \q =>
-        succeeds (Equalisers::filtered ([signal], rate, [band12 (shape, f0, 0.0, q)]), \out => samplesNear (listGet out 0 ?: [], signal, 0.000000001)))))
+        succeeds (Equalisers::filtered ([signal], rate, [band12 (shape, f0, 0.0, q)]), \out => samplesNear (ch0 out, signal, 0.000000001)))))
     succeeds (Equalisers::filtered ([signal, [], [1.0]], rate, []), \out => expect (out, [signal, [], [1.0]]))
 
 // Every section of every band at the extremes keeps its poles inside the unit circle, and its impulse response
 // stays finite and bounded.
 eqStable (r, band) = succeeds (Equalisers::sections (r, [band]), \all =>
     forEachList (all, \s => expect (abs s.a2 < 1.0 && abs s.a1 < 1.0 + s.a2, true))
-    succeeds (Equalisers::filtered ([limImpulse (4800, 1.0)], r, [band]), \out => expectBounded (listGet out 0 ?: [], 10000.0)))
+    succeeds (Equalisers::filtered ([limImpulse (4800, 1.0)], r, [band]), \out => expectBounded (ch0 out, 10000.0)))
 
 eqExtreme (r, f0, q, gain) =
     forEachList (eqShaped (), \shape => eqStable (r, eqBand (shape, f0, gain, q, 12)))

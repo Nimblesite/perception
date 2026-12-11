@@ -42,7 +42,7 @@ module PartialBanks
     layout config = match config.layout
         HarmonicLayout => true
         StiffLayout inharmonicity stretch => inharmonicity >= 0.0 && inharmonicity <= 0.1 && stretch >= 0.5 && stretch <= 2.0
-        RatioLayout ratios => length ratios >= 1 && length ratios <= capacity && length (filterList (ratios, validRatio)) == length ratios
+        RatioLayout ratios => length ratios >= 1 && length ratios <= capacity && Seek::count (ratios, \item => validRatio item) == length ratios
 
     (** Fundamental 0 to 0.45 of the rate, count 0–64 (fractional counts fade the last partial in).
     # Examples
@@ -165,6 +165,51 @@ module PartialBanks
         Error _ => listGet phases index ?: 0.0
         Success partial => Waves::wrap ((listGet phases index ?: 0.0) + stepFloat * partial.increment)
 
+    // [DAW-TRANSPORT-LIVE-SPEED] Pack only nonzero-weight partials into flat float lists once per block:
+    // eliminates record derefs, skips silent partials above Nyquist, and computes flat damping once per sample.
+    nonzeroWeight (prepared, index) = match listGet prepared index
+        Error _ => false
+        Success partial => partial.weight != 0.0
+
+    incAt (prepared, index) = match listGet prepared index
+        Error _ => 0.0
+        Success partial => partial.increment
+
+    weightAt (prepared, index) = match listGet prepared index
+        Error _ => 0.0
+        Success partial => partial.weight
+
+    packPartials (phases, prepared, damping, limit) =
+        kept = filterList (toList (range (0, limit)), \index => nonzeroWeight (prepared, index))
+        { phases = mapList (kept, \i => listGet phases i ?: 0.0), incs = mapList (kept, \i => incAt (prepared, i)), weights = mapList (kept, \i => weightAt (prepared, i)), damps = mapList (kept, \i => 1.0 + damping * (toFloat (satAdd i 1) - 1.0)), active = length kept }
+
+    sumFlat (ps, incs, ws, stepFloat, baseDecay, amp, index, active, sample, gain) = match index >= active
+        true => TableMath::normalised (sample, gain, amp)
+        false =>
+            phase = Waves::wrap ((listGet ps index ?: 0.0) + stepFloat * (listGet incs index ?: 0.0))
+            level = (listGet ws index ?: 0.0) * baseDecay
+            sumFlat (ps, incs, ws, stepFloat, baseDecay, amp, satAdd index 1, active, sample + level * TableMath::sinePhase phase, gain + TableMath::magnitude level)
+
+    sumDamped (ps, incs, ws, damps, stepFloat, neg3Age, denom, amp, index, active, sample, gain) = match index >= active
+        true => TableMath::normalised (sample, gain, amp)
+        false =>
+            phase = Waves::wrap ((listGet ps index ?: 0.0) + stepFloat * (listGet incs index ?: 0.0))
+            level = (listGet ws index ?: 0.0) * pow (10.0, floatDiv (neg3Age * (listGet damps index ?: 1.0), denom))
+            sumDamped (ps, incs, ws, damps, stepFloat, neg3Age, denom, amp, satAdd index 1, active, sample + level * TableMath::sinePhase phase, gain + TableMath::magnitude level)
+
+    blockSamples (config, held, packed, count) = match packed.active == 0
+        true => Sequences::zeros count
+        false =>
+            denom = config.decay * config.sampleRate
+            match config.damping == 0.0
+                true => toList (map (range (0, count), \s =>
+                    stepFloat = toFloat s
+                    baseDecay = pow (10.0, floatDiv ((-3.0) * (held.age + stepFloat) * 1.0, denom))
+                    sumFlat (packed.phases, packed.incs, packed.weights, stepFloat, baseDecay, config.amplitude, 0, packed.active, 0.0, 0.0)))
+                false => toList (map (range (0, count), \s =>
+                    stepFloat = toFloat s
+                    sumDamped (packed.phases, packed.incs, packed.weights, packed.damps, stepFloat, (-3.0) * (held.age + stepFloat), denom, config.amplitude, 0, packed.active, 0.0, 0.0)))
+
     (** Advance `count` samples with fixed coefficients, updating the 64-partial phase list once per block.
     # Examples
     ```osprey
@@ -182,8 +227,8 @@ module PartialBanks
     export block (config, prepared, held, count) = match length prepared == capacity && length held.phases == capacity
         false => Error(message = IncompatibleLayout(detail = "Partial phases and prepared coefficients must cover the bank."))
         true =>
-            limit = activeCount config.count
-            samples = toList (map (range (0, count), \s => sumAt (config, held.age + toFloat s, held.phases, prepared, toFloat s, 0, limit, 0.0, 0.0)))
+            packed = packPartials (held.phases, prepared, config.damping, activeCount config.count)
+            samples = blockSamples (config, held, packed, count)
             stepFloat = toFloat count
             updated = toList (map (range (0, capacity), \index => advanceBy (held.phases, prepared, stepFloat, index)))
             Success(value = { samples = samples, next = PartialState(phases = updated, age = held.age + stepFloat) })

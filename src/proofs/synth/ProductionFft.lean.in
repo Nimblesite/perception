@@ -26,9 +26,14 @@ def readBin (values : List (Bin α)) (index : Nat) : Except Unit (Bin α) :=
   | some b => .ok b
   | none => .error ()
 
-structure Halves (α : Type) where
-  lower : List (Bin α)
-  upper : List (Bin α)
+/-- `apply` over each position, counted from `index`, and the pair at it, up to the shorter list. -/
+def zippedFrom {β γ δ : Type} (apply : Nat → β → γ → δ) : Nat → List β → List γ → List δ
+  | index, x :: xs, y :: ys => apply index x y :: zippedFrom apply (index + 1) xs ys
+  | _, _, _ => []
+
+/-- `Sequences::halved`: `lower` over every position and pair, then `upper` over the same. -/
+def halved {β γ δ : Type} (lower upper : Nat → β → γ → δ) (one : List β) (other : List γ) : List δ :=
+  zippedFrom lower 0 one other ++ zippedFrom upper 0 one other
 
 structure Biquad (α : Type) where
   b0 : α
@@ -113,6 +118,10 @@ abbrev Transform (α ε : Type) := List (Bin α) → Nat → Nat → Nat → α 
 
 -- INSERT PRODUCTION BODIES
 
+/-- Complex sum and difference: the DFT's addition, and the reference for `Ffts.lowerBin`/`Ffts.upperBin`. -/
+def Ffts.added (ops : Ops α) (e t : Bin α) : Bin α := ⟨ops.plus e.re t.re, ops.plus e.im t.im⟩
+def Ffts.subtracted (ops : Ops α) (e t : Bin α) : Bin α := ⟨ops.minus e.re t.re, ops.minus e.im t.im⟩
+
 open Ffts SpectralFrames StrikeCombs
 
 /-- Complex multiplication and signed twiddle angle from the shipped spectral math module. -/
@@ -136,21 +145,34 @@ def butterflies (ops : Ops α) (size : Nat) (sign : α) (index : Nat) :
   | [] => []
   | (e,o) :: rest =>
     butterfly ops e o (SpectralMath.twiddle ops sign (ops.toFloat index) (ops.toFloat size)) ::
-      butterflies ops size sign (ops.satAdd index 1) rest
+      butterflies ops size sign (index + 1) rest
 
-theorem combinedCorrect (ops : Ops α) (even odd : List (Bin α)) (index size : Nat) (sign : α) :
-    combined ops even odd index size sign =
-      let bins := butterflies ops size sign index (even.zip odd)
-      ⟨bins.map Prod.fst, bins.map Prod.snd⟩ := by
+/-- The production butterfly outputs are the even bin plus and minus the rotated odd bin. -/
+theorem butterflyHalves (ops : Ops α) (e o : Bin α) (angle : α) :
+    lowerBin ops e o angle = added ops e (rotated ops o angle) ∧
+      upperBin ops e o angle = subtracted ops e (rotated ops o angle) := ⟨rfl, rfl⟩
+
+/-- Adding and subtracting each odd bin, twiddled by its position from `index`, to its even bin is the
+    reference butterfly list's two halves. -/
+theorem combinedShifted (ops : Ops α) (size : Nat) (sign : α) (index : Nat) (even odd : List (Bin α)) :
+    let twiddle := fun k => SpectralMath.twiddle ops sign (ops.toFloat k) (ops.toFloat size)
+    let bins := butterflies ops size sign index (even.zip odd)
+    zippedFrom (fun k e o => lowerBin ops e o (twiddle k)) index even odd = bins.map Prod.fst ∧
+    zippedFrom (fun k e o => upperBin ops e o (twiddle k)) index even odd = bins.map Prod.snd := by
   induction even generalizing index odd with
-  | nil => cases odd <;> rfl
+  | nil => cases odd <;> exact ⟨rfl, rfl⟩
   | cons e es ih =>
     cases odd with
-    | nil => rfl
+    | nil => exact ⟨rfl, rfl⟩
     | cons o os =>
-      simp only [combined, List.zip, List.zipWith, butterflies, List.map]
-      rw [ih]
-      rfl
+      exact ⟨congrArg (List.cons _) (ih (index + 1) os).1, congrArg (List.cons _) (ih (index + 1) os).2⟩
+
+theorem combinedCorrect (ops : Ops α) (even odd : List (Bin α)) (size : Nat) (sign : α) :
+    combined ops even odd size sign =
+      let bins := butterflies ops size sign 0 (even.zip odd)
+      bins.map Prod.fst ++ bins.map Prod.snd :=
+  (congrArg (· ++ _) (combinedShifted ops size sign 0 even odd).1).trans
+    (congrArg (_ ++ ·) (combinedShifted ops size sign 0 even odd).2)
 
 /-- The fused four-sample base case preserves the four output positions of
     the two radix-two stages, including their separate floating twiddles. -/
@@ -179,7 +201,7 @@ theorem conjugateTwice (ops : Ops α) (z : Bin α)
     halves are the two subtransform bins and the twiddle implements the root
     multiplication, its outputs are the two full-size DFT polynomials. -/
 theorem combinedDftBins (ops : Ops α) (mul : Bin α → Bin α → Bin α) (neg : Bin α → Bin α)
-    (zero z : Bin α) (index size : Nat) (sign : α) (frame : List (Bin α × Bin α))
+    (zero z : Bin α) (size : Nat) (sign : α) (frame : List (Bin α × Bin α))
     (plusZero : ∀ x, added ops x zero = x) (timesZero : ∀ x, mul x zero = zero)
     (assoc : ∀ a b c, added ops (added ops a b) c = added ops a (added ops b c))
     (comm : ∀ a b, added ops a b = added ops b a)
@@ -188,17 +210,17 @@ theorem combinedDftBins (ops : Ops α) (mul : Bin α → Bin α → Bin α) (neg
     (negSquare : ∀ a, mul (neg a) (neg a) = mul a a)
     (negMul : ∀ a b, mul (neg a) b = neg (mul a b))
     (subtract : ∀ a b, subtracted ops a b = added ops a (neg b))
-    (rotation : ∀ x, rotated ops x (SpectralMath.twiddle ops sign (ops.toFloat index) (ops.toFloat size)) = mul z x) :
+    (rotation : ∀ x, rotated ops x (SpectralMath.twiddle ops sign (ops.toFloat 0) (ops.toFloat size)) = mul z x) :
     let even := Synthesis.bin (added ops) mul zero (mul z z) Prod.fst frame
     let odd := Synthesis.bin (added ops) mul zero (mul z z) Prod.snd frame
-    combined ops [even] [odd] index size sign =
-      ⟨[Synthesis.pairedBin (added ops) mul zero z frame],
-       [Synthesis.pairedBin (added ops) mul zero (neg z) frame]⟩ := by
+    combined ops [even] [odd] size sign =
+      [Synthesis.pairedBin (added ops) mul zero z frame,
+       Synthesis.pairedBin (added ops) mul zero (neg z) frame] := by
   dsimp only
   rw [Synthesis.radixTwoSplit (added ops) mul zero z plusZero timesZero assoc comm mulAssoc dist,
       Synthesis.radixTwoUpper (added ops) mul neg zero z plusZero timesZero assoc comm mulAssoc dist negSquare negMul]
-  have step (e o : Bin α) : combined ops [e] [o] index size sign =
-      ⟨[added ops e (mul z o)], [added ops e (neg (mul z o))]⟩ := by
+  have step (e o : Bin α) : combined ops [e] [o] size sign =
+      [added ops e (mul z o), added ops e (neg (mul z o))] := by
     rw [← rotation o, ← subtract]
     rfl
   exact step _ _

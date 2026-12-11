@@ -1,0 +1,157 @@
+// [DAW-HOST-FERROUI] [STUDIO-GOLDENS] Capture and verify Perception Studio goldens across every page,
+// dialog, keymap, patch interaction and hand-written project in src/studio/tracks/*.json.
+// Compares every emitted file (.access.txt today, plus .png once Nimblesite/osprey-native#53 ships).
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
+
+const args = process.argv.slice(2);
+const update = args.includes('--update');
+const requirePng = args.includes('--require-png');
+const host = args.find((a) => !a.startsWith('--'));
+assert(host, 'usage: node scripts/make/studio-goldens.mjs <ferroui-host-bin> [--update] [--require-png]');
+
+const root = process.cwd();
+const machine = resolve(root, 'src/osprey/packages/signal_flow/signal_flow.machine.json');
+const goldensDir = resolve(root, 'src/studio/goldens/ferroui');
+const tracksDir = resolve(root, 'src/studio/tracks');
+const songs = readdirSync(tracksDir).filter((f) => f.endsWith('.json')).sort();
+
+// One fixed place, emptied first: the app shows file paths (songs, keymaps) and the goldens must not vary with them.
+const work = '/tmp/perception-studio-goldens';
+rmSync(work, { recursive: true, force: true });
+mkdirSync(work, { recursive: true });
+const shots = join(work, 'shots');
+const songCopies = join(work, 'tracks');
+mkdirSync(shots, { recursive: true });
+mkdirSync(songCopies, { recursive: true });
+
+// Every journey starts from an empty home at one fixed path, for the same reason.
+const fixedHome = join(work, 'home');
+
+function runJourney(scriptPath, outDir, extraArgs = []) {
+  const home = fixedHome;
+  rmSync(home, { recursive: true, force: true });
+  mkdirSync(home, { recursive: true });
+  const res = spawnSync(host, ['--machine', machine, ...extraArgs, '--self-test', scriptPath, outDir, '--headless'], {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: 120_000,
+    env: {
+      ...process.env,
+      HOME: home,
+      USERPROFILE: home,
+      XDG_CONFIG_HOME: join(home, '.config'),
+      OSPREY_NATIVE_TITLE: 'Perception Studio',
+      OSPREY_NATIVE_WINDOW: '1152x756',
+      OSPREY_NATIVE_APPEARANCE: 'dark',
+    },
+  });
+  assert.equal(res.status, 0, `${scriptPath} failed (status ${res.status}, signal ${res.signal}${res.error ? `, ${res.error.message}` : ''}):\n${res.stderr}\n${res.stdout}`);
+}
+
+// The lines an access golden lost and gained, so a mismatch on CI says what changed.
+function accessDiff(file) {
+  if (!file.endsWith('.access.txt')) return '';
+  const before = readFileSync(join(goldensDir, file), 'utf8').split('\n');
+  const after = readFileSync(join(shots, file), 'utf8').split('\n');
+  const lost = before.filter((line) => !after.includes(line)).map((line) => `\n    - ${line}`);
+  const gained = after.filter((line) => !before.includes(line)).map((line) => `\n    + ${line}`);
+  return [...lost, ...gained].join('');
+}
+
+function stagedSong(song) {
+  const copy = join(songCopies, song);
+  copyFileSync(join(tracksDir, song), copy);
+  return copy;
+}
+
+try {
+  // 0. Empty startup canvas built from scratch (4 shots).
+  const emptyScript = join(work, 'empty-studio.json');
+  writeFileSync(emptyScript, JSON.stringify({
+    steps: [
+      { wait: 'Modules' },
+      { shot: 'empty-studio' },
+      { invoke: 'Modules' },
+      { shot: 'empty-studio-modules' },
+      { invoke: 'Add Sine oscillator' },
+      { wait: 'Canvas Oscillator 0' },
+      { shot: 'empty-studio-with-sine' },
+      { invoke: 'Modules' },
+      { invoke: 'Add Audio output' },
+      { wait: 'Canvas Output 1' },
+      { invoke: 'Canvas output 0:0' },
+      { invoke: 'Canvas input 1:0' },
+      { wait: 'Cable 0:0 to 1:0' },
+      { shot: 'empty-studio-wired' },
+    ],
+  }, null, 2));
+  runJourney(emptyScript, shots, ['--empty']);
+  // 1. Standalone Patch editor editing journey (11 shots).
+  runJourney(resolve(root, 'src/studio/self-test.json'), shots);
+  // 2. Full multi-page Studio journey on codex-version (Timeline, Patch, Mix, live edits, dialogs, keymaps).
+  runJourney(resolve(root, 'src/studio/goldens/journeys/studio-pages.json'), shots, ['--song', stagedSong('codex-version.json')]);
+  // 3. Every remaining hand-written song across Timeline, Track patch and Bus routing (+ Patch sends on silt-relay).
+  for (const song of songs) {
+    if (song === 'codex-version.json') continue;
+    const slug = basename(song, '.json');
+    // Track patch opens the first track's patch in its own window; shoot that window (osprey-native#65).
+    const first = JSON.parse(readFileSync(join(tracksDir, song), 'utf8')).tracks[0].name;
+    const steps = [
+      { wait: 'Timeline' },
+      { shot: `${slug}-timeline` },
+      { invoke: 'Track patch' },
+      { shot: [`${slug}-patch`, `Patch — ${first}`] },
+      { invoke: 'Bus routing' },
+      { shot: `${slug}-mix` },
+    ];
+    if (slug === 'silt-relay') {
+      steps.push(
+        { invoke: 'Mix track 14' },
+        { invoke: 'Patch sends…' },
+        { shot: 'silt-relay-patch-sends' },
+        { invoke: 'Edit send 1 · Undertow…' },
+        { shot: 'silt-relay-edit-send' },
+        { invoke: 'Cancel' },
+      );
+    }
+    const script = join(work, `${slug}.json`);
+    writeFileSync(script, JSON.stringify({ steps }, null, 2));
+    runJourney(script, shots, ['--song', stagedSong(song)]);
+  }
+
+  const produced = readdirSync(shots).sort();
+  const accessFiles = produced.filter((f) => f.endsWith('.access.txt'));
+  const pngFiles = produced.filter((f) => f.endsWith('.png'));
+  assert(accessFiles.length >= 70, `Expected at least 70 golden shots, got ${accessFiles.length}`);
+  for (const file of accessFiles) {
+    const text = readFileSync(join(shots, file), 'utf8');
+    assert(text.trim().length > 0 && !text.includes('diagnostics:'), `${file} is empty or has host diagnostics:\n${text}`);
+  }
+  if (requirePng) {
+    assert.equal(pngFiles.length, accessFiles.length, `Expected ${accessFiles.length} PNG goldens, got ${pngFiles.length}`);
+  }
+
+  if (update) {
+    mkdirSync(goldensDir, { recursive: true });
+    for (const file of readdirSync(goldensDir)) {
+      if (file.endsWith('.access.txt') || (pngFiles.length > 0 && file.endsWith('.png'))) rmSync(join(goldensDir, file));
+    }
+    for (const file of produced) copyFileSync(join(shots, file), join(goldensDir, file));
+    console.log(`Updated ${accessFiles.length} access goldens and ${pngFiles.length} PNG goldens in ${goldensDir}`);
+  } else {
+    const expected = readdirSync(goldensDir).filter((f) => f.endsWith('.access.txt') || f.endsWith('.png')).sort();
+    const diffs = [];
+    for (const file of new Set([...expected, ...produced])) {
+      if (!expected.includes(file)) { diffs.push(`extra shot: ${file}`); continue; }
+      if (!produced.includes(file)) { diffs.push(`missing shot: ${file}`); continue; }
+      if (!readFileSync(join(goldensDir, file)).equals(readFileSync(join(shots, file)))) diffs.push(`changed golden: ${file}${accessDiff(file)}`);
+    }
+    assert.equal(diffs.length, 0, `Studio golden mismatch:\n  ${diffs.join('\n  ')}`);
+    console.log(`PASS ${accessFiles.length} access goldens, ${pngFiles.length} PNG goldens`);
+  }
+} finally {
+  rmSync(work, { recursive: true, force: true });
+}

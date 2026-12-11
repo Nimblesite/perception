@@ -7,70 +7,73 @@ namespace synth
     (identity phase locking), so overlapping frames add rather than cancel. The formant envelope then moves by
     `formant` [SYNTH-ADVANCED-SPECTRAL-FORMANT]. Formulas: spectral_math.ospml. *)
 module SpectralPeaks
-    // Source bins carry (magnitude, true bin); analysed phases carry (phase, true bin); motion the last output phase.
-    part (bins, k) = match listGet bins k
-        Error _ => Complex(re = 0.0, im = 0.0)
-        Success value => value
+    // [DAW-TRANSPORT-LIVE-SPEED] Flat float-list pitch shifting and spectral envelopes: one forward peak scan,
+    // one region descriptor per peak (sorted by shifted start, typically 1-40 instead of N bins), and a
+    // zero-record sweep emitting shifted bins and output phases in exact source-bin order.
+    reOf (c: Complex) = c.re
 
-    peak (sources, k) =
-        here = (part (sources, k)).re
-        here > 0.000000001 && here > (part (sources, satSub k 1)).re && here >= (part (sources, satAdd k 1)).re
+    imOf (c: Complex) = c.im
 
-    // The latest peak met in a sweep, -1 before the first: sweeping up gives the peak at or below each bin,
-    // sweeping down (built back to front, so it reads in order) the peak at or above it.
-    swept (sources, found, k) = match peak (sources, k)
-        true => listPrepend found k
-        false => listPrepend found (listGet found 0 ?: -1)
+    part (bins, k, zero) = listGet bins k ?: zero
 
-    nearer (k, low, high) = match low < 0 || (high >= 0 && satSub high k < satSub k low)
-        true => high
-        false => low
+    atLeastZero value = match value < 0
+        true => 0
+        false => value
 
-    // The peak each bin belongs to: the nearest one, the lower on a tie; -1 in a frame with no peak.
-    owners sources =
-        indices = toList (range (0, length sources))
-        lows = listReverse (foldList (indices, [], \(found, k) => swept (sources, found, k)))
-        highs = foldList (listReverse indices, [], \(found, k) => swept (sources, found, k))
-        mapList (indices, \k => nearer (k, listGet lows k ?: -1, listGet highs k ?: -1))
+    atMost (value, limit) = match value > limit
+        true => limit
+        false => value
 
-    // Output bin for bin `k` of the region around peak `p`: the whole region moves by the same bins, so the
-    // lobe's centre lands nearest the peak's true frequency times the ratio.
-    target (sources, ratio, p, k) = match floatToInt (SpectralMath::peakShift ((part (sources, p)).im, ratio))
-        Error _ => -1
-        Success moved => satAdd k moved
+    (** Spectral envelope window half-width in bins for `config` (about 150 Hz) [SYNTH-ADVANCED-SPECTRAL-FORMANT].
+    # Examples
+    ```osprey
+    config = SpectralConfig(sampleRate = 48000.0, size = 1024, hop = 256, transform = SpectralPass, mix = 1.0)
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => SpectralPeaks::envelopeRadius config)}"
+    ```
+    ```output
+    4
+    ```
+    *)
+    export envelopeRadius config = floatToInt (SpectralMath::envelopeRadius (toFloat config.size, config.sampleRate)) ?: 1
 
-    // One sortable key per contribution: output bin first, then the source bin.
-    keyed (sources, ratio, owner, k) = match owner < 0
-        true => -1
-        false => keyFor (target (sources, ratio, owner, k), k, length sources)
+    // The largest float in `mags[k..end)`, compared in bin order without allocating a range or Complex records.
+    loudestFloat (mags, k, end, most) = match k >= end
+        true => most
+        false => loudestFloat (mags, satAdd k 1, end, TableMath::larger (most, listGet mags k ?: 0.0))
 
-    keyFor (j, k, count) = match j >= 0 && j < count
-        true => satAdd (satMul j 65536) k
-        false => -1
+    (** Loudest magnitude in `mags` within `radius` bins of `index` (length `count`), without building an envelope list.
+    # Examples
+    ```osprey
+    print "${SpectralPeaks::loudestIn ([1.0, 0.5, 0.25], 1, 1, 3)} ${SpectralPeaks::loudestIn ([1.0, 0.5, 0.25], 2, 1, 3)}"
+    ```
+    ```output
+    1.0 0.5
+    ```
+    *)
+    export loudestIn (mags, index, radius, count) = loudestFloat (mags, atLeastZero (satSub index radius), atMost (satAdd index (satAdd radius 1), count), 0.0)
 
-    // The peak's synthesis phase: its last output phase at the new bin advanced at the shifted frequency.
-    peakPhase (config, shape, motion, p) = SpectralMath::principal ((part (motion, target (shape.sources, shape.ratio, p, p))).re + SpectralMath::binAdvance ((part (shape.sources, p)).im * shape.ratio, toFloat config.hop, toFloat config.size))
-
-    // Bin k's locked synthesis phase: the peak's phase plus the bin's analysed offset from the peak.
-    contribution (config, shape, motion, k) =
-        p = listGet shape.owners k ?: 0
-        phase = SpectralMath::lockedPhase (peakPhase (config, shape, motion, p), (part (shape.phases, k)).re, (part (shape.phases, p)).re)
-        level = (part (shape.sources, k)).re
-        Complex(re = SpectralMath::polarRe (level, phase), im = SpectralMath::polarIm (level, phase))
-
-    added (sum, value) = Complex(re = sum.re + value.re, im = sum.im + value.im)
-
-    // Sum every sorted contribution landing on output bin `j`, from key position `at`.
-    gathered (config, shape, motion, keys, at, j, sum) = match listGet keys at
-        Error _ => { at = at, sum = sum }
-        Success key => match intDiv key 65536 == j
-            false => { at = at, sum = sum }
-            true => gathered (config, shape, motion, keys, satAdd at 1, j, added (sum, contribution (config, shape, motion, key % 65536)))
-
-    // The envelope at a fractional bin; outside the spectrum it is silent.
-    shaped (levels, bin) = match floatToInt (SpectralMath::nearest bin)
-        Error _ => 0.0
-        Success index => listGet levels index ?: 0.0
+    (** The spectral envelope [SYNTH-ADVANCED-SPECTRAL-FORMANT] over flat float magnitudes.
+    # Examples
+    ```osprey
+    config = SpectralConfig(sampleRate = 48000.0, size = 64, hop = 16, transform = SpectralPass, mix = 1.0)
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => SpectralPeaks::envelopeFloats (config, []))} ${arithmetic (\() => SpectralPeaks::envelopeFloats (config, [1.0, 0.5, 0.25]))}"
+    ```
+    ```output
+    [] [1.0, 1.0, 0.5]
+    ```
+    *)
+    export envelopeFloats (config, mags) =
+        radius = envelopeRadius config
+        count = length mags
+        toList (map (range (0, count), \index => loudestIn (mags, index, radius, count)))
 
     (** The envelope [SYNTH-ADVANCED-SPECTRAL-FORMANT]: the loudest magnitude (each bin's real part) within
         about 150 Hz, which runs through a harmonic sound's partial peaks rather than the gaps between them.
@@ -87,34 +90,192 @@ module SpectralPeaks
     [] [1.0, 1.0, 0.5]
     ```
     *)
-    export envelope (config, sources) =
-        radius = floatToInt (SpectralMath::envelopeRadius (toFloat config.size, config.sampleRate)) ?: 1
-        Sequences::mapIndexed (sources, \(index, _) => foldList (toList (range (atLeastZero (satSub index radius), atMost (satAdd index (satAdd radius 1), length sources))), 0.0, \(most, k) => TableMath::larger (most, (part (sources, k)).re)))
+    export envelope (config, sources) = envelopeFloats (config, mapList (sources, reOf))
 
-    atLeastZero value = match value < 0
+    // One forward scan finds every spectral peak in ascending bin order with a single lookup per bin.
+    findPeaks (mags, k, count, prev, curr, found) = match k >= count
+        true => found
+        false =>
+            next = listGet mags (satAdd k 1) ?: 0.0
+            more = match curr > 0.000000001 && curr > prev && curr >= next
+                true => listAppend found k
+                false => found
+            findPeaks (mags, satAdd k 1, count, curr, next, more)
+
+    peakLo (peaks, m, p) = match m == 0
         true => 0
-        false => value
+        false => satAdd (intDiv (satAdd (listGet peaks (satSub m 1) ?: 0) p) 2) 1
 
-    atMost (value, limit) = match value > limit
-        true => limit
-        false => value
+    peakHi (peaks, m, peakCount, p, count) = match satAdd m 1 >= peakCount
+        true => satSub count 1
+        false => intDiv (satAdd p (listGet peaks (satAdd m 1) ?: 0)) 2
 
-    // A bin under envelope(j / ratio) moves to sit under envelope(j / formant); equal ratios give exactly 1.
-    formed (shape, j, value) =
-        gain = SpectralMath::formantGain (shaped (shape.levels, toFloat j / shape.formant), shaped (shape.levels, toFloat j / shape.ratio))
-        Complex(re = value.re * gain, im = value.im * gain)
+    // Precompute each peak's shifted output span and locked peak phase once per peak instead of once per bin.
+    peakRegion (ctx, peaks, peakCount, m) =
+        p = listGet peaks m ?: 0
+        tb = listGet ctx.trueBins p ?: 0.0
+        match floatToInt (SpectralMath::peakShift (tb, ctx.ratio))
+            Error _ => []
+            Success moved =>
+                outLo = max 0 (satAdd (peakLo (peaks, m, p)) moved)
+                outHi = min (satSub ctx.count 1) (satAdd (peakHi (peaks, m, peakCount, p, ctx.count)) moved)
+                match outLo <= outHi
+                    false => []
+                    true =>
+                        pMotion = (part (ctx.motion, satAdd p moved, ctx.zero)).re
+                        pPhase = SpectralMath::principal (pMotion + SpectralMath::binAdvance (tb * ctx.ratio, ctx.hopF, ctx.sizeF))
+                        [{ order = m, outLo = outLo, outHi = outHi, moved = moved, pPhase = pPhase, pAnal = listGet ctx.phases p ?: 0.0 }]
+
+    collectRegions (ctx, peaks, peakCount, m, acc) = match m >= peakCount
+        true => acc
+        false =>
+            next = match peakRegion (ctx, peaks, peakCount, m)
+                [reg] => listAppend acc reg
+                _ => acc
+            collectRegions (ctx, peaks, peakCount, satAdd m 1, next)
+
+    regionOrder (a, b) = match a.outLo < b.outLo
+        true => -1
+        false => match a.outLo > b.outLo
+            true => 1
+            false => match a.order < b.order
+                true => -1
+                false => 1
+
+    sortedRegions regions = match length regions <= 1
+        true => regions
+        false => listSortBy (regions, regionOrder)
+
+    // The envelope at a fractional bin; outside the spectrum it is silent.
+    shaped (levels, bin) = match floatToInt (SpectralMath::nearest bin)
+        Error _ => 0.0
+        Success index => listGet levels index ?: 0.0
 
     // An empty output bin keeps turning at its own frequency, ready for a partial to land on it.
-    resting (config, motion, j) = SpectralMath::principal ((part (motion, j)).re + SpectralMath::binAdvance (toFloat j, toFloat config.hop, toFloat config.size))
+    resting (ctx, j) = SpectralMath::principal ((part (ctx.motion, j, ctx.zero)).re + SpectralMath::binAdvance (toFloat j, ctx.hopF, ctx.sizeF))
 
-    phaseOf (config, motion, j, value) = match SpectralMath::magnitude (value.re, value.im) > 0.0
-        true => SpectralMath::angle (value.re, value.im)
-        false => resting (config, motion, j)
+    anyExpired (active, j, idx, count) = match idx >= count
+        true => false
+        false => match listGet active idx
+            Error _ => false
+            Success reg => match reg.outHi < j
+                true => true
+                false => anyExpired (active, j, satAdd idx 1, count)
 
-    output (config, shape, motion, keys, run, j) =
-        found = gathered (config, shape, motion, keys, run.at, j, Complex(re = 0.0, im = 0.0))
-        value = formed (shape, j, found.sum)
-        { at = found.at, bins = listAppend run.bins value, motion = listAppend run.motion (Complex(re = phaseOf (config, motion, j, found.sum), im = 0.0)) }
+    pruneActive (active, j) = match active
+        [] => []
+        [reg] => match reg.outHi < j
+            true => []
+            false => active
+        _ => match anyExpired (active, j, 0, length active)
+            false => active
+            true => filterList (active, \reg => reg.outHi >= j)
+
+    insertOrderedLoop (active, reg, idx, count, inserted, acc) = match idx >= count
+        true => match inserted
+            true => acc
+            false => listAppend acc reg
+        false => match listGet active idx
+            Error _ => acc
+            Success cur => match !inserted && reg.order < cur.order
+                true => insertOrderedLoop (active, reg, satAdd idx 1, count, true, listAppend (listAppend acc reg) cur)
+                false => insertOrderedLoop (active, reg, satAdd idx 1, count, inserted, listAppend acc cur)
+
+    insertOrdered (active, reg) = match active
+        [] => [reg]
+        [cur] => match reg.order < cur.order
+            true => [reg, cur]
+            false => [cur, reg]
+        _ => insertOrderedLoop (active, reg, 0, length active, false, [])
+
+    emitSilent (ctx, j, nextIdx, active, outBins, outMotion) =
+        sweep (ctx, satAdd j 1, nextIdx, active, listAppend outBins ctx.zero, listAppend outMotion (Complex(re = resting (ctx, j), im = 0.0)))
+
+    emitSum (ctx, j, nextIdx, active, sumRe, sumIm, outBins, outMotion) =
+        outBin = match ctx.flatFormant
+            true => Complex(re = sumRe, im = sumIm)
+            false =>
+                gain = SpectralMath::formantGain (shaped (ctx.levels, toFloat j / ctx.formant), shaped (ctx.levels, toFloat j / ctx.ratio))
+                Complex(re = sumRe * gain, im = sumIm * gain)
+        outPhase = match SpectralMath::power (sumRe, sumIm) > 0.0
+            true => SpectralMath::angle (sumRe, sumIm)
+            false => resting (ctx, j)
+        sweep (ctx, satAdd j 1, nextIdx, active, listAppend outBins outBin, listAppend outMotion (Complex(re = outPhase, im = 0.0)))
+
+    sumRegions (ctx, j, nextIdx, active, idx, activeLen, sumRe, sumIm, outBins, outMotion) = match idx >= activeLen
+        true => emitSum (ctx, j, nextIdx, active, sumRe, sumIm, outBins, outMotion)
+        false => match listGet active idx
+            Error _ => emitSum (ctx, j, nextIdx, active, sumRe, sumIm, outBins, outMotion)
+            Success reg =>
+                k = satSub j reg.moved
+                level = listGet ctx.mags k ?: 0.0
+                match level == 0.0
+                    true => sumRegions (ctx, j, nextIdx, active, satAdd idx 1, activeLen, sumRe, sumIm, outBins, outMotion)
+                    false =>
+                        phase = SpectralMath::lockedPhase (reg.pPhase, listGet ctx.phases k ?: 0.0, reg.pAnal)
+                        sumRegions (ctx, j, nextIdx, active, satAdd idx 1, activeLen, sumRe + SpectralMath::polarRe (level, phase), sumIm + SpectralMath::polarIm (level, phase), outBins, outMotion)
+
+    dispatchActive (ctx, j, nextIdx, active, outBins, outMotion) = match active
+        [] => emitSilent (ctx, j, nextIdx, active, outBins, outMotion)
+        [reg] =>
+            k = satSub j reg.moved
+            level = listGet ctx.mags k ?: 0.0
+            match level == 0.0
+                true => emitSilent (ctx, j, nextIdx, active, outBins, outMotion)
+                false =>
+                    phase = SpectralMath::lockedPhase (reg.pPhase, listGet ctx.phases k ?: 0.0, reg.pAnal)
+                    emitSum (ctx, j, nextIdx, active, 0.0 + SpectralMath::polarRe (level, phase), 0.0 + SpectralMath::polarIm (level, phase), outBins, outMotion)
+        _ => sumRegions (ctx, j, nextIdx, active, 0, length active, 0.0, 0.0, outBins, outMotion)
+
+    enterAndEmit (ctx, j, nextIdx, active, outBins, outMotion) = match nextIdx < ctx.regCount
+        false => dispatchActive (ctx, j, nextIdx, active, outBins, outMotion)
+        true => match listGet ctx.regions nextIdx
+            Error _ => dispatchActive (ctx, j, nextIdx, active, outBins, outMotion)
+            Success reg => match reg.outLo <= j
+                true => enterAndEmit (ctx, j, satAdd nextIdx 1, insertOrdered (active, reg), outBins, outMotion)
+                false => dispatchActive (ctx, j, nextIdx, active, outBins, outMotion)
+
+    sweep (ctx, j, nextIdx, active, outBins, outMotion) = match j >= ctx.count
+        true => { at = 0, bins = outBins, motion = outMotion }
+        false => enterAndEmit (ctx, j, nextIdx, pruneActive (active, j), outBins, outMotion)
+
+    silentFrame (ctx, count) =
+        bins = toList (map (range (0, count), \_ => ctx.zero))
+        motion = toList (map (range (0, count), \j => Complex(re = resting (ctx, j), im = 0.0)))
+        { at = 0, bins = bins, motion = motion }
+
+    (** One frame shifted by `ratio` with its formants moved by `formant`, directly over flat magnitude,
+        analysed-phase and true-bin float lists [DAW-TRANSPORT-LIVE-SPEED].
+    # Examples
+    ```osprey
+    config = SpectralConfig(sampleRate = 48000.0, size = 64, hop = 16, transform = SpectralPass, mix = 1.0)
+    arithmetic = handler Arith
+        overflow _ _ _ wrapped => wrapped
+        divideByZero _ _ => 0.0
+        remainderByZero _ => 0
+    print "${arithmetic (\() => SpectralPeaks::shiftedFlat (config, [], [], [], [], 1.0, 1.0))}"
+    ```
+    ```output
+    { at: 0, bins: [], motion: [] }
+    ```
+    *)
+    export shiftedFlat (config, mags, phases, trueBins, motion, ratio, formant) =
+        count = length mags
+        zero = Complex(re = 0.0, im = 0.0)
+        hopF = toFloat config.hop
+        sizeF = toFloat config.size
+        peaks = match count == 0
+            true => []
+            false => findPeaks (mags, 0, count, 0.0, listGet mags 0 ?: 0.0, [])
+        base = { config = config, mags = mags, phases = phases, trueBins = trueBins, motion = motion, ratio = ratio, formant = formant, count = count, zero = zero, hopF = hopF, sizeF = sizeF, flatFormant = formant == ratio, levels = [], regions = [], regCount = 0 }
+        match peaks
+            [] => silentFrame (base, count)
+            _ =>
+                regions = sortedRegions (collectRegions (base, peaks, length peaks, 0, []))
+                levels = match base.flatFormant
+                    true => []
+                    false => envelopeFloats (config, mags)
+                sweep (base(levels = levels, regions = regions, regCount = length regions), 0, 0, [], [], [])
 
     (** One frame shifted by `ratio` with its formants moved by `formant`, from its (magnitude, true bin)
         `sources`, analysed `phases` and the last frame's output phases `motion`.
@@ -132,7 +293,7 @@ module SpectralPeaks
     ```
     *)
     export shifted (config, sources, phases, motion, ratio, formant) =
-        owned = owners sources
-        shape = { sources = sources, phases = phases, owners = owned, ratio = ratio, formant = formant, levels = envelope (config, sources) }
-        keys = listSort (filterList (Sequences::mapIndexed (owned, \(k, owner) => keyed (sources, ratio, owner, k)), \key => key >= 0))
-        foldList (toList (range (0, length sources)), { at = 0, bins = [], motion = [] }, \(run, j) => output (config, shape, motion, keys, run, j))
+        mags = mapList (sources, reOf)
+        trueBins = mapList (sources, imOf)
+        phaseFloats = mapList (phases, reOf)
+        shiftedFlat (config, mags, phaseFloats, trueBins, motion, ratio, formant)

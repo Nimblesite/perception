@@ -24,6 +24,7 @@ canary:
 	$(BIN) build src/studio/render --memory=arc --quiet -o target/daw/daw
 	$(if $(filter Windows_NT,$(OS)),,node scripts/make/daw-loop-switch.mjs target/daw/daw src/studio/tracks/elise-motif.json 0 2)
 	$(if $(filter Darwin,$(UNAME_S)),OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --smoke)
+	$(if $(filter Darwin,$(UNAME_S)),OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --goldens)
 
 ## perception-lint: Every Perception project checked with warnings as errors, and every Osprey source
 ##                  formatted: one warning or one unformatted file fails the build [CI-LINT]. scripts/lint.sh checks everything else.
@@ -190,16 +191,16 @@ daw-play:
 daw-master-test: studio-bundle
 	FERROUI_HOST="$(CURDIR)/$(STUDIO_APP)/Contents/MacOS/ferroui-osprey-native" node src/toolchain/hosts/synth_vst/spectrum.mjs . song
 
-## daw-playback-rate: Verify cold live rendering at 1.5× real time and report start time and longest block gap.
+## daw-playback-rate: [DAW-TRANSPORT-LIVE-SPEED] Stream the first DAW_RATE_BARS bars of every project live: sound on both
+##                    Master channels in every bar and no packet late enough to empty the device queue.
 DAW_RATE_RENDERER ?= target/daw-profile/rate-renderer
-DAW_RATE_SONG ?= src/studio/tracks/codex-version.json
-DAW_RATE_FROM ?= 0
-DAW_RATE_BEATS ?= 2
+DAW_RATE_SONGS ?= $(sort $(wildcard src/studio/tracks/*.json))
+DAW_RATE_BARS ?= 8
 .PHONY: daw-playback-rate
 daw-playback-rate:
 	mkdir -p target/daw-profile
 	nice -n 10 $(BIN) build src/studio/render --memory=$(DAW_MEMORY) -o "$(DAW_RATE_RENDERER)"
-	node scripts/make/daw-playback-rate.mjs "$(DAW_RATE_RENDERER)" "$(DAW_RATE_SONG)" "$(DAW_RATE_FROM)" "$(DAW_RATE_BEATS)"
+	OSPREY_GC_HEAP_MB=32 node scripts/make/daw-playback-rate.mjs "$(DAW_RATE_RENDERER)" "$(DAW_RATE_BARS)" $(DAW_RATE_SONGS)
 
 .PHONY: synth-vst-ui synth-vst-ui-headless
 ## synth-vst-ui: Perception Modular's real discovery, parameter and routing journey in a native window.

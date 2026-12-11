@@ -42,11 +42,7 @@ module Arrangements
             Success count => Projects::limited (count, 1, 28800000, "An arrangement must last 1 to 28800000 frames.")
 
     busedAt (existing, samples, offset, gain, i) =
-        base = listGet existing i ?: 0.0
-        added = match i >= offset
-            true => listGet samples (satSub i offset) ?: 0.0
-            false => 0.0
-        ArrangeMath::bused (base, gain, added)
+        ArrangeMath::bused (listGet existing i ?: 0.0, gain, heard (samples, offset, i))
 
     (** `samples` enter `offset` frames into the bus, scaled by `gain`; the bus grows to hold them. *)
     export bused (existing, samples, offset, gain) =
@@ -77,7 +73,7 @@ module Arrangements
         true => buses(keys = listAppend buses.keys (Keyed(name = voice.name, samples = keyed (voice, left, right))))
         false => buses
 
-    group (buses, name) = listGet (filterList (buses.groups, \g => g.name == name)) 0 ?: Stereo(name = name, left = [], right = [])
+    group (buses, name) = ui::Lists::find (buses.groups, \g => g.name == name) ?: Stereo(name = name, left = [], right = [])
 
     others (buses, name) = filterList (buses.groups, \g => g.name != name)
 
@@ -109,7 +105,7 @@ module Arrangements
     // The dry pair to its bus (and key), then each send's pair to its group.
     fed (song, buses, voice, sends, lanes) = sides (lanes, 0, "The track has no left output.", "The track has no right output.", \(left, right) =>
         Outcomes::carried (routed (kept (song, buses, voice, left, right), voice, left, right), \main =>
-            foldList (toList (range (0, length sends)), Success(value = main), \(held, i) => Outcomes::carried (held, \prior =>
+            foldList (ArrangeMath::indices sends, Success(value = main), \(held, i) => Outcomes::carried (held, \prior =>
                 match listGet sends i
                     Error _ => Error(message = "Missing track send.")
                     Success routeSend => sentGroup (prior, routeSend, lanes, i)))))
@@ -132,11 +128,21 @@ module Arrangements
     (** A track before it plays: every note cued at its start frame in start order, with its live sends. A
         note start that is not finite or before the piece, or a bus the song lacks, fails here. *)
     export opened (song, voice) = Outcomes::carried (reachable (song, voice), \_ => Outcomes::carried (live (song, voice), \sends =>
-        Outcomes::carried (SendRenders::collect (listSortBy (voice.notes, ordered), \note => cue (song, voice, note)), \cues => ok (TrackPlay(pending = cues, sounding = [], sends = sends, made = [])))))
+        Outcomes::carried (SendRenders::collect (listSortBy (voice.notes, ordered), \note => cue (song, voice, note)), \cues => ok (TrackPlay(pending = cues, sounding = [], sends = sends, made = [], shapes = shaped voice)))))
+
+    // [DAW-TRANSPORT-LIVE-SPEED] The track's patch, made once with its samples loaded: a note that starts with
+    // nothing else sounding is repatched from it instead of reading and decoding its samples again.
+    shaped voice = match voice.instrument
+        PatchInstrument routing => match listGet voice.notes 0
+            Success note => match PatchVoices::patched (note, routing)
+                Success graph => [graph]
+                Error _ => []
+            Error _ => []
+        _ => []
 
     (** Start a note's own driver, which makes only the blocks the graph asks for. *)
-    export started (song, voice, sends, due, sounding) = match voice.instrument
-        PatchInstrument routing => SendRenders::started (song, voice, sends, routing, due, sounding)
+    export started (song, voice, sends, due, sounding, shapes) = match voice.instrument
+        PatchInstrument routing => SendRenders::started (song, voice, sends, routing, due, sounding, shapes)
         OperatorInstrument tone => SendRenders::operatorStarted (song, voice, sends, tone, due)
         _ => SendRenders::voiceStarted (song, voice, sends, due)
 
@@ -146,7 +152,7 @@ module Arrangements
     // [DAW-TRANSPORT-LIVE-SPEED] A note starts sounding at its frame; a note a maker has kept is read, not made.
     struck (song, voice, play, due) = match ui::Lists::find (play.made, \m => same (m.struck, due.note))
         Success made => ok (play(sounding = listAppend play.sounding (Sounding(cue = due, at = due.due, driver = RecordedNote, lanes = made.chord))))
-        Error _ => Outcomes::carried (started (song, voice, play.sends, due, play.sounding), \sound => ok (play(sounding = listAppend play.sounding sound)))
+        Error _ => Outcomes::carried (started (song, voice, play.sends, due, play.sounding, play.shapes), \sound => ok (play(sounding = listAppend play.sounding sound)))
 
     (** Only the instrument and its sends decide how a sounding note continues. *)
     export sameVoice (voice, prior) = structuralEquals (voice.instrument, prior.instrument) && structuralEquals (voice.sends, prior.sends)
@@ -156,11 +162,11 @@ module Arrangements
         true => ok play
         false => Outcomes::carried (live (song, voice), \sends =>
             Outcomes::carried (SendRenders::collect (play.sounding, \sound => revised (song, voice, sends, sound, from)), \sounds =>
-                ok (play(sounding = sounds, sends = sends, made = []))))
+                ok (play(sounding = sounds, sends = sends, made = [], shapes = shaped voice))))
 
     revised (song, voice, sends, sound, from) = match voice.instrument
         PatchInstrument routing => SendRenders::retuned (song, voice, sends, sound, from, routing)
-        _ => Outcomes::carried (started (song, voice, sends, sound.cue, []), \fresh => SendRenders::window (fresh, fresh.cue.due, from, toFloat song.sampleRate))
+        _ => Outcomes::carried (started (song, voice, sends, sound.cue, [], []), \fresh => SendRenders::window (fresh, fresh.cue.due, from, toFloat song.sampleRate))
 
     (** Cues are sorted by onset. Only inspect the rest of the queue once its first note is due. *)
     export dueBefore (play, until) = match listGet play.pending 0
@@ -187,6 +193,7 @@ module Arrangements
     (** One lane of the sounding notes over song frames `from` up to `until`, summed. *)
     export window (sounding, lane, from, until) =
         count = satSub (longer (from, until)) from
+        stacked = \voices => foldList (voices, synth::Sequences::zeros count, \(sum, voice) => layer (sum, voice, lane, from))
         match sounding
             [voice] => match voice.at == from
                 true => match listGet voice.lanes lane
@@ -194,8 +201,8 @@ module Arrangements
                         true => samples
                         false => overlaid (synth::Sequences::zeros count, samples, voice.at, from)
                     Error _ => synth::Sequences::zeros count
-                false => foldList (sounding, synth::Sequences::zeros count, \(sum, v) => layer (sum, v, lane, from))
-            _ => foldList (sounding, synth::Sequences::zeros count, \(sum, voice) => layer (sum, voice, lane, from))
+                false => stacked sounding
+            _ => stacked sounding
 
     (** Whether a sounding note still has sound after frame `until`. *)
     export lasting (until, voice) = match voice.driver
