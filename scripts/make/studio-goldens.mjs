@@ -80,11 +80,13 @@ try {
   for (const song of songs) {
     if (song === 'codex-version.json') continue;
     const slug = basename(song, '.json');
+    // Track patch opens the first track's patch in its own window; shoot that window (osprey-native#65).
+    const first = JSON.parse(readFileSync(join(tracksDir, song), 'utf8')).tracks[0].name;
     const steps = [
       { wait: 'Timeline' },
       { shot: `${slug}-timeline` },
       { invoke: 'Track patch' },
-      { shot: `${slug}-patch` },
+      { shot: [`${slug}-patch`, `Patch — ${first}`] },
       { invoke: 'Bus routing' },
       { shot: `${slug}-mix` },
     ];
