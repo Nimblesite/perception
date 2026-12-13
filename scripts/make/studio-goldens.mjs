@@ -101,6 +101,8 @@ try {
     const first = JSON.parse(readFileSync(join(tracksDir, song), 'utf8')).tracks[0].name;
     const steps = [
       { wait: 'Timeline' },
+      // A step after the first frame queues behind the window's size report, so the first shot is laid out at the real size.
+      { invoke: 'Timeline' },
       { shot: `${slug}-timeline` },
       { invoke: 'Track patch' },
       { shot: [`${slug}-patch`, `Patch — ${first}`] },
