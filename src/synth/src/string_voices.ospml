@@ -10,40 +10,32 @@ module StringVoices
     (** Allocate every voice's line outside rendering, using one template for capacity and timbre.
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
 
     example () =
         template = WaveguideConfig(sampleRate = 48000.0, frequency = 12000.0, decay = 1.0, brightness = 0.5, dispersion = 0.5, pickup = 0.0, capacity = 4)
         excitation = ExciterConfig(strength = 0.8, duration = 96, interval = 0, excitation = ImpulseExcitation)
         print "${StringVoices::prepare (template, excitation, 0, 0.1)} ${StringVoices::prepare (template, excitation(strength = 2.0), 1, 0.1)}"
 
-    arithmetic example
+    try example () ?: print "arithmetic fault"
     ```
     ```output
     Error(InvalidConfiguration { detail: "A string pool needs 1-16 voices and a release of 0.01-10 s." }) Error(ExhaustedCapacity { detail: "Invalid waveguide controls, or the tuned loop does not fit its capacity." })
     ```
     *)
-    export prepare (template, excitation, count, release) = match count >= 1 && count <= 16 && Ranges::within (release, 0.01, 10.0)
-        false => Error(message = InvalidConfiguration(detail = "A string pool needs 1-16 voices and a release of 0.01-10 s."))
-        true => match Waveguides::configure template
+    export prepare (template, excitation, count, release) =
+        if count >= 1 && count <= 16 && Ranges::within (release, 0.01, 10.0) => match Waveguides::configure template
             Error why => Error(message = why)
             Success accepted => match Exciters::configure excitation
                 Error why => Error(message = why)
-                Success burst => Outcomes::carried (Waveguides::initial accepted, \line => Success(value = StringPool(voices = mapList (toList (range (0, count)), \_ => silent (accepted, line)), excitation = burst, release = release, stolen = 0)))
+                Success burst => andThen (Waveguides::initial accepted, \line => Success(value = StringPool(voices = Sequences::tabulate (count, \_ => silent (accepted, line)), excitation = burst, release = release, stolen = 0)))
+        else Error(message = InvalidConfiguration(detail = "A string pool needs 1-16 voices and a release of 0.01-10 s."))
 
     // Victim order: an inactive voice, else the voice released longest ago, else the oldest held voice.
-    rank voice = match voice.active
-        false => 3000000000
-        true => match voice.releasing
-            true => satAdd 1000000000 voice.released
-            false => voice.age
+    rank voice =
+        if voice.active => if voice.releasing => satAdd 1000000000 voice.released else voice.age
+        else 3000000000
 
-    higher (best, candidate) = match candidate.re > best.re
-        true => candidate
-        false => best
+    higher (best, candidate) = if candidate.re > best.re => candidate else best
 
     // Each voice becomes (rank, index); the highest rank is the victim's index.
     victim (pool: StringPool) = (foldList (Sequences::mapIndexed (pool.voices, \(index, voice) => Complex(re = toFloat (rank voice), im = toFloat index)), Complex(re = -1.0, im = -1.0), \(best, candidate) => higher (best, candidate))).im
@@ -51,58 +43,42 @@ module StringVoices
     cleared voice = voice(guide = WaveguideState(line = DelayLine(samples = mapList (voice.guide.line.samples, \_ => 0.0)), loss = LossFilters::initial, dispersion = Allpasses::initial))
 
     started (voice, note, velocity, frequency, seed) =
-        restarted = match voice.active
-            true => cleared voice
-            false => voice
+        restarted = if voice.active => cleared voice else voice
         restarted(note = note, velocity = velocity, config = tuned (voice.config, frequency), exciter = Exciters::initial seed, active = true, releasing = false, age = 0, released = 0)
 
-    replace (pool, index, voice, note, velocity, frequency, seed) = Outcomes::carried (Waveguides::configure (tuned (voice.config, frequency)), \_ => Success(value = pool(voices = Sequences::mapIndexed (pool.voices, \(slot, held) => replacedAt (slot, index, held, note, velocity, frequency, seed)), stolen = stolenCount (pool, index))))
+    replace (pool, index, voice, note, velocity, frequency, seed) = andThen (Waveguides::configure (tuned (voice.config, frequency)), \_ => Success(value = pool(voices = Sequences::mapIndexed (pool.voices, \(slot, held) => replacedAt (slot, index, held, note, velocity, frequency, seed)), stolen = stolenCount (pool, index))))
 
     (** Start `note` (MIDI pitch) at `frequency` Hz; the noise seed makes each pluck reproducible.
     # Examples
     ```osprey
     pool = StringPool(voices = [], excitation = ExciterConfig(strength = 0.8, duration = 96, interval = 0, excitation = ImpulseExcitation), release = 0.1, stolen = 0)
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => StringVoices::noteOn (pool, 60, 0.8, 440.0, 1))} ${arithmetic (\() => StringVoices::noteOn (pool, 200, 0.8, 440.0, 1))}"
+    print "${Outcomes::exact (\() => StringVoices::noteOn (pool, 60, 0.8, 440.0, 1))} ${Outcomes::exact (\() => StringVoices::noteOn (pool, 200, 0.8, 440.0, 1))}"
     ```
     ```output
     Error(MissingResource { detail: "The string pool is empty." }) Error(InvalidConfiguration { detail: "Note, velocity (0-1) or seed is out of range." })
     ```
     *)
-    export noteOn (pool, note, velocity, frequency, seed) = match Ranges::within (velocity, 0.0, 1.0) && seed >= 1 && seed <= 2147483646 && note >= 0 && note <= 127
-        false => Error(message = InvalidConfiguration(detail = "Note, velocity (0-1) or seed is out of range."))
-        true => match floatToInt (victim pool)
+    export noteOn (pool, note, velocity, frequency, seed) =
+        if Ranges::within (velocity, 0.0, 1.0) && seed >= 1 && seed <= 2147483646 && note >= 0 && note <= 127 => match floatToInt (victim pool)
             Error _ => Error(message = MissingResource(detail = "The string pool is empty."))
             Success index => match listGet pool.voices index
                 Error _ => Error(message = MissingResource(detail = "The string pool is empty."))
                 Success voice => replace (pool, index, voice, note, velocity, frequency, seed)
+        else Error(message = InvalidConfiguration(detail = "Note, velocity (0-1) or seed is out of range."))
 
-    replacedAt (slot, index, voice, note, velocity, frequency, seed) = match slot == index
-        true => started (voice, note, velocity, frequency, seed)
-        false => voice
+    replacedAt (slot, index, voice, note, velocity, frequency, seed) = if slot == index => started (voice, note, velocity, frequency, seed) else voice
 
     stolenCount (pool, index) = match listGet pool.voices index
-        Success voice => match voice.active
-            true => satAdd pool.stolen 1
-            false => pool.stolen
+        Success voice => if voice.active => satAdd pool.stolen 1 else pool.stolen
         Error _ => pool.stolen
 
-    released (voice, note) = match voice.active && !voice.releasing && voice.note == note
-        true => voice(releasing = true, released = 0)
-        false => voice
+    released (voice, note) = if voice.active && !voice.releasing && voice.note == note => voice(releasing = true, released = 0) else voice
 
     (** Release every held voice playing `note`; their tails continue until the release T60 elapses.
     # Examples
     ```osprey
     pool = StringPool(voices = [StringVoice(note = 60, velocity = 0.8, config = WaveguideConfig(sampleRate = 48000.0, frequency = 12000.0, decay = 1.0, brightness = 0.5, dispersion = 0.5, pickup = 0.0, capacity = 4), guide = WaveguideState(line = DelayLine(samples = [0.0, 0.0, 0.0, 0.0]), loss = LossFilters::initial, dispersion = Allpasses::initial), exciter = Exciters::initial 1, active = true, releasing = false, age = 0, released = 0)], excitation = ExciterConfig(strength = 0.8, duration = 96, interval = 0, excitation = ImpulseExcitation), release = 0.1, stolen = 0)
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => StringVoices::noteOff (pool, 60))}"
+    print "${StringVoices::noteOff (pool, 60)}"
     ```
     ```output
     { voices: [{ note: 60, velocity: 0.8, config: { sampleRate: 48000.0, frequency: 12000.0, decay: 1.0, brightness: 0.5, dispersion: 0.5, pickup: 0.0, capacity: 4 }, guide: { line: { samples: [0.0, 0.0, 0.0, 0.0] }, loss: { previous: 0.0 }, dispersion: { input: 0.0, output: 0.0 } }, exciter: { age: 0.0, seed: 1.0, smoothed: 0.0 }, active: true, releasing: true, age: 0, released: 0 }], excitation: { strength: 0.8, duration: 96, interval: 0, excitation: ImpulseExcitation }, release: 0.1, stolen: 0 }
@@ -116,18 +92,14 @@ module StringVoices
 
     louder (config, velocity) = config(strength = config.strength * velocity)
 
-    releaseStep voice = match voice.releasing
-        true => 1
-        false => 0
+    releaseStep voice = if voice.releasing => 1 else 0
 
     pooled (pool, voice) = pool(voices = listAppend pool.voices voice)
 
     appended (mixed, voice, sample) = StringPoolSample(sample = mixed.sample + sample, next = pooled (mixed.next, voice))
 
     // Held voices decay at the template T60; released voices at the release T60.
-    decaying (pool, voice) = match voice.releasing
-        true => decayed (voice.config, pool.release)
-        false => voice.config
+    decaying (pool, voice) = if voice.releasing => decayed (voice.config, pool.release) else voice.config
 
     excited (pool, voice) =
         Exciters::next (louder (pool.excitation, voice.velocity), voice.exciter)
@@ -136,9 +108,9 @@ module StringVoices
 
     voiced (pool, outcome, voice) = match outcome
         Error why => Error(message = why)
-        Success mixed => match voice.active
-            false => Success(value = appended (mixed, voice, 0.0))
-            true =>
+        Success mixed =>
+            if !voice.active => Success(value = appended (mixed, voice, 0.0))
+            else
                 burst = excited (pool, voice)
                 match Waveguides::next (decaying (pool, voice), voice.guide, burst.sample)
                     Error why => Error(message = why)
@@ -150,11 +122,7 @@ module StringVoices
     # Examples
     ```osprey
     pool = StringPool(voices = [], excitation = ExciterConfig(strength = 0.8, duration = 96, interval = 0, excitation = ImpulseExcitation), release = 0.1, stolen = 0)
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => StringVoices::next pool)}"
+    print "${Outcomes::exact (\() => StringVoices::next pool)}"
     ```
     ```output
     Success({ sample: 0.0, next: { voices: [], excitation: { strength: 0.8, duration: 96, interval: 0, excitation: ImpulseExcitation }, release: 0.1, stolen: 0 } })

@@ -69,9 +69,10 @@ addedModules kinds = foldList (kinds, synth::EditorState::initial (), \(editor, 
 graphEditJourney () =
     added = addedModules socketKinds
     expect (identities added.graph.nodes, [0, 1, 2, 3, 4, 5, 6])
-    patched = foldList (socketRoutes, added, socketWired)
-    forEachList (socketRoutes, \c => hasCable (patched, c))
-    forEachList (listConcat socketRefusedRoutes [{ s = 1, d = 5, i = 3 }, { s = 1, d = 9, i = 0 }], \bad => refusedEdit (patched, socketWired (patched, bad)))
+    routes = socketRoutes ()
+    patched = foldList (routes, added, socketWired)
+    forEachList (routes, \c => hasCable (patched, c))
+    forEachList (listConcat (socketRefusedRoutes ()) [{ s = 1, d = 5, i = 3 }, { s = 1, d = 9, i = 0 }], \bad => refusedEdit (patched, socketWired (patched, bad)))
     refusedTap (patched, synth::Source(identity = 1, outlet = 4))
     unplugged = unwired (patched, 3, 0)
     lengths (patched.graph.cables, 5, unplugged.graph.cables, 4)
@@ -267,12 +268,15 @@ journeyTest ("tapping a timeline track opens its own patch in Perception Studio;
 strayed route = route(nodes = listConcat route.nodes [piece (9, "mixer", []), piece (8, "gain", [fixed ("gain", 0.9)])], cables = listAppend route.cables (cabled (1, 0, 8, 0)))
 
 // [DAW-RENDER-PLAY] One track through the same block path Playback runs: its buses after `count` frames.
-trackBuses (song, buses, voice, count) = synth::Outcomes::carried (daw::Arrangements::opened (song, voice), \play =>
-    synth::Outcomes::carried (daw::Arrangements::advanceWindow (song, buses, voice, play, 0, count), \step => Success(value = step.buses)))
+trackBuses (song, buses, voice, count) =
+    use play <- andThen (daw::Arrangements::opened (song, voice))
+    use step <- andThen (daw::Arrangements::advanceWindow (song, buses, voice, play, 0, count))
+    Success(value = step.buses)
 
 // A track's own sound: played alone, centred at unity, read back from Master's left side.
-trackPart (song, voice, count) = synth::Outcomes::carried (trackBuses (song, daw::Arrangements::empty, voice(gain = 1.0, pan = 0.0, bus = "", sends = []), count), \buses =>
-    Success(value = mapList (buses.left, \value => value / daw::ArrangeMath::panLeft 0.0)))
+trackPart (song, voice, count) =
+    use buses <- andThen (trackBuses (song, daw::Arrangements::empty, voice(gain = 1.0, pan = 0.0, bus = "", sends = []), count))
+    Success(value = mapList (buses.left, \value => value / daw::ArrangeMath::panLeft 0.0))
 
 // A note as the graph plays it, from the first frame to the end of its span.
 sampledAt (note, instrument, tempo) = heardInSong (note(start = 0.0), instrument, tempo)
@@ -415,18 +419,16 @@ mixerReopened (project, storedWidth, first, second) =
     routing = daw::TrackPatches::routing track.instrument
     reads (listGet (ofKind ("mixer", routing.nodes)) 0, \saved =>
         expect (saved.size, storedWidth)
-        match storedWidth == 0
-            true => countOf (saved.settings, 0)
-            false =>
-                expect (mapList (saved.settings, \s => s.key), ["firstGain", "secondGain"])
-                expect (mapList (saved.settings, \s => s.value), [first, second])
-                forEachList (saved.settings, \s => expect (s.follow, daw::Constant)))
+        if storedWidth == 0 => countOf (saved.settings, 0)
+        else
+            expect (mapList (saved.settings, \s => s.key), ["firstGain", "secondGain"])
+            expect (mapList (saved.settings, \s => s.value), [first, second])
+            forEachList (saved.settings, \s => expect (s.follow, daw::Constant)))
     use heard <- succeeds (daw::TrackPatches::patch track)
-    match storedWidth > 0
-        true =>
-            settled (heard, 4, "pan", -0.4)
-            valid (synth::Graphs::node (heard, 4), \panner => expect (widths panner.outputs, [storedWidth]))
-        false => countOf ((ofKind ("panner", routing.nodes)), 0)
+    if !(storedWidth > 0) => countOf ((ofKind ("panner", routing.nodes)), 0)
+    else
+        settled (heard, 4, "pan", -0.4)
+        valid (synth::Graphs::node (heard, 4), \panner => expect (widths panner.outputs, [storedWidth]))
     settled (heard, 1, "firstGain", first)
     settled (heard, 1, "secondGain", second)
     use n <- valid (synth::Graphs::node (heard, 1))
@@ -504,8 +506,10 @@ excerptJourney arrangement =
 // A tap on the lanes at `x`, `y` is the lane `action`, or the test fails.
 laneAction (editor, x, y, action) = succeeds (synth::TimelineView::laneAt (editor, x, y), \got => expect (got, action))
 
+atPoint (at, act) = act (listGet at 0 ?: 0.0, listGet at 1 ?: 0.0)
+
 // A tap on the lanes at each (`x`, `y`) of `points` is the `action`, or the test fails.
-laneActionAt (editor, action, points) = forEachList (points, \at => laneAction (editor, listGet at 0 ?: 0.0, listGet at 1 ?: 0.0, action))
+laneActionAt (editor, action, points) = forEachList (points, \at => atPoint (at, \(x, y) => laneAction (editor, x, y, action)))
 
 // A lane tap at `x`, `y` that moves the playhead to `bar`.
 laneSetsBar (editor, x, y, bar) =
@@ -557,9 +561,11 @@ projectJourney () =
     saveJourney (song ())
     hosted timingJourney
 
+savedSong path = succeeds (daw::Projects::saved (song (), path), \_ => expect (true, true))
+
 timingJourney () =
     path = "${outputFolder ()}/timing.json"
-    succeeds (daw::Projects::saved (song (), path), \_ => expect (true, true))
+    savedSong path
     session = editorLaunched ["--song", path]
     overviewScrubs session
     editing = studioTap (session, "Edit BPM")
@@ -717,7 +723,7 @@ loopJourney ready =
     looping = synth::DawSession::play on.stepStore
     streams (looping, "Looping bars 2–4 of Bridge.", "4.0", "9.0", "loop")
     heardAt (framedAfter (looping.stepStore, deviceSaid (480000, 240000, "true"), 0.0), 5.0, 5.0)
-    _live = switchedLive (synth::DawSession::looped looping.stepStore, ringsOut (), false, [loopOnce (), loopOn ()])
+    _live = switchedOffLoop looping.stepStore
     off = synth::DawSession::looped on.stepStore
     loopSet (off, "Loop off: Play runs once to the end marker.", false)
 
@@ -1298,11 +1304,10 @@ showcasePatch (voice, routing) =
     succeeds (daw::PatchVoices::patched (preview, routing), \graph =>
         succeeds (daw::PatchRecords::routed (routing, graph), \saved =>
             gives (daw::PatchVoices::patched (preview, saved), graph)))
-    match voice.name == "Spore wheel" || voice.name == "Rivet pulse"
-        true => succeeds (sampledAt (preview, voice.instrument, 138.0), \samples =>
-            expect (length samples > 1000, true)
-            expect (ui::Lists::any (samples, \value => abs value > 0.00001), true))
-        false => scoredVoice voice
+    if voice.name == "Spore wheel" || voice.name == "Rivet pulse" => succeeds (sampledAt (preview, voice.instrument, 138.0), \samples =>
+        expect (length samples > 1000, true)
+        expect (ui::Lists::any (samples, \value => abs value > 0.00001), true))
+    else scoredVoice voice
 
 showcaseKinds voice = match voice.instrument
     daw::PatchInstrument routing => components routing.nodes
@@ -1397,7 +1402,7 @@ editsOf song = listConcat (listConcat (ui::Lists::flatten (mapList (toList (rang
 
 savesBack outcome = match outcome
     Error _ => expect (true, true)
-    Success edited => succeeds (synth::Outcomes::carried (daw::SongFiles::encode edited, daw::SongFiles::decode), \again => alike (again, edited))
+    Success edited => succeeds (andThen (daw::SongFiles::encode edited, daw::SongFiles::decode), \again => alike (again, edited))
 
 test ("every example song and every committed edit of it saves to text that reopens to the same song", \() => Runtime::guarded (\() =>
     succeeds (listDir (signalflow::App::fromRepository "src/studio/tracks"), \entries =>

@@ -55,17 +55,13 @@ module EnvelopeModules
     (** The curve's settings at `rate`, refused outside the envelope's ranges.
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => EnvelopeModules::configured (EnvelopeModules::component (1, 0.0, 0.0, 1.0, 0.0), 48000.0))}"
+    print "${EnvelopeModules::configured (EnvelopeModules::component (1, 0.0, 0.0, 1.0, 0.0), 48000.0)}"
     ```
     ```output
     Success({ sampleRate: 48000.0, attack: 0.0, decay: 0.0, sustain: 1.0, release: 0.0 })
     ```
     *)
-    export configured (n, rate) = Outcomes::carried (Outcomes::every (["attack", "decay", "sustain", "release"], \key => setting (n, key)), \values => settled (rate, values))
+    export configured (n, rate) = andThen (Outcomes::every (["attack", "decay", "sustain", "release"], \key => setting (n, key)), \values => settled (rate, values))
 
     settled (rate, values) = match values
         [attack, decay, sustain, release] => Envelopes::configure (EnvelopeConfig(sampleRate = rate, attack = attack, decay = decay, sustain = sustain, release = release))
@@ -73,22 +69,20 @@ module EnvelopeModules
 
     bounded value = Ranges::guard (Ranges::within (value, 0.0, 1.0), "Velocity depth must be between zero and one.", \() => Success(value = value))
 
-    depth n = Outcomes::carried (setting (n, "velocity"), bounded)
+    depth n = andThen (setting (n, "velocity"), bounded)
 
     // The curve raises the level to a power from 1/4 to 4; at 0 the level passes unchanged.
-    steep bend = match Ranges::within (bend, -1.0, 1.0)
-        true => Success(value = pow (4.0, bend))
-        false => Error(message = InvalidConfiguration(detail = "The envelope curve must be between -1 and 1."))
+    steep bend =
+        if Ranges::within (bend, -1.0, 1.0) => Success(value = pow (4.0, bend))
+        else Error(message = InvalidConfiguration(detail = "The envelope curve must be between -1 and 1."))
 
-    shaping n = Outcomes::carried (depth n, \amount => Outcomes::carried (setting (n, "curve"), \bend => Outcomes::carried (steep bend, \power => Success(value = { amount = amount, power = power }))))
+    shaping n = andThen (depth n, \amount => andThen (setting (n, "curve"), \bend => andThen (steep bend, \power => Success(value = { amount = amount, power = power }))))
 
     owned (gate, note) = note.pitch == gate.pitch && note.channel == gate.channel && note.identity == gate.noteIdentity
 
-    event (config, gate, note) = match note.kind == 1 && note.velocity > 0.0
-        true => gate(envelope = Envelopes::noteOn gate.envelope, pitch = note.pitch, channel = note.channel, noteIdentity = note.identity, velocity = note.velocity)
-        false => match owned (gate, note)
-            true => gate(envelope = Envelopes::noteOff (config, gate.envelope))
-            false => gate
+    event (config, gate, note) =
+        if note.kind == 1 && note.velocity > 0.0 => gate(envelope = Envelopes::noteOn gate.envelope, pitch = note.pitch, channel = note.channel, noteIdentity = note.identity, velocity = note.velocity)
+        else if owned (gate, note) => gate(envelope = Envelopes::noteOff (config, gate.envelope)) else gate
 
     weight (amount, velocity) = 1.0 - amount + amount * velocity
 
@@ -98,29 +92,24 @@ module EnvelopeModules
         held(heldKernel = next, kernelSamples = listPrepend held.kernelSamples (pow (next.envelope.level, shape.power) * weight (shape.amount, next.velocity)))
 
     curve (config, shape, notes, gate, frames) =
-        rendered = foldList (toList (range (0, frames)), ClipKernel(heldKernel = gate, kernelSamples = []), \(held, index) => sampled (config, shape, notes, held, index))
+        rendered = Sequences::foldRange (frames, ClipKernel(heldKernel = gate, kernelSamples = []), \(held, index) => sampled (config, shape, notes, held, index))
         Success(value = rendered(kernelSamples = listReverse rendered.kernelSamples))
 
     (** One block of the curve from the notes routed to inlet 0; the voice carries into the next block, so any partition plays the same curve.
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
     n = EnvelopeModules::component (1, 0.0, 0.0, 1.0, 0.0)
-    print "${arithmetic (\() => EnvelopeModules::block (Graphs::empty, 48000.0, [], n, EnvelopeModules::initial (), 0))} ${arithmetic (\() => EnvelopeModules::block (Graphs::empty, 48000.0, [], n, EnvelopeModules::initial (), 4))}"
+    print "${Outcomes::exact (\() => EnvelopeModules::block (Graphs::empty, 48000.0, [], n, EnvelopeModules::initial (), 0))} ${Outcomes::exact (\() => EnvelopeModules::block (Graphs::empty, 48000.0, [], n, EnvelopeModules::initial (), 4))}"
     ```
     ```output
     Error(InvalidConfiguration { detail: "Invalid envelope state or frame capacity." }) Error(InvalidConfiguration { detail: "Every graph input needs exactly one connected source." })
     ```
     *)
-    export block (graph, rate, clips, n, gate, frames) = match n.processor == Adsr && valid gate && frames >= 1 && frames <= 32768
-        false => Error(message = InvalidConfiguration(detail = "Invalid envelope state or frame capacity."))
-        true =>
-            use clip <- Outcomes::carried (ClipInputs::routed (graph, clips, n.identity, 0))
-            use config <- Outcomes::carried (configured (n, rate))
-            use shape <- Outcomes::carried (shaping n)
-            match HostPackets::clipNotes (frames, clip.clipNotes)
-                false => Error(message = InvalidConfiguration(detail = "Invalid or unordered envelope note events."))
-                true => curve (config, shape, clip.clipNotes, gate, frames)
+    export block (graph, rate, clips, n, gate, frames) =
+        if !(n.processor == Adsr && valid gate && frames >= 1 && frames <= 32768) => Error(message = InvalidConfiguration(detail = "Invalid envelope state or frame capacity."))
+        else
+            use clip <- andThen (ClipInputs::routed (graph, clips, n.identity, 0))
+            use config <- andThen (configured (n, rate))
+            use shape <- andThen (shaping n)
+            if HostPackets::clipNotes (frames, clip.clipNotes) => curve (config, shape, clip.clipNotes, gate, frames)
+            else Error(message = InvalidConfiguration(detail = "Invalid or unordered envelope note events."))

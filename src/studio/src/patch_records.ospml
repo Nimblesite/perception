@@ -7,68 +7,88 @@ namespace daw
 module PatchRecords
     middle () = synth::Waves::midiFrequency 60.0
 
+    plainName processor = match processor
+        synth::Additive => "additive"
+        synth::PhaseOperator => "operator"
+        synth::Lfo => "lfo"
+        synth::Adsr => "envelope"
+        synth::Resonator => "resonator"
+        synth::Modal => "modal"
+        synth::LossFilter => "lossFilter"
+        synth::Allpass => "allpass"
+        synth::Shaper => "shaper"
+        synth::Shifter => "shifter"
+        synth::Reverb => "reverb"
+        synth::Smoother => "smoother"
+        synth::Amplifier => "gain"
+        synth::MidiNotes => "midiNote"
+        synth::Stereo => "stereo"
+        synth::Downmix => "downmix"
+        _ => ""
+
+    sizedOf (name, size) = Some(value = { name = name, size = size })
+
+    sizedSpec processor = match processor
+        synth::Bowed capacity => sizedOf ("bowed", capacity)
+        synth::Waveguide capacity => sizedOf ("waveguide", capacity)
+        synth::StrikeComb capacity => sizedOf ("strikeComb", capacity)
+        synth::FractionalDelay capacity => sizedOf ("fractionalDelay", capacity)
+        synth::Delay samples => sizedOf ("delay", samples)
+        _ => None
+
+    stereoPlain (inputs, wide, narrow) = plain (ui::Pick::either (stereo inputs, wide, narrow))
+
     // The routing name of each module a project can hold; the rest exist only inside Perception Studio.
-    named (prior, n) = match n.processor
+    named (prior, n) = match plainName n.processor
+        "" => match sizedSpec n.processor
+            Some spec => sized (spec.name, spec.size)
+            None => special (prior, n)
+        component => plain component
+
+    special (prior, n) = match n.processor
         synth::Exciter seed => Success(value = built (0, "exciter", 0, seed, ""))
         synth::SamplePlayer resource => Success(value = built (0, "sample", 0, 0, sampled resource))
         synth::Granular resource capacity seed => Success(value = built (0, "grainCloud", capacity, seed, sampled resource))
         synth::Oscillator => plain (ui::Pick::either (length n.inputs == 0, "sine", "midiOscillator"))
         synth::TableOscillator table => configured ("wavetable", table.size, "harmonics", table.harmonics)
-        synth::Additive => plain "additive"
-        synth::PhaseOperator => plain "operator"
-        synth::Bowed capacity => sized ("bowed", capacity)
-        synth::Lfo => plain "lfo"
-        synth::Adsr => plain "envelope"
-        synth::Resonator => plain "resonator"
-        synth::Modal => plain "modal"
-        synth::Waveguide capacity => sized ("waveguide", capacity)
-        synth::StrikeComb capacity => sized ("strikeComb", capacity)
-        synth::FractionalDelay capacity => sized ("fractionalDelay", capacity)
-        synth::LossFilter => plain "lossFilter"
-        synth::Allpass => plain "allpass"
         synth::Filter => plain (ui::Pick::either (length n.inputs == 2, "modulatedLowpass", "lowpass"))
-        _ => processing (prior, n)
-
-    processing (prior, n) = match n.processor
-        synth::External identifier latency => synth::Outcomes::carried (synth::PluginDocuments::stored (n, identifier, latency), \descriptor => Success(value = built (n.identity, "vst3", 0, 0, descriptor)))
-        synth::Shaper => plain "shaper"
-        synth::Shifter => plain "shifter"
+        synth::External identifier latency =>
+            use descriptor <- andThen (synth::PluginDocuments::stored (n, identifier, latency))
+            Success(value = built (n.identity, "vst3", 0, 0, descriptor))
         synth::Spectral size hop => spectral (prior, n, size, hop)
-        synth::Reverb => plain "reverb"
-        synth::Smoother => plain "smoother"
-        synth::Amplifier => plain "gain"
-        synth::ModulatedGain => plain (ui::Pick::either (stereo n.inputs, "stereoModulatedGain", "modulatedGain"))
+        synth::ModulatedGain => stereoPlain (n.inputs, "stereoModulatedGain", "modulatedGain")
         synth::Mixer => outputWidth ("mixer", n)
         synth::Panner => outputWidth ("panner", n)
-        synth::Delay samples => sized ("delay", samples)
-        synth::MidiNotes => plain "midiNote"
         synth::FormulaNotes formula => Success(value = built (0, "formulaNotes", 0, 0, formula))
         synth::Split => sized ("split", length n.outputs)
         synth::Join => sized ("join", length n.inputs)
         synth::Route entries => savedMap (n, entries)
-        synth::Stereo => plain "stereo"
-        synth::Downmix => plain "downmix"
-        synth::Sink => plain (ui::Pick::either (stereo n.inputs, "stereoOutput", "output"))
+        synth::Sink => stereoPlain (n.inputs, "stereoOutput", "output")
         _ => Error(message = "${synth::Kinds::kind n.processor} modules can't be saved in a song project yet.")
 
     // A full spectral module keeps its authored name and hop. The pitch preset has a fixed quarter-window hop.
-    spectral (prior, n, size, hop) = match hop == intDiv size 4 && ui::Lists::any (n.parameters, \p => p.key == "transform" && p.initial == 6.0) && !ui::Lists::any (prior, \item => item.component == "spectral")
-        true => sized ("pitchShifter", size)
-        false => configured ("spectral", size, "hop", hop)
+    spectral (prior, n, size, hop) =
+        if hop == intDiv size 4 && ui::Lists::any (n.parameters, \p => p.key == "transform" && p.initial == 6.0) && !ui::Lists::any (prior, \item => item.component == "spectral") => sized ("pitchShifter", size)
+        else configured ("spectral", size, "hop", hop)
 
-    savedMap (n, entries) = match listGet n.inputs 0
-        Error _ => Error(message = "The channel route needs an input port.")
-        Success port => synth::Outcomes::carried (sized ("route", port.channels), \item => Success(value = item(settings = mapList (toList (range (0, length entries)), \i => Setting(key = "channel${i}", value = toFloat (listGet entries i ?: -1), follow = Constant)))))
+    savedMap (n, entries) =
+        use port <- andThen (Projects::required (n.inputs, 0, "The channel route needs an input port."))
+        use item <- andThen (sized ("route", port.channels))
+        Success(value = item(settings = synth::Sequences::mapIndexed (entries, \(i, entry) => Setting(key = "channel${i}", value = toFloat entry, follow = Constant))))
 
     stereo inputs = match listGet inputs 0
         Success port => port.channels == 2
         Error _ => false
 
-    configured (component, size, key, amount) = synth::Outcomes::carried (sized (component, size), \item => Success(value = item(settings = [Setting(key = key, value = toFloat amount, follow = Constant)])))
+    configured (component, size, key, amount) =
+        use item <- andThen (sized (component, size))
+        Success(value = item(settings = [Setting(key = key, value = toFloat amount, follow = Constant)]))
 
     plain component = sized (component, 0)
 
-    outputWidth (component, n) = synth::Outcomes::carried (PatchVoices::told (synth::ClipLayouts::channels n), \width => sized (component, width))
+    outputWidth (component, n) =
+        use width <- andThen (PatchVoices::told (synth::ClipLayouts::channels n))
+        sized (component, width)
 
     // A sample's name in the project: the built-in sample is the empty name.
     sampled resource = ui::Pick::either (resource.name == PatchVoices::builtinName, "", resource.name)
@@ -80,9 +100,9 @@ module PatchRecords
     // A setting the routing had keeps its follow; its value comes back from the graph.
     kept (setting, value) = match setting.follow
         Constant => setting(value = value)
-        Pitched => match ArrangeMath::scaled (setting.value, middle ()) == value
-            true => setting
-            false => setting(value = synth::FitMath::normalised (value, 0.0, middle ()))
+        Pitched =>
+            if ArrangeMath::scaled (setting.value, middle ()) == value => setting
+            else setting(value = synth::FitMath::normalised (value, 0.0, middle ()))
         Struck => setting(value = value)
 
     follows (n, key) = match n.processor
@@ -94,33 +114,34 @@ module PatchRecords
         Success before => match listGet (filterList (before.settings, \s => s.key == p.key)) 0
             Success had => kept (had, p.initial)
             Error _ => Setting(key = p.key, value = p.initial, follow = Constant)
-        Error _ => match follows (n, p.key)
-            true => Setting(key = p.key, value = synth::FitMath::normalised (p.initial, 0.0, middle ()), follow = Pitched)
-            false => Setting(key = p.key, value = p.initial, follow = Constant)
+        Error _ =>
+            if follows (n, p.key) => Setting(key = p.key, value = synth::FitMath::normalised (p.initial, 0.0, middle ()), follow = Pitched)
+            else Setting(key = p.key, value = p.initial, follow = Constant)
 
     record (routing, n) =
         prior = filterList (routing.nodes, \item => item.identity == n.identity)
-        synth::Outcomes::carried (named (prior, n), \item => Success(value = item(identity = n.identity, settings = listConcat item.settings (mapList (n.parameters, \p => setting (prior, n, p))))))
-
-    appended (carry, n, routing) = match carry
-        Error why => Error(message = why)
-        Success nodes => synth::Outcomes::carried (record (routing, n), \item => Success(value = listAppend nodes item))
+        use item <- andThen (named (prior, n))
+        Success(value = item(identity = n.identity, settings = listConcat item.settings (mapList (n.parameters, \p => setting (prior, n, p)))))
 
     (** The routing `graph` stores, settings that followed the note in `routing` still following it. *)
-    export routed (routing, graph) = synth::Outcomes::carried (foldList (graph.nodes, Success(value = []), \(carry, n) => appended (carry, n, routing)), \nodes => Success(value = routing(nodes = nodes, cables = mapList (graph.cables, \c => PatchCable(source = c.source, outlet = c.outlet, destination = c.destination, inlet = c.inlet)), modulations = mapList (graph.modulations, \m => PatchModulation(source = m.source, outlet = m.outlet, destination = m.destination, key = m.key, depth = m.depth)))))
+    export routed (routing, graph) =
+        use nodes <- andThen (synth::Outcomes::every (graph.nodes, \n => record (routing, n)))
+        Success(value = routing(nodes = nodes, cables = mapList (graph.cables, \c => PatchCable(source = c.source, outlet = c.outlet, destination = c.destination, inlet = c.inlet)), modulations = mapList (graph.modulations, \m => PatchModulation(source = m.source, outlet = m.outlet, destination = m.destination, key = m.key, depth = m.depth))))
 
     (** The track with `graph` as its patch; a built-in instrument whose patch is unchanged stays built in. *)
     export stored (track, graph) = match TrackPatches::patch track
-        Success opened => match structuralEquals (opened, graph)
-            true => Success(value = track)
-            false => edited (track, graph)
+        Success opened => if structuralEquals (opened, graph) => Success(value = track) else edited (track, graph)
         Error _ => edited (track, graph)
 
-    edited (track, graph) = synth::Outcomes::carried (routed (TrackPatches::routing track.instrument, graph), \routing => Success(value = track(instrument = PatchInstrument(routing = routing))))
+    edited (track, graph) =
+        use routing <- andThen (routed (TrackPatches::routing track.instrument, graph))
+        Success(value = track(instrument = PatchInstrument(routing = routing)))
 
     // Track `index` of `song` with its patch replaced as `change` leaves it, or `missing` when there is none.
-    repatched (song, index, missing, change) = synth::Outcomes::carried (Projects::required (song.tracks, index, missing), \track =>
-        synth::Outcomes::carried (change track, \next => Projects::replaced (song, index, next)))
+    repatched (song, index, missing, change) =
+        use track <- andThen (Projects::required (song.tracks, index, missing))
+        use next <- andThen (change track)
+        Projects::replaced (song, index, next)
 
     (** Publish an edited patch without reloading the saved instrument or its samples on the UI thread. *)
     export live (song, index, graph) = repatched (song, index, "The selected track is missing.", \track => edited (track, graph))
@@ -132,4 +153,6 @@ module PatchRecords
     export savedAt (arrangement, index, graph, positions) = repatched (arrangement, index, "The selected track is missing.", \track => placed (track, graph, positions))
 
     // The track with `graph` as its patch and only the positions of modules still in the graph.
-    placed (track, graph, positions) = synth::Outcomes::carried (stored (track, graph), \next => Success(value = next(positions = filterList (positions, \at => ui::Lists::any (graph.nodes, \node => node.identity == at.layoutNode)))))
+    placed (track, graph, positions) =
+        use next <- andThen (stored (track, graph))
+        Success(value = next(positions = filterList (positions, \at => ui::Lists::any (graph.nodes, \node => node.identity == at.layoutNode))))

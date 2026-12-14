@@ -17,9 +17,9 @@ module BitCrushers
 
     tpdf (seed, ch, frame) = Channels::unitHash (seed, ch, frame, 12345) - Channels::unitHash (seed, ch, frame, 98765)
 
-    quantize (x, bits, dith) = match bits == 0.0
-        true => x
-        false =>
+    quantize (x, bits, dith) =
+        if bits == 0.0 => x
+        else
             levels = pow (2.0, bits - 1.0)
             q = floatDiv (floor (x * levels + dith + 0.5), levels)
             FitMath::clip (q, -1.0, 1.0)
@@ -27,7 +27,7 @@ module BitCrushers
     (** Silent initial bit-crusher / sample-rate reducer state for `channelCount` channels [SYNTH-DSP].
     # Examples
     ```osprey
-    print "${Outcomes::carried (BitCrushers::crushInitial 2, \st => Success(value = length st.held))}"
+    print "${andThen (BitCrushers::crushInitial 2, \st => Success(value = length st.held))}"
     ```
     ```output
     Success(2)
@@ -35,40 +35,32 @@ module BitCrushers
     *)
     export crushInitial channelCount = Ranges::guard (channelCount >= 1, stateWhy, \() => Success(value = CrushState(held = Sequences::zeros channelCount, accum = 0.0, frameCount = 0)))
 
-    ditherValue (c: CrushConfig, ch, frame) = match c.dither
-        true => tpdf (c.seed, ch, frame)
-        false => 0.0
+    ditherValue (c: CrushConfig, ch, frame) = if c.dither => tpdf (c.seed, ch, frame) else 0.0
 
     stepCrush (acc, samples, c) =
         latch = acc.frameCount == 0 || acc.accum >= c.downsample
-        nextHeld = match latch
-            false => acc.held
-            true => mapList (toList (range (0, length samples)), \k => quantize (listGet samples k ?: 0.0, c.bits, ditherValue (c, k, acc.frameCount)))
-        nextAccum = match latch
-            true => match acc.frameCount == 0
-                true => 1.0
-                false => acc.accum - c.downsample + 1.0
-            false => acc.accum + 1.0
-        frameOut = mapList (toList (range (0, length samples)), \k => Interpolation::linear (listGet samples k ?: 0.0, listGet nextHeld k ?: 0.0, c.mix))
+        nextHeld =
+            if latch => Sequences::tabulate (length samples, \k => quantize (listGet samples k ?: 0.0, c.bits, ditherValue (c, k, acc.frameCount)))
+            else acc.held
+        nextAccum =
+            if latch => if acc.frameCount == 0 => 1.0 else acc.accum - c.downsample + 1.0
+            else acc.accum + 1.0
+        frameOut = Sequences::tabulate (length samples, \k => Interpolation::linear (listGet samples k ?: 0.0, listGet nextHeld k ?: 0.0, c.mix))
         { held = nextHeld, accum = nextAccum, frameCount = satAdd acc.frameCount 1, cols = Channels::prependFrame (acc.cols, frameOut) }
 
-    runCrush (channels, prior, c) = match c.mix == 0.0 || (c.bits == 0.0 && c.downsample == 1.0)
-        true => Success(value = { channels = channels, next = prior })
-        false =>
+    runCrush (channels, prior, c) =
+        if c.mix == 0.0 || (c.bits == 0.0 && c.downsample == 1.0) => Success(value = { channels = channels, next = prior })
+        else
             start = { held = prior.held, accum = prior.accum, frameCount = prior.frameCount, cols = mapList (channels, \_ => []) }
-            done = foldList (toList (range (0, Channels::frames channels)), start, \(acc, i) => stepCrush (acc, Channels::frameAt (channels, i), c))
+            done = Sequences::foldRange (Channels::frames channels, start, \(acc, i) => stepCrush (acc, Channels::frameAt (channels, i), c))
             Success(value = { channels = mapList (done.cols, listReverse), next = CrushState(held = done.held, accum = done.accum, frameCount = done.frameCount) })
 
     (** Stream one multichannel block through TPDF-dithered bit quantization and ZOH sample-rate
         reduction, bit-identical across arbitrary block splits [SYNTH-DSP].
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
     cfg = CrushConfig(bits = 8.0, downsample = 1.0, dither = false, mix = 0.0, seed = 1)
-    print "${arithmetic (\() => Outcomes::carried (BitCrushers::crushInitial 1, \st => Outcomes::carried (BitCrushers::crushBlock ([[0.5, -0.25]], st, cfg), \r => Success(value = r.channels))))}"
+    print "${Outcomes::exact (\() => andThen (BitCrushers::crushInitial 1, \st => andThen (BitCrushers::crushBlock ([[0.5, -0.25]], st, cfg), \r => Success(value = r.channels))))}"
     ```
     ```output
     Success([[0.5, -0.25]])
@@ -79,7 +71,7 @@ module BitCrushers
     (** Silent initial asymmetric tube saturator DC-blocker state for `channelCount` channels [SYNTH-DSP].
     # Examples
     ```osprey
-    print "${Outcomes::carried (BitCrushers::tubeInitial 2, \st => Success(value = length st.prevIn))}"
+    print "${andThen (BitCrushers::tubeInitial 2, \st => Success(value = length st.prevIn))}"
     ```
     ```output
     Success(2)
@@ -96,12 +88,12 @@ module BitCrushers
             { pIn = raw, pOut = blocked, out = listPrepend acc.out y })
         { samples = listReverse done.out, pIn = done.pIn, pOut = done.pOut }
 
-    runTube (channels, prior, c) = match c.drive == 0.0 || c.mix == 0.0
-        true => Success(value = { channels = channels, next = prior })
-        false =>
+    runTube (channels, prior, c) =
+        if c.drive == 0.0 || c.mix == 0.0 => Success(value = { channels = channels, next = prior })
+        else
             dcCoeff = NonlinearMath::dcCoefficient (20.0, c.sampleRate)
             offset = NonlinearMath::tanh (c.drive * c.bias)
-            done = mapList (toList (range (0, length channels)), \k =>
+            done = Sequences::tabulate (length channels, \k =>
                 tubeSide (listGet channels k ?: [], listGet prior.prevIn k ?: 0.0, listGet prior.prevOut k ?: 0.0, c, dcCoeff, offset))
             next = TubeState(prevIn = mapList (done, \d => d.pIn), prevOut = mapList (done, \d => d.pOut))
             Success(value = { channels = mapList (done, \d => d.samples), next = next })
@@ -110,12 +102,8 @@ module BitCrushers
         harmonics when `bias != 0`) with 20 Hz DC blocking, bit-identical across block splits [SYNTH-DSP].
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
     cfg = TubeConfig(sampleRate = 48000.0, drive = 0.0, bias = 0.0, mix = 1.0)
-    print "${arithmetic (\() => Outcomes::carried (BitCrushers::tubeInitial 1, \st => Outcomes::carried (BitCrushers::tubeBlock ([[0.5, -0.25]], st, cfg), \r => Success(value = r.channels))))}"
+    print "${andThen (BitCrushers::tubeInitial 1, \st => andThen (BitCrushers::tubeBlock ([[0.5, -0.25]], st, cfg), \r => Success(value = r.channels)))}"
     ```
     ```output
     Success([[0.5, -0.25]])

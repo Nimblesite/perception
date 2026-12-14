@@ -1,8 +1,6 @@
 // [DAW-TRANSPORT-LIVE-SPEED] Notes made ahead of the playhead, kept on disk between plays.
 namespace daw
 
-import synth::Outcomes
-
 (** A note's sound depends on its track's instrument and sends, the tempo, the rate and the note's pitch,
     length and velocity, never on where it starts. Each such sound is made once and kept as one safetensors
     file of float32 lanes under `<folder>/notes/<track key>/`. Live play reads a kept note in place of making
@@ -29,7 +27,9 @@ module NoteCache
 
     playableHome (song, voice, folder, entries) = match voice.notes
         [] => ok ""
-        _ => Outcomes::carried (SongFiles::noteCacheKey (song, voice), \text => ok (home (folder, entries, text)))
+        _ =>
+            use text <- andThen (SongFiles::noteCacheKey (song, voice))
+            ok (home (folder, entries, text))
 
     (** Resolve note folders for tracks that sound in this range, preserving their track indexes. *)
     export found (song, folder) =
@@ -40,9 +40,7 @@ module NoteCache
 
     path (dir, note) = "${dir}/${noteName note}"
 
-    lane (file, index) = match loadTensor file "${index}"
-        Error why => Error(message = why)
-        Success samples => ok samples
+    lane (file, index) = loadTensor file "${index}"
 
     read (file, lanes) = SendRenders::collect (toList (range (0, lanes)), \index => lane (file, index))
 
@@ -61,22 +59,18 @@ module NoteCache
         Error _ => play
         Success chord => play(made = listAppend play.made (Made(struck = note, chord = chord)))
 
-    seed (dir, play, cue) = match known (play, cue.note)
-        true => play
-        false => match fileSize (path (dir, cue.note))
+    seed (dir, play, cue) =
+        if known (play, cue.note) => play
+        else match fileSize (path (dir, cue.note))
             Error _ => play
             Success _ => taken (dir, play, cue.note)
 
     seedDue (dir, play, until, index) = match listGet play.pending index
         Error _ => play
-        Success cue => match cue.due < until
-            false => play
-            true => seedDue (dir, seed (dir, play, cue), until, satAdd index 1)
+        Success cue => if cue.due < until => seedDue (dir, seed (dir, play, cue), until, satAdd index 1) else play
 
     (** Pending cues are ordered by onset. Read cached notes through the current block. *)
-    export seeded (dir, play, until) = match dir == ""
-        true => play
-        false => seedDue (dir, play, until, 0)
+    export seeded (dir, play, until) = if dir == "" => play else seedDue (dir, play, until, 0)
 
     spectral voice = match voice.instrument
         PatchInstrument routing => ui::Lists::any (routing.nodes, \n => n.component == "spectral" || n.component == "pitchShifter")
@@ -87,16 +81,15 @@ module NoteCache
     readyOpening (playing, dirs, horizon, attempts) =
         tracks = synth::Sequences::mapIndexed (playing.tracks, \(i, track) => seeded (listGet dirs i ?: "", track, horizon))
         ready = playing(tracks = tracks)
-        match attempts == 0 || ui::Lists::all (tracks, \track => openingReady (track, horizon, 0))
-            true => ready
-            false =>
-                sleep 25
-                readyOpening (ready, dirs, horizon, satSub attempts 1)
+        if attempts == 0 || ui::Lists::all (tracks, \track => openingReady (track, horizon, 0)) => ready
+        else
+            sleep 25
+            readyOpening (ready, dirs, horizon, satSub attempts 1)
 
     (** Read prepared opening notes immediately, with a bounded head start for cold makers. *)
-    export opening (song, playing, dirs) = match ui::Lists::any (song.tracks, \voice => spectral voice)
-        true => readyOpening (playing, dirs, 192000, 160)
-        false => readyOpening (playing, dirs, 48000, 96)
+    export opening (song, playing, dirs) =
+        if ui::Lists::any (song.tracks, \voice => spectral voice) => readyOpening (playing, dirs, 192000, 160)
+        else readyOpening (playing, dirs, 48000, 96)
 
     performing sound = match sound.driver
         RecordedNote => false
@@ -104,9 +97,9 @@ module NoteCache
 
     adopted (dir, sound, lanes, frames) = match read (path (dir, sound.cue.note), lanes)
         Error _ => sound
-        Success chord => match ui::Lists::all (chord, \lane => length lane == frames)
-            true => sound(at = sound.cue.due, lanes = chord, driver = RecordedNote)
-            false => sound
+        Success chord =>
+            if ui::Lists::all (chord, \lane => length lane == frames) => sound(at = sound.cue.due, lanes = chord, driver = RecordedNote)
+            else sound
 
     recorded (dir, sound) = match sound.driver
         RecordedNote => sound
@@ -115,41 +108,38 @@ module NoteCache
         PerformingVoice built => adopted (dir, sound, channels built.sends, built.span.total)
 
     (** A note maker may finish after the attack. Resume its PCM at the next block's exact note age. *)
-    export sounding (dir, play, from, until) = match intDiv from 4096 == intDiv until 4096
-        true => play
-        false => match ui::Lists::any (play.sounding, performing)
-            false => play
-            true => play(sounding = mapList (play.sounding, \sound => recorded (dir, sound)))
+    export sounding (dir, play, from, until) =
+        if intDiv from 4096 == intDiv until 4096 => play
+        else if ui::Lists::any (play.sounding, performing) => play(sounding = mapList (play.sounding, \sound => recorded (dir, sound))) else play
 
     joined (prior, lanes) = synth::Sequences::mapIndexed (lanes, \(index, samples) => listConcat (listGet prior index ?: []) samples)
 
     // One whole note from the same block drivers live play runs, block after block.
-    whole (sound, total, rate, from, lanes) = match from >= total
-        true => ok lanes
-        false => Outcomes::carried (SendRenders::window (sound, from, satAdd from Playback::block, rate), \next =>
-            whole (next, total, rate, satAdd from Playback::block, joined (lanes, next.lanes)))
+    whole (sound, total, rate, from, lanes) =
+        if from >= total => ok lanes
+        else
+            use next <- andThen (SendRenders::window (sound, from, satAdd from Playback::block, rate))
+            whole (next, total, rate, satAdd from Playback::block, joined (lanes, next.lanes))
 
     (** A whole note's dry and send lanes, made from the drivers that play it live. *)
-    lanesOf (song, voice, sends, note) = Outcomes::carried (NoteRenders::checkedSpan (note, song.tempo, toFloat song.sampleRate, voice.instrument), \span =>
-        Outcomes::carried (Arrangements::started (song, voice, sends, Cue(due = 0, note = note), []), \sound =>
-            whole (sound, span.total, toFloat song.sampleRate, 0, [])))
+    lanesOf (song, voice, sends, note) =
+        use span <- andThen (NoteRenders::checkedSpan (note, song.tempo, toFloat song.sampleRate, voice.instrument))
+        use sound <- andThen (Arrangements::started (song, voice, sends, Cue(due = 0, note = note), []))
+        whole (sound, span.total, toFloat song.sampleRate, 0, [])
 
     first (batch, track, cue) =
         key = noteName cue.note
-        match mapContains batch.seen key
-            true => batch
-            false => { seen = mapSet batch.seen key true, jobs = listAppend batch.jobs (NoteJob(track = track, due = cue.due, note = cue.note)) }
+        if mapContains batch.seen key => batch
+        else { seen = mapSet batch.seen key true, jobs = listAppend batch.jobs (NoteJob(track = track, due = cue.due, note = cue.note)) }
 
     // A voice's distinct notes in cue order, each naming its track index.
     listed (song, track, voice) = match Arrangements::opened (song, voice)
         Error _ => []
         Success play => (foldList (play.pending, { seen = Map(), jobs = [] }, \(batch, cue) => first (batch, track, cue))).jobs
 
-    sooner (one, other) = match one.due < other.due
-        true => -1
-        false => match one.due > other.due
-            true => 1
-            false => 0
+    sooner (one, other) =
+        if one.due < other.due => -1
+        else if one.due > other.due => 1 else 0
 
     // Every distinct note of the song, in the order the song first reaches it.
     jobs song = listSortBy (ui::Lists::flatten (synth::Sequences::mapIndexed (song.tracks, \(track, voice) => listed (song, track, voice))), sooner)
@@ -174,9 +164,8 @@ module NoteCache
     kept (file, tag, lanes) =
         source = "${file}.${tag}.hex"
         data = packed lanes
-        match writeFile source data
-            Error why => Error(message = why)
-            Success _ => Shell::ran (60, "sh -c ${Shell::quoted publish} sh ${Shell::quoted source} ${Shell::quoted file} ${intDiv (byteLength data) 2}")
+        use _ <- andThen (writeFile source data)
+        Shell::ran (60, "sh -c ${Shell::quoted publish} sh ${Shell::quoted source} ${Shell::quoted file} ${intDiv (byteLength data) 2}")
 
     // Readers use the same tensor decoder: a partial file must be rebuilt even when its path exists.
     ensure (song, voice, dir, tag, job, sends, clock) =
@@ -184,17 +173,16 @@ module NoteCache
         match read (file, channels sends)
             Success _ => ok 0
             Error _ =>
-                _ready = match clock != "" && job.due > leadFrames
-                    true => waitForClock (clock, job.due, -1)
-                    false => 0
-                Outcomes::carried (lanesOf (song, voice, sends, job.note), \lanes =>
-                    Outcomes::carried (kept (file, tag, lanes), \_ => ok 1))
+                _ready = if clock != "" && job.due > leadFrames => waitForClock (clock, job.due, -1) else 0
+                use lanes <- andThen (lanesOf (song, voice, sends, job.note))
+                use _ <- andThen (kept (file, tag, lanes))
+                ok 1
 
-    made (song, dirs, tag, job, clock) = match listGet dirs job.track
-        Error _ => Error(message = "A cached note has no track folder.")
-        Success dir => match listGet song.tracks job.track
-            Error _ => Error(message = "A cached note has no track.")
-            Success voice => Outcomes::carried (Arrangements::opened (song, voice(notes = [])), \play => ensure (song, voice, dir, tag, job, play.sends, clock))
+    made (song, dirs, tag, job, clock) =
+        use dir <- andThen (Projects::required (dirs, job.track, "A cached note has no track folder."))
+        use voice <- andThen (Projects::required (song.tracks, job.track, "A cached note has no track."))
+        use play <- andThen (Arrangements::opened (song, voice(notes = [])))
+        ensure (song, voice, dir, tag, job, play.sends, clock)
 
     share (all, worker, workers) = filterList (toList (range (0, length all)), \index => index % workers == worker)
 
@@ -206,52 +194,58 @@ module NoteCache
         Error _ => 0
         Success text => match jsonInt (ui::Doc::field (ui::Doc::parse text, "returnedFrames"))
             Error _ => 0
-            Success frame => match frame <= previous || due <= satAdd frame leadFrames
-                true => 0
-                false =>
+            Success frame =>
+                if frame <= previous || due <= satAdd frame leadFrames => 0
+                else
                     sleep 200
                     waitForClock (clock, due, frame)
 
-    turn (song, dirs, tag, all, index, clock) = match listGet all index
-        Error _ => Error(message = "A cache worker has no job at this index.")
-        Success job => made (song, dirs, tag, job, clock)
+    turn (song, dirs, tag, all, index, clock) =
+        use job <- andThen (Projects::required (all, index, "A cache worker has no job at this index."))
+        made (song, dirs, tag, job, clock)
 
-    worked (song, dirs, tag, all, indexes, clock) = foldList (indexes, ok 0, \(total, index) => Outcomes::carried (total, \count => Outcomes::carried (turn (song, dirs, tag, all, index, clock), \added => ok (satAdd count added))))
+    worked (song, dirs, tag, all, indexes, clock) = foldList (indexes, ok 0, \(total, index) =>
+        use count <- andThen total
+        use added <- andThen (turn (song, dirs, tag, all, index, clock))
+        ok (satAdd count added))
 
     stale (dirs, entry) = endsWith entry "/" && length (filterList (dirs, \dir => "${dir}/" == entry)) == 0
 
     // Folders of keys no track has any more: an edited instrument's old notes.
-    swept (folder, dirs) = match listDir "${folder}/notes"
-        Error why => Error(message = why)
-        Success entries => match filterList (entries, \entry => stale (dirs, entry) && SongFiles::safe entry)
+    swept (folder, dirs) =
+        use entries <- andThen (listDir "${folder}/notes")
+        match filterList (entries, \entry => stale (dirs, entry) && SongFiles::safe entry)
             [] => ok 0
-            old => Outcomes::carried (Shell::ran (60, "rm -r ${join (mapList (old, Shell::quoted)) " "}"), \_ => ok (length old))
+            old =>
+                use _ <- andThen (Shell::ran (60, "rm -r ${join (mapList (old, Shell::quoted)) " "}"))
+                ok (length old)
 
-    label (dirs, keys, index) = match listGet dirs index
-        Error _ => Error(message = "A cache label has no folder.")
-        Success dir => match listGet keys index
-            Error _ => Error(message = "A cache label has no key.")
-            Success key => match writeFile "${dir}/key.txt" key
-                Error why => Error(message = "Cannot write ${dir}/key.txt: ${why}")
-                Success _ => ok 1
+    label (dirs, keys, index) =
+        use dir <- andThen (Projects::required (dirs, index, "A cache label has no folder."))
+        use key <- andThen (Projects::required (keys, index, "A cache label has no key."))
+        use _ <- andThen (mapError (writeFile "${dir}/key.txt" key, \why => "Cannot write ${dir}/key.txt: ${why}"))
+        ok 1
 
     // Ordinary cache setup stays on the maker thread. The CLI also accepts a missing parent path.
     cacheRoot folder = match makeDir "${folder}/notes"
         Success made => ok made
         Error _ => Shell::ran (20, "mkdir -p ${Shell::quoted folder}/notes")
 
-    prepared (keys, folder, dirs, worker) = match Outcomes::carried (cacheRoot folder, \_ => SendRenders::collect (dirs, \dir => makeDir dir))
-        Error why => Error(message = why)
-        Success _ => match worker == 0
-            false => ok 0
-            true => Outcomes::carried (SendRenders::collect (toList (range (0, length dirs)), \index => label (dirs, keys, index)), \_ => swept (folder, dirs))
+    prepared (keys, folder, dirs, worker) =
+        use _ <- andThen (cacheRoot folder)
+        use _ <- andThen (SendRenders::collect (dirs, \dir => makeDir dir))
+        if worker != 0 => ok 0
+        else
+            use _ <- andThen (SendRenders::collect (toList (range (0, length dirs)), \index => label (dirs, keys, index)))
+            swept (folder, dirs)
 
     (** Maker `worker` of `workers`: makes and keeps its share of the song's distinct notes that are not kept
         yet, in song order. Maker 0 first removes the note folders no track uses. Yields how many it made. *)
-    export warmed (song, folder, worker, workers, clock) = match worker >= 0 && worker < workers && workers <= 64
-        false => Error(message = "A maker needs its number, from 0, and the count of makers, at most 64.")
-        true => Outcomes::carried (texts song, \keys =>
+    export warmed (song, folder, worker, workers, clock) =
+        if !(worker >= 0 && worker < workers && workers <= 64) => Error(message = "A maker needs its number, from 0, and the count of makers, at most 64.")
+        else
+            use keys <- andThen (texts song)
             dirs = folders (keys, folder)
-            Outcomes::carried (prepared (keys, folder, dirs, worker), \_ =>
-                all = jobs song
-                worked (song, dirs, "w${worker}-${random ()}", all, share (all, worker, workers), clock)))
+            use _ <- andThen (prepared (keys, folder, dirs, worker))
+            all = jobs song
+            worked (song, dirs, "w${worker}-${random ()}", all, share (all, worker, workers), clock)

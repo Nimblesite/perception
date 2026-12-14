@@ -5,6 +5,10 @@ import ui::Runtime
 import ui::Requests
 import ui::Doc
 
+(** Aborts a plug-in editor exchange and closes its window with the reason. *)
+effect WindowFault
+    control abort stop : string => never
+
 module PluginWindows
     base w = "studio-editor:${w.windowSerial}"
     ticket w = "${base w}:${w.windowCycle}"
@@ -15,23 +19,25 @@ module PluginWindows
     // The node's open, active editor window.
     window (editor, node) = ui::Lists::find (editor.editorWindows, \w => w.windowNode == node && active (editor, w))
 
+    stepped (editor, w) = Runtime::step (replaced (editor, w))
+
     (** Open or focus the vendor editor for this node. *)
-    export open (editor, node, platform) = match platform == "macos" && editor.workerPath != ""
-        false => problem (editor, "The native plug-in editor requires the macOS VST3 worker.")
-        true => match window (editor, node)
-            Success w => Runtime::step (replaced (editor, w(windowFocus = true)))
+    export open (editor, node, platform) =
+        if platform == "macos" && editor.workerPath != "" => match window (editor, node)
+            Success w => stepped (editor, w(windowFocus = true))
             Error _ => match ui::Lists::find (editor.pluginBindings, \b => b.pluginNode == node)
                 Error _ => problem (editor, "This node has no plug-in binding.")
                 Success b => launch (editor, Plugins::resolved (editor.catalog, b))
+        else problem (editor, "The native plug-in editor requires the macOS VST3 worker.")
 
     (** Close the native editor bound to this node. *)
     export close (editor, node) = match window (editor, node)
         Error _ => Runtime::step editor
-        Success w => Runtime::step (replaced (editor, w(windowClosing = true)))
+        Success w => stepped (editor, w(windowClosing = true))
 
-    launch (editor, b) = match b.pluginModule == ""
-        true => problem (editor, "This plug-in is unavailable in the configured VST3 folder.")
-        false =>
+    launch (editor, b) =
+        if b.pluginModule == "" => problem (editor, "This plug-in is unavailable in the configured VST3 folder.")
+        else
             serial = satAdd editor.pluginSerial 1
             w = PluginWindow(windowNode = b.pluginNode, windowClass = b.pluginClass, windowProject = editor.songPath, windowTrack = editor.patchTrack, windowSerial = serial, windowCycle = 0, windowHandle = "", windowFocus = false, windowClosing = false, windowSent = [])
             args = [GraphWorkers::header ("executable", editor.workerPath), GraphWorkers::header ("argv", "editor-session"), GraphWorkers::header ("argv", b.pluginModule), GraphWorkers::header ("argv", b.pluginClass)]
@@ -39,21 +45,22 @@ module PluginWindows
 
     finish (editor, w, message) =
         next = editor(editorWindows = filterList (editor.editorWindows, \other => other.windowSerial != w.windowSerial), message = message)
-        match w.windowHandle == ""
-            true => Runtime::step next
-            false => Runtime::asking (next, [GraphWorkers::call ("${base w}:close", "session-close", [GraphWorkers::header ("session", w.windowHandle)], base w)])
+        if w.windowHandle == "" => Runtime::step next
+        else Runtime::asking (next, [GraphWorkers::call ("${base w}:close", "session-close", [GraphWorkers::header ("session", w.windowHandle)], base w)])
 
-    // The window's plug-in node, or the window finished because the node was removed.
-    withNode (editor, w, next) = match Graphs::node (editor.graph, w.windowNode)
+    // The window's plug-in node, or abort the exchange because the node was removed.
+    requireNode (editor, w) = match Graphs::node (editor.graph, w.windowNode)
+        Invalid _ => perform WindowFault.stop "The plug-in node was removed."
+        Valid n => n
+
+    // Unwrap a checked step, or abort the exchange with its reason.
+    requireOk outcome = match outcome
+        Error why => perform WindowFault.stop why
+        Success value => value
+
+    poll (editor, w) = match Graphs::node (editor.graph, w.windowNode)
         Invalid _ => finish (editor, w, "The plug-in node was removed.")
-        Valid n => next n
-
-    // `outcome`'s value goes on to `next`; its fault finishes the window with the reason.
-    unless (editor, w, outcome, next) = match outcome
-        Error why => finish (editor, w, why)
-        Success value => next value
-
-    poll (editor, w) = withNode (editor, w, \n => exchanged (editor, w, n))
+        Valid n => exchanged (editor, w, n)
 
     exchanged (editor, w, n) =
         next = w(windowCycle = satAdd w.windowCycle 1, windowFocus = false, windowSent = mapList (n.parameters, \p => p.initial))
@@ -65,60 +72,54 @@ module PluginWindows
 
     linked (editor, w, doc) =
         key = Doc::text (doc, "session")
-        match key == ""
-            true => finish (editor, w, "The plug-in editor worker did not return a session.")
-            false =>
-                opened = w(windowHandle = key)
-                match active (editor, w)
-                    true => poll (editor, opened)
-                    false => finish (editor, opened, "The patch changed while the plug-in editor was opening.")
+        if key == "" => perform WindowFault.stop "The plug-in editor worker did not return a session."
+        else
+            opened = w(windowHandle = key)
+            if active (editor, w) => poll (editor, opened) else finish (editor, opened, "The patch changed while the plug-in editor was opening.")
 
-    setting (n, carry, doc) = Outcomes::carried (carry, \values =>
+    setting (n, carry, doc) =
+        use values <- andThen carry
         key = "vst:${Doc::number (doc, "id")}"
         value = Doc::decimal (doc, "value")
-        match PluginDocuments::isNumber (doc, "id") && Doc::number (doc, "id") >= 0 && PluginDocuments::isNumber (doc, "value") && value >= 0.0 && value <= 1.0 && ui::Lists::any (n.parameters, \p => p.key == key && p.automatable) && !ui::Lists::any (values, \change => change.key == key)
-            false => Error(message = "The plug-in editor returned an invalid parameter.")
-            true => Success(value = listAppend values (ParameterValue(node = n.identity, key = key, value = value))))
+        if PluginDocuments::isNumber (doc, "id") && Doc::number (doc, "id") >= 0 && PluginDocuments::isNumber (doc, "value") && value >= 0.0 && value <= 1.0 && ui::Lists::any (n.parameters, \p => p.key == key && p.automatable) && !ui::Lists::any (values, \change => change.key == key) => Success(value = listAppend values (ParameterValue(node = n.identity, key = key, value = value)))
+        else Error(message = "The plug-in editor returned an invalid parameter.")
 
     // A host edit made while the native reply was in flight owns that parameter.
     current (n, w, change) =
         index = ui::Lists::position (n.parameters, \p => p.key == change.key)
-        match listGet n.parameters index
-            Error _ => false
-            Success p => match listGet w.windowSent index
-                Error _ => false
-                Success sent => p.initial == sent
+        checked =
+            use p <- andThen (listGet n.parameters index)
+            use sent <- andThen (listGet w.windowSent index)
+            Success(value = p.initial == sent)
+        checked ?: false
 
-    edited (editor, w, doc, n) = match PluginDocuments::isList (doc, "values", 1024) && PluginDocuments::isBool (doc, "closed")
-        false => finish (editor, w, "The plug-in editor returned an invalid response.")
-        true => unless (editor, w, foldList (Doc::fieldItems (doc, "values"), Success(value = []), \(carry, item) => setting (n, carry, item)), \values => applied (editor, w, doc, n, values))
+    edited (editor, w, doc, n) =
+        if PluginDocuments::isList (doc, "values", 1024) && PluginDocuments::isBool (doc, "closed") => applied (editor, w, doc, n, requireOk (foldList (Doc::fieldItems (doc, "values"), Success(value = []), \(carry, item) => setting (n, carry, item))))
+        else perform WindowFault.stop "The plug-in editor returned an invalid response."
 
     // The editor after the plug-in's own edits, then the next exchange or the window's close.
     applied (editor, w, doc, n, values) =
         adjusted = Patches::adjusted (n, filterList (values, \v => current (n, w, v)))
         graph = editor.graph
-        ready = match w.windowCycle == 1
-            true => editor(message = "Plug-in window open.")
-            false => editor
-        next = match structuralEquals (n.parameters, adjusted.parameters)
-            true => ready
-            false => ready(graph = graph(nodes = mapList (graph.nodes, \old => ui::Pick::either (old.identity == n.identity, adjusted, old))), revision = satAdd editor.revision 1)
-        match Doc::flag (doc, "closed")
-            true => finish (next, w, "Plug-in window closed.")
-            false => poll (next, w)
+        ready = if w.windowCycle == 1 => editor(message = "Plug-in window open.") else editor
+        next =
+            if structuralEquals (n.parameters, adjusted.parameters) => ready
+            else ready(graph = graph(nodes = mapList (graph.nodes, \old => ui::Pick::either (old.identity == n.identity, adjusted, old))), revision = satAdd editor.revision 1)
+        if Doc::flag (doc, "closed") => finish (next, w, "Plug-in window closed.") else poll (next, w)
 
-    received (editor, w, text) = match w.windowHandle == ""
-        true => unless (editor, w, jsonDecode text, \doc => linked (editor, w, doc))
-        false => match active (editor, w)
-            false => finish (editor, w, "The plug-in editor’s patch was closed.")
-            true => withNode (editor, w, \n => replied (editor, w, n))
+    received (editor, w, text) =
+        if w.windowHandle == "" => linked (editor, w, requireOk (jsonDecode text))
+        else if active (editor, w) => replied (editor, w, requireNode (editor, w))
+        else perform WindowFault.stop "The plug-in editor’s patch was closed."
 
     // The worker's reply for a window already open, read again from its slice.
-    replied (editor, w, n) = unless (editor, w, jsonDecode (perform ui::Slices.fetch (base w)), \doc => edited (editor, w, doc, n))
+    replied (editor, w, n) = edited (editor, w, requireOk (jsonDecode (perform ui::Slices.fetch (base w))), n)
 
     (** Consume a reply from the worker that owns the window. *)
     export completed (editor, key, outcome) = match ui::Lists::find (editor.editorWindows, \w => ticket w == key)
         Error _ => Runtime::step editor
-        Success w => match ProcessResults::checked outcome
-            Error why => finish (editor, w, "Plug-in window failed: ${why}")
-            Success _ => unless (editor, w, outcome, \text => received (editor, w, text))
+        Success w =>
+            handle WindowFault
+                stop message => finish (editor, w, message)
+            _checked = requireOk (mapError (ProcessResults::checked outcome, \why => "Plug-in window failed: ${why}"))
+            received (editor, w, requireOk outcome)

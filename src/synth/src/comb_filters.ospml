@@ -22,25 +22,21 @@ module CombFilters
 
     prepareOne (rate, freq) =
         cap = satAdd (floatToInt (ceil (floatDiv (rate, freq))) ?: 4) 4
-        Outcomes::carried (DelayLines::prepare cap, \line => Success(value = CombState(line = line, damp = 0.0)))
+        andThen (DelayLines::prepare cap, \line => Success(value = CombState(line = line, damp = 0.0)))
 
     (** Allocate silent initial fractional-delay comb filter state [SYNTH-DSP].
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
     cfg = CombConfig(sampleRate = 48000.0, frequency = 220.0, feedback = 0.85, damping = 0.2, mix = 1.0)
-    print "${arithmetic (\() => Outcomes::carried (CombFilters::initial cfg, \st => Success(value = st.damp)))}"
+    print "${andThen (CombFilters::initial cfg, \st => Success(value = st.damp))}"
     ```
     ```output
     Success(0.0)
     ```
     *)
-    export initial (c: CombConfig) = match validComb c
-        false => Error(message = InvalidConfiguration(detail = combWhy))
-        true => prepareOne (c.sampleRate, c.frequency)
+    export initial (c: CombConfig) =
+        if validComb c => prepareOne (c.sampleRate, c.frequency)
+        else Error(message = InvalidConfiguration(detail = combWhy))
 
     stepOne (st: CombState, x, delay, fb, damp) =
         wet = match DelayLines::tap (st.line, TableMath::larger (1.0, delay))
@@ -53,52 +49,42 @@ module CombFilters
     (** Stream mono `samples` through a tuned comb filter, bit-identical across arbitrary block splits [SYNTH-DSP].
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
     cfg = CombConfig(sampleRate = 48000.0, frequency = 220.0, feedback = 0.8, damping = 0.1, mix = 0.0)
-    print "${arithmetic (\() => Outcomes::carried (CombFilters::initial cfg, \st => Outcomes::carried (CombFilters::block ([0.5, -0.25], st, cfg), \r => Success(value = r.samples))))}"
+    print "${andThen (CombFilters::initial cfg, \st => andThen (CombFilters::block ([0.5, -0.25], st, cfg), \r => Success(value = r.samples)))}"
     ```
     ```output
     Success([0.5, -0.25])
     ```
     *)
-    export block (samples, prior: CombState, c: CombConfig) = match validComb c
-        false => Error(message = InvalidConfiguration(detail = combWhy))
-        true => Channels::finite ([samples], \() =>
+    export block (samples, prior: CombState, c: CombConfig) =
+        if validComb c => Channels::finite ([samples], \() =>
             delay = floatDiv (c.sampleRate, c.frequency)
             Channels::streamMono (samples, prior, \(st, x) =>
                 res = stepOne (st, x, delay, c.feedback, c.damping)
                 { next = res.next, sample = Interpolation::linear (x, res.sample, c.mix) }))
+        else Error(message = InvalidConfiguration(detail = combWhy))
 
     (** Allocate silent initial multi-voice sympathetic resonator bank state [SYNTH-DSP].
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
     cfg = ResonatorBankConfig(sampleRate = 48000.0, frequencies = [220.0, 330.0], feedback = 0.85, damping = 0.2, stereoSpread = 0.8, mix = 0.5)
-    print "${arithmetic (\() => Outcomes::carried (CombFilters::bankInitial cfg, \st => Success(value = length st.combs)))}"
+    print "${andThen (CombFilters::bankInitial cfg, \st => Success(value = length st.combs))}"
     ```
     ```output
     Success(2)
     ```
     *)
-    export bankInitial (c: ResonatorBankConfig) = match validBank c
-        false => Error(message = InvalidConfiguration(detail = bankWhy))
-        true =>
-            Outcomes::carried (Outcomes::every (c.frequencies, \f => prepareOne (c.sampleRate, f)), \combs =>
+    export bankInitial (c: ResonatorBankConfig) =
+        if !(validBank c) => Error(message = InvalidConfiguration(detail = bankWhy))
+        else
+            andThen (Outcomes::every (c.frequencies, \f => prepareOne (c.sampleRate, f)), \combs =>
                 Success(value = ResonatorBankState(combs = combs)))
 
-    panAt (index, total, spread) = match total <= 1
-        true => 0.0
-        false => spread * (floatDiv (2.0 * toFloat index, toFloat (satSub total 1)) - 1.0)
+    panAt (index, total, spread) = if total <= 1 => 0.0 else spread * (floatDiv (2.0 * toFloat index, toFloat (satSub total 1)) - 1.0)
 
-    panGains pan = match pan == 0.0
-        true => { left = halfRoot, right = halfRoot }
-        false =>
+    panGains pan =
+        if pan == 0.0 => { left = halfRoot, right = halfRoot }
+        else
             angle = (pan + 1.0) * 0.7853981633974483
             { left = cos angle, right = sin angle }
 
@@ -108,7 +94,7 @@ module CombFilters
 
     stepBank (acc, x, delays, gains, norm, c: ResonatorBankConfig) =
         n = length delays
-        stepped = foldList (toList (range (0, n)), { combs = [], wetL = 0.0, wetR = 0.0 }, \(vAcc, k) =>
+        stepped = Sequences::foldRange (n, { combs = [], wetL = 0.0, wetR = 0.0 }, \(vAcc, k) =>
             st = listGet acc.combs k ?: CombState(line = DelayLine(samples = [0.0, 0.0]), damp = 0.0)
             del = listGet delays k ?: 1.0
             g = listGet gains k ?: { left = halfRoot, right = halfRoot }
@@ -121,12 +107,8 @@ module CombFilters
         with constant-power normalization and bit-exact block splits [SYNTH-DSP].
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
     cfg = ResonatorBankConfig(sampleRate = 48000.0, frequencies = [220.0, 330.0], feedback = 0.85, damping = 0.2, stereoSpread = 0.5, mix = 0.0)
-    print "${arithmetic (\() => Outcomes::carried (CombFilters::bankInitial cfg, \st => Outcomes::carried (CombFilters::bankBlock ([0.5], st, cfg), \r => Success(value = r.channels))))}"
+    print "${andThen (CombFilters::bankInitial cfg, \st => andThen (CombFilters::bankBlock ([0.5], st, cfg), \r => Success(value = r.channels)))}"
     ```
     ```output
     Success([[0.5], [0.5]])
@@ -135,7 +117,7 @@ module CombFilters
     export bankBlock (samples, prior: ResonatorBankState, c: ResonatorBankConfig) = Channels::checkedBlock (validBank c, bankWhy, length prior.combs == length c.frequencies, bankStateWhy, [samples], \() =>
         n = length c.frequencies
         delays = mapList (c.frequencies, \f => floatDiv (c.sampleRate, f))
-        gains = mapList (toList (range (0, n)), \k => panGains (panAt (k, n, c.stereoSpread)))
+        gains = Sequences::tabulate (n, \k => panGains (panAt (k, n, c.stereoSpread)))
         norm = floatDiv (1.0, sqrt (toFloat n))
         done = foldList (samples, { combs = prior.combs, outL = [], outR = [] }, \(acc, x) => stepBank (acc, x, delays, gains, norm, c))
         Success(value = { channels = [listReverse done.outL, listReverse done.outR], next = ResonatorBankState(combs = done.combs) }))

@@ -13,12 +13,12 @@ module Limiters
     taps = 24
 
     // The oversampling prototype: one row of `taps` coefficients per phase.
-    prototype () = mapList (toList (range (0, phases)), \phase => mapList (toList (range (0, taps)), \i => DynamicsMath::oversampleTap (DynamicsMath::tapPosition (toFloat i, toFloat phase, toFloat phases), toFloat taps, toFloat phases)))
+    prototype () = Sequences::tabulate (phases, \phase => Sequences::tabulate (taps, \i => DynamicsMath::oversampleTap (DynamicsMath::tapPosition (toFloat i, toFloat phase, toFloat phases), toFloat taps, toFloat phases)))
 
     // One phase's value near frame `index`, from the taps centred on it.
     // Outside the buffer is silence: a buffer that stops mid-wave really does overshoot as it falls to zero, so
     // that edge counts as a peak like any other.
-    between (side, row, index) = foldList (toList (range (0, taps)), 0.0, \(sum, i) => DynamicsMath::accumulated (sum, listGet row i ?: 0.0, listGet side (index + intDiv taps 2 - i) ?: 0.0))
+    between (side, row, index) = Sequences::foldRange (taps, 0.0, \(sum, i) => DynamicsMath::accumulated (sum, listGet row i ?: 0.0, listGet side (index + intDiv taps 2 - i) ?: 0.0))
 
     // The true peak of one side around frame `index`: the sample and every oversampled phase.
     around (rows, side, index, peak) = foldList (rows, DynamicsMath::truePeak (peak, listGet side index ?: 0.0), \(high, row) => DynamicsMath::truePeak (high, between (side, row, index)))
@@ -29,33 +29,29 @@ module Limiters
     (** Highest 16× oversampled linear true peak across all aligned channels [DAW-ANALYSIS] [SYNTH-DYNAMICS-LIMITER].
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => Limiters::peak [[0.0, 0.5, 0.0]])}"
+    print "${Outcomes::exact (\() => Limiters::peak [[0.0, 0.5, 0.0]])}"
     ```
     ```output
     Success(0.5)
     ```
     *)
-    export peak channels = match Channels::aligned channels
-        false => Error(message = InvalidConfiguration(detail = "True peak requires at least one channel, every channel the same length."))
-        true => Channels::finite (channels, \() =>
+    export peak channels =
+        if Channels::aligned channels => Channels::finite (channels, \() =>
             rows = prototype ()
-            Success(value = foldList (toList (range (0, Channels::frames channels)), 0.0, \(high, i) => DynamicsMath::truePeak (high, loudest (rows, channels, i)))))
+            Success(value = Sequences::foldRange (Channels::frames channels, 0.0, \(high, i) => DynamicsMath::truePeak (high, loudest (rows, channels, i)))))
+        else Error(message = InvalidConfiguration(detail = "True peak requires at least one channel, every channel the same length."))
 
     needs (channels, ceiling) =
         rows = prototype ()
-        mapList (toList (range (0, Channels::frames channels)), \index => DynamicsMath::required (loudest (rows, channels, index), ceiling))
+        Sequences::tabulate (Channels::frames channels, \index => DynamicsMath::required (loudest (rows, channels, index), ceiling))
 
     // The newest gain is the lower of `value` and the one before it, unless `restart` opens a new block.
-    carried (gains, restart, value) = match restart
-        true => listPrepend gains value
-        false => listPrepend gains (DynamicsMath::held (listGet gains 0 ?: 1.0, value))
+    carried (gains, restart, value) =
+        if restart => listPrepend gains value
+        else listPrepend gains (DynamicsMath::held (listGet gains 0 ?: 1.0, value))
 
     // The lowest need from each block's start up to each frame.
-    leading (wanted, block) = listReverse (foldList (toList (range (0, length wanted)), [], \(gains, index) => carried (gains, index % block == 0, listGet wanted index ?: 1.0)))
+    leading (wanted, block) = listReverse (Sequences::foldRange (length wanted, [], \(gains, index) => carried (gains, index % block == 0, listGet wanted index ?: 1.0)))
 
     // The lowest need from each frame to its block's end (built back to front, so it reads in order).
     trailing (wanted, block) =
@@ -64,27 +60,22 @@ module Limiters
 
     // The lowest need over frames `index` to `index + block - 1`, from at most two blocks.
     windowed (front, back, block, index) =
-        reach = match index + block - 1 < length front
-            true => index + block - 1
-            false => length front - 1
-        match intDiv reach block == intDiv index block
-            true => listGet back index ?: 1.0
-            false => DynamicsMath::held (listGet back index ?: 1.0, listGet front reach ?: 1.0)
+        reach = if index + block - 1 < length front => index + block - 1 else length front - 1
+        if intDiv reach block == intDiv index block => listGet back index ?: 1.0
+        else DynamicsMath::held (listGet back index ?: 1.0, listGet front reach ?: 1.0)
 
     held (wanted, block) =
         front = leading (wanted, block)
         back = trailing (wanted, block)
-        mapList (toList (range (0, length wanted)), \index => windowed (front, back, block, index))
+        Sequences::tabulate (length wanted, \index => windowed (front, back, block, index))
 
     // The release curve averaged over the last `block` frames.
     // Before the buffer starts, the history holds the first frame's gain, which no later need undercuts.
-    leaving (curve, block, index) = match index >= block
-        true => listGet curve (index - block) ?: 1.0
-        false => listGet curve 0 ?: 1.0
+    leaving (curve, block, index) = if index >= block => listGet curve (index - block) ?: 1.0 else listGet curve 0 ?: 1.0
 
     smooth (curve, block, gains, index) = listPrepend gains (DynamicsMath::averaged (listGet gains 0 ?: (listGet curve 0 ?: 1.0), listGet curve index ?: 1.0, leaving (curve, block, index), toFloat block))
 
-    averaged (curve, block, count) = listReverse (foldList (toList (range (0, count)), [], \(gains, index) => smooth (curve, block, gains, index)))
+    averaged (curve, block, count) = listReverse (Sequences::foldRange (count, [], \(gains, index) => smooth (curve, block, gains, index)))
 
     // A gain that falls toward each target at `fall` and rises at `rise` (one-pole coefficients). With `fall` 0 it is
     // the fast release: a drop is taken at once (the lookahead already shaped it). The slow tracker falls at the
@@ -99,7 +90,7 @@ module Limiters
     programmed (wanted, block, release, slow) =
         fast = followed (held (wanted, block), 0.0, release)
         late = followed (wanted, release, slow)
-        mapList (toList (range (0, length fast)), \index => DynamicsMath::programmed (listGet fast index ?: 1.0, listGet late index ?: 1.0))
+        Sequences::tabulate (length fast, \index => DynamicsMath::programmed (listGet fast index ?: 1.0, listGet late index ?: 1.0))
 
     shaped (channels, ceiling, block, release, slow) =
         curve = programmed (needs (channels, ceiling), block, release, slow)
@@ -115,19 +106,15 @@ module Limiters
         0–1 linear, lookahead 0.1–20 ms, release 1 ms–2 s.
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => Limiters::gains ([[1.0], [2.0], [0.5]], 48000.0, 1.0, 5.0, 0.1))} ${arithmetic (\() => Limiters::gains ([[1.0], []], 48000.0, 1.0, 5.0, 0.1))}"
+    print "${Outcomes::exact (\() => Limiters::gains ([[1.0], [2.0], [0.5]], 48000.0, 1.0, 5.0, 0.1))} ${Outcomes::exact (\() => Limiters::gains ([[1.0], []], 48000.0, 1.0, 5.0, 0.1))}"
     ```
     ```output
     Success([0.5]) Error(InvalidConfiguration { detail: "A limiter needs at least one channel, every channel the same length, a rate of 8 to 384 kHz, a ceiling above 0 up to 1, a lookahead of 0.1 to 20 ms and a release of 1 ms to 2 s." })
     ```
     *)
-    export gains (channels, rate, ceiling, milliseconds, release) = match valid (channels, rate, ceiling, milliseconds, release)
-        true => Channels::finite (channels, \() => Outcomes::whole ((DynamicsMath::lookahead (milliseconds, rate)), \block => Success(value = shaped (channels, ceiling, block, DynamicsMath::coefficient (release, rate), DynamicsMath::coefficient (release * 10.0, rate)))))
-        false => Error(message = InvalidConfiguration(detail = "A limiter needs at least one channel, every channel the same length, a rate of 8 to 384 kHz, a ceiling above 0 up to 1, a lookahead of 0.1 to 20 ms and a release of 1 ms to 2 s."))
+    export gains (channels, rate, ceiling, milliseconds, release) =
+        if valid (channels, rate, ceiling, milliseconds, release) => Channels::finite (channels, \() => Outcomes::whole ((DynamicsMath::lookahead (milliseconds, rate)), \block => Success(value = shaped (channels, ceiling, block, DynamicsMath::coefficient (release, rate), DynamicsMath::coefficient (release * 10.0, rate)))))
+        else Error(message = InvalidConfiguration(detail = "A limiter needs at least one channel, every channel the same length, a rate of 8 to 384 kHz, a ceiling above 0 up to 1, a lookahead of 0.1 to 20 ms and a release of 1 ms to 2 s."))
 
     (** One side through the gains, clamped to `ceiling`; refused unless there is one gain per sample and the ceiling
         is above 0 up to 1.
@@ -139,9 +126,9 @@ module Limiters
     Success([0.95, -0.95]) Error(IncompatibleLayout { detail: "A limiter applies one gain per sample under a ceiling above 0 up to 1." })
     ```
     *)
-    export applied (side, gains, ceiling) = match length side == length gains && ceiling > 0.0 && ceiling <= 1.0
-        false => Error(message = IncompatibleLayout(detail = "A limiter applies one gain per sample under a ceiling above 0 up to 1."))
-        true => Success(value = mapList (toList (range (0, length side)), \index => DynamicsMath::limitedSample (listGet side index ?: 0.0, listGet gains index ?: 1.0, ceiling)))
+    export applied (side, gains, ceiling) =
+        if length side == length gains && ceiling > 0.0 && ceiling <= 1.0 => Success(value = Sequences::tabulate (length side, \index => DynamicsMath::limitedSample (listGet side index ?: 0.0, listGet gains index ?: 1.0, ceiling)))
+        else Error(message = IncompatibleLayout(detail = "A limiter applies one gain per sample under a ceiling above 0 up to 1."))
 
     half = 12
 
@@ -151,13 +138,13 @@ module Limiters
 
     streamBlockWhy = "A streaming limiter block needs aligned finite channels matching the stream channel count."
 
-    ones count = mapList (toList (range (0, count)), \_ => 1.0)
+    ones count = Sequences::tabulate (count, \_ => 1.0)
 
     shiftOut (buf, value) = match buf
         [] => { out = value, buf = [] }
         [oldest, ...rest] => { out = oldest, buf = listAppend rest value }
 
-    firBetween (buf, row) = foldList (toList (range (0, taps)), 0.0, \(sum, i) => DynamicsMath::accumulated (sum, listGet row i ?: 0.0, listGet buf (taps - 1 - i) ?: 0.0))
+    firBetween (buf, row) = Sequences::foldRange (taps, 0.0, \(sum, i) => DynamicsMath::accumulated (sum, listGet row i ?: 0.0, listGet buf (taps - 1 - i) ?: 0.0))
 
     firPeak (rows, buf) = foldList (rows, abs (listGet buf (taps - 1 - half) ?: 0.0), \(high, row) => DynamicsMath::truePeak (high, firBetween (buf, row)))
 
@@ -168,7 +155,7 @@ module Limiters
         { fir = nextFir, delay = del.buf, delayed = del.out, peak = firPeak (rows, nextFir) }
 
     stepStream (prior, samples) =
-        stepped = mapList (toList (range (0, prior.channels)), \k => advanceChannel (prior.rows, listGet prior.firBufs k ?: [], listGet prior.delayBufs k ?: [], listGet samples k ?: 0.0))
+        stepped = Sequences::tabulate (prior.channels, \k => advanceChannel (prior.rows, listGet prior.firBufs k ?: [], listGet prior.delayBufs k ?: [], listGet samples k ?: 0.0))
         framePeak = foldList (stepped, 0.0, \(high, c) => TableMath::larger (high, c.peak))
         req = DynamicsMath::required (framePeak, prior.ceiling)
         nextHold = (shiftOut (prior.holdBuf, req)).buf
@@ -190,53 +177,41 @@ module Limiters
         [DAW-DYNAMICS] [SYNTH-DYNAMICS-LIMITER].
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => Limiters::streamLatency (48000.0, 5.0))} ${arithmetic (\() => Limiters::streamLatency (48000.0, 0.0))}"
+    print "${Outcomes::exact (\() => Limiters::streamLatency (48000.0, 5.0))} ${Outcomes::exact (\() => Limiters::streamLatency (48000.0, 0.0))}"
     ```
     ```output
     Success(251) Error(InvalidConfiguration { detail: "Limiter latency needs a rate of 8 to 384 kHz and a lookahead of 0.1 to 20 ms." })
     ```
     *)
-    export streamLatency (rate, milliseconds) = match validRateLookahead (rate, milliseconds)
-        false => Error(message = InvalidConfiguration(detail = latencyWhy))
-        true => Outcomes::whole (DynamicsMath::lookahead (milliseconds, rate), \block => Success(value = half + block - 1))
+    export streamLatency (rate, milliseconds) =
+        if validRateLookahead (rate, milliseconds) => Outcomes::whole (DynamicsMath::lookahead (milliseconds, rate), \block => Success(value = half + block - 1))
+        else Error(message = InvalidConfiguration(detail = latencyWhy))
 
     (** Silent initial state for a causal streaming 16× true-peak lookahead brick-wall limiter [DAW-DYNAMICS] [SYNTH-DYNAMICS-LIMITER].
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => Outcomes::carried (Limiters::streamInitial (2, 48000.0, 0.9, 1.0, 0.1), \st => Success(value = st.block)))}"
+    print "${Outcomes::exact (\() => andThen (Limiters::streamInitial (2, 48000.0, 0.9, 1.0, 0.1), \st => Success(value = st.block)))}"
     ```
     ```output
     Success(48)
     ```
     *)
-    export streamInitial (channelCount, rate, ceiling, milliseconds, release) = match channelCount >= 1 && validParams (rate, ceiling, milliseconds, release)
-        false => Error(message = InvalidConfiguration(detail = streamWhy))
-        true => Outcomes::whole (DynamicsMath::lookahead (milliseconds, rate), \block =>
-            Success(value = { rows = prototype (), block = block, releaseCoeff = DynamicsMath::coefficient (release, rate), slowCoeff = DynamicsMath::coefficient (release * 10.0, rate), channels = channelCount, ceiling = ceiling, firBufs = mapList (toList (range (0, channelCount)), \_ => Sequences::zeros taps), delayBufs = mapList (toList (range (0, channelCount)), \_ => Sequences::zeros (block - 1)), holdBuf = ones block, avgBuf = ones block, avg = 1.0, fast = 1.0, slow = 1.0 }))
+    export streamInitial (channelCount, rate, ceiling, milliseconds, release) =
+        if channelCount >= 1 && validParams (rate, ceiling, milliseconds, release) => Outcomes::whole (DynamicsMath::lookahead (milliseconds, rate), \block =>
+            Success(value = { rows = prototype (), block = block, releaseCoeff = DynamicsMath::coefficient (release, rate), slowCoeff = DynamicsMath::coefficient (release * 10.0, rate), channels = channelCount, ceiling = ceiling, firBufs = Sequences::tabulate (channelCount, \_ => Sequences::zeros taps), delayBufs = Sequences::tabulate (channelCount, \_ => Sequences::zeros (block - 1)), holdBuf = ones block, avgBuf = ones block, avg = 1.0, fast = 1.0, slow = 1.0 }))
+        else Error(message = InvalidConfiguration(detail = streamWhy))
 
     (** Stream one multichannel block through a causal 16× true-peak lookahead limiter, returning `{ channels, gains, next }`
         bit-identical across arbitrary block splits with declared latency `streamLatency` and zero overshoot past `ceiling`
         [DAW-DYNAMICS] [SYNTH-DYNAMICS-LIMITER].
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => Outcomes::carried (Limiters::streamInitial (1, 48000.0, 0.9, 0.1, 0.1), \st => Outcomes::carried (Limiters::streamBlock ([[0.0, 0.0]], st), \r => Success(value = r.channels))))}"
+    print "${Outcomes::exact (\() => andThen (Limiters::streamInitial (1, 48000.0, 0.9, 0.1, 0.1), \st => andThen (Limiters::streamBlock ([[0.0, 0.0]], st), \r => Success(value = r.channels))))}"
     ```
     ```output
     Success([[0.0, 0.0]])
     ```
     *)
-    export streamBlock (channels, prior) = match validStreamBlock (channels, prior)
-        false => Error(message = IncompatibleLayout(detail = streamBlockWhy))
-        true => Channels::finite (channels, \() => runStreamBlock (channels, prior))
+    export streamBlock (channels, prior) =
+        if validStreamBlock (channels, prior) => Channels::finite (channels, \() => runStreamBlock (channels, prior))
+        else Error(message = IncompatibleLayout(detail = streamBlockWhy))

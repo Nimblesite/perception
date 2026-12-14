@@ -11,11 +11,7 @@ module PatchVoices
     ok value = Success(value = value)
 
     (** A synth refusal as the sentence the song shows: the boundary from `synth::Fault` to the project's text errors. *)
-    export told outcome = match outcome
-        Error fault => Error(message = synth::Faults::detail fault)
-        Success value => Success(value = value)
-
-    chained (outcome, step) = synth::Outcomes::carried (outcome, \value => step value)
+    export told outcome = mapError (outcome, synth::Faults::detail)
 
     counted (items, keep) = length (filterList (items, keep))
 
@@ -30,15 +26,15 @@ module PatchVoices
     option (item, key, fallback) = match filterList (item.settings, \setting => setting.key == key)
         [] => ok fallback
         [setting] => match floatToInt setting.value
-            Success whole => match setting.follow == Constant && toFloat whole == setting.value
-                true => ok whole
-                false => Error(message = "It needs a whole constant for ${key}.")
+            Success whole =>
+                if setting.follow == Constant && toFloat whole == setting.value => ok whole
+                else Error(message = "It needs a whole constant for ${key}.")
             Error _ => Error(message = "It needs an integer for ${key}.")
         _ => Error(message = "It sets ${key} twice.")
 
-    classic (size, count) = match count > 0 && count <= 256 && count <= intDiv size 4
-        true => told (synth::Wavetables::classic (size, count))
-        false => Error(message = "The wavetable harmonic count is outside the table's bounds.")
+    classic (size, count) =
+        if count > 0 && count <= 256 && count <= intDiv size 4 => told (synth::Wavetables::classic (size, count))
+        else Error(message = "The wavetable harmonic count is outside the table's bounds.")
 
     tableSize item = ui::Pick::either (item.size == 0, 1024, item.size)
 
@@ -47,7 +43,9 @@ module PatchVoices
 
     tableNode item =
         size = tableSize item
-        chained (option (item, "harmonics", 128), \count => chained (classic (size, count), \table => ok (tabled (item, table))))
+        use count <- andThen (option (item, "harmonics", 128))
+        use table <- andThen (classic (size, count))
+        ok (tabled (item, table))
 
     pureKinds = ["exciter", "sine", "additive", "operator", "bowed", "lfo", "envelope", "resonator", "modal", "waveguide", "strikeComb", "fractionalDelay", "lossFilter", "allpass", "modulatedLowpass", "lowpass", "shaper", "shifter", "pitchShifter", "reverb", "smoother", "panner", "midiNote", "stereo", "downmix", "stereoOutput", "stereoModulatedGain", "gain", "modulatedGain", "mixer", "delay", "output"]
 
@@ -84,36 +82,36 @@ module PatchVoices
         "stereoModulatedGain" => synth::Components::modulatedGain (id, 2, 1.0)
         "gain" => synth::Components::gain (id, 1.0)
         "modulatedGain" => synth::Components::modulatedGain (id, 1, 1.0)
-        "mixer" => match sz == 0
-            true => synth::Components::mixer id
-            false => synth::Components::mix (id, sz, 1.0, 1.0)
+        "mixer" => if sz == 0 => synth::Components::mixer id else synth::Components::mix (id, sz, 1.0, 1.0)
         "delay" => synth::Components::delay (id, sz)
         _ => synth::Components::output id
 
     // [SYNTH-GRAPH-CHANNELS] Each output's channelN constant selects an input, or -1 for silence.
-    mapped (item, count) = match synth::Graphs::channelCount count
-        false => Error(message = "A channel route needs an output for each entry in its map.")
-        true => chained (foldList (toList (range (0, count)), ok [], \(result, i) =>
-            chained (result, \entries => chained (option (item, "channel${i}", -2), \entry =>
-                match entry >= -1 && entry < item.size
-                    true => ok (listAppend entries entry)
-                    false => Error(message = "Route output ${i} names a missing input channel.")))), \entries => ok (synth::Components::routeChannels (item.identity, item.size, entries)))
+    mappedEntry (item, i) =
+        use entry <- andThen (option (item, "channel${i}", -2))
+        if entry >= -1 && entry < item.size => ok entry else Error(message = "Route output ${i} names a missing input channel.")
 
-    channels item = match synth::Graphs::channelCount item.size
-        false => Error(message = "The graph cannot prepare a port with ${item.size} channels.")
-        true => match item.component
+    mapped (item, count) =
+        if !(synth::Graphs::channelCount count) => Error(message = "A channel route needs an output for each entry in its map.")
+        else
+            use entries <- andThen (synth::Outcomes::every (toList (range (0, count)), \i => mappedEntry (item, i)))
+            ok (synth::Components::routeChannels (item.identity, item.size, entries))
+
+    channels item =
+        if synth::Graphs::channelCount item.size => match item.component
             "split" => ok (synth::Components::split (item.identity, item.size))
             "join" => ok (synth::Components::join (item.identity, item.size))
             _ => mapped (item, length item.settings)
+        else Error(message = "The graph cannot prepare a port with ${item.size} channels.")
 
     midiOscillator identity =
         oscillator = synth::Components::sine (identity, 440.0)
         ok (oscillator(inputs = [synth::Port(name = "notes", rate = synth::Events, channels = 1, unit = synth::Notes)]))
 
     // [SYNTH-FORMULA-NOTES] A saved melody keeps its formula in the asset; one that no longer parses is refused.
-    formulated item = match synth::Formulas::parse item.asset
-        Error why => Error(message = synth::Faults::detail why)
-        Success _ => ok (synth::Components::formulaMelody (item.identity, item.asset))
+    formulated item =
+        use _ <- andThen (told (synth::Formulas::parse item.asset))
+        ok (synth::Components::formulaMelody (item.identity, item.asset))
 
     made item = match item.component
         "vst3" => synth::PluginDocuments::restored (item.identity, item.asset)
@@ -122,13 +120,17 @@ module PatchVoices
         "route" => channels item
         "midiOscillator" => midiOscillator item.identity
         "formulaNotes" => formulated item
-        "sample" => chained (sampled item.asset, \resource => ok (synth::Components::samplePlayer (item.identity, resource)))
+        "sample" =>
+            use resource <- andThen (sampled item.asset)
+            ok (synth::Components::samplePlayer (item.identity, resource))
         "grainCloud" => grained item
         "wavetable" => tableNode item
-        "spectral" => chained (option (item, "hop", intDiv item.size 4), \hop => ok (synth::Components::spectral (item.identity, item.size, hop, 0.0)))
-        other => match ui::Lists::any (pureKinds, \k => k == other)
-            false => Error(message = "Unknown module \"${other}\".")
-            true => ok (pureSource (other, item.identity, item.size, item.seed))
+        "spectral" =>
+            use hop <- andThen (option (item, "hop", intDiv item.size 4))
+            ok (synth::Components::spectral (item.identity, item.size, hop, 0.0))
+        other =>
+            if ui::Lists::any (pureKinds, \k => k == other) => ok (pureSource (other, item.identity, item.size, item.seed))
+            else Error(message = "Unknown module \"${other}\".")
 
     (** The built-in sample's name; an imported sample is named by its file path. *)
     export builtinName = "Built-in harmonic sample"
@@ -137,31 +139,26 @@ module PatchVoices
     export builtinSample () = synth::SampleResource(name = builtinName, sampleRate = 48000, sourceChannels = 1, rootFrequency = 46.875, samples = mapList (toList (range (0, 1024)), \index => ArrangeMath::grainSample (toFloat index)))
 
     // A grain cloud's room: 16 grains unless the project gives a size.
-    room size = match size == 0
-        true => grainRoom
-        false => size
+    room size = if size == 0 => grainRoom else size
 
     // Grain clouds hold up to 16 grains unless the project gives a size.
     grainRoom = 16
 
-    decoded (path, size, bytes) = match length bytes == size
-        false => Error(message = "The file size changed during import.")
-        true => told (synth::SampleResources::decodeWave (path, 60.0, bytes))
+    decoded (path, size, bytes) =
+        if length bytes == size => told (synth::SampleResources::decodeWave (path, 60.0, bytes))
+        else Error(message = "The file size changed during import.")
 
     (** The sample a grain cloud plays: the WAV at `path` (1–8 MiB, named by its path), or the built-in one for "". *)
-    export sampled path = match path == ""
-        true => ok (builtinSample ())
-        false => fromFile (located path)
+    export sampled path = if path == "" => ok (builtinSample ()) else fromFile (located path)
 
     (** `path` as given when a file is there, else from the repository root: a song names its samples from the repository, wherever Perception Studio or its suite was launched from (#370). *)
-    located path = match (kindOf path ?: "other") == "file"
-        true => path
-        false => signalflow::Repository::path path
+    located path = if (kindOf path ?: "other") == "file" => path else signalflow::Repository::path path
 
-    fromFile path = match fileSize path
-        Error why => Error(message = why)
-        Success size => chained (Projects::limited (size, 12, 8388608, "Choose a WAV file between 12 bytes and 8 MiB."), \within =>
-            chained (readFileBytes (path, 0, satAdd within 1), \bytes => decoded (path, within, bytes)))
+    fromFile path =
+        use size <- andThen (fileSize path)
+        use within <- andThen (Projects::limited (size, 12, 8388608, "Choose a WAV file between 12 bytes and 8 MiB."))
+        use bytes <- andThen (readFileBytes (path, 0, satAdd within 1))
+        decoded (path, within, bytes)
 
     (** The last part of a path: what Perception Studio shows for an imported sample. *)
     export fileName path = foldList (split (replace path "\\" "/" ?: path) "/" ?: [path], path, \(_, part) => part)
@@ -169,7 +166,9 @@ module PatchVoices
     // The item's grain cloud over `resource`, in its room and with its seed.
     cloud (item, resource) = synth::Components::granular (item.identity, resource, room item.size, item.seed)
 
-    grained item = chained (sampled item.asset, \resource => ok (cloud (item, resource)))
+    grained item =
+        use resource <- andThen (sampled item.asset)
+        ok (cloud (item, resource))
 
     known (n, setting) = counted (n.parameters, \p => p.key == setting.key) == 1
 
@@ -189,17 +188,20 @@ module PatchVoices
     // [DAW-TRANSPORT-REFUSAL] A module that cannot be built or tuned names itself: by its card's name once it
     // exists, else by the component the project asks for.
     (** An outcome whose fault names the track or module it came from. *)
-    export named (label, outcome) = match outcome
-        Error why => Error(message = "${label}: ${why}")
-        Success value => Success(value = value)
+    export named (label, outcome) = mapError (outcome, \why => "${label}: ${why}")
 
-    nodeAdded (note, outcome, item, make) = chained (outcome, \nodes => chained (named ("${item.component} ${item.identity}", make item), \n =>
-        chained (named ("${synth::Descriptors::title n.processor} ${n.identity}", placed (note, item, n)), \tuned => ok (listAppend nodes tuned))))
+    nodeBuilt (note, item, make) =
+        use n <- andThen (named ("${item.component} ${item.identity}", make item))
+        named ("${synth::Descriptors::title n.processor} ${n.identity}", placed (note, item, n))
 
     cabled routing = mapList (routing.cables, \cable => synth::Components::route (cable.source, cable.outlet, cable.destination, cable.inlet))
 
     (** Capture one mono output directly, keeping oscillator and feedback state between blocks. *)
-    export dryBlock (plan, rate, controls, current, count, sink) = told (synth::Outcomes::carried (synth::Renderer::taps (plan, rate, controls, current.audio, count, [sink]), \next => synth::Timelines::extended (current, next)))
+    export dryBlock (plan, rate, controls, current, count, sink) =
+        outcome =
+            use next <- andThen (synth::Renderer::taps (plan, rate, controls, current.audio, count, [sink]))
+            synth::Timelines::extended (current, next)
+        told outcome
 
     // The scheduler carries state across every block, including the final partial block.
     (** Partition a note into bounded DSP blocks. *)
@@ -216,7 +218,9 @@ module PatchVoices
         synth::Invalid fault => Error(message = "The routing is not a valid graph: ${fault}.")
         synth::Valid graph => ok graph
 
-    assembled (note, routing, make) = chained (foldList (routing.nodes, ok [], \(outcome, item) => nodeAdded (note, outcome, item, make)), \nodes => graphed (nodes, cabled routing, mapList (routing.modulations, modulation)))
+    assembled (note, routing, make) =
+        use nodes <- andThen (synth::Outcomes::every (routing.nodes, \item => nodeBuilt (note, item, make)))
+        graphed (nodes, cabled routing, mapList (routing.modulations, modulation))
 
     (** The routing as one graph, with its settings resolved for this note. *)
     export patched (note, routing) = assembled (note, routing, made)
@@ -224,17 +228,14 @@ module PatchVoices
     sameAsset (item, resource) = item.asset == resource.name || item.asset == "" && resource.name == builtinName
 
     // `n` when the item still plays the previous node's resource; anything else is made anew.
-    kept (item, keeps, n) = match keeps
-        true => ok n
-        false => made item
+    kept (item, keeps, n) = if keeps => ok n else made item
 
     // A retained table keeps its harmonics; another count is a new table.
-    reharmonised (item, table) = match item.component == "wavetable" && tableSize item == table.size
-        true => chained (option (item, "harmonics", 128), \count =>
-            match count == table.harmonics
-                true => ok (tabled (item, table))
-                false => made item)
-        false => made item
+    reharmonised (item, table) =
+        if !(item.component == "wavetable" && tableSize item == table.size) => made item
+        else
+            use count <- andThen (option (item, "harmonics", 128))
+            if count == table.harmonics => ok (tabled (item, table)) else made item
 
     reused (item, previous) = match previous.processor
         synth::TableOscillator table => reharmonised (item, table)
@@ -259,9 +260,8 @@ module PatchVoices
         roots = listConcat (mapList (filterList (graph.nodes, \n => n.processor == synth::Sink), \n => n.identity)) taps
         ids = synth::Graphs::inputAncestors (listConcat graph.cables (mapList (graph.modulations, linked)), roots)
         cables = filterList (graph.cables, \c => mapContains ids (toString c.source) && mapContains ids (toString c.destination))
-        match length cables == 0
-            true => Error(message = "The routing has nothing wired to its output.")
-            false => graphed (within (ids, graph.nodes, \n => n.identity), cables, within (ids, graph.modulations, \m => m.destination))
+        if length cables == 0 => Error(message = "The routing has nothing wired to its output.")
+        else graphed (within (ids, graph.nodes, \n => n.identity), cables, within (ids, graph.modulations, \m => m.destination))
 
     // [DAW-MODULATORS] A modulator is heard through the dial it moves.
     linked m = synth::Cable(source = m.source, outlet = m.outlet, destination = m.destination, inlet = -1)
@@ -273,9 +273,7 @@ module PatchVoices
 
     grounds (graph, quiet, n) = mapList (filterList (toList (range (0, length n.inputs)), \index => unplugged (graph, n, index)), \index => synth::Components::route (quiet, 0, n.identity, index))
 
-    above (top, n) = match n.identity > top
-        true => n.identity
-        false => top
+    above (top, n) = if n.identity > top => n.identity else top
 
     // [DAW-PATCH-HEARD] An input left unplugged hears silence: one still oscillator (0 Hz, so every sample is 0)
     // feeds every such input. A patch being rewired keeps playing what is wired, and one whose output has
@@ -291,6 +289,6 @@ module PatchVoices
     stage value = value >= 0.001 && value <= 10.0
 
     (** A routing whose gate can play: attack and release are 0.001–10 s. *)
-    export enveloped routing = match stage routing.attack && stage routing.release
-        false => Error(message = "A routing's attack and release must be 0.001 to 10 s.")
-        true => ok routing
+    export enveloped routing =
+        if stage routing.attack && stage routing.release => ok routing
+        else Error(message = "A routing's attack and release must be 0.001 to 10 s.")

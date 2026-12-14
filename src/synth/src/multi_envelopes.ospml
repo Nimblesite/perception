@@ -25,7 +25,7 @@ module MultiEnvelopes
 
     validLoop c = (c.loopStart == -1 && c.loopEnd == -1) || (c.loopStart >= 0 && c.loopStart <= c.loopEnd && c.loopEnd <= c.sustain && loopDuration (c.segments, c.loopStart, c.loopEnd) > 0.0)
 
-    valid c = Ranges::audioRate c.sampleRate && length c.segments >= 1 && length c.segments <= 32 && c.sustain >= 0 && c.sustain < length c.segments && foldList (c.segments, true, \(ok, seg) => ok && validSeg seg) && validLoop c
+    valid c = Ranges::audioRate c.sampleRate && Ranges::within (length c.segments, 1, 32) && c.sustain >= 0 && c.sustain < length c.segments && foldList (c.segments, true, \(ok, seg) => ok && validSeg seg) && validLoop c
 
     validHeld (c, held) = held.segment >= 0 && held.segment < length c.segments && held.elapsed >= 0.0 && Ranges::within (held.from, 0.0, 1.0) && Ranges::within (held.level, 0.0, 1.0)
 
@@ -53,53 +53,45 @@ module MultiEnvelopes
     true true 1 0.5
     ```
     *)
-    export noteOff (c, held) = match !held.active || held.released
-        true => held
-        false => match satAdd c.sustain 1 < length c.segments
-            true => { active = true, released = true, segment = satAdd c.sustain 1, elapsed = 0.0, from = held.level, level = held.level }
-            false => initial ()
+    export noteOff (c, held) =
+        if !held.active || held.released => held
+        else if satAdd c.sustain 1 < length c.segments => { active = true, released = true, segment = satAdd c.sustain 1, elapsed = 0.0, from = held.level, level = held.level }
+        else initial ()
 
     shaped (from, seg, progress) =
         t = FitMath::clip (progress, 0.0, 1.0)
         from + (seg.target - from) * pow (t, pow (4.0, seg.curve))
 
     // Advance past a finished segment: loop if at loopEnd while held, hold at sustain, advance, or finish.
-    finished (c, held, seg) = match !held.released && c.loopStart >= 0 && held.segment == c.loopEnd
-        true => { active = true, released = false, segment = c.loopStart, elapsed = 0.0, from = seg.target, level = seg.target }
-        false => match !held.released && held.segment == c.sustain
-            true => { active = true, released = false, segment = held.segment, elapsed = seg.duration, from = held.from, level = seg.target }
-            false => match satAdd held.segment 1 < length c.segments
-                true => { active = true, released = held.released, segment = satAdd held.segment 1, elapsed = 0.0, from = seg.target, level = seg.target }
-                false => { active = false, released = false, segment = 0, elapsed = 0.0, from = 0.0, level = seg.target }
+    finished (c, held, seg) =
+        if !held.released && c.loopStart >= 0 && held.segment == c.loopEnd => { active = true, released = false, segment = c.loopStart, elapsed = 0.0, from = seg.target, level = seg.target }
+        else if !held.released && held.segment == c.sustain => { active = true, released = false, segment = held.segment, elapsed = seg.duration, from = held.from, level = seg.target }
+        else if satAdd held.segment 1 < length c.segments => { active = true, released = held.released, segment = satAdd held.segment 1, elapsed = 0.0, from = seg.target, level = seg.target }
+        else { active = false, released = false, segment = 0, elapsed = 0.0, from = 0.0, level = seg.target }
 
     // Skip zero-duration segments up to `budget` hops so instant stages settle in the same sample.
-    settle (c, held, budget) = match !held.active || budget <= 0
-        true => held
-        false =>
+    settle (c, held, budget) =
+        if !held.active || budget <= 0 => held
+        else
             seg = listGet c.segments held.segment ?: { target = 0.0, duration = 0.0, curve = 0.0 }
-            match seg.duration <= 0.0
-                false => held
-                true => match !held.released && held.segment == c.sustain && c.loopStart < 0
-                    true => { active = true, released = false, segment = held.segment, elapsed = 0.0, from = seg.target, level = seg.target }
-                    false => settle (c, finished (c, held, seg), satSub budget 1)
+            if !(seg.duration <= 0.0) => held
+            else if !held.released && held.segment == c.sustain && c.loopStart < 0 => { active = true, released = false, segment = held.segment, elapsed = 0.0, from = seg.target, level = seg.target }
+            else settle (c, finished (c, held, seg), satSub budget 1)
 
     advanceOne (c, prior, dt) =
         ready = settle (c, prior, length c.segments)
-        match ready.active
-            false => ready
-            true =>
-                seg = listGet c.segments ready.segment ?: { target = 0.0, duration = 0.0, curve = 0.0 }
-                match !ready.released && ready.segment == c.sustain && c.loopStart < 0 && ready.elapsed >= seg.duration
-                    true => ready(level = seg.target)
-                    false =>
-                        nextTime = ready.elapsed + dt
-                        match nextTime >= seg.duration
-                            true => finished (c, ready, seg)
-                            false => ready(elapsed = nextTime, level = shaped (ready.from, seg, floatDiv (nextTime, seg.duration)))
+        if !ready.active => ready
+        else
+            seg = listGet c.segments ready.segment ?: { target = 0.0, duration = 0.0, curve = 0.0 }
+            if !ready.released && ready.segment == c.sustain && c.loopStart < 0 && ready.elapsed >= seg.duration => ready(level = seg.target)
+            else
+                nextTime = ready.elapsed + dt
+                if nextTime >= seg.duration => finished (c, ready, seg)
+                else ready(elapsed = nextTime, level = shaped (ready.from, seg, floatDiv (nextTime, seg.duration)))
 
     renderBlock (count, held, c) =
         dt = floatDiv (1.0, c.sampleRate)
-        done = foldList (toList (range (0, count)), { held = held, control = [] }, \(acc, _) =>
+        done = Sequences::foldRange (count, { held = held, control = [] }, \(acc, _) =>
             moved = advanceOne (c, acc.held, dt)
             { held = moved, control = listPrepend acc.control moved.level })
         { control = listReverse done.control, next = done.held }
@@ -108,17 +100,13 @@ module MultiEnvelopes
         for the next block [DAW-MODULATORS].
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
     c = { sampleRate = 48000.0, segments = [{ target = 1.0, duration = 0.0, curve = 0.0 }, { target = 0.0, duration = 0.1, curve = 0.0 }], sustain = 0, loopStart = -1, loopEnd = -1 }
-    print "${arithmetic (\() => Outcomes::carried (MultiEnvelopes::block (2, MultiEnvelopes::noteOn (MultiEnvelopes::initial ()), c), \r => Success(value = r.control)))}"
+    print "${andThen (MultiEnvelopes::block (2, MultiEnvelopes::noteOn (MultiEnvelopes::initial ()), c), \r => Success(value = r.control))}"
     ```
     ```output
     Success([1.0, 1.0])
     ```
     *)
-    export block (count, held, c) = match count >= 0 && valid c && validHeld (c, held)
-        false => Error(message = InvalidConfiguration(detail = why))
-        true => Success(value = renderBlock (count, held, c))
+    export block (count, held, c) =
+        if count >= 0 && valid c && validHeld (c, held) => Success(value = renderBlock (count, held, c))
+        else Error(message = InvalidConfiguration(detail = why))

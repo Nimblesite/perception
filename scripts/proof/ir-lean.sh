@@ -7,6 +7,7 @@
 # Usage: OSPREY_BIN=<osprey> scripts/proof/ir-lean.sh. Needs Lean (elan), LLVM's mlir-translate/mlir-opt, clang, node.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
+. "$root/scripts/platform.sh"
 : "${OSPREY_BIN:?the released compiler}"
 out="$root/target/proof/ir-lean"
 tag=$(tr -d '[:space:]' < "$root/scripts/osprey-version")
@@ -29,7 +30,7 @@ tools="$kit/src/toolchain/benchmarks/proof/tools"
 lean_path=$(cd "$tools" && lake env printenv LEAN_PATH)
 lean_bin=$(cd "$tools" && lake env which lean)
 exporter=$(cd "$tools" && lake env which lean4export)
-lean() { LEAN_PATH="$1:$lean_path" "$lean_bin" --root="$1" -DwarningAsError=true -o "$1/$2.olean" "$1/$2.lean"; }
+lean() { LEAN_PATH=$(search_path "$1" "$lean_path") "$lean_bin" --root="$1" -DwarningAsError=true -o "$1/$2.olean" "$1/$2.lean"; }
 
 # Extract one compiled function (module and name hex-mangled) into its own standalone LLVM module.
 extract_ir() {
@@ -62,13 +63,13 @@ verify_ir_function() {
     lean "$work/emitted" "$proof_mod"
     for theorem in "$@"; do
         local name="$proof_mod.$theorem"
-        LEAN_PATH="$work/emitted:$lean_path" "$exporter" "$proof_mod" -- "$name" > "$work/emitted/$theorem.ndjson"
+        LEAN_PATH=$(search_path "$work/emitted" "$lean_path") "$exporter" "$proof_mod" -- "$name" > "$work/emitted/$theorem.ndjson"
         for backend in gc arc wasm; do
             local result
             if [ "$backend" = wasm ]; then
                 result=$(printf '%s\t%s\n' "$theorem.ndjson" "$name" | node --stack-size=4096 "$checker" "$out/kernel/check-batch.wasm" "$work/emitted")
             else
-                result=$(printf '%s\t%s\n' "$work/emitted/$theorem.ndjson" "$name" | "$out/kernel/check-batch.$backend")
+                result=$(printf '%s\t%s\n' "$work/emitted/$theorem.ndjson" "$name" | "$out/kernel/check-batch.$backend$exe")
             fi
             echo "$backend $result"
             test "$result" = "PASS $name | axioms: none"

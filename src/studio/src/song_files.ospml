@@ -13,14 +13,20 @@ module SongFiles
         "Struck" => Success(value = Struck)
         other => Error(message = "A setting's follow must be Constant, Pitched or Struck, not \"${other}\".")
 
-    setting doc = synth::Outcomes::carried (follow (ui::Doc::text (doc, "follow")), \how => Success(value = ProjectCodec::readSetting (doc, how)))
+    setting doc =
+        use how <- andThen (follow (ui::Doc::text (doc, "follow")))
+        Success(value = ProjectCodec::readSetting (doc, how))
 
-    node doc = synth::Outcomes::carried (folded (doc, "settings", setting), \settings => Success(value = ProjectCodec::readPatchNode (doc, settings)))
+    node doc =
+        use settings <- andThen (folded (doc, "settings", setting))
+        Success(value = ProjectCodec::readPatchNode (doc, settings))
 
     each (doc, key, read) = mapList (ui::Doc::fieldItems (doc, key), read)
 
     // A routing must carry a playable gate; a missing `routing`, `attack` or `release` reads as 0 and is refused here.
-    routing doc = synth::Outcomes::carried (folded (doc, "nodes", node), \nodes => PatchVoices::enveloped (ProjectCodec::readRouting (doc, nodes, each (doc, "cables", ProjectCodec::readPatchCable), each (doc, "modulations", ProjectCodec::readPatchModulation))))
+    routing doc =
+        use nodes <- andThen (folded (doc, "nodes", node))
+        PatchVoices::enveloped (ProjectCodec::readRouting (doc, nodes, each (doc, "cables", ProjectCodec::readPatchCable), each (doc, "modulations", ProjectCodec::readPatchModulation)))
 
     instrument doc = match ui::Doc::text (doc, "kind")
         "PluckInstrument" => Success(value = ProjectCodec::readPluckInstrument doc)
@@ -29,60 +35,56 @@ module SongFiles
         "MalletInstrument" => Success(value = ProjectCodec::readMalletInstrument doc)
         "OperatorInstrument" => Success(value = ProjectCodec::readOperatorInstrument (ProjectCodec::readTone (ui::Doc::field (doc, "tone"))))
         "DrumInstrument" => Success(value = ProjectCodec::readDrumInstrument (ProjectCodec::readHit (ui::Doc::field (doc, "hit"))))
-        "PatchInstrument" => synth::Outcomes::carried (routing (ui::Doc::field (doc, "routing")), \routed => Success(value = ProjectCodec::readPatchInstrument routed))
+        "PatchInstrument" =>
+            use routed <- andThen (routing (ui::Doc::field (doc, "routing")))
+            Success(value = ProjectCodec::readPatchInstrument routed)
         other => Error(message = "Unknown instrument kind \"${other}\".")
 
-    note doc = match jsonInt (ui::Doc::field (doc, "pitch"))
-        Error _ => Error(message = "A note's pitch must be a whole MIDI number.")
-        Success _ => Success(value = ProjectCodec::readNote doc)
+    note doc =
+        use _ <- andThen (mapError (jsonInt (ui::Doc::field (doc, "pitch")), \_ => "A note's pitch must be a whole MIDI number."))
+        Success(value = ProjectCodec::readNote doc)
 
-    appended (carry, decoded) = match carry
-        Error why => Error(message = why)
-        Success kept => synth::Outcomes::carried (decoded, \next => Success(value = listAppend kept next))
-
-    folded (doc, key, read) = foldList (ui::Doc::fieldItems (doc, key), Success(value = []), \(carry, item) => appended (carry, read item))
-
-    failed (doc, why) = Error(message = "${ui::Doc::text (doc, "name")}: ${why}")
+    folded (doc, key, read) = synth::Outcomes::every (ui::Doc::fieldItems (doc, key), read)
 
     position doc = match jsonInt (ui::Doc::field (doc, "layoutNode"))
-        Success id => match id >= 0 && synth::PluginDocuments::isNumber (doc, "layoutX") && synth::PluginDocuments::isNumber (doc, "layoutY")
-            true => Success(value = ProjectCodec::readNodePosition doc)
-            false => Error(message = "A node position needs a node identity and numeric layoutX and layoutY.")
+        Success id =>
+            if id >= 0 && synth::PluginDocuments::isNumber (doc, "layoutX") && synth::PluginDocuments::isNumber (doc, "layoutY") => Success(value = ProjectCodec::readNodePosition doc)
+            else Error(message = "A node position needs a node identity and numeric layoutX and layoutY.")
         Error _ => Error(message = "A node position needs a whole layoutNode identity.")
 
-    uniquePositions positions = match foldList (positions, true, \(ok, p) => ok && length (filterList (positions, \other => other.layoutNode == p.layoutNode)) == 1)
-        true => Success(value = positions)
-        false => Error(message = "A patch node has two layout positions.")
+    uniquePositions positions =
+        if foldList (positions, true, \(ok, p) => ok && length (filterList (positions, \other => other.layoutNode == p.layoutNode)) == 1) => Success(value = positions)
+        else Error(message = "A patch node has two layout positions.")
 
     // [DAW-MIX-BUS] A bus with its EQ and compressor.
-    bus doc = match ui::Doc::has (doc, "output") && !synth::PluginDocuments::isText (doc, "output")
-        true => Error(message = "A bus output must be a bus name or the empty Master output.")
-        false => Success(value = ProjectCodec::readBus (doc, ProjectCodec::readEqualiser (ui::Doc::field (doc, "equaliser")), ProjectCodec::readCompressor (ui::Doc::field (doc, "compressor"))))
+    bus doc =
+        if ui::Doc::has (doc, "output") && !synth::PluginDocuments::isText (doc, "output") => Error(message = "A bus output must be a bus name or the empty Master output.")
+        else Success(value = ProjectCodec::readBus (doc, ProjectCodec::readEqualiser (ui::Doc::field (doc, "equaliser")), ProjectCodec::readCompressor (ui::Doc::field (doc, "compressor"))))
 
-    routeSend doc = match jsonInt (ui::Doc::field (doc, "sendId"))
-        Success identity => match jsonInt (ui::Doc::field (doc, "source"))
-            Success source => match jsonInt (ui::Doc::field (doc, "outlet"))
-                Success outlet => match identity >= 0 && source >= 0 && outlet >= 0 && synth::PluginDocuments::isText (doc, "bus") && synth::PluginDocuments::isNumber (doc, "level") && synth::PluginDocuments::isBool (doc, "enabled")
-                    true => Success(value = ProjectCodec::readAudioSend doc)
-                    false => Error(message = "A send needs a bus, level and enabled flag.")
-                Error _ => Error(message = "The send outlet must be a whole number.")
-            Error _ => Error(message = "The send needs a source node identity.")
-        Error _ => Error(message = "The send needs an identity.")
+    routeSend doc =
+        use identity <- andThen (mapError (jsonInt (ui::Doc::field (doc, "sendId")), \_ => "The send needs an identity."))
+        use source <- andThen (mapError (jsonInt (ui::Doc::field (doc, "source")), \_ => "The send needs a source node identity."))
+        use outlet <- andThen (mapError (jsonInt (ui::Doc::field (doc, "outlet")), \_ => "The send outlet must be a whole number."))
+        if identity >= 0 && source >= 0 && outlet >= 0 && synth::PluginDocuments::isText (doc, "bus") && synth::PluginDocuments::isNumber (doc, "level") && synth::PluginDocuments::isBool (doc, "enabled") => Success(value = ProjectCodec::readAudioSend doc)
+        else Error(message = "A send needs a bus, level and enabled flag.")
 
-    sends doc = match ui::Doc::has (doc, "sends") && !synth::PluginDocuments::isKind (doc, "sends", "list")
-        true => Error(message = "A track’s sends must be a list.")
-        false => folded (doc, "sends", routeSend)
+    sends doc =
+        if ui::Doc::has (doc, "sends") && !synth::PluginDocuments::isKind (doc, "sends", "list") => Error(message = "A track’s sends must be a list.")
+        else folded (doc, "sends", routeSend)
 
     // [DAW-PROJECT] A key the project type does not declare is refused, never silently dropped.
     declared (doc, fields) = match listGet (filterList (ui::Doc::keys doc, \key => !ui::Lists::any (fields, \field => field == key))) 0
         Success extra => Error(message = "The song project has no field \"${extra}\".")
         Error _ => Success(value = doc)
 
-    track doc = match synth::Outcomes::carried (declared (doc, ["name", "instrument", "gain", "pan", "bus", "sends", "positions", "notes"]), \checked => instrument (ui::Doc::field (checked, "instrument")))
-        Error why => failed (doc, why)
-        Success sound => match folded (doc, "notes", note)
-            Error why => failed (doc, why)
-            Success notes => synth::Outcomes::carried (synth::Outcomes::carried (folded (doc, "positions", position), uniquePositions), \positions => synth::Outcomes::carried (sends doc, \sends => Success(value = ProjectCodec::readTrack (doc, sound, sends, positions, notes))))
+    track doc =
+        use checked <- andThen (PatchVoices::named (ui::Doc::text (doc, "name"), declared (doc, ["name", "instrument", "gain", "pan", "bus", "sends", "positions", "notes"])))
+        use sound <- andThen (PatchVoices::named (ui::Doc::text (doc, "name"), instrument (ui::Doc::field (checked, "instrument"))))
+        use notes <- andThen (PatchVoices::named (ui::Doc::text (doc, "name"), folded (doc, "notes", note)))
+        use rawPositions <- andThen (folded (doc, "positions", position))
+        use positions <- andThen (uniquePositions rawPositions)
+        use trackSends <- andThen (sends doc)
+        Success(value = ProjectCodec::readTrack (doc, sound, trackSends, positions, notes))
 
     (** Whether `path` can be single-quoted on a command line. *)
     export safe path = contains path "'" == false
@@ -90,9 +92,7 @@ module SongFiles
     arranged (doc, tracks, buses) =
         song = ProjectCodec::readArrangement (doc, buses, tracks)
         keys = ui::Doc::keys doc
-        match !ui::Lists::any (keys, \key => key == "meterTop" || key == "meterBottom")
-            true => song(meterTop = 4, meterBottom = 4)
-            false => song
+        if !ui::Lists::any (keys, \key => key == "meterTop" || key == "meterBottom") => song(meterTop = 4, meterBottom = 4) else song
 
     // Every track name is unique (a sidechain keys on the name), so a bad project is refused on opening, not
     // halfway through a render.
@@ -101,29 +101,33 @@ module SongFiles
         Error _ => opened song
 
     // A project with tracks must be one the renderer can play; a new, empty one still opens and saves.
-    opened song = match Arrangements::validMeter (song.meterTop, song.meterBottom)
-        false => Error(message = "The project time signature is invalid.")
-        true => match song.playhead >= 0.0 && song.endBeat >= 0.0
-            false => Error(message = "The project's playhead and end marker cannot be before the song starts.")
-            true => sized song
+    opened song =
+        if !(Arrangements::validMeter (song.meterTop, song.meterBottom)) => Error(message = "The project time signature is invalid.")
+        else if song.playhead >= 0.0 && song.endBeat >= 0.0 => sized song
+        else Error(message = "The project's playhead and end marker cannot be before the song starts.")
 
     // An empty project is still a project: a JSON value with no tempo and rate (a bare number, a list, `{}`) is refused.
-    sized song = match length song.tracks == 0
-        true => match Arrangements::timed song
-            false => Error(message = "A project needs a tempo of 20 to 400 and a rate of 8000 to 192000.")
-            true => Success(value = song)
-        false => synth::Outcomes::carried (Arrangements::frames song, \_ => Success(value = song))
+    sized song =
+        if length song.tracks == 0 =>
+            if Arrangements::timed song => Success(value = song)
+            else Error(message = "A project needs a tempo of 20 to 400 and a rate of 8000 to 192000.")
+        else
+            use _ <- andThen (Arrangements::frames song)
+            Success(value = song)
 
     (** Decode a song project; malformed JSON, an unknown instrument, a malformed note, a routing without a playable
         gate, a repeated track name, or a tempo, rate or track count the renderer cannot
         play is an error. *)
-    export decode source = match jsonDecode source
-        Error _ => Error(message = "The song project is not valid JSON.")
-        Success doc => synth::Outcomes::carried (declared (doc, ["title", "tempo", "meterTop", "meterBottom", "sampleRate", "playhead", "endBeat", "loops", "buses", "tracks"]), \_ => synth::Outcomes::carried (folded (doc, "tracks", track), \tracks => synth::Outcomes::carried (folded (doc, "buses", bus), \buses => synth::Outcomes::carried (BusPaths::order buses, \_ => synth::Outcomes::carried (SendRenders::project (arranged (doc, tracks, buses)), \song => playable song)))))
+    export decode source =
+        use doc <- andThen (mapError (jsonDecode source, \_ => "The song project is not valid JSON."))
+        use _ <- andThen (declared (doc, ["title", "tempo", "meterTop", "meterBottom", "sampleRate", "playhead", "endBeat", "loops", "buses", "tracks"]))
+        use tracks <- andThen (folded (doc, "tracks", track))
+        use buses <- andThen (folded (doc, "buses", bus))
+        use _ <- andThen (BusPaths::order buses)
+        use song <- andThen (SendRenders::project (arranged (doc, tracks, buses)))
+        playable song
 
-    encoded doc = match jsonEncode doc
-        Error why => Error(message = "The project could not be written as JSON: ${why}")
-        Success text => Success(value = text)
+    encoded doc = mapError (jsonEncode doc, \why => "The project could not be written as JSON: ${why}")
 
     (** Write the complete project as JSON. *)
     export encode arrangement = encoded (ProjectCodec::writeArrangement arrangement)
@@ -151,49 +155,62 @@ module LiveControls
     (** Play opens an empty control channel before it starts the song producer. *)
     export reset (path, focus) = write (path, 1, "${focus}\n")
 
-    version text = match endsWith text "\n"
-        false => Error(message = "Incomplete live control revision.")
-        true => parseInt (trim text)
+    version text = if endsWith text "\n" => parseInt (trim text) else Error(message = "Incomplete live control revision.")
 
     slot (path, revision) = "${path}.${revision % 2}"
 
-    write (path, revision, text) = synth::Outcomes::carried (writeFile (slot (path, revision)) "${revision}\n${text}", \_ => writeFile path "${revision}\n")
+    write (path, revision, text) =
+        use _ <- andThen (writeFile (slot (path, revision)) "${revision}\n${text}")
+        writeFile path "${revision}\n"
 
     (** The slot is complete before its revision is published. A fast drag coalesces to its latest value. *)
     export publish (path, focus) = publishSong (path, focus, perform Signal<Arrangement>.read ())
 
-    publishSong (path, focus, song) = synth::Outcomes::carried (readFile path, \head => synth::Outcomes::carried (version head, \prior =>
-        match prior >= 0 && prior < 9223372036854775807
-            false => Error(message = "Live control revisions are exhausted.")
-            true => synth::Outcomes::carried (SongFiles::encode (settings song), \text => write (path, satAdd prior 1, "${focus}\n${text}"))))
+    publishSong (path, focus, song) =
+        use head <- andThen (readFile path)
+        use prior <- andThen (version head)
+        if !(prior >= 0 && prior < 9223372036854775807) => Error(message = "Live control revisions are exhausted.")
+        else
+            use text <- andThen (SongFiles::encode (settings song))
+            write (path, satAdd prior 1, "${focus}\n${text}")
 
     // The same track retains its excerpt notes when an instrument, fader, pan or send changes.
-    overlay (score, controls) = synth::Outcomes::carried (SendRenders::collect (score.tracks, \prior =>
-        synth::Outcomes::carried (ui::Lists::find (controls.tracks, \t => t.name == prior.name), \track => Success(value = track(notes = prior.notes)))), \tracks => Success(value = score(tracks = tracks, buses = controls.buses)))
+    overlay (score, controls) =
+        use tracks <- andThen (SendRenders::collect (score.tracks, \prior =>
+            use track <- andThen (ui::Lists::find (controls.tracks, \t => t.name == prior.name))
+            Success(value = track(notes = prior.notes))))
+        Success(value = score(tracks = tracks, buses = controls.buses))
 
-    score (stream, body) = match body == ""
-        true => Success(value = stream.controlScore)
-        false => synth::Outcomes::carried (SongFiles::decode body, \controls => overlay (stream.playing.score, controls))
+    score (stream, body) =
+        if body == "" => Success(value = stream.controlScore)
+        else
+            use controls <- andThen (SongFiles::decode body)
+            overlay (stream.playing.score, controls)
 
-    decoded (stream, revision, body) = synth::Outcomes::carried (score (stream, body), \song =>
-        Success(value = stream(controlVersion = revision, controlScore = song)))
+    decoded (stream, revision, body) =
+        use song <- andThen (score (stream, body))
+        Success(value = stream(controlVersion = revision, controlScore = song))
 
-    envelope (stream, revision, text) = synth::Outcomes::carried (indexOf text "\n", \at =>
-        synth::Outcomes::carried (substring text 0 at, \number => synth::Outcomes::carried (parseInt number, \_ =>
-            synth::Outcomes::carried (substring text (satAdd at 1) (length text), \body => decoded (stream, revision, body)))))
+    envelope (stream, revision, text) =
+        use at <- andThen (indexOf text "\n")
+        use number <- andThen (substring text 0 at)
+        use _ <- andThen (parseInt (trim number))
+        use body <- andThen (substring text (satAdd at 1) (length text))
+        decoded (stream, revision, body)
 
-    payload (path, stream, revision, head) = synth::Outcomes::carried (readFile (slot (path, revision)), \body =>
-        synth::Outcomes::carried (readFile path, \latest =>
-            match head == latest && startsWith body head
-                false => Success(value = stream)
-                true => synth::Outcomes::carried (substring body (length head) (length body), \text => envelope (stream, revision, text))))
+    payload (path, stream, revision, head) =
+        use body <- andThen (readFile (slot (path, revision)))
+        use latest <- andThen (readFile path)
+        if !(head == latest && startsWith body head) => Success(value = stream)
+        else
+            use text <- andThen (substring body (length head) (length body))
+            envelope (stream, revision, text)
 
     (** A torn or superseded publication waits for the following block; a complete invalid one is an error. *)
-    export receive (path, stream) = match path == ""
-        true => Success(value = stream)
-        false => synth::Outcomes::carried (readFile path, \head =>
+    export receive (path, stream) =
+        if path == "" => Success(value = stream)
+        else
+            use head <- andThen (readFile path)
             match version head
                 Error _ => Success(value = stream)
-                Success revision => match revision > stream.controlVersion
-                    false => Success(value = stream)
-                    true => payload (path, stream, revision, head))
+                Success revision => if revision > stream.controlVersion => payload (path, stream, revision, head) else Success(value = stream)

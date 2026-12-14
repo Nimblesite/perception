@@ -15,12 +15,12 @@ module Compressors
     // One channel's level: its peak and RMS (from its new mean square) blended by `detector`.
     level (square, sample, detector) = DynamicsMath::detected (DynamicsMath::decibels sample, DynamicsMath::rmsLevel square, detector)
 
-    loudest (squares, channels, index, detector) = foldList (toList (range (0, length channels)), -180.0, \(high, k) => DynamicsMath::linked (high, level (listGet squares k ?: 0.0, listGet (listGet channels k ?: []) index ?: 0.0, detector)))
+    loudest (squares, channels, index, detector) = Sequences::foldRange (length channels, -180.0, \(high, k) => DynamicsMath::linked (high, level (listGet squares k ?: 0.0, listGet (listGet channels k ?: []) index ?: 0.0, detector)))
 
     // One frame: every channel's mean square moves on, the loudest asks for its reduction, and a fast and a slow
     // detector chase it; the deeper one wins.
     step (prior, channels, index, c, t) =
-        squares = mapList (toList (range (0, length channels)), \k => DynamicsMath::meanSquare (listGet prior.squares k ?: 0.0, listGet (listGet channels k ?: []) index ?: 0.0, t.window))
+        squares = Sequences::tabulate (length channels, \k => DynamicsMath::meanSquare (listGet prior.squares k ?: 0.0, listGet (listGet channels k ?: []) index ?: 0.0, t.window))
         target = DynamicsMath::reduction (loudest (squares, channels, index, c.detector), c.threshold, c.ratio, c.knee)
         fast = DynamicsMath::smoothed (prior.fast, target, t.attack, t.release)
         slow = DynamicsMath::smoothed (prior.slow, target, t.slowAttack, t.slowRelease)
@@ -31,7 +31,7 @@ module Compressors
     runFrom (channels, held, c) =
         t = times c
         start = { squares = held.squares, fast = held.fast, slow = held.slow, gains = [] }
-        last = foldList (toList (range (0, Channels::frames channels)), start, \(prior, index) => step (prior, channels, index, c, t))
+        last = Sequences::foldRange (Channels::frames channels, start, \(prior, index) => step (prior, channels, index, c, t))
         { gains = listReverse last.gains, next = { squares = last.squares, fast = last.fast, slow = last.slow } }
 
     run (channels, c) = (runFrom (channels, initial (length channels), c)).gains
@@ -48,22 +48,22 @@ module Compressors
     0.0 0.0 2
     ```
     *)
-    export initial count = { squares = mapList (toList (range (0, count)), \_ => 0.0), fast = 0.0, slow = 0.0 }
+    export initial count = { squares = Sequences::tabulate (count, \_ => 0.0), fast = 0.0, slow = 0.0 }
 
     (** Stream one multichannel block from `held`, returning `{ gains, next }` bit-identical across arbitrary
         block splits to running `gains` over the whole buffer [DAW-DYNAMICS].
     # Examples
     ```osprey
     settings = CompressorConfig(sampleRate = 48000.0, threshold = -20.0, ratio = 4.0, knee = 0.0, attack = 0.0, release = 0.1, window = 0.0001, detector = 0.5, makeup = 0.0)
-    print "${Outcomes::carried (Compressors::block ([[0.001], [0.001]], Compressors::initial 2, settings), \r => Success(value = r.gains))}"
+    print "${andThen (Compressors::block ([[0.001], [0.001]], Compressors::initial 2, settings), \r => Success(value = r.gains))}"
     ```
     ```output
     Success([1.0])
     ```
     *)
-    export block (channels, held, c: CompressorConfig) = match valid (channels, c) && validHeld (channels, held)
-        false => Error(message = InvalidConfiguration(detail = why))
-        true => Channels::finite (channels, \() => Success(value = runFrom (channels, held, c)))
+    export block (channels, held, c: CompressorConfig) =
+        if valid (channels, c) && validHeld (channels, held) => Channels::finite (channels, \() => Success(value = runFrom (channels, held, c)))
+        else Error(message = InvalidConfiguration(detail = why))
 
     valid (channels, c) = Channels::aligned channels && Ranges::audioRate c.sampleRate && Ranges::within (c.threshold, -96.0, 0.0) && Ranges::within (c.ratio, 1.0, 100.0) && Ranges::within (c.knee, 0.0, 48.0) && Ranges::within (c.attack, 0.0, 1.0) && Ranges::within (c.release, 0.001, 5.0) && Ranges::within (c.window, 0.0001, 1.0) && Ranges::within (c.detector, 0.0, 1.0) && Ranges::within (c.makeup, 0.0, 1.0)
 
@@ -85,23 +85,19 @@ module Compressors
     export gains (channels, c: CompressorConfig) = Ranges::guard (valid (channels, c), why, \() => Channels::finite (channels, \() => Success(value = run (channels, c))))
 
     // [DAW-DYNAMICS-COMPRESSOR] Sidechain high-pass through the EQ's Butterworth biquad cascade.
-    highPassed (channels, c: CompressorConfig, highPass, slope) = match highPass == 0.0
-        true => Success(value = run (channels, c))
-        false =>
+    highPassed (channels, c: CompressorConfig, highPass, slope) =
+        if highPass == 0.0 => Success(value = run (channels, c))
+        else
             band = EqBand(shape = HighPass, frequency = highPass, gain = 0.0, q = butterworthQ, slope = slope)
-            Outcomes::carried (Equalisers::filtered (channels, c.sampleRate, [band]), \key => Success(value = run (key, c)))
+            andThen (Equalisers::filtered (channels, c.sampleRate, [band]), \key => Success(value = run (key, c)))
 
     (** Linked linear gains from `channels` keyed through a Butterworth high-pass sidechain filter from the EQ's
         biquads at `highPass` Hz and `slope` dB/oct (6 to 48 in steps of 6); `highPass` 0.0 bypasses the filter
         and matches `gains` bit for bit [DAW-DYNAMICS-COMPRESSOR].
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
     settings = CompressorConfig(sampleRate = 48000.0, threshold = -20.0, ratio = 4.0, knee = 0.0, attack = 0.0, release = 0.1, window = 0.0001, detector = 0.5, makeup = 0.0)
-    print "${arithmetic (\() => Compressors::sidechainGains ([[0.001], [0.001]], settings, 120.0, 12))} ${arithmetic (\() => Compressors::sidechainGains ([[0.001]], settings, 5.0, 12))}"
+    print "${Outcomes::exact (\() => Compressors::sidechainGains ([[0.001], [0.001]], settings, 120.0, 12))} ${Outcomes::exact (\() => Compressors::sidechainGains ([[0.001]], settings, 5.0, 12))}"
     ```
     ```output
     Success([1.0]) Error(InvalidConfiguration { detail: "An EQ needs a rate of 8 to 384 kHz and at most 8 bands, each at 10 Hz to 0.49 of the rate, a gain of -24 to 24 dB, a Q of 0.1 to 40 and a slope of 6 to 48 dB/oct in steps of 6." })
@@ -119,6 +115,6 @@ module Compressors
     Success([0.25, -0.5]) Success([0.5]) Error(IncompatibleLayout { detail: "A compressor applies one gain per sample at a mix of 0 to 1." })
     ```
     *)
-    export applied (side, gains, mix) = match length side == length gains && Ranges::within (mix, 0.0, 1.0)
-        false => Error(message = IncompatibleLayout(detail = "A compressor applies one gain per sample at a mix of 0 to 1."))
-        true => Success(value = mapList (toList (range (0, length side)), \index => DynamicsMath::blended (listGet side index ?: 0.0, (listGet side index ?: 0.0) * (listGet gains index ?: 1.0), mix)))
+    export applied (side, gains, mix) =
+        if length side == length gains && Ranges::within (mix, 0.0, 1.0) => Success(value = Sequences::tabulate (length side, \index => DynamicsMath::blended (listGet side index ?: 0.0, (listGet side index ?: 0.0) * (listGet gains index ?: 1.0), mix)))
+        else Error(message = IncompatibleLayout(detail = "A compressor applies one gain per sample at a mix of 0 to 1."))

@@ -23,9 +23,9 @@ module SpectralStreams
     Success({ sampleRate: 48000.0, size: 64, hop: 16, transform: SpectralPass, mix: 1.0 }) Error(InvalidConfiguration { detail: "Invalid spectral rate, size, hop, mix or transformation range." })
     ```
     *)
-    export configure config = match config.sampleRate >= 8000.0 && config.sampleRate <= 384000.0 && Ffts::valid config.size && (config.hop == intDiv config.size 4 || config.hop == intDiv config.size 8) && config.mix >= 0.0 && config.mix <= 1.0 && transformValid config
-        true => Success(value = config)
-        false => Error(message = InvalidConfiguration(detail = "Invalid spectral rate, size, hop, mix or transformation range."))
+    export configure config =
+        if config.sampleRate >= 8000.0 && config.sampleRate <= 384000.0 && Ffts::valid config.size && (config.hop == intDiv config.size 4 || config.hop == intDiv config.size 8) && config.mix >= 0.0 && config.mix <= 1.0 && transformValid config => Success(value = config)
+        else Error(message = InvalidConfiguration(detail = "Invalid spectral rate, size, hop, mix or transformation range."))
 
     (** Algorithmic latency in samples of a transform of `size`, for aligning parallel routes.
     # Examples
@@ -51,7 +51,7 @@ module SpectralStreams
     *)
     export tail size = satMul 2 (satSub size 1)
 
-    silent config = mapList (toList (range (0, satAdd (intDiv config.size 2) 1)), \_ => Complex(re = 0.0, im = 0.0))
+    silent config = Sequences::tabulate (satAdd (intDiv config.size 2) 1, \_ => Complex(re = 0.0, im = 0.0))
 
     (** Transport discontinuity policy: analysis buffers restart silent and the hop clock restarts, while the
         overlap-add output (the already-synthesised tail), a held freeze capture and synthesis phases continue,
@@ -61,11 +61,7 @@ module SpectralStreams
     config = SpectralConfig(sampleRate = 48000.0, size = 64, hop = 16, transform = SpectralPass, mix = 1.0)
     held = SpectralStreams::initial config
     moved = SpectralStreams::relocated (config, held(frames = 3))
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => moved.countdown)} ${arithmetic (\() => moved.frames)} ${arithmetic (\() => listLength moved.input)}"
+    print "${moved.countdown} ${moved.frames} ${listLength moved.input}"
     ```
     ```output
     16 3 64
@@ -78,11 +74,7 @@ module SpectralStreams
     ```osprey
     config = SpectralConfig(sampleRate = 48000.0, size = 64, hop = 16, transform = SpectralPass, mix = 1.0)
     held = SpectralStreams::initial config
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => held.countdown)} ${arithmetic (\() => listLength held.output)} ${arithmetic (\() => listLength held.memory)}"
+    print "${held.countdown} ${listLength held.output} ${listLength held.memory}"
     ```
     ```output
     16 64 33
@@ -95,9 +87,9 @@ module SpectralStreams
     // Only morphing analyses the side input; other transformations ignore it.
     sides (config, side) = match config.transform
         SpectralMorph _ _ => Ffts::forward (windowed (side, config.size))
-        SpectralSeries steps => match length (filterList (steps, \step => morphing step)) == 0
-            true => Success(value = [])
-            false => Ffts::forward (windowed (side, config.size))
+        SpectralSeries steps =>
+            if length (filterList (steps, \step => morphing step)) == 0 => Success(value = [])
+            else Ffts::forward (windowed (side, config.size))
         _ => Success(value = [])
 
     morphing step = match step
@@ -119,11 +111,9 @@ module SpectralStreams
         Error why => Error(message = why)
         Success bins => match sides (config, held.side)
             Error why => Error(message = why)
-            Success other => Outcomes::carried (SpectralFrames::apply (config, bins, other, held), \frame => synthesised (config, held, frame))
+            Success other => andThen (SpectralFrames::apply (config, bins, other, held), \frame => synthesised (config, held, frame))
 
-    framed (config, held) = match held.countdown <= 0
-        true => processed (config, held)
-        false => Success(value = held)
+    framed (config, held) = if held.countdown <= 0 => processed (config, held) else Success(value = held)
 
     valid (config, held) = length held.input == config.size && length held.side == config.size && length held.output == config.size && length held.memory == satAdd (intDiv config.size 2) 1 && length held.motion == length held.memory && held.countdown >= 1 && held.countdown <= config.hop
 
@@ -138,27 +128,21 @@ module SpectralStreams
     ```osprey
     config = SpectralConfig(sampleRate = 48000.0, size = 64, hop = 16, transform = SpectralPass, mix = 1.0)
     held = SpectralStreams::initial config
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => SpectralStreams::next (config, held(countdown = 0), 0.0, 0.0))}"
+    print "${Outcomes::exact (\() => SpectralStreams::next (config, held(countdown = 0), 0.0, 0.0))}"
     ```
     ```output
     Error(IncompatibleLayout { detail: "Spectral state does not match its configuration." })
     ```
     *)
-    export next (config, held, input, side) = match valid (config, held)
-        false => Error(message = IncompatibleLayout(detail = "Spectral state does not match its configuration."))
-        true => Outcomes::carried (framed (config, held(input = Sequences::shifted (held.input, input), side = Sequences::shifted (held.side, side), countdown = satSub held.countdown 1)), \advanced => emitted (config, advanced))
+    export next (config, held, input, side) =
+        if valid (config, held) => andThen (framed (config, held(input = Sequences::shifted (held.input, input), side = Sequences::shifted (held.side, side), countdown = satSub held.countdown 1)), \advanced => emitted (config, advanced))
+        else Error(message = IncompatibleLayout(detail = "Spectral state does not match its configuration."))
 
-    shiftIn (prior, incoming, offset, keep, step, i) = match i < keep
-        true => listGet prior (satAdd i step) ?: 0.0
-        false => listGet incoming (satAdd offset (satSub i keep)) ?: 0.0
+    shiftIn (prior, incoming, offset, keep, step, i) =
+        if i < keep => listGet prior (satAdd i step) ?: 0.0
+        else listGet incoming (satAdd offset (satSub i keep)) ?: 0.0
 
-    shiftOut (prior, keep, step, i) = match i < keep
-        true => listGet prior (satAdd i step) ?: 0.0
-        false => 0.0
+    shiftOut (prior, keep, step, i) = if i < keep => listGet prior (satAdd i step) ?: 0.0 else 0.0
 
     fastSpan (config, held, inputs, sides, offset, step) =
         keep = satSub config.size step
@@ -173,36 +157,31 @@ module SpectralStreams
         [single] => Success(value = { samples = single, next = held })
         _ => Success(value = { samples = Sequences::flattened chunks, next = held })
 
-    blockLoop (config, held, inputs, sides, offset, count, chunks) = match offset >= count
-        true => finishChunks (held, chunks)
-        false =>
+    blockLoop (config, held, inputs, sides, offset, count, chunks) =
+        if offset >= count => finishChunks (held, chunks)
+        else
             remaining = satSub count offset
             step = min remaining (satSub held.countdown 1)
-            match step >= 1
-                true =>
-                    span = fastSpan (config, held, inputs, sides, offset, step)
-                    blockLoop (config, span.next, inputs, sides, satAdd offset step, count, listAppend chunks span.samples)
-                false => Outcomes::carried (next (config, held, listGet inputs offset ?: 0.0, listGet sides offset ?: 0.0), \hopped =>
-                    blockLoop (config, hopped.next, inputs, sides, satAdd offset 1, count, listAppend chunks [hopped.sample]))
+            if step >= 1 =>
+                span = fastSpan (config, held, inputs, sides, offset, step)
+                blockLoop (config, span.next, inputs, sides, satAdd offset step, count, listAppend chunks span.samples)
+            else andThen (next (config, held, listGet inputs offset ?: 0.0, listGet sides offset ?: 0.0), \hopped =>
+                blockLoop (config, hopped.next, inputs, sides, satAdd offset 1, count, listAppend chunks [hopped.sample]))
 
     (** Process a whole block of `count` samples, shifting buffers once per hop instead of once per sample.
     # Examples
     ```osprey
     config = SpectralConfig(sampleRate = 48000.0, size = 64, hop = 16, transform = SpectralPass, mix = 1.0)
     held = SpectralStreams::initial config
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => Outcomes::carried (SpectralStreams::block (config, held, [0.0, 0.0], [0.0, 0.0], 2), \r => Success(value = length r.samples)))}"
+    print "${Outcomes::exact (\() => andThen (SpectralStreams::block (config, held, [0.0, 0.0], [0.0, 0.0], 2), \r => Success(value = length r.samples)))}"
     ```
     ```output
     Success(2)
     ```
     *)
-    export block (config, held, inputs, sides, count) = match valid (config, held)
-        false => Error(message = IncompatibleLayout(detail = "Spectral state does not match its configuration."))
-        true => blockLoop (config, held, inputs, sides, 0, count, [])
+    export block (config, held, inputs, sides, count) =
+        if valid (config, held) => blockLoop (config, held, inputs, sides, 0, count, [])
+        else Error(message = IncompatibleLayout(detail = "Spectral state does not match its configuration."))
 
     bin (config, index, value) = SpectralBin(index = index, frequency = SpectralMath::binFrequency (toFloat index, toFloat config.size, config.sampleRate), magnitude = SpectralMath::magnitude (value.re, value.im), re = SpectralMath::unitRe (value.re, value.im), im = SpectralMath::unitIm (value.re, value.im))
 
@@ -213,14 +192,10 @@ module SpectralStreams
     ```osprey
     config = SpectralConfig(sampleRate = 48000.0, size = 64, hop = 16, transform = SpectralPass, mix = 1.0)
     held = SpectralStreams::initial config
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => SpectralStreams::view (config, held(input = []), 0, 0))}"
+    print "${SpectralStreams::view (config, held(input = []), 0, 0)}"
     ```
     ```output
     Error(InvalidConfiguration { detail: "FFT size must be a power of two from 64 to 4096." })
     ```
     *)
-    export view (config, held, channel, position) = Outcomes::carried (Ffts::forward (windowed (held.input, config.size)), \bins => Success(value = SpectralView(channel = channel, position = position, size = config.size, bins = Sequences::mapIndexed (bins, \(index, value) => bin (config, index, value)))))
+    export view (config, held, channel, position) = andThen (Ffts::forward (windowed (held.input, config.size)), \bins => Success(value = SpectralView(channel = channel, position = position, size = config.size, bins = Sequences::mapIndexed (bins, \(index, value) => bin (config, index, value)))))

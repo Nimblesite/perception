@@ -21,14 +21,14 @@ module PolyVoices
     # Examples
     ```osprey
     cfg = PolyConfig(maxVoices = 8, stealMode = StealOldest, bendRange = 2.0, glideSeconds = 0.0)
-    print "${Outcomes::carried (PolyVoices::prepare cfg, \p => Success(value = length p.voices))}"
+    print "${andThen (PolyVoices::prepare cfg, \p => Success(value = length p.voices))}"
     ```
     ```output
     Success(8)
     ```
     *)
     export prepare (c: PolyConfig) = Ranges::guard (validConfig c, why, \() =>
-        slots = mapList (toList (range (0, c.maxVoices)), \i => emptySlot i)
+        slots = Sequences::tabulate (c.maxVoices, \i => emptySlot i)
         Success(value = PolyPool(config = c, voices = slots, heldStack = [], sustainPedal = false, pitchBend = 0.0, stolenCount = 0)))
 
     stageRank stage = match stage
@@ -41,50 +41,37 @@ module PolyVoices
     preferVictim (mode, a: PolyVoiceSlot, b: PolyVoiceSlot) =
         ra = stageRank a.stage
         rb = stageRank b.stage
-        match ra != rb
-            true => ra < rb
-            false => match mode
-                StealOldest => a.age > b.age
-                StealQuietest => a.velocity < b.velocity || (a.velocity == b.velocity && a.age > b.age)
-                StealLowest => a.note < b.note || (a.note == b.note && a.age > b.age)
-                StealHighest => a.note > b.note || (a.note == b.note && a.age > b.age)
-                MonoLegato => a.id < b.id
+        if ra != rb => ra < rb
+        else match mode
+            StealOldest => a.age > b.age
+            StealQuietest => a.velocity < b.velocity || (a.velocity == b.velocity && a.age > b.age)
+            StealLowest => a.note < b.note || (a.note == b.note && a.age > b.age)
+            StealHighest => a.note > b.note || (a.note == b.note && a.age > b.age)
+            MonoLegato => a.id < b.id
 
-    betterVictim (mode, best, cand) = match preferVictim (mode, cand, best)
-        true => cand
-        false => best
+    betterVictim (mode, best, cand) = if preferVictim (mode, cand, best) => cand else best
 
     pickSlot (voices, mode) =
         first = listGet voices 0 ?: emptySlot 0
         foldList (voices, first, \(best, cand) => betterVictim (mode, best, cand))
 
-    swapIf (v: PolyVoiceSlot, targetId, nextSlot) = match v.id == targetId
-        true => nextSlot
-        false => v
+    swapIf (v: PolyVoiceSlot, targetId, nextSlot) = if v.id == targetId => nextSlot else v
 
     replaceAt (voices, targetId, nextSlot) = mapList (voices, \v => swapIf (v, targetId, nextSlot))
 
     removeNote (stack, note) = filterList (stack, \n => n != note)
 
-    youngerSlot (b, v: PolyVoiceSlot) = match v.age < b.age
-        true => v
-        false => b
+    youngerSlot (b, v: PolyVoiceSlot) = if v.age < b.age => v else b
 
     lastGlideStart (voices, fallbackNote) =
         active = filterList (voices, \v => v.stage != VoiceIdle)
-        match length active == 0
-            true => fallbackNote
-            false => (foldList (active, listGet active 0 ?: emptySlot 0, youngerSlot)).currentNote
+        if length active == 0 => fallbackNote else (foldList (active, listGet active 0 ?: emptySlot 0, youngerSlot)).currentNote
 
     monoNoteOn (pool: PolyPool, note, velocity) =
         v0 = listGet pool.voices 0 ?: emptySlot 0
         wasActive = v0.stage == VoiceHeld || v0.stage == VoiceSustained
-        startNote = match wasActive && pool.config.glideSeconds > 0.0
-            true => v0.currentNote
-            false => toFloat note
-        nextGates = match wasActive
-            true => v0.gateCount
-            false => satAdd v0.gateCount 1
+        startNote = if wasActive && pool.config.glideSeconds > 0.0 => v0.currentNote else toFloat note
+        nextGates = if wasActive => v0.gateCount else satAdd v0.gateCount 1
         updated = v0(stage = VoiceHeld, note = note, velocity = velocity, currentNote = startNote, age = 0.0, gateCount = nextGates)
         nextStack = listAppend (removeNote (pool.heldStack, note)) note
         pool(voices = replaceAt (pool.voices, v0.id, updated), heldStack = nextStack)
@@ -92,14 +79,10 @@ module PolyVoices
     polyNoteOn (pool: PolyPool, note, velocity) =
         victim = pickSlot (pool.voices, pool.config.stealMode)
         wasStolen = victim.stage != VoiceIdle
-        startNote = match pool.config.glideSeconds > 0.0
-            true => lastGlideStart (pool.voices, toFloat note)
-            false => toFloat note
+        startNote = if pool.config.glideSeconds > 0.0 => lastGlideStart (pool.voices, toFloat note) else toFloat note
         updated = victim(stage = VoiceHeld, note = note, velocity = velocity, currentNote = startNote, age = 0.0, gateCount = satAdd victim.gateCount 1)
         nextStack = listAppend (removeNote (pool.heldStack, note)) note
-        nextStolen = match wasStolen
-            true => satAdd pool.stolenCount 1
-            false => pool.stolenCount
+        nextStolen = if wasStolen => satAdd pool.stolenCount 1 else pool.stolenCount
         pool(voices = replaceAt (pool.voices, victim.id, updated), heldStack = nextStack, stolenCount = nextStolen)
 
     (** Trigger `note` (0–127) at `velocity` (0–1), allocating a free slot, gliding in MonoLegato, or
@@ -107,7 +90,7 @@ module PolyVoices
     # Examples
     ```osprey
     cfg = PolyConfig(maxVoices = 4, stealMode = StealOldest, bendRange = 2.0, glideSeconds = 0.0)
-    print "${Outcomes::carried (PolyVoices::prepare cfg, \p => Outcomes::carried (PolyVoices::noteOn (p, 60, 0.8), \p2 => Success(value = length (PolyVoices::activeVoices p2))))}"
+    print "${andThen (PolyVoices::prepare cfg, \p => andThen (PolyVoices::noteOn (p, 60, 0.8), \p2 => Success(value = length (PolyVoices::activeVoices p2))))}"
     ```
     ```output
     Success(1)
@@ -119,33 +102,28 @@ module PolyVoices
             _ => polyNoteOn (pool, note, velocity)
         Success(value = nextPool))
 
-    releaseVoice (v: PolyVoiceSlot, note, pedal) = match v.stage == VoiceHeld && v.note == note
-        false => v
-        true => match pedal
-            true => v(stage = VoiceSustained)
-            false => v(stage = VoiceReleasing)
+    releaseVoice (v: PolyVoiceSlot, note, pedal) =
+        if v.stage == VoiceHeld && v.note == note => if pedal => v(stage = VoiceSustained) else v(stage = VoiceReleasing)
+        else v
 
     monoNoteOff (pool: PolyPool, note) =
         nextStack = removeNote (pool.heldStack, note)
         v0 = listGet pool.voices 0 ?: emptySlot 0
-        match length nextStack > 0
-            true =>
-                prevNote = listGet nextStack (satSub (length nextStack) 1) ?: note
-                startNote = match pool.config.glideSeconds > 0.0
-                    true => v0.currentNote
-                    false => toFloat prevNote
-                updated = v0(stage = VoiceHeld, note = prevNote, currentNote = startNote)
-                pool(voices = replaceAt (pool.voices, v0.id, updated), heldStack = nextStack)
-            false =>
-                nextVoices = mapList (pool.voices, \v => releaseVoice (v, note, pool.sustainPedal))
-                pool(voices = nextVoices, heldStack = [])
+        if length nextStack > 0 =>
+            prevNote = listGet nextStack (satSub (length nextStack) 1) ?: note
+            startNote = if pool.config.glideSeconds > 0.0 => v0.currentNote else toFloat prevNote
+            updated = v0(stage = VoiceHeld, note = prevNote, currentNote = startNote)
+            pool(voices = replaceAt (pool.voices, v0.id, updated), heldStack = nextStack)
+        else
+            nextVoices = mapList (pool.voices, \v => releaseVoice (v, note, pool.sustainPedal))
+            pool(voices = nextVoices, heldStack = [])
 
     (** Release `note` (or hold it as `VoiceSustained` while the CC64 sustain pedal is down; in
         `MonoLegato`, lifting the top note glides back to the previous held key) [SYNTH-DSP].
     # Examples
     ```osprey
     cfg = PolyConfig(maxVoices = 4, stealMode = StealOldest, bendRange = 2.0, glideSeconds = 0.0)
-    print "${Outcomes::carried (PolyVoices::prepare cfg, \p => Outcomes::carried (PolyVoices::noteOn (p, 60, 0.8), \p2 => Success(value = (listGet (PolyVoices::noteOff (p2, 60)).voices 0 ?: PolyVoiceSlot(id = 0, stage = VoiceIdle, note = -1, velocity = 0.0, currentNote = 60.0, age = 0.0, gateCount = 0)).stage)))}"
+    print "${andThen (PolyVoices::prepare cfg, \p => andThen (PolyVoices::noteOn (p, 60, 0.8), \p2 => Success(value = (listGet (PolyVoices::noteOff (p2, 60)).voices 0 ?: PolyVoiceSlot(id = 0, stage = VoiceIdle, note = -1, velocity = 0.0, currentNote = 60.0, age = 0.0, gateCount = 0)).stage)))}"
     ```
     ```output
     Success(VoiceReleasing)
@@ -166,21 +144,21 @@ module PolyVoices
     # Examples
     ```osprey
     cfg = PolyConfig(maxVoices = 2, stealMode = StealOldest, bendRange = 2.0, glideSeconds = 0.0)
-    print "${Outcomes::carried (PolyVoices::prepare cfg, \p => Success(value = (PolyVoices::setSustainPedal (p, true)).sustainPedal))}"
+    print "${andThen (PolyVoices::prepare cfg, \p => Success(value = (PolyVoices::setSustainPedal (p, true)).sustainPedal))}"
     ```
     ```output
     Success(true)
     ```
     *)
-    export setSustainPedal (pool: PolyPool, down) = match down
-        true => pool(sustainPedal = true)
-        false => pool(sustainPedal = false, voices = mapList (pool.voices, releaseSustained))
+    export setSustainPedal (pool: PolyPool, down) =
+        if down => pool(sustainPedal = true)
+        else pool(sustainPedal = false, voices = mapList (pool.voices, releaseSustained))
 
     (** Set normalised pitch wheel (`-1.0` to `+1.0`) [SYNTH-DSP].
     # Examples
     ```osprey
     cfg = PolyConfig(maxVoices = 2, stealMode = StealOldest, bendRange = 2.0, glideSeconds = 0.0)
-    print "${Outcomes::carried (PolyVoices::prepare cfg, \p => Outcomes::carried (PolyVoices::setPitchBend (p, 0.5), \p2 => Success(value = p2.pitchBend)))}"
+    print "${andThen (PolyVoices::prepare cfg, \p => andThen (PolyVoices::setPitchBend (p, 0.5), \p2 => Success(value = p2.pitchBend)))}"
     ```
     ```output
     Success(0.5)
@@ -192,9 +170,9 @@ module PolyVoices
         VoiceIdle => v
         _ =>
             target = toFloat v.note
-            nextNote = match glide <= 0.0
-                true => target
-                false =>
+            nextNote =
+                if glide <= 0.0 => target
+                else
                     coeff = exp (floatDiv (-1.0 * dt, glide))
                     coeff * v.currentNote + (1.0 - coeff) * target
             v(currentNote = nextNote, age = v.age + dt)
@@ -202,12 +180,8 @@ module PolyVoices
     (** Advance voice ages and exponential portamento glide by `dtSeconds` (0 to 10 s) [SYNTH-DSP].
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
     cfg = PolyConfig(maxVoices = 2, stealMode = StealOldest, bendRange = 2.0, glideSeconds = 0.1)
-    print "${arithmetic (\() => Outcomes::carried (PolyVoices::prepare cfg, \p => Outcomes::carried (PolyVoices::advance (p, 0.05), \p2 => Success(value = length p2.voices))))}"
+    print "${andThen (PolyVoices::prepare cfg, \p => andThen (PolyVoices::advance (p, 0.05), \p2 => Success(value = length p2.voices)))}"
     ```
     ```output
     Success(2)
@@ -220,7 +194,7 @@ module PolyVoices
     # Examples
     ```osprey
     cfg = PolyConfig(maxVoices = 2, stealMode = StealOldest, bendRange = 2.0, glideSeconds = 0.0)
-    print "${Outcomes::carried (PolyVoices::prepare cfg, \p => Success(value = length (PolyVoices::activeVoices (PolyVoices::freeVoice (p, 0)))))}"
+    print "${andThen (PolyVoices::prepare cfg, \p => Success(value = length (PolyVoices::activeVoices (PolyVoices::freeVoice (p, 0)))))}"
     ```
     ```output
     Success(0)
@@ -236,7 +210,7 @@ module PolyVoices
     # Examples
     ```osprey
     cfg = PolyConfig(maxVoices = 2, stealMode = StealOldest, bendRange = 2.0, glideSeconds = 0.0)
-    print "${Outcomes::carried (PolyVoices::prepare cfg, \p => Success(value = length (PolyVoices::allNotesOff p).heldStack))}"
+    print "${andThen (PolyVoices::prepare cfg, \p => Success(value = length (PolyVoices::allNotesOff p).heldStack))}"
     ```
     ```output
     Success(0)
@@ -248,7 +222,7 @@ module PolyVoices
     # Examples
     ```osprey
     cfg = PolyConfig(maxVoices = 4, stealMode = StealOldest, bendRange = 2.0, glideSeconds = 0.0)
-    print "${Outcomes::carried (PolyVoices::prepare cfg, \p => Success(value = length (PolyVoices::activeVoices p)))}"
+    print "${andThen (PolyVoices::prepare cfg, \p => Success(value = length (PolyVoices::activeVoices p)))}"
     ```
     ```output
     Success(0)
@@ -261,7 +235,7 @@ module PolyVoices
     ```osprey
     cfg = PolyConfig(maxVoices = 2, stealMode = StealOldest, bendRange = 2.0, glideSeconds = 0.0)
     slot = PolyVoiceSlot(id = 0, stage = VoiceHeld, note = 69, velocity = 0.8, currentNote = 69.0, age = 0.0, gateCount = 1)
-    print "${Outcomes::carried (PolyVoices::prepare cfg, \p => Success(value = PolyVoices::voiceFrequency (p, slot)))}"
+    print "${andThen (PolyVoices::prepare cfg, \p => Success(value = PolyVoices::voiceFrequency (p, slot)))}"
     ```
     ```output
     Success(440.0)

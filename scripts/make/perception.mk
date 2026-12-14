@@ -3,6 +3,8 @@
 BIN ?= $(shell scripts/osprey-compiler.sh)
 UNAME_S := $(shell uname -s)
 DAW_MEMORY := $(if $(filter Darwin,$(UNAME_S)),gc,arc)
+# [CI-WINDOWS] First line of a recipe that needs the Mac (ditto, open, afplay, the Swift hosts, Darwin-only IR).
+MACOS_ONLY = @[ "$(UNAME_S)" = Darwin ] || { echo "$@ runs on macOS only, not $(UNAME_S)." >&2; exit 1; }
 DAW_MAKE = $(MAKE) -f scripts/make/perception.mk BIN="$(BIN)"
 
 .PHONY: synth-proofs perception-ci perception-lint perception-hunt canary perception-test synth synth-headless synth-vst daw-models studio daw-render daw-play \
@@ -114,6 +116,7 @@ SYNTHESIS_THEOREMS += accumulatedPhaseDrift blockPhaseDrift accumulatorClosedFor
 ##                  no axioms); a mutated binary must lose its theorem. Needs Lean (elan), LLVM's MLIR tools and node.
 .PHONY: ir-lean-proofs
 ir-lean-proofs:
+	$(MACOS_ONLY)
 	OSPREY_BIN="$(abspath $(BIN))" bash scripts/proof/ir-lean.sh
 
 ## spectral-judge: [SYNTH-RENDER-BLOCK] Render every oscillator waveform through the per-sample and the block renderer
@@ -155,12 +158,14 @@ STUDIO_APP = src/studio/build/Perception Studio.app
 ## studio-bundle: Build "Perception Studio.app" in src/studio/build with the released FerroUI kit and prove it whole
 ##                (src/studio/bundle-check.sh): its name, launcher, Dock logo, VST worker and arguments. CI's Studio job runs this [DAW-HOST-FERROUI].
 studio-bundle: _daw-renderer
+	$(MACOS_ONLY)
 	set -o pipefail; app=$$(OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --bundle | tail -1) && \
 	  test "$$app" = "$(CURDIR)/$(STUDIO_APP)" || { echo "studio-bundle: no bundle built (got '$$app')" >&2; exit 1; }
 	bash src/studio/bundle-check.sh "$(STUDIO_APP)"
 
 studio: SONG =
 studio: studio-bundle
+	$(MACOS_ONLY)
 	ditto "$(STUDIO_APP)" "/Applications/Perception Studio.app"
 	open "/Applications/Perception Studio.app"$(if $(SONG), --args --song "$(abspath $(SONG))")
 
@@ -182,6 +187,7 @@ _daw-renderer:
 
 ## daw-play: Play SONG's rendered WAV with afplay; it never renders (run daw-render first).
 daw-play:
+	$(MACOS_ONLY)
 	@test -f "$(SONG_WAV)" || { echo "daw-play: $(SONG_WAV) is missing; run make _daw-render"; exit 1; }
 	timeout 3600 afplay "$(SONG_WAV)"
 
@@ -234,6 +240,7 @@ pocket-orchestra: _pocket-orchestra-ring
 
 ## _pocket-orchestra-ring: Race Light Orchestra's audio producer and callback under the address and undefined-behaviour sanitizers.
 _pocket-orchestra-ring:
+	$(MACOS_ONLY)
 	@mkdir -p target/orchestra
 	clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g src/toolchain/targets/macos/tests/orchestra-ring.c src/toolchain/hosts/swift/orchestra/audio_ring.c -o target/orchestra/ring-test
 	python3 -c 'import subprocess; subprocess.run(["target/orchestra/ring-test"], check=True, timeout=20)'
@@ -241,6 +248,7 @@ _pocket-orchestra-ring:
 ## _pocket-orchestra-open: Build and open Light Orchestra: this Mac plays audio, phones join by QR code and WebSocket.
 .PHONY: _pocket-orchestra-open _pocket-orchestra-models
 _pocket-orchestra-open:
+	$(MACOS_ONLY)
 	OSPREY_BIN="$(abspath $(BIN))" bash src/toolchain/hosts/swift/orchestra/build.sh
 	open "$(CURDIR)/target/orchestra/Light Orchestra.app"
 

@@ -16,32 +16,40 @@ module OscRoutes
         _ => refused "An OSC velocity or value is a float (f)."
 
     // The argument at `at` of exactly `count`: a missing or an extra argument is refused.
-    argument (arguments, at, count, takes) = match length arguments == count
-        false => refused takes
-        true => match listGet arguments at
+    argument (arguments, at, count, takes) =
+        if length arguments == count => match listGet arguments at
             Error _ => refused takes
             Success held => Success(value = held)
+        else refused takes
 
-    level (value, what) = match value >= 0.0 && value <= 1.0
-        true => Success(value = value)
-        false => refused "An OSC ${what} is 0 to 1."
+    level (value, what) = if value >= 0.0 && value <= 1.0 => Success(value = value) else refused "An OSC ${what} is 0 to 1."
 
-    struck (pitch, velocity) = match pitch >= 0 && pitch <= 127
-        false => refused "An OSC pitch is 0 to 127."
-        true => synth::Outcomes::carried (level (velocity, "velocity"), \loud => Success(value = OscPlayedNote(pitch = pitch, velocity = loud)))
+    struck (pitch, velocity) =
+        if !(pitch >= 0 && pitch <= 127) => refused "An OSC pitch is 0 to 127."
+        else
+            use loud <- andThen (level (velocity, "velocity"))
+            Success(value = OscPlayedNote(pitch = pitch, velocity = loud))
 
     noteTakes = "An OSC note takes a pitch (i) and a velocity (f)."
 
-    note arguments = synth::Outcomes::carried (argument (arguments, 0, 2, noteTakes), \first => synth::Outcomes::carried (whole first, \pitch =>
-        synth::Outcomes::carried (argument (arguments, 1, 2, noteTakes), \second => synth::Outcomes::carried (real second, \velocity => struck (pitch, velocity)))))
+    note arguments =
+        use first <- andThen (argument (arguments, 0, 2, noteTakes))
+        use pitch <- andThen (whole first)
+        use second <- andThen (argument (arguments, 1, 2, noteTakes))
+        use velocity <- andThen (real second)
+        struck (pitch, velocity)
 
     // Control outlets are named by one digit, 1 to 8.
-    outlet text = match length text == 1 && (byteAt text 0 ?: 0) >= 49 && (byteAt text 0 ?: 0) <= 56
-        true => Success(value = satSub (byteAt text 0 ?: 0) 48)
-        false => refused "An OSC control is numbered 1 to 8."
+    outlet text =
+        if length text == 1 && (byteAt text 0 ?: 0) >= 49 && (byteAt text 0 ?: 0) <= 56 => Success(value = satSub (byteAt text 0 ?: 0) 48)
+        else refused "An OSC control is numbered 1 to 8."
 
-    control (text, arguments) = synth::Outcomes::carried (outlet text, \number => synth::Outcomes::carried (argument (arguments, 0, 1, "An OSC control takes one value (f)."), \first =>
-        synth::Outcomes::carried (real first, \value => synth::Outcomes::carried (level (value, "control value"), \held => Success(value = OscPlayedControl(outlet = number, value = held))))))
+    control (text, arguments) =
+        use number <- andThen (outlet text)
+        use first <- andThen (argument (arguments, 0, 1, "An OSC control takes one value (f)."))
+        use value <- andThen (real first)
+        use held <- andThen (level (value, "control value"))
+        Success(value = OscPlayedControl(outlet = number, value = held))
 
     silence arguments = match arguments
         [] => Success(value = OscPlayedSilence)
@@ -52,9 +60,9 @@ module OscRoutes
     method (name, arguments) = match name
         "note" => note arguments
         "silence" => silence arguments
-        other => match startsWith other controls
-            true => control (substring other (length controls) (length other) ?: "", arguments)
-            false => refused "An OSC in module answers note, control/1 to control/8 and silence."
+        other =>
+            if startsWith other controls => control (substring other (length controls) (length other) ?: "", arguments)
+            else refused "An OSC in module answers note, control/1 to control/8 and silence."
 
     under (prefix, address) = startsWith address "${prefix}/"
 
@@ -80,13 +88,11 @@ module OscRoutes
     Success(OscPlayedNote { pitch: 60, velocity: 0.5 }) Error(An OSC control is numbered 1 to 8.)
     ```
     *)
-    export played (prefix, message) = match under (prefix, message.address)
-        false => unknown message.address
-        true => method (substring message.address (satAdd (length prefix) 1) (length message.address) ?: "", message.arguments)
+    export played (prefix, message) =
+        if under (prefix, message.address) => method (substring message.address (satAdd (length prefix) 1) (length message.address) ?: "", message.arguments)
+        else unknown message.address
 
-    longer (best, held) = match under (held.prefix, best.address) && length held.prefix > length best.prefix
-        true => best(prefix = held.prefix)
-        false => best
+    longer (best, held) = if under (held.prefix, best.address) && length held.prefix > length best.prefix => best(prefix = held.prefix) else best
 
     // The longest prefix among `receivers` that `address` is under, or "" when none answers.
     nearest (receivers, address) = (foldList (receivers, { address = address, prefix = "" }, longer)).prefix
@@ -106,10 +112,11 @@ module OscRoutes
     unknown address = refused "No OSC in module or project address answers ${address}."
 
     // With no module's prefix over the address, nothing answers it: the empty prefix never stands for every address.
-    routedTo (receivers, prefix, message) = match prefix == ""
-        true => unknown message.address
-        false => synth::Outcomes::carried (played (prefix, message), \event =>
-            Success(value = mapList (filterList (receivers, \held => held.prefix == prefix), \held => OscDelivery(receiver = held.receiver, played = event))))
+    routedTo (receivers, prefix, message) =
+        if prefix == "" => unknown message.address
+        else
+            use event <- andThen (played (prefix, message))
+            Success(value = mapList (filterList (receivers, \held => held.prefix == prefix), \held => OscDelivery(receiver = held.receiver, played = event)))
 
     // A bundle's messages in the order they were written, nested bundles opened in place.
     messages packet = match packet
@@ -121,42 +128,51 @@ module OscRoutes
         Success deliveries => OscRouted(deliveries = deliveries)
 
     // A project address's one value: exactly one float.
-    value (arguments, what) = synth::Outcomes::carried (argument (arguments, 0, 1, "An OSC ${what} takes one value (f)."), real)
+    value (arguments, what) = andThen (argument (arguments, 0, 1, "An OSC ${what} takes one value (f)."), real)
 
     // Tracks are numbered from 1 in plain decimal: no sign, no leading zero.
     numbered (song, text) = match parseInt text
-        Success number => match "${number}" == text && number >= 1 && number <= length song.tracks
-            true => Success(value = satSub number 1)
-            false => refused "There is no track ${text}."
+        Success number =>
+            if "${number}" == text && number >= 1 && number <= length song.tracks => Success(value = satSub number 1)
+            else refused "There is no track ${text}."
         Error _ => refused "There is no track ${text}."
 
-    sendLevel (song, index, track, identity, level) = match ui::Lists::any (track.sends, \held => "${held.sendId}" == identity)
-        false => refused "Track ${satAdd index 1} has no send ${identity}."
-        true => Projects::replaced (song, index, track(sends = mapList (track.sends, \held => ui::Pick::either ("${held.sendId}" == identity, held(level = level), held))))
+    sendLevel (song, index, track, identity, level) =
+        if ui::Lists::any (track.sends, \held => "${held.sendId}" == identity) => Projects::replaced (song, index, track(sends = mapList (track.sends, \held => ui::Pick::either ("${held.sendId}" == identity, held(level = level), held))))
+        else refused "Track ${satAdd index 1} has no send ${identity}."
 
-    sent (song, index, track, identity, arguments) = synth::Outcomes::carried (value (arguments, "send level"), \level =>
-        synth::Outcomes::carried (Projects::limited (level, 0.0, 1.0, "A send level is 0 to 1."), \_ => sendLevel (song, index, track, identity, level)))
+    sent (song, index, track, identity, arguments) =
+        use level <- andThen (value (arguments, "send level"))
+        use _ <- andThen (Projects::limited (level, 0.0, 1.0, "A send level is 0 to 1."))
+        sendLevel (song, index, track, identity, level)
 
     sends = "send/"
 
     trackSetting (song, index, track, setting, message) = match setting
-        "gain" => synth::Outcomes::carried (value (message.arguments, "gain"), \gain => Projects::mixed (song, index, gain, track.pan))
-        "pan" => synth::Outcomes::carried (value (message.arguments, "pan"), \pan => Projects::mixed (song, index, track.gain, pan))
-        other => match startsWith other sends && contains (drop other (length sends)) "/" == false
-            true => sent (song, index, track, drop other (length sends), message.arguments)
-            false => unknown message.address
+        "gain" =>
+            use gain <- andThen (value (message.arguments, "gain"))
+            Projects::mixed (song, index, gain, track.pan)
+        "pan" =>
+            use pan <- andThen (value (message.arguments, "pan"))
+            Projects::mixed (song, index, track.gain, pan)
+        other =>
+            if startsWith other sends && contains (drop other (length sends)) "/" == false => sent (song, index, track, drop other (length sends), message.arguments)
+            else unknown message.address
 
     // `/track/<n>/<setting>`: the track's number, then what the setting after it changes.
     trackEdit (song, rest, message) = match split rest "/" ?: []
         [] => unknown message.address
         [_] => unknown message.address
-        [number, ..._] => synth::Outcomes::carried (numbered (song, number), \index =>
-            synth::Outcomes::carried (Projects::required (song.tracks, index, "There is no track ${number}."), \track =>
-                trackSetting (song, index, track, drop rest (satAdd (length number) 1), message)))
+        [number, ..._] =>
+            use index <- andThen (numbered (song, number))
+            use track <- andThen (Projects::required (song.tracks, index, "There is no track ${number}."))
+            trackSetting (song, index, track, drop rest (satAdd (length number) 1), message)
 
-    busEdit (song, rest, message) = match endsWith rest "/gain" && length rest > 5
-        true => synth::Outcomes::carried (value (message.arguments, "bus gain"), \gain => Projects::busGain (song, take rest (satSub (length rest) 5), gain))
-        false => unknown message.address
+    busEdit (song, rest, message) =
+        if !(endsWith rest "/gain" && length rest > 5) => unknown message.address
+        else
+            use gain <- andThen (value (message.arguments, "bus gain"))
+            Projects::busGain (song, take rest (satSub (length rest) 5), gain)
 
     (** [DAW-OSC-ADDRESS] `song` with one project address's edit made: `/track/<n>/gain`, `/track/<n>/pan`,
         `/track/<n>/send/<id>` and `/bus/<name>/gain`, each taking one float. Tracks count from 1. The edit is the
@@ -169,11 +185,9 @@ module OscRoutes
     Error(There is no track 1.)
     ```
     *)
-    export edited (song, message) = match startsWith message.address "/track/"
-        true => trackEdit (song, drop message.address 7, message)
-        false => match startsWith message.address "/bus/"
-            true => busEdit (song, drop message.address 5, message)
-            false => unknown message.address
+    export edited (song, message) =
+        if startsWith message.address "/track/" => trackEdit (song, drop message.address 7, message)
+        else if startsWith message.address "/bus/" => busEdit (song, drop message.address 5, message) else unknown message.address
 
     (** One datagram routed: the outcome of each message it carries, in order. A packet `@osprey/osc` refuses is
         refused whole with that reason.
@@ -185,5 +199,6 @@ module OscRoutes
     Success([OscRouted { deliveries: [{ receiver: 1, played: OscPlayedSilence }] }]) Error(An OSC packet is 4 to 65507 bytes, a multiple of four.)
     ```
     *)
-    export received (receivers, bytes) = synth::Outcomes::carried (osc::Osc::decode bytes, \packet =>
-        Success(value = mapList (messages packet, \message => outcome (receivers, message))))
+    export received (receivers, bytes) =
+        use packet <- andThen (osc::Osc::decode bytes)
+        Success(value = mapList (messages packet, \message => outcome (receivers, message)))

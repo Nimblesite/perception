@@ -4,6 +4,7 @@
 # Run by `make _synth-proofs` with the released compiler in OSPREY_BIN; every theorem must PASS with no axioms.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
+. "$root/scripts/platform.sh"
 out="$root/target/proof/production-fft"
 tools="$root/src/proofs/synth"
 source="$root/src/synth/src/ffts.ospml"
@@ -45,7 +46,7 @@ lake build lean4export
 lean_path=$(lake env printenv LEAN_PATH)
 exporter=$(lake env which lean4export)
 lean_bin=$(lake env which lean)
-lean() { LEAN_PATH="$out:$lean_path" "$lean_bin" --root="$out" "$@"; }
+lean() { LEAN_PATH=$(search_path "$out" "$lean_path") "$lean_bin" --root="$out" "$@"; }
 cp "$tools/Synthesis.lean" "$out/Synthesis.lean"
 lean -o "$out/Synthesis.olean" "$out/Synthesis.lean"
 reflect
@@ -56,12 +57,12 @@ check_export() {
         # The division lemma for the supported FFT sizes exceeds Node's default Wasm call stack.
         printf '%s\t%s\n' "$file" "$name" | node --stack-size=4096 "$wasm_runner" "$checker.wasm" "$out"
     else
-        printf '%s\t%s\n' "$out/$file" "$name" | "$checker.$backend"
+        printf '%s\t%s\n' "$out/$file" "$name" | "$checker.$backend$exe"
     fi
 }
 for theorem in $SYNTHESIS_THEOREMS; do
     name="Synthesis.$theorem"
-    LEAN_PATH="$out:$lean_path" "$exporter" Synthesis -- "$name" > "$out/$theorem.ndjson"
+    LEAN_PATH=$(search_path "$out" "$lean_path") "$exporter" Synthesis -- "$name" > "$out/$theorem.ndjson"
     for backend in gc arc wasm; do
         result=$(check_export "$backend" "$theorem.ndjson" "$name")
         echo "$backend $result"
@@ -70,7 +71,7 @@ for theorem in $SYNTHESIS_THEOREMS; do
 done
 for theorem in validatedTransformSchedule mixSuperposition mixPower panEqualPower panHardLeft negativeFrameRejected advertisedSizesAccepted shaperSymmetricInterval hardClipPositiveInterval tanhUpperPlateau upperClipRails wavefolderPair rotationComponents rotationUnitPower realSamplesConjugate addedDftBin grainAsrBoundarySamples grainAsrInterior windowedModulation windowedZeroIndex supportedTransformDepths transformSchedule overlapNecessary hannEnergyEighth hannEnergyQuarter delayPropagation delayFullTraversal heardTimeClamped dialMovement canvasGrabOffset macroLow macroHigh macroMonotone macroInRange envelopeSustain envelopeReleased stridedQuartet additiveSample additivePeriod rotationArithmetic combinedCorrect quartetCorrect conjugateComponents conjugateTwice combinedDftBins scaledComponents scaledDftBin rotationConjugate strikeDifference strikePeriodicNull allpassStateStep allpassFactoredStep allpassTransfer allpassSteadyMagnitude shaperBypass shaperMidpoint shaperQuotient shaperIntervalAverage shaperCurvePair shaperPrimitiveOffset shaperConstantSegment interpolationEndpoints interpolationInterior interpolationWeights interpolationConstant wavePulseZeroIndices phasePulse wavePulseSegments grainHannEndpoints grainHannInterior grainHannBoundarySamples overlapNormalization overlapReconstructs svfConservation svfBandpassCircuit svfLowpassCircuit svfIntegratorEquilibrium svfIntegratorInvolution householderInvolution householderEnergyPreserving schroederAllpassClosedForm dampEndpointsAndDc dcBlockRejectsDc hilbertZeroCoeff shiftedQuadratureAxes coupledEnergyDecay lossDcAndBrightness waveguideDelayIdentity compressorBelowKnee compressorAboveKnee compressorLowerKneeJoin compressorUpperKneeJoin compressorMakeupUnity dynamicsEndpoints monoDownmixIdentities mixerLinearity playbackRateUnity panGainStereoLeft eqBellUnity eqAllPassMirror eqNotchSymmetric eqBandPassZeros eqFirstOrderComplementary eqTiltUnity timelineLaneStep timelineMeterEndpoints eqFlatUnity onePoleEquilibrium balanceCentreUnity excerptShiftInvariant heardSecondsStalled builtInVoiceSustain passBeatAndRangeEnd; do
     name="ProductionFft.$theorem"
-    LEAN_PATH="$out:$lean_path" "$exporter" ProductionFft -- "$name" > "$out/$theorem.ndjson"
+    LEAN_PATH=$(search_path "$out" "$lean_path") "$exporter" ProductionFft -- "$name" > "$out/$theorem.ndjson"
     for backend in gc arc wasm; do
         result=$(check_export "$backend" "$theorem.ndjson" "$name")
         echo "$backend $result"

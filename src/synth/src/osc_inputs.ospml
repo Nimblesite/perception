@@ -30,25 +30,21 @@ module OscInputs
     true true false false false
     ```
     *)
-    export validPrefix text = length text >= 2 && length text <= 255 && startsWith text "/" && endsWith text "/" == false && foldList (toList (range (0, length text)), true, \(ok, i) => ok && validByte (byteAt text i ?: 0))
+    export validPrefix text = Ranges::within (length text, 2, 255) && startsWith text "/" && endsWith text "/" == false && Sequences::foldRange (length text, true, \(ok, i) => ok && validByte (byteAt text i ?: 0))
 
     (** Initial OSC-in module state at `rate`: no held notes and 8 control outlets at 0.0 smoothed over 20 ms [DAW-OSC-MODULE].
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => Outcomes::carried (OscInputs::initial 48000.0, \st => Success(value = length st.targets)))}"
+    print "${andThen (OscInputs::initial 48000.0, \st => Success(value = length st.targets))}"
     ```
     ```output
     Success(8)
     ```
     *)
-    export initial rate = match Ranges::audioRate rate
-        false => Error(message = InvalidConfiguration(detail = initWhy))
-        true => Outcomes::carried (Smoothers::configure (SmootherConfig(sampleRate = rate, time = smoothSeconds, linear = true)), \sm =>
-            Success(value = OscInputState(smoother = sm, heldNotes = [], controls = mapList (toList (range (0, controlCount)), \_ => Smoothers::initial 0.0), targets = Sequences::zeros controlCount)))
+    export initial rate =
+        if Ranges::audioRate rate => andThen (Smoothers::configure (SmootherConfig(sampleRate = rate, time = smoothSeconds, linear = true)), \sm =>
+            Success(value = OscInputState(smoother = sm, heldNotes = [], controls = Sequences::tabulate (controlCount, \_ => Smoothers::initial 0.0), targets = Sequences::zeros controlCount)))
+        else Error(message = InvalidConfiguration(detail = initWhy))
 
     validUnit x = Ranges::within (x, 0.0, 1.0)
 
@@ -62,22 +58,18 @@ module OscInputs
         OscControlIn f o v => f >= 0 && f < frames && o >= 1 && o <= controlCount && validUnit v
         OscSilenceIn f => f >= 0 && f < frames
 
-    addHeld (notes, pitch) = match listContains notes pitch
-        true => notes
-        false => listAppend notes pitch
+    addHeld (notes, pitch) = if listContains notes pitch => notes else listAppend notes pitch
 
     dropHeld (notes, pitch) = filterList (notes, \p => p != pitch)
 
-    pickAt (values, index, value, i) = match i == index
-        true => value
-        false => listGet values i ?: 0.0
+    pickAt (values, index, value, i) = if i == index => value else listGet values i ?: 0.0
 
-    setAt (values, index, value) = mapList (toList (range (0, length values)), \i => pickAt (values, index, value, i))
+    setAt (values, index, value) = Sequences::tabulate (length values, \i => pickAt (values, index, value, i))
 
     applyEvent (acc, ev) = match ev
-        OscNoteIn f p v => match v > 0.0
-            true => acc(heldNotes = addHeld (acc.heldNotes, p), notes = listAppend acc.notes (OscNoteOut(frame = f, kind = OscNoteOn, pitch = p, velocity = v)))
-            false => acc(heldNotes = dropHeld (acc.heldNotes, p), notes = listAppend acc.notes (OscNoteOut(frame = f, kind = OscNoteOff, pitch = p, velocity = 0.0)))
+        OscNoteIn f p v =>
+            if v > 0.0 => acc(heldNotes = addHeld (acc.heldNotes, p), notes = listAppend acc.notes (OscNoteOut(frame = f, kind = OscNoteOn, pitch = p, velocity = v)))
+            else acc(heldNotes = dropHeld (acc.heldNotes, p), notes = listAppend acc.notes (OscNoteOut(frame = f, kind = OscNoteOff, pitch = p, velocity = 0.0)))
         OscControlIn _ o v => acc(targets = setAt (acc.targets, o - 1, v))
         OscSilenceIn f =>
             offs = mapList (acc.heldNotes, \p => OscNoteOut(frame = f, kind = OscNoteOff, pitch = p, velocity = 0.0))
@@ -88,9 +80,9 @@ module OscInputs
         listPrepend (listGet cols k ?: []) item.sample
 
     stepControls (smoother, controls, targets, cols) =
-        stepped = mapList (toList (range (0, controlCount)), \k => Smoothers::next (smoother, listGet controls k ?: Smoothers::initial 0.0, listGet targets k ?: 0.0))
+        stepped = Sequences::tabulate (controlCount, \k => Smoothers::next (smoother, listGet controls k ?: Smoothers::initial 0.0, listGet targets k ?: 0.0))
         nextControls = mapList (stepped, \s => s.next)
-        nextCols = mapList (toList (range (0, controlCount)), \k => prependSample (cols, stepped, k))
+        nextCols = Sequences::tabulate (controlCount, \k => prependSample (cols, stepped, k))
         { controls = nextControls, cols = nextCols }
 
     stepFrame (acc, events, frame) =
@@ -112,36 +104,28 @@ module OscInputs
         module state [DAW-OSC-MODULE] [DAW-OSC-CHECK].
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => Outcomes::carried (OscInputs::initial 48000.0, \st => Outcomes::carried (OscInputs::block (st, [OscNoteIn(frame = 0, pitch = 60, velocity = 0.8)], 2), \r => Success(value = length r.notes))))}"
+    print "${Outcomes::exact (\() => andThen (OscInputs::initial 48000.0, \st => andThen (OscInputs::block (st, [OscNoteIn(frame = 0, pitch = 60, velocity = 0.8)], 2), \r => Success(value = length r.notes))))}"
     ```
     ```output
     Success(1)
     ```
     *)
-    export block (prior, events, frames) = match frames >= 0 && validState prior && foldList (events, true, \(ok, ev) => ok && validEvent (ev, frames))
-        false => Error(message = InvalidConfiguration(detail = eventWhy))
-        true => runBlock (prior, events, frames)
+    export block (prior, events, frames) =
+        if frames >= 0 && validState prior && Ranges::every (events, \ev => validEvent (ev, frames)) => runBlock (prior, events, frames)
+        else Error(message = InvalidConfiguration(detail = eventWhy))
 
     (** End every note currently held by the module at `frame` (used on module removal, transport stop or
         OSC port close so a lost sender never leaves a stuck note) [DAW-OSC-MODULE].
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => Outcomes::carried (OscInputs::initial 48000.0, \st => Outcomes::carried (OscInputs::releaseAll (st, 0), \r => Success(value = length r.notes))))}"
+    print "${andThen (OscInputs::initial 48000.0, \st => andThen (OscInputs::releaseAll (st, 0), \r => Success(value = length r.notes)))}"
     ```
     ```output
     Success(0)
     ```
     *)
-    export releaseAll (prior, frame) = match frame >= 0 && validState prior
-        false => Error(message = InvalidConfiguration(detail = releaseWhy))
-        true =>
+    export releaseAll (prior, frame) =
+        if !(frame >= 0 && validState prior) => Error(message = InvalidConfiguration(detail = releaseWhy))
+        else
             offs = mapList (prior.heldNotes, \p => OscNoteOut(frame = frame, kind = OscNoteOff, pitch = p, velocity = 0.0))
             Success(value = { notes = offs, next = prior(heldNotes = []) })

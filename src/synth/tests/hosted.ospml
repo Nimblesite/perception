@@ -36,14 +36,12 @@ reads (outcome, check) = match outcome
 
 // [SYNTH-RENDER-BLOCKS] Kernel state must survive unequal streaming block boundaries.
 partitionedKernel (component, channels) =
-    routes = match length component.inputs > 0
-        true => [cable (0, 1)]
-        false => []
+    routes = if length component.inputs > 0 => [cable (0, 1)] else []
     generator = Components::sine (0, 440.0)
     graph = built ([generator(outputs = [synth::Port(name = "audio", rate = synth::Audio, channels = channels, unit = synth::Amplitude)]), component], routes)
     plan = planFor graph
-    initial = mapList (toList (range (0, channels)), \_ => synth::RenderInputs::initialState component)
-    samples = mapList (toList (range (0, 256 * channels)), \i => (toFloat (i % channels) + 1.0) * 0.25)
+    initial = synth::Sequences::tabulate (channels, \_ => synth::RenderInputs::initialState component)
+    samples = synth::Sequences::tabulate (256 * channels, \i => (toFloat (i % channels) + 1.0) * 0.25)
     source = audioClipFixture (0, channels, samples)
     kernelBlock = \(frames, states) => synth::ClipKernels::block (plan, 48000.0, [source], component, frames, states)
     detailOr (kernelBlock (256, initial), "whole kernel block", \whole =>
@@ -121,9 +119,9 @@ outputIs (clips, want) = succeeds (synth::ClipInputs::completed (clips, 4), \out
 kernelRefused (plan, graph, clips, node, channels) = renderRefused (synth::ClipKernels::render (plan(graph = graph), 48000.0, clips, node, 2, channels))
 
 // A half-open MIDI window either owns its note or is rejected outright.
-timelineAt (note, start, span, admitted) = match admitted
-    true => succeeds (synth::MidiClips::timeline (note, start, span), \notes => expect (length notes, 0))
-    false => renderRefused (synth::MidiClips::timeline (note, start, span))
+timelineAt (note, start, span, admitted) =
+    if admitted => succeeds (synth::MidiClips::timeline (note, start, span), \notes => expect (length notes, 0))
+    else renderRefused (synth::MidiClips::timeline (note, start, span))
 
 requested (request, kind, offset, value) =
     expect (length request.notes, 1)
@@ -158,7 +156,7 @@ twoPluginBlock frames =
     instrument = hostDescriptor ()
     reverb = instrument(identifier = "reverb", inputChannels = 2, notes = false, controls = atInitial (instrument.controls, 0.75))
     graph = built ([Components::midiNote (1, 72.0, 0.75, 1.0), hostedAs (2, instrument), hostedAs (3, reverb), Components::stereoOutput 4], [cable (1, 2), cable (2, 3), cable (3, 4)])
-    dry = hostClip (foldList (toList (range (0, frames)), [], \(samples, frame) => listConcat samples (stereoMarker frame)))
+    dry = hostClip (synth::Sequences::foldRange (frames, [], \(samples, frame) => listConcat samples (stereoMarker frame)))
     successOr (synth::GraphClips::start (graph, 48000.0, frames), \action => waitingBlock (action, \(request, pending) => twoPluginAsked (request, pending, dry, frames)))
 
 // The instrument's request: its dial at 0.25 and its note-on (plus the note-off past frame 0); only its own reply resumes it.
@@ -166,11 +164,10 @@ twoPluginAsked (request, pending, dry, frames) =
     expect (pending.pendingNode, 2)
     oneDial (request, frames, 0.25)
     reads (listGet request.notes 0, \note => expect (note.pitch == 72 && note.kind == 1 && note.offset == 0, true))
-    match frames > 1
-        true =>
-            expect (length request.notes, 2)
-            reads (listGet request.notes 1, \note => expect (note.kind == 2 && note.offset == 1, true))
-        false => expect (length request.notes, 1)
+    if !(frames > 1) => expect (length request.notes, 1)
+    else
+        expect (length request.notes, 2)
+        reads (listGet request.notes 1, \note => expect (note.kind == 2 && note.offset == 1, true))
     renderRefused (synth::GraphClips::replied (pending, dry(clipNode = 3)))
     succeeds (synth::GraphClips::replied (pending, dry), \next => twoPluginEffect (next, dry, frames))
 
@@ -186,7 +183,7 @@ twoPluginEffect (action, dry, frames) = waitingBlock (action, \(request, pending
         expect (held.graphPosition, frames)
         outputIs (clips, wet.clipSamples))))
 
-hostReply () = "4F5356310000000002000000010000000001000000000000" + join (mapList (toList (range (0, 256)), \_ => "0000803E000000BF")) ""
+hostReply () = "4F5356310000000002000000010000000001000000000000" + join (synth::Sequences::tabulate (256, \_ => "0000803E000000BF")) ""
 
 hostBlock (outcome, phase, inspect) = match outcome
     Error why => expect (synth::Faults::detail why, phase)
@@ -268,14 +265,10 @@ latencyPartitions (graph, held, history, sizes) = match sizes
             hostBlock (synth::GraphClips::replied (pending, wet), "latency reply", \reply =>
                 readyBlock (reply, \(next, clips) =>
                     forEachList ([5, 4], \node => sameSamples ((clipFrom (clips, node)).clipSamples, expected))
-                    edited = match held.graphPosition == 0
-                        true => graph(nodes = mapList (graph.nodes, moveHostDial))
-                        false => graph
+                    edited = if held.graphPosition == 0 => graph(nodes = mapList (graph.nodes, moveHostDial)) else graph
                     latencyPartitions (edited, next, synth::Sequences::drop (joined, size), rest)))))
 
-moveHostDial n = match n.identity == 2
-    true => n(parameters = atInitial (n.parameters, 0.125))
-    false => n
+moveHostDial n = if n.identity == 2 => n(parameters = atInitial (n.parameters, 0.125)) else n
 
 latencyJourney () =
     plain = hostDescriptor ()
@@ -420,7 +413,7 @@ registerHostedJourneys () =
                 succeeds (synth::ClipInputs::completed (clips, 9), \output =>
                     expect (output.clipChannels, 2)
                     energetic (output.clipSamples, 512)
-                    forEachList (toList (range (0, 256)), \frame => near (listGet output.clipSamples (satMul frame 2) ?: 99.0, listGet output.clipSamples (satAdd (satMul frame 2) 1) ?: 98.0, 0.0))
+                    synth::Sequences::eachIndex (256, \frame => near (listGet output.clipSamples (satMul frame 2) ?: 99.0, listGet output.clipSamples (satAdd (satMul frame 2) 1) ?: 98.0, 0.0))
                     renderRefused (synth::GraphClips::advance (graph, 48000.0, [output, output], 256))
                     renderRefused (synth::GraphClips::advance (graph, 48000.0, [output(clipSamples = [])], 256)))
                 succeeds (synth::GraphClips::advance (graph, 48000.0, clips, 256), \again => sameStructure (again, action))))
@@ -555,13 +548,10 @@ registerHostedJourneys () =
         // [SYNTH-RENDER-BLOCK] nextPrepared enforces the same delay-budget, spectral, connection and state limits as next.
         origin = synth::GraphClips::origin 48000.0
         overDelay = serial ([source, Components::delay (2, 1500000), Components::delay (3, 1500000), Components::output 4])
-        renderRefused (synth::GraphClips::nextPrepared (planFor overDelay, origin, 16))
         overSpectral = built (listConcat [source, Components::output 10] (mapList (toList (range (2, 10)), \i => Components::spectral (i, 4096, 1024, 0.0))), listConcat [cable (9, 10)] (mapList (toList (range (2, 10)), \i => cable (1, i))))
-        renderRefused (synth::GraphClips::nextPrepared (planFor overSpectral, origin, 16))
         unconnected = synth::Graph(modulations = [], nodes = [source, gain, Components::output 3], cables = [cable (2, 3)])
-        renderRefused (synth::GraphClips::nextPrepared (planFor unconnected, origin, 16))
         noSink = synth::Graph(modulations = [], nodes = [source, gain], cables = [cable (1, 2)])
-        renderRefused (synth::GraphClips::nextPrepared (planFor noSink, origin, 16))
+        forEachList ([overDelay, overSpectral, unconnected, noSink], \refused => renderRefused (synth::GraphClips::nextPrepared (planFor refused, origin, 16)))
         badState = origin(graphKernels = [synth::NodeKernels(kernelNode = 99, kernelMemory = synth::ChannelMemory(channels = []))])
         renderRefused (synth::GraphClips::nextPrepared (plan, badState, 16))
         succeeds (synth::GraphClips::nextPrepared (plan, origin, 16), \fast =>

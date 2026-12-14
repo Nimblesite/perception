@@ -6,11 +6,7 @@ module Seek
     (** The first item that `matches`, found without building a list of the matches: the renderer asks this for every node of every sample ([DAW-PERF-ROUND]).
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => Seek::first ([1, 2, 3], \n => n > 1))} ${arithmetic (\() => Seek::first ([1], \n => n > 1))}"
+    print "${Outcomes::exact (\() => Seek::first ([1, 2, 3], \n => n > 1))} ${Outcomes::exact (\() => Seek::first ([1], \n => n > 1))}"
     ```
     ```output
     Success(2) Error(MissingResource { detail: "No item matches." })
@@ -22,9 +18,7 @@ module Seek
     from<T> : (List<T>, (T) -> bool, int) -> Result<T, Fault>
     from (items, matches, index) = match listGet items index
         Error _ => Error(message = MissingResource(detail = "No item matches."))
-        Success item => match matches item
-            true => Success(value = item)
-            false => from (items, matches, index + 1)
+        Success item => if matches item => Success(value = item) else from (items, matches, index + 1)
 
 (** Immutable graph editing and checked scheduling before rendering begins. *)
 module Graphs
@@ -68,11 +62,10 @@ module Graphs
         [] => visited
         [identity, ...rest] =>
             key = toString identity
-            match mapContains visited key
-                true => visitInputs (inputs, rest, visited)
-                false =>
-                    next = foldList (mapGet inputs key ?: [], rest, \(held, source) => listPrepend held source)
-                    visitInputs (inputs, next, mapSet visited key true)
+            if mapContains visited key => visitInputs (inputs, rest, visited)
+            else
+                next = foldList (mapGet inputs key ?: [], rest, \(held, source) => listPrepend held source)
+                visitInputs (inputs, next, mapSet visited key true)
 
     (** The given roots and every upstream node, including through delayed feedback.
     # Examples
@@ -101,7 +94,7 @@ module Graphs
         Error _ => Invalid(fault = MissingNode)
 
     // Parameter and ParameterValue both have keys; the closure needs the intended record.
-    uniqueParameters (parameters : List<Parameter>) = all (parameters, \p => length (filterList (parameters, \other => other.key == p.key)) == 1)
+    uniqueParameters (parameters : List<Parameter>) = Ranges::every (parameters, \p => length (filterList (parameters, \other => other.key == p.key)) == 1)
 
     validParameter p = p.key != "" && p.minimum <= p.initial && p.initial <= p.maximum && abs p.minimum <= 1000000000000.0 && abs p.maximum <= 1000000000000.0
 
@@ -118,9 +111,6 @@ module Graphs
 
     validPort p = p.name != "" && channelCount p.channels
 
-    all<T> : (List<T>, (T) -> bool) -> bool
-    all (items, predicate) = foldList (items, true, \(ok, item) => ok && predicate item)
-
     processorValid processor = match processor
         SamplePlayer resource => match SampleResources::prepare resource
             Error _ => false
@@ -131,7 +121,7 @@ module Graphs
         Delay count => count >= 1 && count <= 1920000
         Exciter seed => seed >= 1 && seed <= 2147483646
         Spectral size hop => Ffts::valid size && (hop == intDiv size 4 || hop == intDiv size 8)
-        TableOscillator table => length table.frames >= 1 && length table.frames <= 64 && length (filterList (table.frames, \frame => length frame.levels >= 1 && length (filterList (frame.levels, \level => length level.samples == table.size)) == length frame.levels)) == length table.frames
+        TableOscillator table => Ranges::within (length table.frames, 1, 64) && length (filterList (table.frames, \frame => length frame.levels >= 1 && length (filterList (frame.levels, \level => length level.samples == table.size)) == length frame.levels)) == length table.frames
         Waveguide capacity => capacity >= 4 && capacity <= 96000
         Bowed capacity => capacity >= 4 && capacity <= 96000
         StrikeComb capacity => capacity >= 2 && capacity <= 96000
@@ -139,22 +129,18 @@ module Graphs
         External identity latency => identity != "" && latency >= 0 && latency <= 1920000
         _ => true
 
-    validNode n = n.identity >= 0 && routed n && processorValid n.processor && all (n.inputs, validPort) && all (n.outputs, validPort)
+    validNode n = n.identity >= 0 && routed n && processorValid n.processor && Ranges::every (n.inputs, validPort) && Ranges::every (n.outputs, validPort)
 
     // [SYNTH-GRAPH-CHANNELS] Every map entry names an input channel or silence; anything else is invalid.
     routed n = match n.processor
-        Route entries => match listGet n.inputs 0
-            Error _ => false
-            Success input => length (filterList (entries, \entry => entry >= -1 && entry < input.channels)) == length entries
+        Route entries => Sequences::holdsAt (n.inputs, 0, \input => length (filterList (entries, \entry => entry >= -1 && entry < input.channels)) == length entries)
         _ => true
 
-    checkedNode n = match validNode n
-        false => Invalid(fault = InvalidNode)
-        true => match uniqueParameters n.parameters
-            false => Invalid(fault = DuplicateParameter)
-            true => match all (n.parameters, validParameter)
-                false => Invalid(fault = InvalidParameter)
-                true => Valid(value = n)
+    checkedNode n =
+        if !(validNode n) => Invalid(fault = InvalidNode)
+        else if !(uniqueParameters n.parameters) => Invalid(fault = DuplicateParameter)
+        else if Ranges::every (n.parameters, validParameter) => Valid(value = n)
+        else Invalid(fault = InvalidParameter)
 
     inserted (graph : Graph, n) = match checkedNode n
         Invalid fault => Invalid(fault = fault)
@@ -163,14 +149,10 @@ module Graphs
     (** Add a component with a unique, stable identity.
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => Graphs::add (Graphs::empty, Components::gain (2, 1.0)))} ${arithmetic (\() => Graphs::add (Graph(modulations = [], nodes = [Components::gain (2, 1.0)], cables = []), Components::gain (2, 1.0)))}"
+    print "${try (Graphs::add (Graphs::empty, Components::gain (2, 1.0)))} ${try (Graphs::add (Graph(modulations = [], nodes = [Components::gain (2, 1.0)], cables = []), Components::gain (2, 1.0)))}"
     ```
     ```output
-    Valid { value: { nodes: [{ identity: 2, processor: Amplifier, inputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], outputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], parameters: [{ key: "gain", label: "Gain", unit: Amplitude, minimum: 0.0, maximum: 8.0, initial: 1.0, automatable: true }] }], cables: [], modulations: [] } } Invalid { fault: DuplicateNode }
+    Success(Valid { value: { nodes: [{ identity: 2, processor: Amplifier, inputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], outputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], parameters: [{ key: "gain", label: "Gain", unit: Amplitude, minimum: 0.0, maximum: 8.0, initial: 1.0, automatable: true }] }], cables: [], modulations: [] } }) Success(Invalid { fault: DuplicateNode })
     ```
     *)
     export add (graph, n) = match node (graph, n.identity)
@@ -187,9 +169,7 @@ module Graphs
         Invalid fault => Invalid(fault = fault)
         Valid out => match port (destination.inputs, cable.inlet)
             Invalid fault => Invalid(fault = fault)
-            Valid input => match compatible (out, input)
-                true => Valid(value = cable)
-                false => Invalid(fault = IncompatiblePorts)
+            Valid input => if compatible (out, input) => Valid(value = cable) else Invalid(fault = IncompatiblePorts)
 
     checkedCable (graph, cable) = match node (graph, cable.source)
         Invalid fault => Invalid(fault = fault)
@@ -211,9 +191,7 @@ module Graphs
     *)
     export connect (graph : Graph, cable) = match checkedCable (graph, cable)
         Invalid fault => Invalid(fault = fault)
-        Valid _ => match occupied (graph, cable)
-            true => Invalid(fault = OccupiedInput)
-            false => Valid(value = graph(cables = listAppend graph.cables cable))
+        Valid _ => if occupied (graph, cable) => Invalid(fault = OccupiedInput) else Valid(value = graph(cables = listAppend graph.cables cable))
 
     // Explicit delay nodes publish old state first and consume incoming cables after the schedule.
     delayed processor = match processor
@@ -222,21 +200,19 @@ module Graphs
 
     indexNode (outcome, n) = match outcome
         Invalid fault => Invalid(fault = fault)
-        Valid nodes => match mapContains nodes (toString n.identity)
-            true => Invalid(fault = DuplicateNode)
-            false => match checkedNode n
+        Valid nodes =>
+            if mapContains nodes (toString n.identity) => Invalid(fault = DuplicateNode)
+            else match checkedNode n
                 Invalid fault => Invalid(fault = fault)
                 Valid component => Valid(value = mapSet nodes (toString n.identity) (RankedNode(component = component, ordinal = mapLength nodes)))
 
     linked (routes, cable, source, destination) =
         key = "${cable.destination}/${cable.inlet}"
-        match mapContains routes.occupiedInlets key
-            true => Invalid(fault = OccupiedInput)
-            false =>
-                next = routes(occupiedInlets = mapSet routes.occupiedInlets key true)
-                match delayed destination.component.processor
-                    true => Valid(value = next(delayedInputs = listPrepend next.delayedInputs cable))
-                    false => Valid(value = depended (next, source, destination))
+        if mapContains routes.occupiedInlets key => Invalid(fault = OccupiedInput)
+        else
+            next = routes(occupiedInlets = mapSet routes.occupiedInlets key true)
+            if delayed destination.component.processor => Valid(value = next(delayedInputs = listPrepend next.delayedInputs cable))
+            else Valid(value = depended (next, source, destination))
 
     // `destination` waits for `source` in the schedule.
     depended (routes, source, destination) =
@@ -264,31 +240,29 @@ module Graphs
         NoReadyNode => 0
         ReadyNode _ height _ _ => height
 
-    branch (ordinal, left, right) = match depth left >= depth right
-        true => ReadyNode(ordinal = ordinal, depth = satAdd 1 (depth right), left = left, right = right)
-        false => ReadyNode(ordinal = ordinal, depth = satAdd 1 (depth left), left = right, right = left)
+    branch (ordinal, left, right) =
+        if depth left >= depth right => ReadyNode(ordinal = ordinal, depth = satAdd 1 (depth right), left = left, right = right)
+        else ReadyNode(ordinal = ordinal, depth = satAdd 1 (depth left), left = right, right = left)
 
     meld (one, other) = match one
         NoReadyNode => other
         ReadyNode first _ left right => match other
             NoReadyNode => one
-            ReadyNode second _ lower upper => match first <= second
-                true => branch (first, left, meld (right, other))
-                false => branch (second, lower, meld (upper, one))
+            ReadyNode second _ lower upper =>
+                if first <= second => branch (first, left, meld (right, other))
+                else branch (second, lower, meld (upper, one))
 
     enqueue (ready, ordinal) = meld (ready, ReadyNode(ordinal = ordinal, depth = 1, left = NoReadyNode, right = NoReadyNode))
 
     release (queue, ordinal) =
         count = satSub (mapGet queue.remainingInputs (toString ordinal) ?: 0) 1
-        ready = match count == 0
-            true => enqueue (queue.readyNodes, ordinal)
-            false => queue.readyNodes
+        ready = if count == 0 => enqueue (queue.readyNodes, ordinal) else queue.readyNodes
         queue(readyNodes = ready, remainingInputs = mapSet queue.remainingInputs (toString ordinal) count)
 
     schedule (graph, routes, queue, ordered) = match queue.readyNodes
-        NoReadyNode => match length ordered == length graph.nodes
-            false => Invalid(fault = Cycle)
-            true => Valid(value = Prepared(graph = graph, order = listReverse ordered, feedback = listReverse routes.delayedInputs))
+        NoReadyNode =>
+            if length ordered == length graph.nodes => Valid(value = Prepared(graph = graph, order = listReverse ordered, feedback = listReverse routes.delayedInputs))
+            else Invalid(fault = Cycle)
         ReadyNode ordinal _ left right => match listGet graph.nodes ordinal
             Error _ => Invalid(fault = MissingNode)
             Success n =>
@@ -296,31 +270,24 @@ module Graphs
                 next = foldList (downstream, queue(readyNodes = meld (left, right)), release)
                 schedule (graph, routes, next, listPrepend ordered n.identity)
 
-    roots (routes, count) = foldList (toList (range (0, count)), NoReadyNode, \(heap, ordinal) =>
-        match mapContains routes.dependencies (toString ordinal)
-            true => heap
-            false => enqueue (heap, ordinal))
+    roots (routes, count) = Sequences::foldRange (count, NoReadyNode, \(heap, ordinal) =>
+        if mapContains routes.dependencies (toString ordinal) => heap else enqueue (heap, ordinal))
 
     indexed graph = match foldList (graph.nodes, Valid(value = Map()), indexNode)
         Invalid fault => Invalid(fault = fault)
         Valid nodes =>
             emptyRoutes = RouteIndex(occupiedInlets = Map(), destinations = Map(), dependencies = Map(), delayedInputs = [])
             cabled = foldList (graph.cables, Valid(value = emptyRoutes), \(outcome, cable) => indexCable (nodes, outcome, cable))
-            match Modulations::distinct graph.modulations
-                false => Invalid(fault = OccupiedInput)
-                true => foldList (graph.modulations, cabled, \(outcome, m) => indexModulation (nodes, outcome, m))
+            if Modulations::distinct graph.modulations => foldList (graph.modulations, cabled, \(outcome, m) => indexModulation (nodes, outcome, m))
+            else Invalid(fault = OccupiedInput)
 
     (** Validate every component and endpoint in a bulk graph edit before publication.
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => Graphs::checked (Graph(modulations = [], nodes = [Components::gain (-1, 1.0)], cables = [])))} ${arithmetic (\() => Graphs::checked (Graph(modulations = [], nodes = [Components::gain (2, 1.0)], cables = [])))}"
+    print "${try (Graphs::checked (Graph(modulations = [], nodes = [Components::gain (-1, 1.0)], cables = [])))} ${try (Graphs::checked (Graph(modulations = [], nodes = [Components::gain (2, 1.0)], cables = [])))}"
     ```
     ```output
-    Invalid { fault: InvalidNode } Valid { value: { nodes: [{ identity: 2, processor: Amplifier, inputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], outputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], parameters: [{ key: "gain", label: "Gain", unit: Amplitude, minimum: 0.0, maximum: 8.0, initial: 1.0, automatable: true }] }], cables: [], modulations: [] } }
+    Success(Invalid { fault: InvalidNode }) Success(Valid { value: { nodes: [{ identity: 2, processor: Amplifier, inputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], outputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], parameters: [{ key: "gain", label: "Gain", unit: Amplitude, minimum: 0.0, maximum: 8.0, initial: 1.0, automatable: true }] }], cables: [], modulations: [] } })
     ```
     *)
     export checked graph = match indexed graph
@@ -332,14 +299,10 @@ module Graphs
     ```osprey
     cycle = Graph(modulations = [], nodes = [Components::gain (2, 1.0), Components::gain (3, 1.0)], cables = [Cable(source = 2, outlet = 0, destination = 3, inlet = 0), Cable(source = 3, outlet = 0, destination = 2, inlet = 0)])
     chain = Graph(modulations = [], nodes = [Components::gain (2, 1.0), Components::gain (3, 1.0)], cables = [Cable(source = 2, outlet = 0, destination = 3, inlet = 0)])
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => Graphs::prepare cycle)} ${arithmetic (\() => Graphs::prepare chain)}"
+    print "${try (Graphs::prepare cycle)} ${try (Graphs::prepare chain)}"
     ```
     ```output
-    Invalid { fault: Cycle } Valid { value: { graph: { nodes: [{ identity: 2, processor: Amplifier, inputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], outputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], parameters: [{ key: "gain", label: "Gain", unit: Amplitude, minimum: 0.0, maximum: 8.0, initial: 1.0, automatable: true }] }, { identity: 3, processor: Amplifier, inputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], outputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], parameters: [{ key: "gain", label: "Gain", unit: Amplitude, minimum: 0.0, maximum: 8.0, initial: 1.0, automatable: true }] }], cables: [{ source: 2, outlet: 0, destination: 3, inlet: 0 }], modulations: [] }, order: [2, 3], feedback: [] } }
+    Success(Invalid { fault: Cycle }) Success(Valid { value: { graph: { nodes: [{ identity: 2, processor: Amplifier, inputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], outputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], parameters: [{ key: "gain", label: "Gain", unit: Amplitude, minimum: 0.0, maximum: 8.0, initial: 1.0, automatable: true }] }, { identity: 3, processor: Amplifier, inputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], outputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], parameters: [{ key: "gain", label: "Gain", unit: Amplitude, minimum: 0.0, maximum: 8.0, initial: 1.0, automatable: true }] }], cables: [{ source: 2, outlet: 0, destination: 3, inlet: 0 }], modulations: [] }, order: [2, 3], feedback: [] } })
     ```
     *)
     export prepare graph = match indexed graph
@@ -353,22 +316,18 @@ module Graphs
     ```osprey
     graph = Graph(modulations = [], nodes = [Components::lfo (1, 2.0), Components::gain (2, 1.0)], cables = [])
     m = Modulation(source = 1, outlet = 0, destination = 2, key = "gain", depth = 0.5)
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
     counted outcome = match outcome
         Valid next => "${length next.modulations}"
         Invalid fault => "${fault}"
-    print "${arithmetic (\() => counted (Graphs::modulate (graph, m)))} ${arithmetic (\() => counted (Graphs::modulate (graph, m(destination = 1, key = "frequency"))))}"
+    print "${try (counted (Graphs::modulate (graph, m)))} ${try (counted (Graphs::modulate (graph, m(destination = 1, key = "frequency"))))}"
     ```
     ```output
-    1 Cycle
+    Success(1) Success(Cycle)
     ```
     *)
-    export modulate (graph, m) = match Modulations::repeated (graph.modulations, m)
-        true => Invalid(fault = OccupiedInput)
-        false => edited (graph(modulations = listAppend graph.modulations m))
+    export modulate (graph, m) =
+        if Modulations::repeated (graph.modulations, m) => Invalid(fault = OccupiedInput)
+        else edited (graph(modulations = listAppend graph.modulations m))
 
     // [STUDIO-ROUTING-DELIVERY] Publish only a completely validated replacement.
     edited graph = match prepare graph
@@ -379,14 +338,10 @@ module Graphs
     # Examples
     ```osprey
     graph = Graph(modulations = [], nodes = [Components::gain (2, 1.0)], cables = [])
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => Graphs::remove (graph, 1))} ${arithmetic (\() => Graphs::remove (Graphs::empty, 1))}"
+    print "${try (Graphs::remove (graph, 1))} ${try (Graphs::remove (Graphs::empty, 1))}"
     ```
     ```output
-    Invalid { fault: MissingNode } Invalid { fault: MissingNode }
+    Success(Invalid { fault: MissingNode }) Success(Invalid { fault: MissingNode })
     ```
     *)
     export remove (graph, identity) = match node (graph, identity)
@@ -398,32 +353,24 @@ module Graphs
     ```osprey
     cable = Cable(source = 1, outlet = 0, destination = 2, inlet = 0)
     wired = Graph(modulations = [], nodes = [Components::sine (1, 440.0), Components::gain (2, 1.0)], cables = [cable])
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => Graphs::disconnect (wired, cable))} ${arithmetic (\() => Graphs::disconnect (Graphs::empty, cable))}"
+    print "${try (Graphs::disconnect (wired, cable))} ${try (Graphs::disconnect (Graphs::empty, cable))}"
     ```
     ```output
-    Valid { value: { nodes: [{ identity: 1, processor: Oscillator, inputs: [], outputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], parameters: [{ key: "frequency", label: "Frequency", unit: Hertz, minimum: 0.0, maximum: 19000.0, initial: 440.0, automatable: true }] }, { identity: 2, processor: Amplifier, inputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], outputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], parameters: [{ key: "gain", label: "Gain", unit: Amplitude, minimum: 0.0, maximum: 8.0, initial: 1.0, automatable: true }] }], cables: [], modulations: [] } } Invalid { fault: InvalidPort }
+    Success(Valid { value: { nodes: [{ identity: 1, processor: Oscillator, inputs: [], outputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], parameters: [{ key: "frequency", label: "Frequency", unit: Hertz, minimum: 0.0, maximum: 19000.0, initial: 440.0, automatable: true }] }, { identity: 2, processor: Amplifier, inputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], outputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], parameters: [{ key: "gain", label: "Gain", unit: Amplitude, minimum: 0.0, maximum: 8.0, initial: 1.0, automatable: true }] }], cables: [], modulations: [] } }) Success(Invalid { fault: InvalidPort })
     ```
     *)
-    export disconnect (graph, cable) = match length (filterList (graph.cables, \c => structuralEquals (c, cable))) == 0
-        true => Invalid(fault = InvalidPort)
-        false => edited (graph(cables = filterList (graph.cables, \c => structuralEquals (c, cable) == false)))
+    export disconnect (graph, cable) =
+        if length (filterList (graph.cables, \c => structuralEquals (c, cable))) == 0 => Invalid(fault = InvalidPort)
+        else edited (graph(cables = filterList (graph.cables, \c => structuralEquals (c, cable) == false)))
 
     (** Replace an inlet's route atomically, validating ports and cycles before publication.
     # Examples
     ```osprey
     chain = Graph(modulations = [], nodes = [Components::sine (1, 440.0), Components::gain (2, 1.0)], cables = [])
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => Graphs::rewire (chain, Cable(source = 1, outlet = 0, destination = 2, inlet = 0)))} ${arithmetic (\() => Graphs::rewire (chain, Cable(source = 1, outlet = 1, destination = 2, inlet = 0)))}"
+    print "${try (Graphs::rewire (chain, Cable(source = 1, outlet = 0, destination = 2, inlet = 0)))} ${try (Graphs::rewire (chain, Cable(source = 1, outlet = 1, destination = 2, inlet = 0)))}"
     ```
     ```output
-    Valid { value: { nodes: [{ identity: 1, processor: Oscillator, inputs: [], outputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], parameters: [{ key: "frequency", label: "Frequency", unit: Hertz, minimum: 0.0, maximum: 19000.0, initial: 440.0, automatable: true }] }, { identity: 2, processor: Amplifier, inputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], outputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], parameters: [{ key: "gain", label: "Gain", unit: Amplitude, minimum: 0.0, maximum: 8.0, initial: 1.0, automatable: true }] }], cables: [{ source: 1, outlet: 0, destination: 2, inlet: 0 }], modulations: [] } } Invalid { fault: InvalidPort }
+    Success(Valid { value: { nodes: [{ identity: 1, processor: Oscillator, inputs: [], outputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], parameters: [{ key: "frequency", label: "Frequency", unit: Hertz, minimum: 0.0, maximum: 19000.0, initial: 440.0, automatable: true }] }, { identity: 2, processor: Amplifier, inputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], outputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], parameters: [{ key: "gain", label: "Gain", unit: Amplitude, minimum: 0.0, maximum: 8.0, initial: 1.0, automatable: true }] }], cables: [{ source: 1, outlet: 0, destination: 2, inlet: 0 }], modulations: [] } }) Success(Invalid { fault: InvalidPort })
     ```
     *)
     export rewire (graph, cable) =

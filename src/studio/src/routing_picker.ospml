@@ -37,9 +37,7 @@ module RoutingPicker
         Error _ => Runtime::step (editor(message = "Select a track first."))
         Success track =>
             selected = DawSession::focused (editor, index)
-            focus = match offset < 0
-                true => ui::Lists::position (names selected, \name => name == track.bus)
-                false => offset
+            focus = if offset < 0 => ui::Lists::position (names selected, \name => name == track.bus) else offset
             Runtime::step (selected(outputEdit = ChoosingOutput(focus = focus)))
 
     start (editor, focus) =
@@ -55,7 +53,7 @@ module RoutingPicker
 
     top editor = match editor.page
         MixPage =>
-            height = TimelineGeometry::mixHeight (toFloat (length editor.song.tracks))
+            height = MixView::trackHeight editor
             y = TimelineGeometry::mixY (toFloat editor.track, height) + height
             ui::Pick::either (y > 612.0, y - 282.0 - height, y)
         _ => 562.0
@@ -72,7 +70,7 @@ module RoutingPicker
             x = left editor
             y = top editor + 38.0 + toFloat (satSub index offset) * rowHeight
             selected = name == current
-            label = ui::Pick::either (name == "", "Master", name)
+            label = TimelineView::busLabel name
             detail = ui::Pick::either (name == "", "Stereo output", "Stereo group")
             mark = ui::Pick::either (selected, "✓", "")
             [TimelineView::box (x + 5.0, y, width - 10.0, rowHeight - 1.0, ui::Pick::either (index == focus, Scenes::rgb (64, 45, 59), Scenes::rgb (35, 24, 59)), 42), Scenes::disc (x + 17.0, y + 18.0, 4.0, TimelineView::accent (), 44), words (label, x + 36.0, y + 3.0, 15.0, TimelineView::ink ()), words (detail, x + 36.0, y + 23.0, 11.0, TimelineView::dim ()), words (mark, x + width - 29.0, y + 10.0, 15.0, TimelineView::accent ())]
@@ -83,9 +81,9 @@ module RoutingPicker
     // Where the picker's rows end and its footer begins: the paging row when there is more than a page.
     footerY (editor, offset) = rowsEnd (editor, offset) + ui::Pick::either (paged editor, 32.0, 0.0)
 
-    pages (editor, offset, y) = match paged editor
-        false => []
-        true => [words ("‹ Previous", left editor + 15.0, y + 6.0, 13.0, ui::Pick::either (offset > 0, TimelineView::ink (), TimelineView::dim ())), words ("Next ›", left editor + 199.0, y + 6.0, 13.0, ui::Pick::either (hasPage (editor, offset), TimelineView::ink (), TimelineView::dim ()))]
+    pages (editor, offset, y) =
+        if paged editor => [words ("‹ Previous", left editor + 15.0, y + 6.0, 13.0, TimelineView::inkOrDim (offset > 0)), words ("Next ›", left editor + 199.0, y + 6.0, 13.0, TimelineView::inkOrDim (hasPage (editor, offset)))]
+        else []
 
     shapesAt (editor, focus, current) =
         offset = start (editor, focus)
@@ -109,24 +107,20 @@ module RoutingPicker
         offset = start (editor, focus)
         end = rowsEnd (editor, offset)
         foot = footerY (editor, offset)
-        match x >= left editor && x < left editor + width && y >= top editor + 38.0 && y < foot + 48.0
-            false => Success(value = CloseOutput)
-            true => match y >= foot
-                true => Success(value = NewGroup)
-                false => match y >= end
-                    true => Success(value = ChooseOutput(index = editor.track, offset = pageAt (editor, offset, x)))
-                    false => match listGet (names editor) (satAdd offset (floatToInt ((y - top editor - 38.0) / rowHeight) ?: 0))
-                        Success name => Success(value = AssignBus(index = editor.track, bus = name))
-                        Error _ => Error(message = "The destination is no longer available.")
+        if !(x >= left editor && x < left editor + width && y >= top editor + 38.0 && y < foot + 48.0) => Success(value = CloseOutput)
+        else if y >= foot => Success(value = NewGroup)
+        else if y >= end => Success(value = ChooseOutput(index = editor.track, offset = pageAt (editor, offset, x)))
+        else match listGet (names editor) (satAdd offset (floatToInt ((y - top editor - 38.0) / rowHeight) ?: 0))
+            Success name => Success(value = AssignBus(index = editor.track, bus = name))
+            Error _ => Error(message = "The destination is no longer available.")
 
-    pageAt (editor, offset, x) = match x < left editor + width / 2.0
-        true => ui::Pick::either (offset >= capacity, satSub offset capacity, 0)
-        false => ui::Pick::either (hasPage (editor, offset), satAdd offset capacity, offset)
+    pageAt (editor, offset, x) =
+        if x < left editor + width / 2.0 => ui::Pick::either (offset >= capacity, satSub offset capacity, 0)
+        else ui::Pick::either (hasPage (editor, offset), satAdd offset capacity, offset)
 
     (** Arrow keys step through every project bus. Enter assigns the focused destination. *)
-    export key (editor, focus, name, down) = match down
-        false => Runtime::step editor
-        true => match name
+    export key (editor, focus, name, down) =
+        if down => match name
             "escape" => Runtime::step (editor(outputEdit = OutputClosed))
             "up" => open (editor, editor.track, ui::Pick::either (focus > 0, satSub focus 1, 0))
             "down" => open (editor, editor.track, ui::Pick::either (focus < length (names editor), satAdd focus 1, focus))
@@ -134,15 +128,14 @@ module RoutingPicker
                 Success bus => DawSession::routed (editor, editor.track, bus)
                 Error _ => Runtime::step (editor(outputEdit = NamingGroup(proposed = ""), message = ""))
             _ => Runtime::step editor
+        else Runtime::step editor
 
     (** A native text field and a single action that saves both the group and its assignment. *)
     export form (editor, name) =
         style = ui::Frames::plain
         buttons = Ui::row [Ui::button ("Cancel", "", CloseOutput), Ui::action ("Create and assign", "", ui::Prominent, trim name != "", CommitGroup)]
         fields = [Ui::field ("Bus name", name, "Keys bus", GroupName), buttons]
-        body = match editor.message == ""
-            true => fields
-            false => listAppend fields (Ui::text editor.message)
+        body = if editor.message == "" => fields else listAppend fields (Ui::text editor.message)
         Ui::framed (style(frameWidth = 340, frameHeight = 196), Ui::themed (EditorView::theme (), Ui::section ("New stereo bus", "", body)))
 
 (** [DAW-MIX-BUS-OUTPUT] Inspect and reassign any named stereo group's onward output. *)

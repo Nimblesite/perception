@@ -23,16 +23,12 @@ module Formulas
     space b = b == 32 || b == 9
 
     // The first index from `index` whose byte fails `accept`.
-    run (text, index, accept) = match accept (byte (text, index))
-        true => run (text, satAdd index 1, accept)
-        false => index
+    run (text, index, accept) = if accept (byte (text, index)) => run (text, satAdd index 1, accept) else index
 
     // Digits, then an optional point followed by at least one digit.
     numberEnd (text, index) =
         whole = run (text, index, digit)
-        match byte (text, whole) == 46 && digit (byte (text, satAdd whole 1))
-            true => run (text, satAdd whole 1, digit)
-            false => whole
+        if byte (text, whole) == 46 && digit (byte (text, satAdd whole 1)) => run (text, satAdd whole 1, digit) else whole
 
     lexeme (token, index) = Lexeme(token = token, column = satAdd index 1)
 
@@ -53,17 +49,10 @@ module Formulas
 
     lexemeAt (text, index, found) =
         b = byte (text, index)
-        match space b
-            true => lexemes (text, satAdd index 1, found)
-            false => match digit b
-                true => number (text, index, found)
-                false => match letter b
-                    true => word (text, index, found)
-                    false => symbol (text, index, found)
+        if space b => lexemes (text, satAdd index 1, found)
+        else if digit b => number (text, index, found) else if letter b => word (text, index, found) else symbol (text, index, found)
 
-    lexemes (text, index, found) = match byte (text, index) < 0
-        true => Success(value = listReverse found)
-        false => lexemeAt (text, index, found)
+    lexemes (text, index, found) = if byte (text, index) < 0 => Success(value = listReverse found) else lexemeAt (text, index, found)
 
     // The symbol or name a lexeme spells; a number spells nothing.
     spelled lexeme = match lexeme.token
@@ -87,38 +76,36 @@ module Formulas
         [] => Success(value = parsed)
         [lexeme, ...after] => match operatorOf (table, lexeme)
             [] => Success(value = parsed)
-            [entry, ..._] => Outcomes::carried (next after, \right =>
+            [entry, ..._] => andThen (next after, \right =>
                 chain (right(term = Binary(operation = entry.operation, left = parsed.term, right = right.term)), table, next))
 
     spelling (symbol, operation) = OperatorSpelling(symbol = symbol, operation = operation)
 
-    sum lexemes = Outcomes::carried (product lexemes, \first => chain (first, [spelling ("+", Plus), spelling ("-", Minus)], product))
+    sum lexemes = andThen (product lexemes, \first => chain (first, [spelling ("+", Plus), spelling ("-", Minus)], product))
 
-    product lexemes = Outcomes::carried (unary lexemes, \first => chain (first, [spelling ("*", Times), spelling ("/", Over), spelling ("%", Modulo)], unary))
+    product lexemes = andThen (unary lexemes, \first => chain (first, [spelling ("*", Times), spelling ("/", Over), spelling ("%", Modulo)], unary))
 
     // Unary minus binds looser than `^`, so `-2^2` is -4.
     unary lexemes = match lexemes
-        [lexeme, ...after] => match spelled lexeme == "-"
-            true => Outcomes::carried (unary after, \inner => Success(value = inner(term = Negated(operand = inner.term))))
-            false => power lexemes
+        [lexeme, ...after] =>
+            if spelled lexeme == "-" => andThen (unary after, \inner => Success(value = inner(term = Negated(operand = inner.term))))
+            else power lexemes
         [] => power lexemes
 
     // `^` is right-associative: `2^3^2` is 2^9.
-    power lexemes = Outcomes::carried (atom lexemes, raised)
+    power lexemes = andThen (atom lexemes, raised)
 
     raised base = match base.rest
-        [lexeme, ...after] => match spelled lexeme == "^"
-            true => Outcomes::carried (unary after, \exponent => Success(value = exponent(term = Binary(operation = Power, left = base.term, right = exponent.term))))
-            false => Success(value = base)
+        [lexeme, ...after] =>
+            if spelled lexeme == "^" => andThen (unary after, \exponent => Success(value = exponent(term = Binary(operation = Power, left = base.term, right = exponent.term))))
+            else Success(value = base)
         [] => Success(value = base)
 
     // A parenthesised sum that must be closed; `wrap` builds the term around its contents.
-    closed (lexemes, wrap) = Outcomes::carried (sum lexemes, \inner => closing (inner, wrap))
+    closed (lexemes, wrap) = andThen (sum lexemes, \inner => closing (inner, wrap))
 
     closing (inner, wrap) = match inner.rest
-        [lexeme, ...after] => match spelled lexeme == ")"
-            true => Success(value = FormulaParse(term = wrap inner.term, rest = after))
-            false => unexpected lexeme
+        [lexeme, ...after] => if spelled lexeme == ")" => Success(value = FormulaParse(term = wrap inner.term, rest = after)) else unexpected lexeme
         [] => fault "a '(' is never closed."
 
     function name = match name
@@ -130,24 +117,20 @@ module Formulas
         "sqrt" => Success(value = RootOf)
         _ => fault "unknown name '${name}'; use t, sin, cos, abs, floor, round or sqrt."
 
-    call (name, lexemes) = Outcomes::carried (function name, \applied => argued (name, applied, lexemes))
+    call (name, lexemes) = andThen (function name, \applied => argued (name, applied, lexemes))
 
     argued (name, applied, lexemes) = match lexemes
-        [lexeme, ...after] => match spelled lexeme == "("
-            true => closed (after, \argument => Call(applied = applied, argument = argument))
-            false => fault "${name} needs '(' at column ${lexeme.column}."
+        [lexeme, ...after] =>
+            if spelled lexeme == "(" => closed (after, \argument => Call(applied = applied, argument = argument))
+            else fault "${name} needs '(' at column ${lexeme.column}."
         [] => fault "${name} needs '(' and an argument."
 
     atom lexemes = match lexemes
         [] => fault "the formula ends where a number, t, a function or '(' belongs."
         [lexeme, ...after] => match lexeme.token
             NumberToken value => Success(value = FormulaParse(term = Literal(value = value), rest = after))
-            WordToken text => match text == "t"
-                true => Success(value = FormulaParse(term = StepIndex, rest = after))
-                false => call (text, after)
-            SymbolToken text => match text == "("
-                true => closed (after, \inner => inner)
-                false => unexpected lexeme
+            WordToken text => if text == "t" => Success(value = FormulaParse(term = StepIndex, rest = after)) else call (text, after)
+            SymbolToken text => if text == "(" => closed (after, \inner => inner) else unexpected lexeme
 
     complete parsed = match parsed.rest
         [] => Success(value = parsed.term)
@@ -162,14 +145,12 @@ module Formulas
     Success(Binary { operation: Plus, left: StepIndex, right: Literal { value: 1.0 } }) Error(InvalidConfiguration { detail: "Formula: the formula ends where a number, t, a function or '(' belongs." }) Error(InvalidConfiguration { detail: "Formula: write 1 to 256 characters." })
     ```
     *)
-    export parse text = match length text > 0 && length text <= limit
-        false => fault "write 1 to ${limit} characters."
-        true => Outcomes::carried (lexemes (text, 0, []), \found => Outcomes::carried (sum found, complete))
+    export parse text =
+        if length text > 0 && length text <= limit => andThen (lexemes (text, 0, []), \found => andThen (sum found, complete))
+        else fault "write 1 to ${limit} characters."
 
     // Floored remainder: the result takes the divisor's sign, so `t % 12` cycles upward. A zero divisor has no value.
-    modulo (a, b) = match b == 0.0
-        true => floatDiv (0.0, 0.0)
-        false => a - b * floor (floatDiv (a, b))
+    modulo (a, b) = if b == 0.0 => floatDiv (0.0, 0.0) else a - b * floor (floatDiv (a, b))
 
     combine (operation, a, b) = match operation
         Plus => a + b
@@ -204,11 +185,9 @@ module Formulas
         Call applied argument => apply (applied, evaluate (argument, step))
 
     // Whole octaves up from below 0 or down from above 127.
-    folded pitch = match pitch > 127.0
-        true => pitch - 12.0 * ceil (floatDiv (pitch - 127.0, 12.0))
-        false => match pitch < 0.0
-            true => pitch + 12.0 * ceil (floatDiv (0.0 - pitch, 12.0))
-            false => pitch
+    folded pitch =
+        if pitch > 127.0 => pitch - 12.0 * ceil (floatDiv (pitch - 127.0, 12.0))
+        else if pitch < 0.0 => pitch + 12.0 * ceil (floatDiv (0.0 - pitch, 12.0)) else pitch
 
     (** The note a value names: the nearest whole pitch folded into 0–127, or a rest without a finite value.
     # Examples
@@ -219,11 +198,11 @@ module Formulas
     Sounded { pitch: 60 } Sounded { pitch: 7 } Rest
     ```
     *)
-    export note value = match value - value == 0.0 && abs value <= ceiling
-        false => Rest
-        true => match floatToInt (folded (round value))
+    export note value =
+        if value - value == 0.0 && abs value <= ceiling => match floatToInt (folded (round value))
             Error _ => Rest
             Success pitch => Sounded(pitch = pitch)
+        else Rest
 
     (** The first `steps` notes of a parsed formula, for `t` from 0.
     # Examples
@@ -234,4 +213,4 @@ module Formulas
     [Sounded { pitch: 0 }, Sounded { pitch: 1 }, Sounded { pitch: 2 }] []
     ```
     *)
-    export notes (term, steps) = mapList (toList (range (0, steps)), \step => note (evaluate (term, step)))
+    export notes (term, steps) = Sequences::tabulate (steps, \step => note (evaluate (term, step)))

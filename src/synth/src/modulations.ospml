@@ -9,30 +9,22 @@ module Modulations
     // The automatable parameter `key` of `destination`, a finite depth, or the fault that refuses it.
     target (destination, m) = match Seek::first (destination.parameters, \p => p.key == m.key)
         Error _ => Invalid(fault = MissingParameter)
-        Success p => match p.automatable && finite m.depth
-            true => Valid(value = m)
-            false => Invalid(fault = InvalidParameter)
+        Success p => if p.automatable && finite m.depth => Valid(value = m) else Invalid(fault = InvalidParameter)
 
     (** Accept `m` when it leaves a control outlet of `source` for an automatable parameter of `destination` with a
         finite depth.
     # Examples
     ```osprey
     m = Modulation(source = 1, outlet = 0, destination = 2, key = "gain", depth = 0.5)
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => "${Modulations::checked (Components::lfo (1, 2.0), Components::gain (2, 1.0), m)} ${Modulations::checked (Components::sine (1, 440.0), Components::gain (2, 1.0), m)} ${Modulations::checked (Components::lfo (1, 2.0), Components::gain (2, 1.0), m(key = "cutoff"))}")}"
+    print "${try ("${Modulations::checked (Components::lfo (1, 2.0), Components::gain (2, 1.0), m)} ${Modulations::checked (Components::sine (1, 440.0), Components::gain (2, 1.0), m)} ${Modulations::checked (Components::lfo (1, 2.0), Components::gain (2, 1.0), m(key = "cutoff"))}")}"
     ```
     ```output
-    Valid { value: { source: 1, outlet: 0, destination: 2, key: "gain", depth: 0.5 } } Invalid { fault: InvalidPort } Invalid { fault: MissingParameter }
+    Success(Valid { value: { source: 1, outlet: 0, destination: 2, key: "gain", depth: 0.5 } } Invalid { fault: InvalidPort } Invalid { fault: MissingParameter })
     ```
     *)
     export checked (source, destination, m) = match listGet source.outputs m.outlet
         Error _ => Invalid(fault = InvalidPort)
-        Success outlet => match (outlet.rate == Control)
-            false => Invalid(fault = InvalidPort)
-            true => target (destination, m)
+        Success outlet => if (outlet.rate == Control) => target (destination, m) else Invalid(fault = InvalidPort)
 
     same (one, other) = one.source == other.source && one.outlet == other.outlet && one.destination == other.destination && one.key == other.key
 
@@ -64,30 +56,28 @@ module Modulations
 
     findIndex (sourceIds, id, idx) = match listGet sourceIds idx
         Error _ => Error(message = MissingResource(detail = "A modulation source has no value on this sample."))
-        Success src => match src == id
-            true => Success(value = idx)
-            false => findIndex (sourceIds, id, satAdd idx 1)
+        Success src => if src == id => Success(value = idx) else findIndex (sourceIds, id, satAdd idx 1)
 
     // The source's value on this frame, which the schedule renders before any parameter it moves.
     sourced (sourceIds: List<int>, values: List<float>, m) =
-        use idx <- Outcomes::carried (findIndex (sourceIds, m.source, 0))
+        use idx <- andThen (findIndex (sourceIds, m.source, 0))
         match listGet values idx
             Error _ => Error(message = MissingResource(detail = "A modulation source has no value on this sample."))
             Success v => Success(value = m.depth * v)
 
-    offset (sourceIds, values, into) = foldList (into, Success(value = 0.0), \(sum, m) => Outcomes::carried (sum, \total => Outcomes::carried (sourced (sourceIds, values, m), \moved => Success(value = total + moved))))
+    offset (sourceIds, values, into) = foldList (into, Success(value = 0.0), \(sum, m) => andThen (sum, \total => andThen (sourced (sourceIds, values, m), \moved => Success(value = total + moved))))
 
     // `value` moved by every modulation of its parameter, clamped to the parameter's declared range.
     moved (n, sourceIds, values, into, value) = match Seek::first (n.parameters, \p => p.key == value.key)
         Error _ => Success(value = value)
-        Success p => Outcomes::carried (offset (sourceIds, values, filterList (into, \m => m.key == value.key)), \by => Success(value = value(value = FitMath::clip (value.value + by, p.minimum, p.maximum))))
+        Success p => andThen (offset (sourceIds, values, filterList (into, \m => m.key == value.key)), \by => Success(value = value(value = FitMath::clip (value.value + by, p.minimum, p.maximum))))
 
     // `value`, moved when it is one of `n`'s parameters.
-    movedOne (n, sourceIds, values, into, value) = match value.node == n.identity
-        true => moved (n, sourceIds, values, into, value)
-        false => Success(value = value)
+    movedOne (n, sourceIds, values, into, value) =
+        if value.node == n.identity => moved (n, sourceIds, values, into, value)
+        else Success(value = value)
 
-    movedAll (n, sourceIds, values, into, params) = foldList (params, Success(value = []), \(done, value) => Outcomes::carried (done, \kept => Outcomes::carried (movedOne (n, sourceIds, values, into, value), \next => Success(value = listAppend kept next))))
+    movedAll (n, sourceIds, values, into, params) = foldList (params, Success(value = []), \(done, value) => andThen (done, \kept => andThen (movedOne (n, sourceIds, values, into, value), \next => Success(value = listAppend kept next))))
 
     (** Whether any modulation moves a parameter of component `identity`.
     # Examples
@@ -109,16 +99,12 @@ module Modulations
     m = Modulation(source = 1, outlet = 0, destination = 2, key = "gain", depth = 4.0)
     graph = Graph(modulations = [m], nodes = [Components::lfo (1, 2.0), Components::gain (2, 1.0)], cables = [])
     snapshot = Parameters::initial graph
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => "${Modulations::applied (graph, snapshot, [1], [0.5], Components::gain (2, 1.0))} ${Modulations::applied (graph, snapshot, [1], [3.0], Components::gain (2, 1.0))}")}"
+    print "${Outcomes::exact (\() => "${Modulations::applied (graph, snapshot, [1], [0.5], Components::gain (2, 1.0))} ${Modulations::applied (graph, snapshot, [1], [3.0], Components::gain (2, 1.0))}")}"
     ```
     ```output
-    Success({ revision: 0, samplePosition: 0, parameters: [{ node: 1, key: "frequency", value: 2.0 }, { node: 1, key: "shape", value: 0.0 }, { node: 1, key: "phase", value: 0.0 }, { node: 1, key: "width", value: 0.5 }, { node: 1, key: "depth", value: 1.0 }, { node: 1, key: "sync", value: 0.0 }, { node: 1, key: "division", value: 6.0 }, { node: 1, key: "tempo", value: 120.0 }, { node: 1, key: "fade", value: 0.0 }, { node: 1, key: "polarity", value: 0.0 }, { node: 1, key: "origin", value: 0.0 }, { node: 1, key: "retrigger", value: 1.0 }, { node: 2, key: "gain", value: 3.0 }], components: [] }) Success({ revision: 0, samplePosition: 0, parameters: [{ node: 1, key: "frequency", value: 2.0 }, { node: 1, key: "shape", value: 0.0 }, { node: 1, key: "phase", value: 0.0 }, { node: 1, key: "width", value: 0.5 }, { node: 1, key: "depth", value: 1.0 }, { node: 1, key: "sync", value: 0.0 }, { node: 1, key: "division", value: 6.0 }, { node: 1, key: "tempo", value: 120.0 }, { node: 1, key: "fade", value: 0.0 }, { node: 1, key: "polarity", value: 0.0 }, { node: 1, key: "origin", value: 0.0 }, { node: 1, key: "retrigger", value: 1.0 }, { node: 2, key: "gain", value: 8.0 }], components: [] })
+    Success(0)
     ```
     *)
     export applied (graph, snapshot, sourceIds, values, n) = match filterList (graph.modulations, \m => m.destination == n.identity)
         [] => Success(value = snapshot)
-        into => Outcomes::carried (movedAll (n, sourceIds, values, into, snapshot.parameters), \params => Success(value = snapshot(parameters = params)))
+        into => andThen (movedAll (n, sourceIds, values, into, snapshot.parameters), \params => Success(value = snapshot(parameters = params)))

@@ -31,43 +31,29 @@ module AnalogSumming
     0.5 0.0
     ```
     *)
-    export saturate (x, drive) = match drive <= 0.0
-        true => x
-        false => floatDiv (NonlinearMath::tanh (drive * x), drive)
+    export saturate (x, drive) = if drive <= 0.0 => x else floatDiv (NonlinearMath::tanh (drive * x), drive)
 
-    channelGain (c: AnalogConfig, k) = match c.gainTolerance == 0.0
-        true => 1.0
-        false => 1.0 + c.gainTolerance * Channels::signedNoise (c.seed, k, 7919)
+    channelGain (c: AnalogConfig, k) = if c.gainTolerance == 0.0 => 1.0 else 1.0 + c.gainTolerance * Channels::signedNoise (c.seed, k, 7919)
 
-    channelNoise (c: AnalogConfig, k, i) = match c.noiseFloor == 0.0
-        true => 0.0
-        false => c.noiseFloor * Channels::signedNoise (c.seed, satAdd k 17, satAdd i 31)
+    channelNoise (c: AnalogConfig, k, i) = if c.noiseFloor == 0.0 => 0.0 else c.noiseFloor * Channels::signedNoise (c.seed, satAdd k 17, satAdd i 31)
 
-    channelCrosstalk (channels, c: AnalogConfig, k, i) = match c.crosstalk == 0.0
-        true => 0.0
-        false =>
-            prev = match k > 0
-                true => listGet (listGet channels (k - 1) ?: []) i ?: 0.0
-                false => 0.0
+    channelCrosstalk (channels, c: AnalogConfig, k, i) =
+        if c.crosstalk == 0.0 => 0.0
+        else
+            prev = if k > 0 => listGet (listGet channels (k - 1) ?: []) i ?: 0.0 else 0.0
             next = listGet (listGet channels (satAdd k 1) ?: []) i ?: 0.0
             c.crosstalk * (prev + next)
 
-    sumFrame (channels, c: AnalogConfig, i) = foldList (toList (range (0, length channels)), 0.0, \(acc, k) =>
+    sumFrame (channels, c: AnalogConfig, i) = Sequences::foldRange (length channels, 0.0, \(acc, k) =>
         raw = listGet (listGet channels k ?: []) i ?: 0.0
         gained = raw * channelGain (c, k) + channelCrosstalk (channels, c, k, i) + channelNoise (c, k, i)
         acc + saturate (gained, c.channelDrive))
 
-    railClip (x, limit) = match limit <= 0.0
-        true => x
-        false => FitMath::clip (x, -1.0 * limit, limit)
+    railClip (x, limit) = if limit <= 0.0 => x else FitMath::clip (x, -1.0 * limit, limit)
 
-    applySlew (prev, x, maxStep) = match maxStep <= 0.0
-        true => x
-        false => prev + FitMath::clip (x - prev, -1.0 * maxStep, maxStep)
+    applySlew (prev, x, maxStep) = if maxStep <= 0.0 => x else prev + FitMath::clip (x - prev, -1.0 * maxStep, maxStep)
 
-    applyLowCut (x, prevIn, prevOut, coeff) = match coeff <= 0.0
-        true => x
-        false => NonlinearMath::dcBlock (x, prevIn, prevOut, coeff)
+    applyLowCut (x, prevIn, prevOut, coeff) = if coeff <= 0.0 => x else NonlinearMath::dcBlock (x, prevIn, prevOut, coeff)
 
     stepBus (acc, x, c: AnalogConfig, lowCoeff, highCoeff, maxStep) =
         sat = saturate (x, c.busDrive)
@@ -80,9 +66,7 @@ module AnalogSumming
     busStage (rawBus, c: AnalogConfig) =
         lowCoeff = NonlinearMath::optionalDcCoeff (c.lowCutHz, c.sampleRate)
         highCoeff = NonlinearMath::optionalDcCoeff (c.highCutHz, c.sampleRate)
-        maxStep = match c.slewRate > 0.0
-            true => floatDiv (c.slewRate * 1000.0, c.sampleRate)
-            false => 0.0
+        maxStep = if c.slewRate > 0.0 => floatDiv (c.slewRate * 1000.0, c.sampleRate) else 0.0
         start = { loIn = 0.0, loOut = 0.0, hiOut = 0.0, slew = 0.0, out = [] }
         done = foldList (rawBus, start, \(acc, x) => stepBus (acc, x, c, lowCoeff, highCoeff, maxStep))
         listReverse done.out
@@ -95,11 +79,7 @@ module AnalogSumming
         through bus saturation, band limits, supply rails and slew limiting [SYNTH-ARRANGEMENT-EFFECTS].
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => AnalogSumming::sum ([[0.25, -0.5], [0.5, 0.25]], AnalogSumming::transparent 48000.0))}"
+    print "${Outcomes::exact (\() => AnalogSumming::sum ([[0.25, -0.5], [0.5, 0.25]], AnalogSumming::transparent 48000.0))}"
     ```
     ```output
     Success([0.75, -0.25])
@@ -107,31 +87,27 @@ module AnalogSumming
     *)
     export sum (channels, c: AnalogConfig) = Ranges::guard (Channels::aligned channels && validConfig c, why, \() =>
         Channels::finite (channels, \() =>
-            raw = mapList (toList (range (0, Channels::frames channels)), \i => sumFrame (channels, c, i))
+            raw = Sequences::tabulate (Channels::frames channels, \i => sumFrame (channels, c, i))
             Success(value = busStage (raw, c))))
 
     runStereo (leftStems, rightStems, c: AnalogConfig) =
         noCross = c(crosstalk = 0.0)
         count = Channels::frames leftStems
-        rawL = mapList (toList (range (0, count)), \i => sumFrame (leftStems, noCross, i))
-        rawR = mapList (toList (range (0, count)), \i => sumFrame (rightStems, noCross, i))
-        bleedL = mapList (toList (range (0, count)), \i => (listGet rawL i ?: 0.0) + c.crosstalk * (listGet rawR i ?: 0.0))
-        bleedR = mapList (toList (range (0, count)), \i => (listGet rawR i ?: 0.0) + c.crosstalk * (listGet rawL i ?: 0.0))
+        rawL = Sequences::tabulate (count, \i => sumFrame (leftStems, noCross, i))
+        rawR = Sequences::tabulate (count, \i => sumFrame (rightStems, noCross, i))
+        bleedL = Sequences::tabulate (count, \i => (listGet rawL i ?: 0.0) + c.crosstalk * (listGet rawR i ?: 0.0))
+        bleedR = Sequences::tabulate (count, \i => (listGet rawR i ?: 0.0) + c.crosstalk * (listGet rawL i ?: 0.0))
         Success(value = [busStage (bleedL, c), busStage (bleedR, c)])
 
     (** Sum aligned stereo stems (`leftStems`, `rightStems`) with L↔R bus crosstalk and shared console stages [SYNTH-ARRANGEMENT-EFFECTS].
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => AnalogSumming::sumStereo ([[0.5]], [[0.25]], AnalogSumming::transparent 48000.0))}"
+    print "${Outcomes::exact (\() => AnalogSumming::sumStereo ([[0.5]], [[0.25]], AnalogSumming::transparent 48000.0))}"
     ```
     ```output
     Success([[0.5], [0.25]])
     ```
     *)
-    export sumStereo (leftStems, rightStems, c: AnalogConfig) = match validConfig c && Channels::aligned leftStems && Channels::aligned rightStems && Channels::frames leftStems == Channels::frames rightStems
-        false => Error(message = InvalidConfiguration(detail = stereoWhy))
-        true => Channels::finite (listConcat leftStems rightStems, \() => runStereo (leftStems, rightStems, c))
+    export sumStereo (leftStems, rightStems, c: AnalogConfig) =
+        if validConfig c && Channels::aligned leftStems && Channels::aligned rightStems && Channels::frames leftStems == Channels::frames rightStems => Channels::finite (listConcat leftStems rightStems, \() => runStereo (leftStems, rightStems, c))
+        else Error(message = InvalidConfiguration(detail = stereoWhy))

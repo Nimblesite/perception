@@ -42,7 +42,7 @@ module PartialBanks
     layout config = match config.layout
         HarmonicLayout => true
         StiffLayout inharmonicity stretch => inharmonicity >= 0.0 && inharmonicity <= 0.1 && stretch >= 0.5 && stretch <= 2.0
-        RatioLayout ratios => length ratios >= 1 && length ratios <= capacity && length (filterList (ratios, validRatio)) == length ratios
+        RatioLayout ratios => Ranges::within (length ratios, 1, capacity) && length (filterList (ratios, validRatio)) == length ratios
 
     (** Fundamental 0 to 0.45 of the rate, count 0–64 (fractional counts fade the last partial in).
     # Examples
@@ -64,9 +64,9 @@ module PartialBanks
         StiffLayout inharmonicity stretch => Success(value = stiffRatio (index, inharmonicity, stretch))
         RatioLayout ratios => listGet ratios index
 
-    weight (config, index, frequency) = match toFloat index >= config.count
-        true => 0.0
-        false =>
+    weight (config, index, frequency) =
+        if toFloat index >= config.count => 0.0
+        else
             number = toFloat (satAdd index 1)
             TableMath::countGain (config.count, toFloat index) * TableMath::tilt (number, config.tilt) * TableMath::parity (number, config.parity) * TableMath::nyquistFade (frequency, config.sampleRate)
 
@@ -78,17 +78,13 @@ module PartialBanks
     # Examples
     ```osprey
     config = PartialConfig(sampleRate = 48000.0, frequency = 220.0, count = 4.0, tilt = 1.0, parity = 0.0, decay = 1.0, damping = 0.0, amplitude = 0.5, layout = HarmonicLayout)
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => listLength (PartialBanks::stiffCoefficients (config, 0.0, 1.0)))}"
+    print "${try (listLength (PartialBanks::stiffCoefficients (config, 0.0, 1.0)))}"
     ```
     ```output
-    64
+    Success(64)
     ```
     *)
-    export stiffCoefficients (config, stiffness, stretch) = mapList (toList (range (0, capacity)), \index => coefficient (config, index, stiffness, stretch))
+    export stiffCoefficients (config, stiffness, stretch) = Sequences::tabulate (capacity, \index => coefficient (config, index, stiffness, stretch))
 
     decayed (config, age, index, spectral) = spectral * TableMath::partialDecay (age, config.decay, config.damping, toFloat (satAdd index 1), config.sampleRate)
 
@@ -99,11 +95,10 @@ module PartialBanks
             Success r =>
                 frequency = config.frequency * r
                 next = listAppend updated (Waves::wrap (phase + frequency / config.sampleRate))
-                match toFloat index >= config.count
-                    true => stepped (config, age, phases, satAdd index 1, sample, total, next)
-                    false =>
-                        level = decayed (config, age, index, weight (config, index, frequency))
-                        stepped (config, age, phases, satAdd index 1, sample + level * TableMath::sinePhase phase, total + TableMath::magnitude level, next)
+                if toFloat index >= config.count => stepped (config, age, phases, satAdd index 1, sample, total, next)
+                else
+                    level = decayed (config, age, index, weight (config, index, frequency))
+                    stepped (config, age, phases, satAdd index 1, sample + level * TableMath::sinePhase phase, total + TableMath::magnitude level, next)
 
     finished (config, age, voice) = Success(value = PartialSample(sample = TableMath::normalised (voice.sample, voice.gain, config.amplitude), next = PartialState(phases = voice.phases, age = age + 1.0)))
 
@@ -111,19 +106,15 @@ module PartialBanks
     # Examples
     ```osprey
     config = PartialConfig(sampleRate = 48000.0, frequency = 220.0, count = 4.0, tilt = 1.0, parity = 0.0, decay = 1.0, damping = 0.0, amplitude = 0.5, layout = HarmonicLayout)
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => PartialBanks::next (config, PartialState(phases = [], age = 0.0)))}"
+    print "${Outcomes::exact (\() => PartialBanks::next (config, PartialState(phases = [], age = 0.0)))}"
     ```
     ```output
     Error(IncompatibleLayout { detail: "Partial state does not have one phase per partial." })
     ```
     *)
-    export next (config, held) = match length held.phases == capacity
-        false => Error(message = IncompatibleLayout(detail = "Partial state does not have one phase per partial."))
-        true => finished (config, held.age, stepped (config, held.age, held.phases, 0, 0.0, 0.0, []))
+    export next (config, held) =
+        if length held.phases == capacity => finished (config, held.age, stepped (config, held.age, held.phases, 0, 0.0, 0.0, []))
+        else Error(message = IncompatibleLayout(detail = "Partial state does not have one phase per partial."))
 
     activeCount count = min capacity (floatToInt (ceil count) ?: capacity)
 
@@ -136,11 +127,7 @@ module PartialBanks
     # Examples
     ```osprey
     config = PartialConfig(sampleRate = 48000.0, frequency = 220.0, count = 4.0, tilt = 1.0, parity = 0.0, decay = 1.0, damping = 0.0, amplitude = 0.5, layout = HarmonicLayout)
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => PartialBanks::withCoefficients (config, [PartialCoefficient(increment = 0.1, weight = 0.5)], PartialBanks::initial ()))}"
+    print "${Outcomes::exact (\() => PartialBanks::withCoefficients (config, [PartialCoefficient(increment = 0.1, weight = 0.5)], PartialBanks::initial ()))}"
     ```
     ```output
     Error(IncompatibleLayout { detail: "Partial phases and prepared coefficients must cover the bank." })
@@ -148,13 +135,13 @@ module PartialBanks
     *)
     export withCoefficients (config, prepared, held) = match length prepared
         0 => next (config, held)
-        n => match n == capacity && length held.phases == capacity
-            true => fixed (config, held.age, held.phases, prepared)
-            false => Error(message = IncompatibleLayout(detail = "Partial phases and prepared coefficients must cover the bank."))
+        n =>
+            if n == capacity && length held.phases == capacity => fixed (config, held.age, held.phases, prepared)
+            else Error(message = IncompatibleLayout(detail = "Partial phases and prepared coefficients must cover the bank."))
 
-    sumAt (config, age, phases, prepared, stepFloat, index, limit, sample, gain) = match index >= limit
-        true => TableMath::normalised (sample, gain, config.amplitude)
-        false => match listGet prepared index
+    sumAt (config, age, phases, prepared, stepFloat, index, limit, sample, gain) =
+        if index >= limit => TableMath::normalised (sample, gain, config.amplitude)
+        else match listGet prepared index
             Error _ => TableMath::normalised (sample, gain, config.amplitude)
             Success partial =>
                 phase = Waves::wrap ((listGet phases index ?: 0.0) + stepFloat * partial.increment)
@@ -169,19 +156,15 @@ module PartialBanks
     # Examples
     ```osprey
     config = PartialConfig(sampleRate = 48000.0, frequency = 220.0, count = 4.0, tilt = 1.0, parity = 0.0, decay = 1.0, damping = 0.0, amplitude = 0.5, layout = HarmonicLayout)
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => Outcomes::carried (PartialBanks::block (config, PartialBanks::stiffCoefficients (config, 0.0, 1.0), PartialBanks::initial (), 4), \r => Success(value = length r.samples)))}"
+    print "${Outcomes::exact (\() => andThen (PartialBanks::block (config, PartialBanks::stiffCoefficients (config, 0.0, 1.0), PartialBanks::initial (), 4), \r => Success(value = length r.samples)))}"
     ```
     ```output
     Success(4)
     ```
     *)
-    export block (config, prepared, held, count) = match length prepared == capacity && length held.phases == capacity
-        false => Error(message = IncompatibleLayout(detail = "Partial phases and prepared coefficients must cover the bank."))
-        true =>
+    export block (config, prepared, held, count) =
+        if !(length prepared == capacity && length held.phases == capacity) => Error(message = IncompatibleLayout(detail = "Partial phases and prepared coefficients must cover the bank."))
+        else
             limit = activeCount config.count
             samples = toList (map (range (0, count), \s => sumAt (config, held.age + toFloat s, held.phases, prepared, toFloat s, 0, limit, 0.0, 0.0)))
             stepFloat = toFloat count

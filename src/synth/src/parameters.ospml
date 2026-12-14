@@ -35,19 +35,16 @@ module Parameters
     *)
     export validValue (p, value) = value >= p.minimum && value <= p.maximum
 
-    replaced (edit, p) = match p.node == edit.node && p.key == edit.key
-        true => p(value = edit.value)
-        false => p
+    replaced (edit, p) = if p.node == edit.node && p.key == edit.key => p(value = edit.value) else p
 
     applied (snapshot, edit) = snapshot(revision = satAdd snapshot.revision 1, parameters = mapList (snapshot.parameters, \p => replaced (edit, p)))
 
     change (graph, snapshot, edit) = match descriptor (graph, edit)
         Invalid fault => Invalid(fault = fault)
-        Valid p => match validValue (p, edit.value)
-            false => Invalid(fault = InvalidParameter)
-            true => match length (filterList (snapshot.parameters, \v => v.node == edit.node && v.key == edit.key)) == 1
-                false => Invalid(fault = MissingParameter)
-                true => Valid(value = applied (snapshot, edit))
+        Valid p =>
+            if !(validValue (p, edit.value)) => Invalid(fault = InvalidParameter)
+            else if length (filterList (snapshot.parameters, \v => v.node == edit.node && v.key == edit.key)) == 1 => Valid(value = applied (snapshot, edit))
+            else Invalid(fault = MissingParameter)
 
     (** Called when an event reaches its sample position; stale UI edits cannot overwrite new values.
     # Examples
@@ -55,25 +52,20 @@ module Parameters
     graph = Graph(modulations = [], nodes = [Components::gain (1, 1.0)], cables = [])
     snapshot = Parameters::initial graph
     edit = ParameterChange(node = 1, key = "gain", value = 2.0, revision = 0, samplePosition = 0)
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => Parameters::apply (graph, snapshot, edit))} ${arithmetic (\() => Parameters::apply (graph, snapshot, edit(revision = 1)))} ${arithmetic (\() => Parameters::apply (graph, snapshot, edit(value = 9.0)))} ${arithmetic (\() => Parameters::apply (graph, snapshot, edit(key = "cutoff")))} ${arithmetic (\() => Parameters::apply (graph, snapshot, edit(samplePosition = 1)))}"
+    print "${Parameters::apply (graph, snapshot, edit)} ${Parameters::apply (graph, snapshot, edit(revision = 1))} ${Parameters::apply (graph, snapshot, edit(value = 9.0))} ${Parameters::apply (graph, snapshot, edit(key = "cutoff"))} ${Parameters::apply (graph, snapshot, edit(samplePosition = 1))}"
     ```
     ```output
     Valid { value: { revision: 1, samplePosition: 0, parameters: [{ node: 1, key: "gain", value: 2.0 }], components: [] } } Invalid { fault: StaleRevision } Invalid { fault: InvalidParameter } Invalid { fault: MissingParameter } Invalid { fault: InvalidFrame }
     ```
     *)
-    export apply (graph, snapshot, edit) = match snapshot.revision != edit.revision || snapshot.revision == 9223372036854775807
-        true => Invalid(fault = StaleRevision)
-        false => match edit.samplePosition != snapshot.samplePosition || edit.samplePosition < 0
-            true => Invalid(fault = InvalidFrame)
-            false => change (graph, snapshot, edit)
+    export apply (graph, snapshot, edit) =
+        if snapshot.revision != edit.revision || snapshot.revision == 9223372036854775807 => Invalid(fault = StaleRevision)
+        else if edit.samplePosition != snapshot.samplePosition || edit.samplePosition < 0 => Invalid(fault = InvalidFrame)
+        else change (graph, snapshot, edit)
 
 (** [SYNTH-ADVANCED-LEARNED] Reproducible training and independent evaluation with the production graph fitter. *)
 module FitReports
-    labelled source = length source.identifier >= 1 && length source.identifier <= 256 && length source.licence >= 1 && length source.licence <= 256 && source.sampleRate == 48000
+    labelled source = Ranges::within (length source.identifier, 1, 256) && Ranges::within (length source.licence, 1, 256) && source.sampleRate == 48000
 
     valid reference = labelled reference.source && Ffts::valid (length reference.samples) && foldList (reference.samples, true, \(ok, sample) => ok && Ranges::within (sample, -1.0, 1.0))
 
@@ -84,22 +76,17 @@ module FitReports
     ```osprey
     config = FitConfig(parameters = [], seed = 1, evaluations = 8, tolerance = 0.001)
     reference = FitReference(source = FitSource(identifier = "a", licence = "MIT", sampleRate = 4000), samples = [])
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => FitReports::fit (Graphs::empty, config, reference, reference))}"
+    print "${Outcomes::exact (\() => FitReports::fit (Graphs::empty, config, reference, reference))}"
     ```
     ```output
     Error(InvalidConfiguration { detail: "Fit references need labelled, licensed, finite mono clips at 48 kHz and a supported FFT length." })
     ```
     *)
-    export fit (graph, config, training, evaluation) = match valid training && valid evaluation
-        false => Error(message = InvalidConfiguration(detail = "Fit references need labelled, licensed, finite mono clips at 48 kHz and a supported FFT length."))
-        true => match distinct (training, evaluation)
-            false => Error(message = InvalidConfiguration(detail = "Training and evaluation need distinct source identities and sample data."))
-            true => Outcomes::carried (Fitting::fit (graph, config, training.samples), \result => report (graph, config, training.source, evaluation, result))
+    export fit (graph, config, training, evaluation) =
+        if !(valid training && valid evaluation) => Error(message = InvalidConfiguration(detail = "Fit references need labelled, licensed, finite mono clips at 48 kHz and a supported FFT length."))
+        else if distinct (training, evaluation) => andThen (Fitting::fit (graph, config, training.samples), \result => report (graph, config, training.source, evaluation, result))
+        else Error(message = InvalidConfiguration(detail = "Training and evaluation need distinct source identities and sample data."))
 
     report (graph, config, training, evaluation, result) = match Fitting::spectrum evaluation.samples
         Error why => Error(message = why)
-        Success powers => Outcomes::carried (Fitting::evaluate (graph, config, powers, result.best.values), \heldOut => Success(value = FitReport(algorithm = "osprey-synth/log-spectrum-es-v1", algorithmLicence = "MIT", training = training, evaluation = evaluation.source, config = config, result = result, evaluationLoss = heldOut.loss)))
+        Success powers => andThen (Fitting::evaluate (graph, config, powers, result.best.values), \heldOut => Success(value = FitReport(algorithm = "osprey-synth/log-spectrum-es-v1", algorithmLicence = "MIT", training = training, evaluation = evaluation.source, config = config, result = result, evaluationLoss = heldOut.loss)))

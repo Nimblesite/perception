@@ -155,9 +155,7 @@ module EditorState
     factory (kind, identity) = match kind
         "sample" => loaded (daw::PatchVoices::sampled (signalflow::App::fromRepository "src/studio/tracks/samples/808-kick.wav"), \resource => Components::samplePlayer (identity, resource))
         "wavetable" => loaded (Wavetables::classic (1024, 64), \table => Components::wavetable (identity, table, 220.0))
-        _ => match knownKind kind
-            false => Invalid(fault = InvalidNode)
-            true => Valid(value = pureBasic (kind, identity))
+        _ => if knownKind kind => Valid(value = pureBasic (kind, identity)) else Invalid(fault = InvalidNode)
 
     (** Describe the rejected graph edit or project patch. *)
     export faultText fault = match fault
@@ -179,9 +177,9 @@ module EditorState
 
     published (editor, outcome) = attempted (editor, outcome, \graph => revised (editor(selectedCable = -1, message = "Patch updated."), graph))
 
-    added (editor, kind) = match editor.nextIdentity == 9223372036854775807
-        true => editor(message = "No more component identities are available.")
-        false => attempted (editor, factory (kind, editor.nextIdentity), \n => attempted (editor, Graphs::add (editor.graph, n), \graph => editor(graph = graph, selected = n.identity, nextIdentity = satAdd n.identity 1, revision = satAdd editor.revision 1, message = "Added ${title kind}.")))
+    added (editor, kind) =
+        if editor.nextIdentity == 9223372036854775807 => editor(message = "No more component identities are available.")
+        else attempted (editor, factory (kind, editor.nextIdentity), \n => attempted (editor, Graphs::add (editor.graph, n), \graph => editor(graph = graph, selected = n.identity, nextIdentity = satAdd n.identity 1, revision = satAdd editor.revision 1, message = "Added ${title kind}.")))
 
     selected (editor, identity) = withNode (editor, identity, \_ => editor(selected = identity))
 
@@ -220,9 +218,7 @@ module EditorState
         Remove => removed editor
         _ => editor
 
-    nodeValue (identity, key, value, n) = match n.identity == identity
-        true => withParameter (n, key, value)
-        false => n
+    nodeValue (identity, key, value, n) = if n.identity == identity => withParameter (n, key, value) else n
 
     appliedValue (editor, identity, key, value) =
         graph = editor.graph
@@ -242,9 +238,9 @@ module EditorState
     checkedValue (editor, identity, key, value) = withNode (editor, identity, \n => automatable (editor, n, key, value))
 
     // Only a component with exactly one automatable `key` takes `value`.
-    automatable (editor, n, key, value) = match length (filterList (n.parameters, \p => p.key == key && p.automatable)) == 1
-        false => editor(message = "This host cannot edit non-automatable parameters.")
-        true => appliedValue (editor, n.identity, key, value)
+    automatable (editor, n, key, value) =
+        if length (filterList (n.parameters, \p => p.key == key && p.automatable)) == 1 => appliedValue (editor, n.identity, key, value)
+        else editor(message = "This host cannot edit non-automatable parameters.")
 
     (** Parse text once at the UI edge and validate against the component's descriptor. *)
     export typed (editor, action, text) = match action
@@ -259,9 +255,7 @@ module EditorState
         _ => editor
 
     // [SYNTH-FORMULA-NOTES] A formula replaces the melody's only when it parses; otherwise the fault names its column.
-    formulaNode (identity, formula, n) = match n.identity == identity
-        true => n(processor = FormulaNotes(formula = formula))
-        false => n
+    formulaNode (identity, formula, n) = if n.identity == identity => n(processor = FormulaNotes(formula = formula)) else n
 
     reformulated (editor, identity, text) = match Formulas::parse text
         Error why => editor(message = Faults::detail why)
@@ -270,47 +264,34 @@ module EditorState
     formulaEdited (editor, identity, text) = withNode (editor, identity, \n => melodic (editor, n, text))
 
     // Only a formula melody takes a formula.
-    melodic (editor, n, text) = match Kinds::kind n.processor == "synth.formula-notes"
-        true => reformulated (editor, n.identity, text)
-        false => editor(message = "Only a formula melody takes a formula.")
+    melodic (editor, n, text) =
+        if Kinds::kind n.processor == "synth.formula-notes" => reformulated (editor, n.identity, text)
+        else editor(message = "Only a formula melody takes a formula.")
 
     withParameter (n, key, value) = Patches::adjusted (n, [ParameterValue(node = n.identity, key = key, value = value)])
-
-    // Re-raise a lower-level message unchanged.
-    relayed why = Error(message = why)
 
     // A key a module cannot reach (below a string's 20 Hz, above a bow's 12 kHz) refuses the whole strike.
     keyFollow (n, note) =
         frequency = Waves::midiFrequency (toFloat note)
-        match length (filterList (n.parameters, \p => p.key == "frequency" && (frequency < p.minimum || frequency > p.maximum))) == 0
-            true => Success(value = withParameter (n, "frequency", frequency))
-            false => Error(message = "Module ${n.identity} cannot play MIDI note ${note}: ${frequency} Hz is outside its pitch range.")
+        if length (filterList (n.parameters, \p => p.key == "frequency" && (frequency < p.minimum || frequency > p.maximum))) == 0 => Success(value = withParameter (n, "frequency", frequency))
+        else Error(message = "Module ${n.identity} cannot play MIDI note ${note}: ${frequency} Hz is outside its pitch range.")
 
     pitched (note, n) = match n.processor
-        Granular resource _ _ => match SampleResources::playbackRate (resource, toFloat note, 48000.0)
-            Error why => relayed "Grain cloud ${n.identity}: ${why}"
-            Success rate => Success(value = withParameter (n, "rate", rate))
+        Granular resource _ _ =>
+            use rate <- andThen (mapError (SampleResources::playbackRate (resource, toFloat note, 48000.0), \why => "Grain cloud ${n.identity}: ${why}"))
+            Success(value = withParameter (n, "rate", rate))
         MidiNotes => Success(value = withParameter (n, "pitch", toFloat note))
         _ => keyedFrequency (note, n)
 
     // Advanced modules with a pitch-like `frequency` parameter follow the keyboard; effects keep theirs.
-    keyedFrequency (note, n) = match Kinds::keyFrequency n.processor
-        true => keyFollow (n, note)
-        false => Success(value = n)
-
-    pitchNext (note, outcome, n) = match outcome
-        Error why => relayed why
-        Success nodes => match pitched (note, n)
-            Error why => relayed why
-            Success next => Success(value = listPrepend nodes next)
+    keyedFrequency (note, n) = if Kinds::keyFrequency n.processor => keyFollow (n, note) else Success(value = n)
 
     (** Transpose the patch atomically. A grain outside its rate range rejects the whole key strike. *)
-    export tune (editor, note) = synth::Outcomes::carried (daw::Projects::limited (note, 0, 127, "Choose a MIDI note from 0 to 127."), \_ =>
-        match foldList (editor.graph.nodes, Success(value = []), \(held, n) => pitchNext (note, held, n))
-            Error why => relayed why
-            Success nodes =>
-                graph = editor.graph
-                Success(value = revised (editor(note = note, armedNote = -1), graph(nodes = listReverse nodes))))
+    export tune (editor, note) =
+        use _ <- andThen (daw::Projects::limited (note, 0, 127, "Choose a MIDI note from 0 to 127."))
+        use nodes <- andThen (Outcomes::every (editor.graph.nodes, \n => pitched (note, n)))
+        graph = editor.graph
+        Success(value = revised (editor(note = note, armedNote = -1), graph(nodes = nodes)))
 
     // The actions that cable each of `sources` by its first outlet into the next identity's first inlet.
     serial sources = foldList (sources, [], \(all, identity) => listConcat all [Source(identity = identity, outlet = 0), Connect(identity = satAdd identity 1, inlet = 0)])
@@ -323,9 +304,7 @@ module EditorState
         withLfo = tapped (preset (), Add(kind = "lfo"))
         graph = withLfo.graph
         modulated = withLfo(graph = graph(nodes = mapList (graph.nodes, \n =>
-            match n.identity == 2
-                true => Components::modulatedGain (2, 1, 0.25)
-                false => n)))
+            if n.identity == 2 => Components::modulatedGain (2, 1, 0.25) else n)))
         routed = tapped (tapped (modulated, Source(identity = 4, outlet = 0)), Connect(identity = 2, inlet = 1))
         match tune (routed(selected = 1, positions = [daw::NodePosition(layoutNode = 0, layoutX = 175.5, layoutY = 438.5), daw::NodePosition(layoutNode = 1, layoutX = 607.0, layoutY = 432.0), daw::NodePosition(layoutNode = 2, layoutX = 1035.0, layoutY = 436.5), daw::NodePosition(layoutNode = 3, layoutX = 609.0, layoutY = 695.0), daw::NodePosition(layoutNode = 4, layoutX = 605.0, layoutY = 161.0)]), 57)
             Success ready => ready

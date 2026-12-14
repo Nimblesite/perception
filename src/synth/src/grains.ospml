@@ -16,11 +16,9 @@ module Grains
 
     sourceSample value = Ranges::within (value, -1.0, 1.0)
 
-    sourceSize source = length source >= 2 && length source <= 1048576
+    sourceSize source = Ranges::within (length source, 2, 1048576)
 
-    voiceSource (pool, voice) = match voice.identity < pool.retiredBefore
-        true => pool.retiredSource
-        false => pool.source
+    voiceSource (pool, voice) = if voice.identity < pool.retiredBefore => pool.retiredSource else pool.source
 
     fullRegion (source, boundary) = GrainRegion(first = 0, limit = length source, boundary = boundary)
     regionValid (size, region) = region.first >= 0 && region.first < region.limit && region.limit <= size
@@ -44,9 +42,8 @@ module Grains
 
     // Pool order is preserved by rendering; strict monotonic IDs reject forged or duplicate voices.
     ordered pool = foldList (pool.voices, -1, \(previous, voice) =>
-        match previous >= -1 && voice.identity > previous && voice.identity < pool.nextIdentity && voiceValid (length (voiceSource (pool, voice)), voice)
-            true => voice.identity
-            false => -2)
+        if previous >= -1 && voice.identity > previous && voice.identity < pool.nextIdentity && voiceValid (length (voiceSource (pool, voice)), voice) => voice.identity
+        else -2)
 
     (** Prepare a normalised mono source and a pool of 1–256 grains outside the audio callback.
     # Examples
@@ -59,9 +56,7 @@ module Grains
     *)
     export prepare (source, capacity) =
         pool = GrainPool(region = fullRegion (source, LoopSource), source = source, retiredSource = [], retiredBefore = 0, capacity = capacity, voices = [], revision = 0, position = 0, nextIdentity = 0)
-        match layout pool && length (filterList (source, sourceSample)) == length source
-            true => Success(value = pool)
-            false => invalidSource ()
+        if layout pool && length (filterList (source, sourceSample)) == length source => Success(value = pool) else invalidSource ()
 
     (** Select an absolute, half-open source region for future triggers. Existing voices retain theirs.
     # Examples
@@ -73,9 +68,9 @@ module Grains
     Error(InvalidConfiguration { detail: "Invalid grain pool or source region." }) Error(InvalidConfiguration { detail: "Invalid grain pool or source region." })
     ```
     *)
-    export withRegion (pool, region) = match layout pool && regionValid (length pool.source, region)
-        true => Success(value = pool(region = region))
-        false => Error(message = InvalidConfiguration(detail = "Invalid grain pool or source region."))
+    export withRegion (pool, region) =
+        if layout pool && regionValid (length pool.source, region) => Success(value = pool(region = region))
+        else Error(message = InvalidConfiguration(detail = "Invalid grain pool or source region."))
 
     (** Prepare a new mono source off the audio thread. At most one retired buffer may drain.
     # Examples
@@ -87,15 +82,14 @@ module Grains
     Success({ region: { first: 0, limit: 2, boundary: LoopSource }, source: [0.1, -0.1], retiredSource: [], retiredBefore: 0, capacity: 2, voices: [], revision: 0, position: 0, nextIdentity: 0 }) Error(InvalidConfiguration { detail: "Grains require 2–1048576 finite normalised mono samples and capacity 1–256." })
     ```
     *)
-    export replaceSource (pool, source) = match layout pool
-        false => Error(message = InvalidConfiguration(detail = "Invalid grain pool."))
-        true => match length pool.retiredSource > 0
-            true => Error(message = InvalidConfiguration(detail = "The previous sample still has active grains."))
-            false => match prepare (source, pool.capacity)
-                Error why => Error(message = why)
-                Success ready => match length pool.voices == 0
-                    true => Success(value = pool(region = fullRegion (ready.source, pool.region.boundary), source = ready.source))
-                    false => Success(value = pool(region = fullRegion (ready.source, pool.region.boundary), source = ready.source, retiredSource = pool.source, retiredBefore = pool.nextIdentity))
+    export replaceSource (pool, source) =
+        if !(layout pool) => Error(message = InvalidConfiguration(detail = "Invalid grain pool."))
+        else if length pool.retiredSource > 0 => Error(message = InvalidConfiguration(detail = "The previous sample still has active grains."))
+        else match prepare (source, pool.capacity)
+            Error why => Error(message = why)
+            Success ready =>
+                if length pool.voices == 0 => Success(value = pool(region = fullRegion (ready.source, pool.region.boundary), source = ready.source))
+                else Success(value = pool(region = fullRegion (ready.source, pool.region.boundary), source = ready.source, retiredSource = pool.source, retiredBefore = pool.nextIdentity))
 
     (** A new grain sounds from the pool's current sample and reads the source from `settings.start`; zero rate holds it there.
         [SYNTH-ADVANCED-GRAINS-OVERLOAD] Reject-new policy: a full pool returns accepted=false and counted state, preserving every active grain.
@@ -110,27 +104,26 @@ module Grains
     Success({ pool: { region: { first: 0, limit: 2, boundary: LoopSource }, source: [0.0, 0.5], retiredSource: [], retiredBefore: 0, capacity: 1, voices: [{ region: { first: 0, limit: 2, boundary: LoopSource }, identity: 0, controls: { window: HannWindow, start: 0.5, rate: 1.0, duration: 3, amplitude: 1.0, pan: 0.0 }, cursor: 0.5, age: 0 }], revision: 2, position: 0, nextIdentity: 1 }, accepted: false }) Error(InvalidConfiguration { detail: "Invalid grain source, controls or revision." })
     ```
     *)
-    export trigger (pool, settings) = match layout pool && inside (pool.region, settings.start) && controls (length pool.source, settings) && pool.revision < 9223372036854775807 && pool.nextIdentity < 9223372036854775807
-        false => Error(message = InvalidConfiguration(detail = "Invalid grain source, controls or revision."))
-        true => match length pool.voices < pool.capacity
-            false => Success(value = GrainAdmission(pool = pool(revision = satAdd pool.revision 1), accepted = false))
-            true => Success(value = GrainAdmission(pool = pool(voices = listAppend pool.voices (GrainVoice(region = pool.region, identity = pool.nextIdentity, controls = settings, cursor = settings.start, age = 0)), revision = satAdd pool.revision 1, nextIdentity = satAdd pool.nextIdentity 1), accepted = true))
+    export trigger (pool, settings) =
+        if !(layout pool && inside (pool.region, settings.start) && controls (length pool.source, settings) && pool.revision < 9223372036854775807 && pool.nextIdentity < 9223372036854775807) => Error(message = InvalidConfiguration(detail = "Invalid grain source, controls or revision."))
+        else if length pool.voices < pool.capacity => Success(value = GrainAdmission(pool = pool(voices = listAppend pool.voices (GrainVoice(region = pool.region, identity = pool.nextIdentity, controls = settings, cursor = settings.start, age = 0)), revision = satAdd pool.revision 1, nextIdentity = satAdd pool.nextIdentity 1), accepted = true))
+        else Success(value = GrainAdmission(pool = pool(revision = satAdd pool.revision 1), accepted = false))
 
     interpolated (source, cursor, region) = Outcomes::whole (floor cursor, \index => tapped (source, cursor, region, index))
 
     tapped (source, cursor, region, index) = match listGet source index
         Error _ => Error(message = Outcomes::indexOutOfBounds)
         Success a =>
-            following = match index == satSub region.limit 1
-                true => match region.boundary
+            following =
+                if index == satSub region.limit 1 => match region.boundary
                     LoopSource => region.first
                     OneShotSource => index
-                false => satAdd index 1
+                else satAdd index 1
             match listGet source following
                 Error _ => Error(message = Outcomes::indexOutOfBounds)
-                Success b => match sourceSample a && sourceSample b
-                    false => Error(message = NumericalFailure(detail = "A grain read a nonfinite or unnormalised source sample."))
-                    true => Success(value = Interpolation::linear (a, b, GrainMath::fraction cursor))
+                Success b =>
+                    if sourceSample a && sourceSample b => Success(value = Interpolation::linear (a, b, GrainMath::fraction cursor))
+                    else Error(message = NumericalFailure(detail = "A grain read a nonfinite or unnormalised source sample."))
 
     // Only reached from checked entry points; advancing preserves cursor/lifetime invariants.
     contribution (source, voice) = match interpolated (source, voice.cursor, voice.region)
@@ -147,17 +140,15 @@ module Grains
             Error why => Error(message = why)
             Success part =>
                 held = mix.next
-                voices = match part.next.age < part.next.controls.duration && inside (part.next.region, part.next.cursor)
-                    true => listPrepend held.voices part.next
-                    false => held.voices
+                voices =
+                    if part.next.age < part.next.controls.duration && inside (part.next.region, part.next.cursor) => listPrepend held.voices part.next
+                    else held.voices
                 Success(value = GrainSample(left = GrainMath::summed (mix.left, part.left), right = GrainMath::summed (mix.right, part.right), next = held(voices = voices)))
 
-    releaseRetired pool = match length pool.retiredSource == 0
-        true => pool
-        false => match listGet pool.voices 0
-            Success first => match first.identity < pool.retiredBefore
-                true => pool
-                false => pool(retiredSource = [], retiredBefore = 0)
+    releaseRetired pool =
+        if length pool.retiredSource == 0 => pool
+        else match listGet pool.voices 0
+            Success first => if first.identity < pool.retiredBefore => pool else pool(retiredSource = [], retiredBefore = 0)
             Error _ => pool(retiredSource = [], retiredBefore = 0)
 
     // Private: layout/voice validity and available sample-clock capacity are established by the caller.
@@ -173,29 +164,21 @@ module Grains
     # Examples
     ```osprey
     pool = GrainPool(region = GrainRegion(first = 0, limit = 2, boundary = LoopSource), source = [0.0, 0.5], retiredSource = [], retiredBefore = 0, capacity = 2, voices = [], revision = 0, position = 0, nextIdentity = 0)
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => Grains::next pool)} ${arithmetic (\() => Grains::next (pool(capacity = 0)))}"
+    print "${Outcomes::exact (\() => Grains::next pool)} ${Outcomes::exact (\() => Grains::next (pool(capacity = 0)))}"
     ```
     ```output
     Success({ left: 0.0, right: 0.0, next: { region: { first: 0, limit: 2, boundary: LoopSource }, source: [0.0, 0.5], retiredSource: [], retiredBefore: 0, capacity: 2, voices: [], revision: 0, position: 1, nextIdentity: 0 } }) Error(ExhaustedCapacity { detail: "Invalid grain pool or exhausted sample clock." })
     ```
     *)
-    export next pool = match layout pool && pool.position < 9223372036854775807
-        false => Error(message = ExhaustedCapacity(detail = "Invalid grain pool or exhausted sample clock."))
-        true => advanced pool
+    export next pool =
+        if layout pool && pool.position < 9223372036854775807 => advanced pool
+        else Error(message = ExhaustedCapacity(detail = "Invalid grain pool or exhausted sample clock."))
 
     (** Render 1–2048 frames without changing grain scheduling at the block boundary.
     # Examples
     ```osprey
     pool = GrainPool(region = GrainRegion(first = 0, limit = 2, boundary = LoopSource), source = [0.0, 0.5], retiredSource = [], retiredBefore = 0, capacity = 2, voices = [], revision = 0, position = 0, nextIdentity = 0)
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => Grains::block (pool, 2))} ${arithmetic (\() => Grains::block (pool, 0))}"
+    print "${Outcomes::exact (\() => Grains::block (pool, 2))} ${Outcomes::exact (\() => Grains::block (pool, 0))}"
     ```
     ```output
     Success({ left: [0.0, 0.0], right: [0.0, 0.0], next: { region: { first: 0, limit: 2, boundary: LoopSource }, source: [0.0, 0.5], retiredSource: [], retiredBefore: 0, capacity: 2, voices: [], revision: 0, position: 2, nextIdentity: 0 } }) Error(InvalidConfiguration { detail: "Invalid grain block size, clock or event capacity." })
@@ -233,19 +216,19 @@ module Grains
     *)
     export observe () = perform Signal<GrainObservation>.read ()
 
-    orderedEvent (first, end, previous, event) = match previous >= 0 && event.position >= previous && event.position >= first && event.position < end
-        true => event.position
-        false => -1
+    orderedEvent (first, end, previous, event) =
+        if previous >= 0 && event.position >= previous && event.position >= first && event.position < end => event.position
+        else -1
 
     triggered pending = match pending.events
         [] => Success(value = pending)
-        [event, ...remaining] => match event.position == pending.audio.next.position
-            false => Success(value = pending)
-            true => match trigger (pending.audio.next, event.controls)
+        [event, ...remaining] =>
+            if event.position == pending.audio.next.position => match trigger (pending.audio.next, event.controls)
                 Error why => Error(message = why)
                 Success admission =>
                     audio = pending.audio
                     triggered (pending(audio = audio(next = admission.pool), events = remaining))
+            else Success(value = pending)
 
     sample outcome = match outcome
         Error why => Error(message = why)
@@ -262,24 +245,19 @@ module Grains
     ```osprey
     pool = GrainPool(region = GrainRegion(first = 0, limit = 2, boundary = LoopSource), source = [0.0, 0.5], retiredSource = [], retiredBefore = 0, capacity = 2, voices = [], revision = 0, position = 0, nextIdentity = 0)
     settings = GrainControls(window = HannWindow, start = 0.5, rate = 1.0, duration = 3, amplitude = 1.0, pan = 0.0)
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => Grains::scheduled (pool, 2, []))} ${arithmetic (\() => Grains::scheduled (pool, 2, [GrainEvent(position = 5, controls = settings)]))}"
+    print "${Outcomes::exact (\() => Grains::scheduled (pool, 2, []))} ${Outcomes::exact (\() => Grains::scheduled (pool, 2, [GrainEvent(position = 5, controls = settings)]))}"
     ```
     ```output
     Success({ left: [0.0, 0.0], right: [0.0, 0.0], next: { region: { first: 0, limit: 2, boundary: LoopSource }, source: [0.0, 0.5], retiredSource: [], retiredBefore: 0, capacity: 2, voices: [], revision: 0, position: 2, nextIdentity: 0 } }) Error(InvalidConfiguration { detail: "Grain events must be ordered and belong to this block's half-open sample interval." })
     ```
     *)
-    export scheduled (pool, frames, events) = match layout pool && frames >= 1 && frames <= 2048 && pool.position >= 0 && pool.position <= satSub 9223372036854775807 frames && length events <= 2048
-        false => Error(message = InvalidConfiguration(detail = "Invalid grain block size, clock or event capacity."))
-        true => match foldList (events, pool.position, \(previous, event) => orderedEvent (pool.position, satAdd pool.position frames, previous, event)) >= 0
-            false => Error(message = InvalidConfiguration(detail = "Grain events must be ordered and belong to this block's half-open sample interval."))
-            true =>
-                initial = GrainTimelineState(audio = GrainBlock(left = [], right = [], next = pool), events = events)
-                match foldList (toList (range (0, frames)), Success(value = initial), \(held, _) => sample held)
-                    Error why => Error(message = why)
-                    Success rendered =>
-                        audio = rendered.audio
-                        Success(value = audio(left = listReverse audio.left, right = listReverse audio.right))
+    export scheduled (pool, frames, events) =
+        if !(layout pool && frames >= 1 && frames <= 2048 && pool.position >= 0 && pool.position <= satSub 9223372036854775807 frames && length events <= 2048) => Error(message = InvalidConfiguration(detail = "Invalid grain block size, clock or event capacity."))
+        else if foldList (events, pool.position, \(previous, event) => orderedEvent (pool.position, satAdd pool.position frames, previous, event)) >= 0 =>
+            initial = GrainTimelineState(audio = GrainBlock(left = [], right = [], next = pool), events = events)
+            match Sequences::foldRange (frames, Success(value = initial), \(held, _) => sample held)
+                Error why => Error(message = why)
+                Success rendered =>
+                    audio = rendered.audio
+                    Success(value = audio(left = listReverse audio.left, right = listReverse audio.right))
+        else Error(message = InvalidConfiguration(detail = "Grain events must be ordered and belong to this block's half-open sample interval."))

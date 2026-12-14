@@ -42,19 +42,15 @@ module HostPackets
     (** One packet follows the worker's exact little-endian wire layout.
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => HostPackets::packet (1, HostBlock(frames = 2, notes = [], parameters = [], samples = [0.0, 0.0])))} ${arithmetic (\() => HostPackets::packet (1, HostBlock(frames = 257, notes = [], parameters = [], samples = [])))}"
+    print "${HostPackets::packet (1, HostBlock(frames = 2, notes = [], parameters = [], samples = [0.0, 0.0]))} ${HostPackets::packet (1, HostBlock(frames = 257, notes = [], parameters = [], samples = []))}"
     ```
     ```output
     Success(0200000000000000000000000000000000000000) Error(InvalidConfiguration { detail: "Invalid VST audio, event or parameter packet." })
     ```
     *)
-    export packet (channels, block) = match block.frames <= 256 && valid (channels, block) && ordered (block.notes, 0) && ordered (block.parameters, 0)
-        false => Error(message = InvalidConfiguration(detail = "Invalid VST audio, event or parameter packet."))
-        true => Success(value = "${PcmWords::le32 block.frames}${PcmWords::le32 (length block.notes)}${PcmWords::le32 (length block.parameters)}${join (mapList (block.notes, note)) ""}${join (mapList (block.parameters, parameter)) ""}${join (mapList (block.samples, PcmWords::float32)) ""}")
+    export packet (channels, block) =
+        if block.frames <= 256 && valid (channels, block) && ordered (block.notes, 0) && ordered (block.parameters, 0) => Success(value = "${PcmWords::le32 block.frames}${PcmWords::le32 (length block.notes)}${PcmWords::le32 (length block.parameters)}${join (mapList (block.notes, note)) ""}${join (mapList (block.parameters, parameter)) ""}${join (mapList (block.samples, PcmWords::float32)) ""}")
+        else Error(message = InvalidConfiguration(detail = "Invalid VST audio, event or parameter packet."))
 
     collectSample (samples, outcome, index) = match outcome
         Error why => Error(message = why)
@@ -71,9 +67,9 @@ module HostPackets
     Success([2.0, 3.0]) Error(InvalidConfiguration { detail: "Audio slice is outside its buffer." })
     ```
     *)
-    export slice (samples, first, count) = match first >= 0 && count >= 0 && first <= satSub (length samples) count
-        false => Error(message = InvalidConfiguration(detail = "Audio slice is outside its buffer."))
-        true => foldList (toList (range (first, satAdd first count)), Success(value = []), \(outcome, index) => collectSample (samples, outcome, index))
+    export slice (samples, first, count) =
+        if first >= 0 && count >= 0 && first <= satSub (length samples) count => foldList (toList (range (first, satAdd first count)), Success(value = []), \(outcome, index) => collectSample (samples, outcome, index))
+        else Error(message = InvalidConfiguration(detail = "Audio slice is outside its buffer."))
 
     (** The events inside the half-open window `[first, first + count)`, each re-timed to the window's first sample.
     # Examples
@@ -87,17 +83,15 @@ module HostPackets
     export windowed (events, first, count) = mapList (filterList (events, \event => event.offset >= first && event.offset < satAdd first count), \event => event(offset = satSub event.offset first))
 
     chunk (channels, block, first) =
-        count = match satSub block.frames first < 256
-            true => satSub block.frames first
-            false => 256
-        use samples <- Outcomes::carried (slice (block.samples, satMul first channels, satMul count channels))
+        count = if satSub block.frames first < 256 => satSub block.frames first else 256
+        use samples <- andThen (slice (block.samples, satMul first channels, satMul count channels))
         notes = windowed (block.notes, first, count)
         parameters = windowed (block.parameters, first, count)
         packet (channels, HostBlock(frames = count, notes = notes, parameters = parameters, samples = samples))
 
     next (channels, block, outcome, index) =
-        use chunks <- Outcomes::carried (outcome)
-        use text <- Outcomes::carried (chunk (channels, block, satMul index 256))
+        use chunks <- andThen (outcome)
+        use text <- andThen (chunk (channels, block, satMul index 256))
         Success(value = listAppend chunks text)
 
     packetCount frames = intDiv (satAdd frames 255) 256
@@ -111,16 +105,12 @@ module HostPackets
     (** A bounded clip becomes consecutive blocks while keeping event offsets sample-accurate.
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => HostPackets::clip (HostLayout(inputChannels = 1, outputChannels = 1, acceptsNotes = false), HostBlock(frames = 1, notes = [], parameters = [], samples = [0.0])))} ${arithmetic (\() => HostPackets::clip (HostLayout(inputChannels = 1, outputChannels = 0, acceptsNotes = false), HostBlock(frames = 1, notes = [], parameters = [], samples = [0.0])))}"
+    print "${HostPackets::clip (HostLayout(inputChannels = 1, outputChannels = 1, acceptsNotes = false), HostBlock(frames = 1, notes = [], parameters = [], samples = [0.0]))} ${HostPackets::clip (HostLayout(inputChannels = 1, outputChannels = 0, acceptsNotes = false), HostBlock(frames = 1, notes = [], parameters = [], samples = [0.0]))}"
     ```
     ```output
     Success(01000000000000000000000000000000) Error(ExhaustedCapacity { detail: "The VST clip exceeds its layout or capacity." })
     ```
     *)
-    export clip (layout, block) = match fitsTransport block && valid (layout.inputChannels, block) && ordered (block.notes, 0) && ordered (block.parameters, 0) && layout.outputChannels >= 1 && layout.outputChannels <= 64 && satMul block.frames layout.outputChannels <= 65536 && (layout.acceptsNotes || length block.notes == 0)
-        false => Error(message = ExhaustedCapacity(detail = "The VST clip exceeds its layout or capacity."))
-        true => Outcomes::carried (foldList (toList (range (0, packetCount block.frames)), Success(value = []), \(outcome, index) => next (layout.inputChannels, block, outcome, index)), \chunks => Success(value = join chunks ""))
+    export clip (layout, block) =
+        if fitsTransport block && valid (layout.inputChannels, block) && ordered (block.notes, 0) && ordered (block.parameters, 0) && layout.outputChannels >= 1 && layout.outputChannels <= 64 && satMul block.frames layout.outputChannels <= 65536 && (layout.acceptsNotes || length block.notes == 0) => andThen (Sequences::foldRange (packetCount block.frames, Success(value = []), \(outcome, index) => next (layout.inputChannels, block, outcome, index)), \chunks => Success(value = join chunks ""))
+        else Error(message = ExhaustedCapacity(detail = "The VST clip exceeds its layout or capacity."))

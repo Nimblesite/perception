@@ -8,66 +8,61 @@ module GrainGraph
     exact (count, value) = Ranges::guard (toFloat count == value, "Grain timing requires whole output-sample counts.", \() => Success(value = count))
 
     parameter (n, outcome, key) =
-        use values <- Outcomes::carried (outcome)
+        use values <- andThen (outcome)
         match Graphs::parameterNamed (n, key)
             Error _ => Error(message = Outcomes::indexOutOfBounds)
             Success p => Success(value = listAppend values p.initial)
 
     timed (playback, period, jitter, mode, maximum) =
-        use interval <- Outcomes::carried (integer period)
-        use spread <- Outcomes::carried (integer jitter)
-        use limit <- Outcomes::carried (integer maximum)
-        use timing <- Outcomes::carried (GrainTimings::decode (mode, interval, spread, limit))
+        use interval <- andThen (integer period)
+        use spread <- andThen (integer jitter)
+        use limit <- andThen (integer maximum)
+        use timing <- andThen (GrainTimings::decode (mode, interval, spread, limit))
         Success(value = GrainNodeControls(playback = playback, timing = timing))
 
     configuration n =
-        use values <- Outcomes::carried (foldList (["start", "rate", "duration", "gain", "pan", "period", "jitter", "window", "attack", "release", "timing", "maximumGap"], Success(value = []), \(outcome, key) => parameter (n, outcome, key)))
+        use values <- andThen (foldList (["start", "rate", "duration", "gain", "pan", "period", "jitter", "window", "attack", "release", "timing", "maximumGap"], Success(value = []), \(outcome, key) => parameter (n, outcome, key)))
         match values
             [start, rate, duration, gain, pan, period, jitter, mode, attack, release, timing, maximum] =>
-                use lifetime <- Outcomes::carried (integer duration)
-                use shape <- Outcomes::carried (GrainWindows::decode (mode, attack, release))
+                use lifetime <- andThen (integer duration)
+                use shape <- andThen (GrainWindows::decode (mode, attack, release))
                 timed (GrainControls(window = shape, start = start, rate = rate, duration = lifetime, amplitude = gain, pan = pan), period, jitter, timing, maximum)
             _ => Error(message = InvalidConfiguration(detail = "Incomplete grain module controls."))
 
     variationSeed n =
-        use values <- Outcomes::carried (parameter (n, Success(value = []), "variationSeed"))
+        use values <- andThen (parameter (n, Success(value = []), "variationSeed"))
         match values
             [seed] => integer seed
             _ => Error(message = MissingResource(detail = "Missing grain variation seed."))
 
     distribution (n, controls, size) =
-        use values <- Outcomes::carried (foldList (["positionSpread", "rateSpread", "durationSpread", "gainSpread", "panSpread"], Success(value = []), \(held, key) => parameter (n, held, key)))
+        use values <- andThen (foldList (["positionSpread", "rateSpread", "durationSpread", "gainSpread", "panSpread"], Success(value = []), \(held, key) => parameter (n, held, key)))
         match values
-            [position, rate, duration, amplitude, pan] => Outcomes::carried (integer duration, \frames => GrainSpreads::around (controls, size, GrainSpread(position = position, rate = rate, duration = frames, amplitude = amplitude, pan = pan)))
+            [position, rate, duration, amplitude, pan] => andThen (integer duration, \frames => GrainSpreads::around (controls, size, GrainSpread(position = position, rate = rate, duration = frames, amplitude = amplitude, pan = pan)))
             _ => Error(message = InvalidConfiguration(detail = "Incomplete grain spread controls."))
 
     bounds (first, limit, boundary) =
-        use lo <- Outcomes::carried (integer first)
-        use hi <- Outcomes::carried (integer limit)
+        use lo <- andThen (integer first)
+        use hi <- andThen (integer limit)
         Outcomes::chosen (boundary, [GrainRegion(first = lo, limit = hi, boundary = LoopSource), GrainRegion(first = lo, limit = hi, boundary = OneShotSource)], "Grain boundary must be 0 (loop) or 1 (one-shot).")
 
     region (n, size) = match length (filterList (n.parameters, \p => p.key == "regionStart" || p.key == "regionEnd" || p.key == "boundary"))
         0 => Success(value = GrainRegion(first = 0, limit = size, boundary = LoopSource))
-        3 => Outcomes::carried (foldList (["regionStart", "regionEnd", "boundary"], Success(value = []), \(held, key) => parameter (n, held, key)), \values =>
+        3 => andThen (foldList (["regionStart", "regionEnd", "boundary"], Success(value = []), \(held, key) => parameter (n, held, key)), \values =>
             match values
                 [first, limit, boundary] => bounds (first, limit, boundary)
                 _ => Error(message = InvalidConfiguration(detail = "Incomplete grain source region.")))
         _ => Error(message = InvalidConfiguration(detail = "Incomplete grain source region."))
 
     withRegion (n, cloud) =
-        use selected <- Outcomes::carried (region (n, length cloud.pool.source))
-        match structuralEquals (selected, cloud.pool.region)
-            true => Success(value = cloud)
-            false => Outcomes::carried (Grains::withRegion (cloud.pool, selected), \pool => Success(value = cloud(pool = pool)))
+        use selected <- andThen (region (n, length cloud.pool.source))
+        if structuralEquals (selected, cloud.pool.region) => Success(value = cloud)
+        else andThen (Grains::withRegion (cloud.pool, selected), \pool => Success(value = cloud(pool = pool)))
 
     (** Prepare an instance only at the graph origin; later blocks must supply its retained memory.
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => GrainGraph::prepare (Components::sine (1, 440.0)))}"
+    print "${Outcomes::exact (\() => GrainGraph::prepare (Components::sine (1, 440.0)))}"
     ```
     ```output
     Error(MissingResource { detail: "The component is not a grain cloud." })
@@ -75,28 +70,23 @@ module GrainGraph
     *)
     export prepare n = match n.processor
         Granular resource capacity seed =>
-            use controls <- Outcomes::carried (configuration n)
-            match SampleResources::metadata resource
-                false => Error(message = InvalidConfiguration(detail = "Invalid grain sample metadata."))
-                true =>
-                    use randomSeed <- Outcomes::carried (variationSeed n)
-                    use samples <- Outcomes::carried (SampleResources::mono resource)
-                    use cloud <- Outcomes::carried (GrainClouds::prepare (samples, capacity, controls.timing, seed, randomSeed))
-                    withRegion (n, cloud(sourceSamples = resource.samples))
+            use controls <- andThen (configuration n)
+            if !(SampleResources::metadata resource) => Error(message = InvalidConfiguration(detail = "Invalid grain sample metadata."))
+            else
+                use randomSeed <- andThen (variationSeed n)
+                use samples <- andThen (SampleResources::mono resource)
+                use cloud <- andThen (GrainClouds::prepare (samples, capacity, controls.timing, seed, randomSeed))
+                withRegion (n, cloud(sourceSamples = resource.samples))
         _ => Error(message = MissingResource(detail = "The component is not a grain cloud."))
 
     (** Reject memory from a different resource, pool capacity or graph sample position.
     # Examples
     ```osprey
     cloud = GrainCloudState(sourceSamples = [0.0, 0.5], pool = GrainPool(region = GrainRegion(first = 0, limit = 2, boundary = LoopSource), source = [0.0, 0.5], retiredSource = [], retiredBefore = 0, capacity = 8, voices = [], revision = 0, position = 0, nextIdentity = 0), clock = GrainClock(position = 0, nextOnset = 0, timing = PeriodicTiming(period = 2400, jitter = 0), seed = 1), seeds = GrainSeeds(position = 1, rate = 1, duration = 1, amplitude = 1, pan = 1))
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => GrainGraph::compatible (Components::sine (1, 440.0), cloud, 0))} ${arithmetic (\() => GrainGraph::compatible (Components::granular (1, SampleResource(name = "voice", sampleRate = 48000, sourceChannels = 1, rootFrequency = 220.0, samples = [0.0, 0.5]), 8, 7), cloud, 1))}"
+    print "${try (GrainGraph::compatible (Components::sine (1, 440.0), cloud, 0))} ${try (GrainGraph::compatible (Components::granular (1, SampleResource(name = "voice", sampleRate = 48000, sourceChannels = 1, rootFrequency = 220.0, samples = [0.0, 0.5]), 8, 7), cloud, 1))}"
     ```
     ```output
-    false false
+    Success(false) Success(false)
     ```
     *)
     export compatible (n, cloud, position) = match n.processor
@@ -107,29 +97,24 @@ module GrainGraph
     # Examples
     ```osprey
     cloud = GrainCloudState(sourceSamples = [0.0, 0.5], pool = GrainPool(region = GrainRegion(first = 0, limit = 2, boundary = LoopSource), source = [0.0, 0.5], retiredSource = [], retiredBefore = 0, capacity = 8, voices = [], revision = 0, position = 0, nextIdentity = 0), clock = GrainClock(position = 0, nextOnset = 0, timing = PeriodicTiming(period = 2400, jitter = 0), seed = 1), seeds = GrainSeeds(position = 1, rate = 1, duration = 1, amplitude = 1, pan = 1))
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => GrainGraph::block (Components::sine (1, 440.0), cloud, 16))}"
+    print "${Outcomes::exact (\() => GrainGraph::block (Components::sine (1, 440.0), cloud, 16))}"
     ```
     ```output
     Error(MissingResource { detail: "index out of bounds" })
     ```
     *)
-    export block (n, cloud, frames) = Outcomes::carried (withRegion (n, cloud), \selected => audio (n, selected, frames))
+    export block (n, cloud, frames) = andThen (withRegion (n, cloud), \selected => audio (n, selected, frames))
 
     audio (n, cloud, frames) =
-        use controls <- Outcomes::carried (configuration n)
-        use ranges <- Outcomes::carried (distribution (n, controls.playback, length cloud.pool.source))
-        match ranges.minimum.start >= toFloat cloud.pool.region.first && ranges.maximum.start < toFloat cloud.pool.region.limit
-            false => Error(message = InvalidConfiguration(detail = "Grain start positions and spread must stay inside the selected region."))
-            true =>
-                clock = cloud.clock
-                GrainClouds::variedBlock (cloud(clock = clock(timing = controls.timing)), ranges, frames)
+        use controls <- andThen (configuration n)
+        use ranges <- andThen (distribution (n, controls.playback, length cloud.pool.source))
+        if !(ranges.minimum.start >= toFloat cloud.pool.region.first && ranges.maximum.start < toFloat cloud.pool.region.limit) => Error(message = InvalidConfiguration(detail = "Grain start positions and spread must stay inside the selected region."))
+        else
+            clock = cloud.clock
+            GrainClouds::variedBlock (cloud(clock = clock(timing = controls.timing)), ranges, frames)
 
     interleave (block, outcome, index) =
-        use samples <- Outcomes::carried (outcome)
+        use samples <- andThen (outcome)
         match listGet block.left index
             Error _ => Error(message = Outcomes::indexOutOfBounds)
             Success left => match listGet block.right index
@@ -146,5 +131,5 @@ module GrainGraph
     Success([0.5, 0.25, -0.5, -0.25]) Error(IncompatibleLayout { detail: "Grain output channels have invalid lengths." })
     ```
     *)
-    export interleaved block = Ranges::guardLayout (length block.left == length block.right && length block.left >= 1 && length block.left <= 2048, "Grain output channels have invalid lengths.", \() =>
-        Outcomes::carried (foldList (toList (range (0, length block.left)), Success(value = []), \(outcome, index) => interleave (block, outcome, index)), \samples => Success(value = listReverse samples)))
+    export interleaved block = Ranges::guardLayout (length block.left == length block.right && Ranges::within (length block.left, 1, 2048), "Grain output channels have invalid lengths.", \() =>
+        andThen (Sequences::foldRange (length block.left, Success(value = []), \(outcome, index) => interleave (block, outcome, index)), \samples => Success(value = listReverse samples)))

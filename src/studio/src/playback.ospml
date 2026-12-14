@@ -1,8 +1,6 @@
 // [DAW-RENDER-PLAY] Play the whole project block by block: every track, bus and send advance together into Master.
 namespace daw
 
-import synth::Outcomes
-
 (** Playing is one loop over time, never one track after another. Each block advances every track's
     sounding notes over the same frames, routes them through their groups, sends and sidechain keys, runs
     every group's EQ and compressor, carrying all their state into the next block, and
@@ -15,9 +13,10 @@ module Playback
     export block = 8192
 
     (** The project at its first frame: every track's notes cued. A bad note, route or send fails here. *)
-    export start song = Outcomes::carried (BusPaths::order song.buses, \_ =>
-        Outcomes::carried (SendRenders::collect (song.tracks, \voice => Arrangements::opened (song, voice)), \tracks =>
-            ok (Playing(score = song, cursor = 0, tracks = tracks, states = []))))
+    export start song =
+        use _ <- andThen (BusPaths::order song.buses)
+        use tracks <- andThen (SendRenders::collect (song.tracks, \voice => Arrangements::opened (song, voice)))
+        ok (Playing(score = song, cursor = 0, tracks = tracks, states = []))
 
     silence count = synth::Sequences::zeros count
 
@@ -26,25 +25,30 @@ module Playback
         quiet = silence count
         Buses(left = quiet, right = quiet, groups = mapList (song.buses, \bus => Stereo(name = bus.name, left = quiet, right = quiet)), keys = [])
 
-    voiceReady (song, playing, index, voice, play, from, checkVoice) = match checkVoice
-        false => ok play
-        true => Outcomes::carried (Projects::required (playing.score.tracks, index, "The playing track has no previous patch."), \prior =>
-            Arrangements::refreshed (song, voice, prior, play, from))
+    voiceReady (song, playing, index, voice, play, from, checkVoice) =
+        if !checkVoice => ok play
+        else
+            use prior <- andThen (Projects::required (playing.score.tracks, index, "The playing track has no previous patch."))
+            Arrangements::refreshed (song, voice, prior, play, from)
 
-    trackStep (song, playing, held, index, from, until, checkVoice) = Outcomes::carried (Projects::required (song.tracks, index, "A track is missing."), \voice =>
-        Outcomes::carried (Projects::required (playing.tracks, index, "A track is missing."), \play =>
-            Outcomes::carried (voiceReady (song, playing, index, voice, play, from, checkVoice), \ready =>
-                Outcomes::carried (Arrangements::advanceWindow (song, held.buses, voice, ready, from, until), \step => ok (Heard(plays = listAppend held.plays step.play, buses = step.buses, peaks = listAppend held.peaks step.peak))))))
+    trackStep (song, playing, held, index, from, until, checkVoice) =
+        use voice <- andThen (Projects::required (song.tracks, index, "A track is missing."))
+        use play <- andThen (Projects::required (playing.tracks, index, "A track is missing."))
+        use ready <- andThen (voiceReady (song, playing, index, voice, play, from, checkVoice))
+        use step <- andThen (Arrangements::advanceWindow (song, held.buses, voice, ready, from, until))
+        ok (Heard(plays = listAppend held.plays step.play, buses = step.buses, peaks = listAppend held.peaks step.peak))
 
     // Every track advances over the same frames into the same buses.
-    heard (song, playing, buses, from, until, checkVoice) = foldList (toList (range (0, length song.tracks)), ok (Heard(plays = [], buses = buses, peaks = [])), \(outcome, index) => Outcomes::carried (outcome, \held => trackStep (song, playing, held, index, from, until, checkVoice)))
+    heard (song, playing, buses, from, until, checkVoice) = foldList (toList (range (0, length song.tracks)), ok (Heard(plays = [], buses = buses, peaks = [])), \(outcome, index) =>
+        use held <- andThen outcome
+        trackStep (song, playing, held, index, from, until, checkVoice))
 
     stepWith (song, playing, frames, checkVoice) =
         from = playing.cursor
         until = satAdd from frames
-        Outcomes::carried (heard (song, playing, seeded (song, frames), from, until, checkVoice), \tracked =>
-            Outcomes::carried (BusMix::stepped (song, tracked.buses, playing.states), \master =>
-                ok (Played(playing = Playing(score = song, cursor = until, tracks = tracked.plays, states = master.states), left = master.buses.left, right = master.buses.right, levels = Meters::block (tracked.peaks, master.levels, master.buses.left, master.buses.right)))))
+        use tracked <- andThen (heard (song, playing, seeded (song, frames), from, until, checkVoice))
+        use master <- andThen (BusMix::stepped (song, tracked.buses, playing.states))
+        ok (Played(playing = Playing(score = song, cursor = until, tracks = tracked.plays, states = master.states), left = master.buses.left, right = master.buses.right, levels = Meters::block (tracked.peaks, master.levels, master.buses.left, master.buses.right)))
 
     (** Play the next `frames` frames: Master's left and right sides for them, every track's, bus's and
         Master's level over them [DAW-TRANSPORT-OVERLOAD], and the project after them. *)
@@ -71,14 +75,12 @@ module Loops
     export said looping = ui::Pick::either (looping, on, off)
 
     (** What `text` asks for; a file missing, torn or foreign keeps `prior`. *)
-    export asked (text, prior) = match text == on
-        true => true
-        false => text != off && prior
+    export asked (text, prior) =
+        clean = replace text "\r\n" "\n" ?: text
+        if clean == on => true else clean != off && prior
 
     (** What Studio wants now; a play with no control channel keeps the mode it started in. *)
-    export wanted (path, prior) = match path == ""
-        true => prior
-        false => asked (readFile (wish path) ?: "", prior)
+    export wanted (path, prior) = if path == "" => prior else asked (readFile (wish path) ?: "", prior)
 
     (** The frame the pass in flight plays to: a loop stops at `span`, its end marker; without Loop, or once past
         the end marker, it rings out to `whole`. *)
@@ -94,18 +96,20 @@ module Loops
     export sealed (pass, span) = "${satMul pass span}\n"
 
     (** The frames played before the last pass began, where `text` is a sealed fate. *)
-    export last text = match endsWith text "\n"
-        false => Error(message = "No last pass yet.")
-        true => parseInt (trim text)
+    export last text = if endsWith text "\n" => parseInt (trim text) else Error(message = "No last pass yet.")
 
     (** A play opens with both files saying the mode it starts in. *)
-    export opened (path, looping) = Outcomes::carried (writeFile (fate path) (said looping), \_ => writeFile (wish path) (said looping))
+    export opened (path, looping) =
+        use _ <- andThen (writeFile (fate path) (said looping))
+        writeFile (wish path) (said looping)
 
-    told (path, looping) = match looping
-        false => "Loop off: this pass runs to the end marker and rings out."
-        true => match last (readFile (fate path) ?: "")
+    told (path, looping) =
+        if looping => match last (readFile (fate path) ?: "")
             Success _ => "Loop on for the next Play: this one is already past its end marker."
             Error _ => "Loop on: the song repeats from the start marker to the end marker."
+        else "Loop off: this pass runs to the end marker and rings out."
 
     (** Loop switched while the song plays: the renderer is told, and what will be heard is said. *)
-    export switched (path, looping) = Outcomes::carried (writeFile (wish path) (said looping), \_ => Success(value = told (path, looping)))
+    export switched (path, looping) =
+        use _ <- andThen (writeFile (wish path) (said looping))
+        Success(value = told (path, looping))

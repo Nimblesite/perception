@@ -40,11 +40,7 @@ module PitchTrackers
     (** Frequency in Hz to continuous MIDI note number (440 Hz = 69.0) [DAW-PITCH-EFFECTS].
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => PitchTrackers::hzToMidi 440.0)}"
+    print "${PitchTrackers::hzToMidi 440.0}"
     ```
     ```output
     69.0
@@ -58,7 +54,7 @@ module PitchTrackers
 
     energyOf samples = foldList (samples, 0.0, \(s, x) => s + (x + 0.0) * x)
 
-    diffAt (samples, window, tau) = foldList (toList (range (0, window)), 0.0, \(sum, j) =>
+    diffAt (samples, window, tau) = Sequences::foldRange (window, 0.0, \(sum, j) =>
         d = (listGet samples j ?: 0.0) - (listGet samples (satAdd j tau) ?: 0.0)
         sum + d * d)
 
@@ -67,69 +63,57 @@ module PitchTrackers
         done = foldList (toList (range (1, satAdd maxLag 1)), { run = 0.0, vals = [1.0] }, \(acc, tau) =>
             d = diffAt (samples, window, tau)
             nextRun = acc.run + d
-            val = match nextRun <= pow (10.0, -18.0)
-                true => 1.0
-                false => floatDiv (d * toFloat tau, nextRun)
+            val = if nextRun <= pow (10.0, -18.0) => 1.0 else floatDiv (d * toFloat tau, nextRun)
             { run = nextRun, vals = listPrepend acc.vals val })
         listReverse done.vals
 
     // First lag in minLag..maxLag below `threshold`, refined to its local valley minimum.
-    walkValley (vals, tau, maxLag) = match tau < maxLag && (listGet vals (satAdd tau 1) ?: 1.0) < (listGet vals tau ?: 1.0)
-        true => walkValley (vals, satAdd tau 1, maxLag)
-        false => tau
+    walkValley (vals, tau, maxLag) =
+        if tau < maxLag && (listGet vals (satAdd tau 1) ?: 1.0) < (listGet vals tau ?: 1.0) => walkValley (vals, satAdd tau 1, maxLag)
+        else tau
 
-    firstDip (vals, tau, maxLag, threshold) = match tau > maxLag
-        true => -1
-        false => match (listGet vals tau ?: 1.0) < threshold
-            true => walkValley (vals, tau, maxLag)
-            false => firstDip (vals, satAdd tau 1, maxLag, threshold)
+    firstDip (vals, tau, maxLag, threshold) =
+        if tau > maxLag => -1
+        else if (listGet vals tau ?: 1.0) < threshold => walkValley (vals, tau, maxLag) else firstDip (vals, satAdd tau 1, maxLag, threshold)
 
-    parabolicShift (vals, tau, maxLag) = match tau <= 1 || tau >= maxLag
-        true => 0.0
-        false =>
+    parabolicShift (vals, tau, maxLag) =
+        if tau <= 1 || tau >= maxLag => 0.0
+        else
             prev = listGet vals (satSub tau 1) ?: 1.0
             mid = listGet vals tau ?: 1.0
             next = listGet vals (satAdd tau 1) ?: 1.0
             den = prev - 2.0 * mid + next
-            match abs den <= pow (10.0, -12.0)
-                true => 0.0
-                false => FitMath::clip (floatDiv (0.5 * (prev - next), den), -0.5, 0.5)
+            if abs den <= pow (10.0, -12.0) => 0.0 else FitMath::clip (floatDiv (0.5 * (prev - next), den), -0.5, 0.5)
 
-    runYin (samples, rate, minLag, maxLag, threshold) = match energyOf samples <= pow (10.0, -10.0)
-        true => unvoiced ()
-        false =>
+    runYin (samples, rate, minLag, maxLag, threshold) =
+        if energyOf samples <= pow (10.0, -10.0) => unvoiced ()
+        else
             window = satSub (length samples) maxLag
             vals = cmndf (samples, window, maxLag)
             tau = firstDip (vals, minLag, maxLag, threshold)
-            match tau < 0
-                true => unvoiced ()
-                false =>
-                    refined = toFloat tau + parabolicShift (vals, tau, maxLag)
-                    freq = floatDiv (rate, refined)
-                    conf = FitMath::clip (1.0 - (listGet vals tau ?: 1.0), 0.0, 1.0)
-                    { voiced = true, frequency = freq, confidence = conf, midi = hzToMidi freq }
+            if tau < 0 => unvoiced ()
+            else
+                refined = toFloat tau + parabolicShift (vals, tau, maxLag)
+                freq = floatDiv (rate, refined)
+                conf = FitMath::clip (1.0 - (listGet vals tau ?: 1.0), 0.0, 1.0)
+                { voiced = true, frequency = freq, confidence = conf, midi = hzToMidi freq }
 
     (** Estimate fundamental pitch from a mono frame with YIN (CMNDF + parabolic interpolation) [DAW-PITCH-EFFECTS] [DAW-ANALYSIS].
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => Outcomes::carried (PitchTrackers::detect (Sequences::zeros 1024, 48000.0, 100.0, 1000.0, 0.15), \r => Success(value = r.voiced)))}"
+    print "${andThen (PitchTrackers::detect (Sequences::zeros 1024, 48000.0, 100.0, 1000.0, 0.15), \r => Success(value = r.voiced))}"
     ```
     ```output
     Success(false)
     ```
     *)
-    export detect (samples, rate, minHz, maxHz, threshold) = match Ranges::audioRate rate && minHz >= 20.0 && maxHz > minHz && maxHz <= rate * 0.25 && Ranges::within (threshold, 0.01, 0.99)
-        false => Error(message = InvalidConfiguration(detail = why))
-        true =>
+    export detect (samples, rate, minHz, maxHz, threshold) =
+        if !(Ranges::audioRate rate && minHz >= 20.0 && maxHz > minHz && maxHz <= rate * 0.25 && Ranges::within (threshold, 0.01, 0.99)) => Error(message = InvalidConfiguration(detail = why))
+        else
             minLag = floorInt (floatDiv (rate, maxHz))
             maxLag = ceilInt (floatDiv (rate, minHz))
-            match length samples >= satAdd maxLag maxLag && maxLag > minLag
-                false => Error(message = InvalidConfiguration(detail = why))
-                true => Channels::finite ([samples], \() => Success(value = runYin (samples, rate, minLag, maxLag, threshold)))
+            if length samples >= satAdd maxLag maxLag && maxLag > minLag => Channels::finite ([samples], \() => Success(value = runYin (samples, rate, minLag, maxLag, threshold)))
+            else Error(message = InvalidConfiguration(detail = why))
 
     (** Named scale pitch-class intervals (0–11): chromatic, major, minor, pentatonic-major, pentatonic-minor,
         dorian and mixolydian [DAW-PITCH-EFFECTS].
@@ -151,16 +135,14 @@ module PitchTrackers
         "mixolydian" => Success(value = [0, 2, 4, 5, 7, 9, 10])
         _ => Error(message = InvalidConfiguration(detail = "Unknown scale name."))
 
-    pickCloser (midi, best, candidate) = match abs (toFloat candidate - midi) < abs (toFloat best - midi)
-        true => candidate
-        false => best
+    pickCloser (midi, best, candidate) = if abs (toFloat candidate - midi) < abs (toFloat best - midi) => candidate else best
 
     scaleNotes (root, intervals) =
         octaves = toList (range (0, 11))
         all = foldList (octaves, [], \(acc, oct) => listConcat acc (mapList (intervals, \iv => satAdd (satAdd (oct * 12) root) iv)))
         filterList (all, \n => n >= 0 && n <= 127)
 
-    validIntervals intervals = length intervals >= 1 && length intervals <= 12 && foldList (intervals, true, \(ok, iv) => ok && iv >= 0 && iv <= 11)
+    validIntervals intervals = Ranges::within (length intervals, 1, 12) && Ranges::every (intervals, \iv => iv >= 0 && iv <= 11)
 
     snapTo (midi, candidates) =
         first = listGet candidates 0 ?: 60
@@ -171,75 +153,61 @@ module PitchTrackers
     (** Snap a continuous MIDI pitch to the nearest note in `root` (0–11) + `intervals` [DAW-PITCH-EFFECTS].
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => Outcomes::carried (PitchTrackers::quantize (69.3, 0, [0, 2, 4, 5, 7, 9, 11]), \r => Success(value = r.targetMidi)))}"
+    print "${Outcomes::exact (\() => andThen (PitchTrackers::quantize (69.3, 0, [0, 2, 4, 5, 7, 9, 11]), \r => Success(value = r.targetMidi)))}"
     ```
     ```output
     Success(69)
     ```
     *)
-    export quantize (midi, root, intervals) = match Ranges::within (midi, 0.0, 127.0) && root >= 0 && root <= 11 && validIntervals intervals
-        false => Error(message = InvalidConfiguration(detail = quantWhy))
-        true => Success(value = snapTo (midi, scaleNotes (root, intervals)))
+    export quantize (midi, root, intervals) =
+        if Ranges::within (midi, 0.0, 127.0) && root >= 0 && root <= 11 && validIntervals intervals => Success(value = snapTo (midi, scaleNotes (root, intervals)))
+        else Error(message = InvalidConfiguration(detail = quantWhy))
 
     (** Snap a continuous MIDI pitch to the nearest explicit timeline MIDI note in `notes` (0–127) [DAW-PITCH-EFFECTS].
     # Examples
     ```osprey
-    print "${Outcomes::carried (PitchTrackers::nearestNote (63.2, [60, 64, 67]), \r => Success(value = r.targetMidi))}"
+    print "${andThen (PitchTrackers::nearestNote (63.2, [60, 64, 67]), \r => Success(value = r.targetMidi))}"
     ```
     ```output
     Success(64)
     ```
     *)
-    export nearestNote (midi, notes) = match Ranges::within (midi, 0.0, 127.0) && length notes >= 1 && foldList (notes, true, \(ok, n) => ok && n >= 0 && n <= 127)
-        false => Error(message = InvalidConfiguration(detail = quantWhy))
-        true => Success(value = snapTo (midi, notes))
+    export nearestNote (midi, notes) =
+        if Ranges::within (midi, 0.0, 127.0) && length notes >= 1 && Ranges::every (notes, \n => n >= 0 && n <= 127) => Success(value = snapTo (midi, notes))
+        else Error(message = InvalidConfiguration(detail = quantWhy))
 
     (** Autotune shift from `detectedMidi` toward `targetMidi` with `strength` (0–1) and vibrato `deadzoneCents`
         (0–100); returns `{ semitones, cents, ratio }` clamped to ±12 semitones [DAW-PITCH-EFFECTS].
     # Examples
     ```osprey
-    print "${Outcomes::carried (PitchTrackers::correction (68.5, 69.0, 1.0, 10.0), \r => Success(value = r.semitones))}"
+    print "${andThen (PitchTrackers::correction (68.5, 69.0, 1.0, 10.0), \r => Success(value = r.semitones))}"
     ```
     ```output
     Success(0.5)
     ```
     *)
-    export correction (detectedMidi, targetMidi, strength, deadzoneCents) = match Ranges::within (detectedMidi, 0.0, 127.0) && Ranges::within (targetMidi, 0.0, 127.0) && Ranges::within (strength, 0.0, 1.0) && Ranges::within (deadzoneCents, 0.0, 100.0)
-        false => Error(message = InvalidConfiguration(detail = corrWhy))
-        true =>
+    export correction (detectedMidi, targetMidi, strength, deadzoneCents) =
+        if !(Ranges::within (detectedMidi, 0.0, 127.0) && Ranges::within (targetMidi, 0.0, 127.0) && Ranges::within (strength, 0.0, 1.0) && Ranges::within (deadzoneCents, 0.0, 100.0)) => Error(message = InvalidConfiguration(detail = corrWhy))
+        else
             rawCents = (targetMidi - detectedMidi) * 100.0
-            applied = match abs rawCents <= deadzoneCents
-                true => 0.0
-                false => FitMath::clip (rawCents * strength / 100.0, -12.0, 12.0)
+            applied = if abs rawCents <= deadzoneCents => 0.0 else FitMath::clip (rawCents * strength / 100.0, -12.0, 12.0)
             Success(value = { semitones = applied, cents = applied * 100.0, ratio = pow (2.0, applied / 12.0) })
 
     (** Measure a frame's fundamental against `expectedMidi` and report detuning in cents [DAW-ANALYSIS].
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => Outcomes::carried (PitchTrackers::pitchFit (Sequences::zeros 2048, 48000.0, 69), \r => Success(value = r.voiced)))}"
+    print "${andThen (PitchTrackers::pitchFit (Sequences::zeros 2048, 48000.0, 69), \r => Success(value = r.voiced))}"
     ```
     ```output
     Success(false)
     ```
     *)
-    export pitchFit (samples, rate, expectedMidi) = match expectedMidi >= 21 && expectedMidi <= 108
-        false => Error(message = InvalidConfiguration(detail = corrWhy))
-        true =>
+    export pitchFit (samples, rate, expectedMidi) =
+        if !(expectedMidi >= 21 && expectedMidi <= 108) => Error(message = InvalidConfiguration(detail = corrWhy))
+        else
             expected = midiToHz (toFloat expectedMidi)
             low = TableMath::larger (20.0, expected * 0.5)
-            high = match expected * 2.0 < rate * 0.25
-                true => expected * 2.0
-                false => rate * 0.25
-            Outcomes::carried (detect (samples, rate, low, high, 0.15), \res =>
-                cents = match res.voiced
-                    true => (res.midi - toFloat expectedMidi) * 100.0
-                    false => 0.0
+            high = if expected * 2.0 < rate * 0.25 => expected * 2.0 else rate * 0.25
+            andThen (detect (samples, rate, low, high, 0.15), \res =>
+                cents = if res.voiced => (res.midi - toFloat expectedMidi) * 100.0 else 0.0
                 Success(value = { voiced = res.voiced, measuredHz = res.frequency, expectedHz = expected, centsOff = cents }))

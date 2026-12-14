@@ -16,15 +16,17 @@ module Plugins
 
     preference editor = "${ui::MachineDocs::folder editor.keysPath}/vst3-folder"
 
-    scan editor = match editor.workerPath == "" || editor.pluginPath == ""
-        true => Runtime::step editor
-        false => requested (editor(scanQueue = [], scanWarning = ""), "list", ["list", editor.pluginPath], "")
+    scan editor =
+        if editor.workerPath == "" || editor.pluginPath == "" => Runtime::step editor
+        else requested (editor(scanQueue = [], scanWarning = ""), "list", ["list", editor.pluginPath], "")
 
     export startup (context, first) =
         editor = first.stepStore
         fallback = match context.platform
             "macos" => "/Library/Audio/Plug-Ins/VST3"
-            "windows" => "C:/Program Files/Common Files/VST3"
+            "windows" =>
+                common = env "CommonProgramFiles" ?: "C:/Program Files/Common Files"
+                "${replace common "\\" "/" ?: common}/VST3"
             _ => "${context.home}/.vst3"
         folder = readFile (preference editor) ?: fallback
         discovery = scan (editor(pluginPath = folder))
@@ -33,13 +35,12 @@ module Plugins
     export save editor = match editor.outputEdit
         PluginSettings folder =>
             closed = editor(outputEdit = OutputClosed)
-            match folder == editor.pluginPath
-                true => Runtime::step closed
-                false =>
-                    _dir = makeDir (ui::MachineDocs::folder editor.keysPath)
-                    match writeFile (preference editor) folder
-                        Error why => Runtime::step (editor(message = "Could not save VST3 folder: ${why}"))
-                        Success _ => scan (closed(pluginPath = folder, pluginBindings = mapList (closed.pluginBindings, \b => b(pluginModule = "")), catalog = [], scanQueue = [], scanWarning = "", pluginTicket = "", pluginClassId = ""))
+            if folder == editor.pluginPath => Runtime::step closed
+            else
+                _dir = makeDir (ui::MachineDocs::folder editor.keysPath)
+                match writeFile (preference editor) folder
+                    Error why => Runtime::step (editor(message = "Could not save VST3 folder: ${why}"))
+                    Success _ => scan (closed(pluginPath = folder, pluginBindings = mapList (closed.pluginBindings, \b => b(pluginModule = "")), catalog = [], scanQueue = [], scanWarning = "", pluginTicket = "", pluginClassId = ""))
         _ => Runtime::step editor
 
     projected (bindings, n) = match n.processor
@@ -48,7 +49,13 @@ module Plugins
 
     export projectBindings graph = foldList (graph.nodes, [], projected)
 
-    export resolved (catalog, binding) = match ui::Lists::find (catalog, \entry => entry.classId == binding.pluginClass)
+    byClass (entries, id) = ui::Lists::find (entries, \entry => entry.classId == id)
+
+    missingClass (entries, id) = match byClass (entries, id)
+        Success _ => false
+        Error _ => true
+
+    export resolved (catalog, binding) = match byClass (catalog, binding.pluginClass)
         Success entry => binding(pluginModule = entry.bundle, pluginName = entry.className)
         Error _ => binding
 
@@ -62,15 +69,18 @@ module Plugins
             binding = PluginBinding(pluginNode = n.identity, pluginModule = bundle, pluginClass = descriptor.identifier, pluginName = descriptor.name)
             Runtime::step (editor(graph = graph, pluginBindings = listAppend editor.pluginBindings binding, selected = n.identity, nextIdentity = satAdd n.identity 1, revision = satAdd editor.revision 1, pluginTicket = "", message = "Added ${descriptor.name}."))
 
-    described (editor, text) = match PluginDocuments::describe text
-        Error why => problem (editor, why)
-        Success descriptor => match descriptor.identifier == editor.pluginClassId && descriptor.name != "" && editor.nextIdentity < 9223372036854775807
-            false => problem (editor, "The VST3 descriptor does not match the requested class.")
-            true => match Hosted::component (editor.nextIdentity, descriptor)
-                Invalid _ => problem (editor, "The VST3 descriptor has invalid ports or parameters.")
-                Valid n => match ui::Lists::find (editor.catalog, \entry => entry.classId == descriptor.identifier)
-                    Success entry => added (editor, descriptor, n, entry.bundle)
-                    Error why => problem (editor, why)
+    described (editor, text) =
+        checked =
+            use descriptor <- andThen (PluginDocuments::describe text)
+            if descriptor.identifier == editor.pluginClassId && descriptor.name != "" && editor.nextIdentity < 9223372036854775807 => match Hosted::component (editor.nextIdentity, descriptor)
+                Invalid _ => Error(message = "The VST3 descriptor has invalid ports or parameters.")
+                Valid n =>
+                    use entry <- andThen (byClass (editor.catalog, descriptor.identifier))
+                    Success(value = { descriptor = descriptor, node = n, bundle = entry.bundle })
+            else Error(message = "The VST3 descriptor does not match the requested class.")
+        match checked
+            Error why => problem (editor, why)
+            Success found => added (editor, found.descriptor, found.node, found.bundle)
 
     advance (editor, queue) = match queue
         [] => Runtime::step (editor(scanQueue = [], pluginTicket = "", pluginBindings = mapList (editor.pluginBindings, \binding => resolved (editor.catalog, binding)), message = ui::Pick::either (editor.scanWarning == "", "${length editor.catalog} VST3 plug-ins available.", editor.scanWarning)))
@@ -79,18 +89,18 @@ module Plugins
     scanned (editor, bundle, rest, outcome) = match outcome
         Error why => advance (editor(scanWarning = "Could not inspect ${bundle}: ${why}"), rest)
         Success classes =>
-            fresh = filterList (classes, \entry => !ui::Lists::any (editor.catalog, \known => known.classId == entry.classId))
+            fresh = filterList (classes, \entry => missingClass (editor.catalog, entry.classId))
             advance (editor(catalog = listConcat editor.catalog (mapList (fresh, \entry => entry(bundle = bundle)))), rest)
 
     (** Only the exact outstanding ticket may consume its host-held output slice. *)
-    export completed (editor, ticket, outcome) = match ticket != editor.pluginTicket || ticket == ""
-        true => Runtime::step editor
-        false => match editor.scanQueue
-            [bundle, ...rest] => scanned (editor, bundle, rest, synth::Outcomes::carried (ProcessResults::checked outcome, \_ => PluginDocuments::scan (perform ui::Slices.fetch ticket)))
+    export completed (editor, ticket, outcome) =
+        if ticket != editor.pluginTicket || ticket == "" => Runtime::step editor
+        else match editor.scanQueue
+            [bundle, ...rest] => scanned (editor, bundle, rest, andThen (ProcessResults::checked outcome, \_ => PluginDocuments::scan (perform ui::Slices.fetch ticket)))
             [] => match ProcessResults::checked outcome
                 Error why => problem (editor, "VST3 inspection failed: ${why}")
-                Success _ => match editor.pluginClassId == ""
-                    true => match PluginDocuments::bundles (perform ui::Slices.fetch ticket)
+                Success _ =>
+                    if editor.pluginClassId == "" => match PluginDocuments::bundles (perform ui::Slices.fetch ticket)
                         Success paths => advance (editor, paths)
                         Error why => problem (editor, why)
-                    false => described (editor, perform ui::Slices.fetch ticket)
+                    else described (editor, perform ui::Slices.fetch ticket)

@@ -8,53 +8,62 @@ module SendRenders
     ok value = Success(value = value)
 
     (** Collect checked values in their original order. *)
-    export collect (items, read) = foldList (items, ok [], \(held, item) => Outcomes::carried (held, \values => Outcomes::carried (read item, \value => ok (listAppend values value))))
+    export collect (items, read) = Outcomes::every (items, read)
 
     lane (node, outlet, channel, gain) = TapLane(tapNode = node, tapOutlet = outlet, tapChannel = channel, tapGain = gain)
 
-    lanes (graph, routeSend) = Outcomes::carried (PatchVoices::told (synth::ClipInputs::audioPort (graph, routeSend.source, routeSend.outlet)), \port =>
+    lanes (graph, routeSend) =
+        use port <- andThen (PatchVoices::told (synth::ClipInputs::audioPort (graph, routeSend.source, routeSend.outlet)))
         match port.channels
             1 => ok [lane (routeSend.source, routeSend.outlet, 0, ArrangeMath::scaled (routeSend.level, ArrangeMath::panLeft 0.0)), lane (routeSend.source, routeSend.outlet, 0, ArrangeMath::scaled (routeSend.level, ArrangeMath::panRight 0.0))]
             2 => ok [lane (routeSend.source, routeSend.outlet, 0, routeSend.level), lane (routeSend.source, routeSend.outlet, 1, routeSend.level)]
-            _ => Error(message = "Split the multichannel outlet before sending to a stereo bus."))
+            _ => Error(message = "Split the multichannel outlet before sending to a stereo bus.")
 
     // [DAW-MODULAR-LAYOUT] The output's own channels: a mono output sits in the centre at equal power.
-    dry sink = match listGet sink.inputs 0
-        Success port => match port.channels
+    dry sink =
+        use port <- andThen (Projects::required (sink.inputs, 0, "The patch output has no audio input."))
+        match port.channels
             1 => ok [lane (sink.identity, -1, 0, ArrangeMath::panLeft 0.0), lane (sink.identity, -1, 0, ArrangeMath::panRight 0.0)]
             2 => ok [lane (sink.identity, -1, 0, 1.0), lane (sink.identity, -1, 1, 1.0)]
             _ => Error(message = "Split a wider output into the project's two channels.")
-        Error _ => Error(message = "The patch output has no audio input.")
 
     (** A left and a right dry lane, then a left and a right lane per enabled send. *)
     export outputs (graph, sends) = match filterList (graph.nodes, \n => n.processor == synth::Sink)
-        [sink] => Outcomes::carried (dry sink, \own => Outcomes::carried (collect (sends, \routeSend => lanes (graph, routeSend)), \pairs => ok (foldList (pairs, own, listConcat))))
+        [sink] =>
+            use own <- andThen (dry sink)
+            use pairs <- andThen (collect (sends, \routeSend => lanes (graph, routeSend)))
+            ok (foldList (pairs, own, listConcat))
         _ => Error(message = "The patch needs one main audio output.")
 
     // One channel of the output's interleaved clip.
-    channelOf (clip, channel) = match clip.clipChannels > channel && channel >= 0
-        false => Error(message = synth::IncompatibleLayout(detail = "The output has no such channel."))
-        true => match clip.clipChannels == 1
-            true => Success(value = clip.clipSamples)
-            false => Success(value = toList (map (range (0, intDiv (length clip.clipSamples) clip.clipChannels), \frame => listGet clip.clipSamples (satAdd (satMul frame clip.clipChannels) channel) ?: 0.0)))
+    channelOf (clip, channel) =
+        if !(clip.clipChannels > channel && channel >= 0) => Error(message = synth::IncompatibleLayout(detail = "The output has no such channel."))
+        else if clip.clipChannels == 1 => Success(value = clip.clipSamples)
+        else Success(value = toList (map (range (0, intDiv (length clip.clipSamples) clip.clipChannels), \frame => listGet clip.clipSamples (satAdd (satMul frame clip.clipChannels) channel) ?: 0.0)))
 
-    fromClip (graph, clips, port) = match port.tapOutlet < 0
-        true => PatchVoices::told (Outcomes::carried (synth::ClipInputs::completed (clips, port.tapNode), \clip => channelOf (clip, port.tapChannel)))
-        false => PatchVoices::told (synth::ClipInputs::tapped (graph, clips, port.tapNode, port.tapOutlet, port.tapChannel))
+    fromClip (graph, clips, port) =
+        if !(port.tapOutlet < 0) => PatchVoices::told (synth::ClipInputs::tapped (graph, clips, port.tapNode, port.tapOutlet, port.tapChannel))
+        else
+            outcome =
+                use clip <- andThen (synth::ClipInputs::completed (clips, port.tapNode))
+                channelOf (clip, port.tapChannel)
+            PatchVoices::told outcome
 
-    extend (graph, clips, ports, buffers, index) = match listGet ports index
-        Error _ => Error(message = "A send port is missing.")
-        Success port => Outcomes::carried (fromClip (graph, clips, port), \samples =>
-            match listGet buffers index
-                Success prior => ok (listConcat prior samples)
-                Error _ => Error(message = "A send lane is missing."))
+    extend (graph, clips, ports, buffers, index) =
+        use port <- andThen (Projects::required (ports, index, "A send port is missing."))
+        use samples <- andThen (fromClip (graph, clips, port))
+        use prior <- andThen (Projects::required (buffers, index, "A send lane is missing."))
+        ok (listConcat prior samples)
 
-    block (plan, ports, progress, count) = match count > 0
-        false => ok progress
-        true => Outcomes::carried (PatchVoices::told (synth::GraphClips::nextPrepared (plan, progress.captureState, count)), \step =>
+    block (plan, ports, progress, count) =
+        if !(count > 0) => ok progress
+        else
+            use step <- andThen (PatchVoices::told (synth::GraphClips::nextPrepared (plan, progress.captureState, count)))
             match step
                 synth::BlockWaiting _ _ => Error(message = "An external plug-in needs its audio worker.")
-                synth::BlockReady held clips => Outcomes::carried (collect (toList (range (0, length ports)), \i => extend (plan.graph, clips, ports, progress.captureLanes, i)), \buffers => ok (Capture(captureState = held, captureLanes = buffers))))
+                synth::BlockReady held clips =>
+                    use buffers <- andThen (collect (toList (range (0, length ports)), \i => extend (plan.graph, clips, ports, progress.captureLanes, i)))
+                    ok (Capture(captureState = held, captureLanes = buffers))
 
     // [DAW-MODULAR-LAYOUT] A one-channel voice sits in the centre of both channels at equal power, and so do its sends.
     centred (samples, level) = [mapList (samples, \v => ArrangeMath::scaled (v, ArrangeMath::scaled (level, ArrangeMath::panLeft 0.0))), mapList (samples, \v => ArrangeMath::scaled (v, ArrangeMath::scaled (level, ArrangeMath::panRight 0.0)))]
@@ -63,36 +72,48 @@ module SendRenders
 
     usable (song, voice, routeSend) =
         unique = length (filterList (voice.sends, \s => s.sendId == routeSend.sendId)) == 1
-        match unique && routeSend.sendId >= 0 && routeSend.source >= 0 && routeSend.outlet >= 0 && ArrangeMath::audible routeSend.level
-            false => Error(message = "Each send needs a unique identity, a source outlet and a level from zero to one.")
-            true => Outcomes::carried (BusMix::named (song, routeSend.bus), \_ => ok routeSend)
+        if !(unique && routeSend.sendId >= 0 && routeSend.source >= 0 && routeSend.outlet >= 0 && ArrangeMath::audible routeSend.level) => Error(message = "Each send needs a unique identity, a source outlet and a level from zero to one.")
+        else
+            use _ <- andThen (BusMix::named (song, routeSend.bus))
+            ok routeSend
 
     sourcePorts (voice, sends) = match voice.instrument
-        PatchInstrument routing => Outcomes::carried (PatchVoices::enveloped routing, \_ => Outcomes::carried (PatchVoices::patched (Note(pitch = 60, start = 0.0, length = 1.0, velocity = 1.0), routing), \graph => Outcomes::carried (outputs (graph, sends), \_ => ok voice)))
-        _ => match ui::Lists::all (sends, \s => s.source == 1 && s.outlet == 0)
-            true => ok voice
-            false => Error(message = "A built-in voice has one audio outlet on node 1.")
+        PatchInstrument routing =>
+            use _ <- andThen (PatchVoices::enveloped routing)
+            use graph <- andThen (PatchVoices::patched (Note(pitch = 60, start = 0.0, length = 1.0, velocity = 1.0), routing))
+            use _ <- andThen (outputs (graph, sends))
+            ok voice
+        _ =>
+            if ui::Lists::all (sends, \s => s.source == 1 && s.outlet == 0) => ok voice
+            else Error(message = "A built-in voice has one audio outlet on node 1.")
 
     (** Validate even muted sends and tracks without notes before the project or mix is published. *)
     export checked (song, voice) = match voice.sends
         [] => ok voice
-        sends => Outcomes::carried (collect (sends, \s => usable (song, voice, s)), \accepted => sourcePorts (voice, accepted))
+        sends =>
+            use accepted <- andThen (collect (sends, \s => usable (song, voice, s)))
+            sourcePorts (voice, accepted)
 
     (** Validate the project boundaries that join track graphs to their destination buses. *)
-    export project song = Outcomes::carried (collect (song.tracks, \voice => checked (song, voice)), \_ => ok song)
+    export project song =
+        use _ <- andThen (collect (song.tracks, \voice => checked (song, voice)))
+        ok song
 
     // [DAW-TRANSPORT-LIVE-CONTROLS] Edited notes retain oscillator phase, filter memory and their original gate;
     // a multichannel patch keeps a graph clock at the song's rate.
-    memory (graph, rate) = match ui::Lists::any (graph.nodes, synth::ClipLayouts::requiresClips)
-        true => match synth::ClipLayouts::bounded (graph, 2048) && length (filterList (graph.nodes, \n => synth::ClipLayouts::connected (graph, n))) == length graph.nodes
-            false => Error(message = "The block needs one output, connected inputs and valid bounded buffers and state.")
-            true => ok (MultichannelNote(clock = synth::GraphClips::origin rate))
-        false => Outcomes::carried (PatchVoices::told (synth::Renderer::start graph), \audio => ok (ScalarNote(audio = audio)))
+    memory (graph, rate) =
+        if ui::Lists::any (graph.nodes, synth::ClipLayouts::requiresClips) =>
+            if synth::ClipLayouts::bounded (graph, 2048) && length (filterList (graph.nodes, \n => synth::ClipLayouts::connected (graph, n))) == length graph.nodes => ok (MultichannelNote(clock = synth::GraphClips::origin rate))
+            else Error(message = "The block needs one output, connected inputs and valid bounded buffers and state.")
+        else
+            use audio <- andThen (PatchVoices::told (synth::Renderer::start graph))
+            ok (ScalarNote(audio = audio))
 
     preparedNote (graph, rate, ports, span, routing, cue) = match synth::Graphs::prepare graph
         synth::Invalid why => Error(message = "The live patch cannot be scheduled: ${why}.")
-        synth::Valid plan => Outcomes::carried (memory (graph, rate), \held =>
-            ok (Sounding(cue = cue, at = cue.due, lanes = [], driver = PerformingNote(patch = ActivePatch(plan = plan, ports = ports, span = span, attack = routing.attack, release = routing.release, memory = held)))))
+        synth::Valid plan =>
+            use held <- andThen (memory (graph, rate))
+            ok (Sounding(cue = cue, at = cue.due, lanes = [], driver = PerformingNote(patch = ActivePatch(plan = plan, ports = ports, span = span, attack = routing.attack, release = routing.release, memory = held))))
 
     (** Prepare a routed note for the blocks the playhead actually reaches. *)
     export started (song, voice, sends, routing, cue, sounding) = match ui::Lists::find (sounding, \sound => performing sound)
@@ -103,18 +124,21 @@ module SendRenders
         PerformingNote _ => true
         _ => false
 
-    starting (song, voice, sends, routing, cue, built) = Outcomes::carried (NoteRenders::checkedSpan (cue.note, song.tempo, toFloat song.sampleRate, voice.instrument), \span =>
-        Outcomes::carried (built, \graph => Outcomes::carried (outputs (graph, sends), \ports =>
-            Outcomes::carried (PatchVoices::grounded (clocked (graph, song.tempo, cue.note.start * 60.0 / song.tempo)), \whole => Outcomes::carried (PatchVoices::audible (whole, mapList (sends, \s => s.source)), \heard =>
-                preparedNote (heard, toFloat song.sampleRate, ports, span, routing, cue))))))
+    starting (song, voice, sends, routing, cue, built) =
+        use span <- andThen (NoteRenders::checkedSpan (cue.note, song.tempo, toFloat song.sampleRate, voice.instrument))
+        use graph <- andThen built
+        use ports <- andThen (outputs (graph, sends))
+        use whole <- andThen (PatchVoices::grounded (clocked (graph, song.tempo, cue.note.start * 60.0 / song.tempo)))
+        use heard <- andThen (PatchVoices::audible (whole, mapList (sends, \s => s.source)))
+        preparedNote (heard, toFloat song.sampleRate, ports, span, routing, cue)
 
     // [DAW-MODULATORS] Every LFO in a note's patch keeps the song's tempo and knows the note's place in the song, in
     // seconds, so a free-running one continues the song's cycle.
     clocked (graph, tempo, seconds) = graph(nodes = mapList (graph.nodes, \n => clockedNode (n, tempo, seconds)))
 
-    clockedNode (n, tempo, seconds) = match (n.processor == synth::Lfo)
-        true => n(parameters = mapList (n.parameters, \p => songTimed (p, tempo, seconds)))
-        false => n
+    clockedNode (n, tempo, seconds) =
+        if (n.processor == synth::Lfo) => n(parameters = mapList (n.parameters, \p => songTimed (p, tempo, seconds)))
+        else n
 
     songTimed (p, tempo, seconds) = match p.key
         "tempo" => p(initial = tempo)
@@ -124,70 +148,74 @@ module SendRenders
     scalarBlock (patch, audio, size, rate) =
         controls = synth::Parameters::initial patch.plan.graph
         match patch.ports
-            [left, right] => match left.tapNode == right.tapNode && left.tapChannel == right.tapChannel
-                true => Outcomes::carried (PatchVoices::told (synth::Renderer::taps (patch.plan, rate, controls, audio, size, [left.tapNode])), \next =>
+            [left, right] =>
+                if !(left.tapNode == right.tapNode && left.tapChannel == right.tapChannel) => scalarLanes (patch, audio, size, rate, controls)
+                else
+                    use next <- andThen (PatchVoices::told (synth::Renderer::taps (patch.plan, rate, controls, audio, size, [left.tapNode])))
                     dry = listGet next.observation 0 ?: []
-                    ok (Capture(captureState = ScalarNote(audio = next.audio), captureLanes = [dry, dry])))
-                false => scalarLanes (patch, audio, size, rate, controls)
+                    ok (Capture(captureState = ScalarNote(audio = next.audio), captureLanes = [dry, dry]))
             _ => scalarLanes (patch, audio, size, rate, controls)
 
-    scalarLanes (patch, audio, size, rate, controls) = Outcomes::carried (PatchVoices::told (synth::Renderer::taps (patch.plan, rate, controls, audio, size, mapList (patch.ports, \p => p.tapNode))), \next =>
-        ok (Capture(captureState = ScalarNote(audio = next.audio), captureLanes = next.observation)))
+    scalarLanes (patch, audio, size, rate, controls) =
+        use next <- andThen (PatchVoices::told (synth::Renderer::taps (patch.plan, rate, controls, audio, size, mapList (patch.ports, \p => p.tapNode))))
+        ok (Capture(captureState = ScalarNote(audio = next.audio), captureLanes = next.observation))
 
     capturedBlock (patch, held, size, rate) = match held
         ScalarNote audio => scalarBlock (patch, audio, size, rate)
         MultichannelNote clock =>
             empty = mapList (patch.ports, \_ => [])
-            Outcomes::carried (block (patch.plan, patch.ports, Capture(captureState = clock, captureLanes = empty), size), \next =>
-                ok (Capture(captureState = MultichannelNote(clock = next.captureState), captureLanes = next.captureLanes)))
+            use next <- andThen (block (patch.plan, patch.ports, Capture(captureState = clock, captureLanes = empty), size))
+            ok (Capture(captureState = MultichannelNote(clock = next.captureState), captureLanes = next.captureLanes))
 
-    joinedLane (samples, block) = match length samples == 0
-        true => block
-        false => listConcat samples block
+    joinedLane (samples, block) = if length samples == 0 => block else listConcat samples block
+
+    mergeLane (priorLanes, nextLanes, i) =
+        use samples <- andThen (Projects::required (priorLanes, i, "The sounding note lost an output lane."))
+        use block <- andThen (Projects::required (nextLanes, i, "The rendered note lost an output lane."))
+        ok (joinedLane (samples, block))
 
     // Append one checked block per lane; large offline windows still use bounded graph blocks.
-    accumulated (patch, rate, prior, size) = match size > 0
-        false => ok prior
-        true => Outcomes::carried (capturedBlock (patch, prior.captureState, size, rate), \next =>
-            Outcomes::carried (collect (toList (range (0, length patch.ports)), \i =>
-                match listGet prior.captureLanes i
-                    Error _ => Error(message = "The sounding note lost an output lane.")
-                    Success samples => match listGet next.captureLanes i
-                        Error _ => Error(message = "The rendered note lost an output lane.")
-                        Success block => ok (joinedLane (samples, block))), \lanes => ok (next(captureLanes = lanes))))
+    accumulated (patch, rate, prior, size) =
+        if !(size > 0) => ok prior
+        else
+            use next <- andThen (capturedBlock (patch, prior.captureState, size, rate))
+            use lanes <- andThen (collect (toList (range (0, length patch.ports)), \i => mergeLane (prior.captureLanes, next.captureLanes, i)))
+            ok (next(captureLanes = lanes))
 
     shapedSamples (patch, samples, offset, rate, gain) =
         count = length samples
         attackFrames = patch.attack * rate
         releaseFrames = patch.release * rate
         sustain = toFloat offset >= attackFrames && toFloat (satAdd offset count) <= patch.span.gate
-        match sustain
-            true => match gain == 1.0
-                true => samples
-                false => toList (map (range (0, count), \i => ArrangeMath::scaled (listGet samples i ?: 0.0, gain)))
-            false => toList (map (range (0, count), \i => ArrangeMath::scaled ((listGet samples i ?: 0.0) * ArrangeMath::gated (toFloat (satAdd offset i), patch.span.gate, attackFrames, releaseFrames), gain)))
+        if sustain => if gain == 1.0 => samples else toList (map (range (0, count), \i => ArrangeMath::scaled (listGet samples i ?: 0.0, gain)))
+        else toList (map (range (0, count), \i => ArrangeMath::scaled ((listGet samples i ?: 0.0) * ArrangeMath::gated (toFloat (satAdd offset i), patch.span.gate, attackFrames, releaseFrames), gain)))
 
-    shapedLane (patch, lanes, offset, rate, index) = Outcomes::carried (Projects::required (patch.ports, index, "The sounding note lost an output port."), \port =>
-        Outcomes::carried (Projects::required (lanes, index, "The sounding note lost its audio lane."), \samples =>
-            ok (shapedSamples (patch, samples, offset, rate, port.tapGain))))
+    shapedLane (patch, lanes, offset, rate, index) =
+        use port <- andThen (Projects::required (patch.ports, index, "The sounding note lost an output port."))
+        use samples <- andThen (Projects::required (lanes, index, "The sounding note lost its audio lane."))
+        ok (shapedSamples (patch, samples, offset, rate, port.tapGain))
 
     shapedAll (patch, lanes, offset, rate) = match patch.ports
-        [left, right] => match left.tapNode == right.tapNode && left.tapChannel == right.tapChannel && left.tapGain == right.tapGain
-            true => Outcomes::carried (shapedLane (patch, lanes, offset, rate, 0), \dry => ok [dry, dry])
-            false => collect (toList (range (0, 2)), \i => shapedLane (patch, lanes, offset, rate, i))
+        [left, right] =>
+            if !(left.tapNode == right.tapNode && left.tapChannel == right.tapChannel && left.tapGain == right.tapGain) => collect (toList (range (0, 2)), \i => shapedLane (patch, lanes, offset, rate, i))
+            else
+                use dry <- andThen (shapedLane (patch, lanes, offset, rate, 0))
+                ok [dry, dry]
         _ => collect (toList (range (0, length patch.ports)), \i => shapedLane (patch, lanes, offset, rate, i))
 
-    renderedPortion (patch, count, rate) = match count <= 0
-        true => ok (Capture(captureState = patch.memory, captureLanes = mapList (patch.ports, \_ => [])))
-        false => match count <= 2048
-            true => capturedBlock (patch, patch.memory, count, rate)
-            false =>
-                initial = Capture(captureState = patch.memory, captureLanes = mapList (patch.ports, \_ => []))
-                foldList (PatchVoices::counts (count, 2048), ok initial, \(result, size) => Outcomes::carried (result, \prior => accumulated (patch, rate, prior, size)))
+    renderedPortion (patch, count, rate) =
+        if count <= 0 => ok (Capture(captureState = patch.memory, captureLanes = mapList (patch.ports, \_ => [])))
+        else if count <= 2048 => capturedBlock (patch, patch.memory, count, rate)
+        else
+            initial = Capture(captureState = patch.memory, captureLanes = mapList (patch.ports, \_ => []))
+            foldList (PatchVoices::counts (count, 2048), ok initial, \(result, size) =>
+                use prior <- andThen result
+                accumulated (patch, rate, prior, size))
 
-    portion (sound, patch, first, count, rate) = Outcomes::carried (renderedPortion (patch, count, rate), \played =>
-        Outcomes::carried (shapedAll (patch, played.captureLanes, satSub first sound.cue.due, rate), \lanes =>
-            ok (sound(at = first, lanes = lanes, driver = PerformingNote(patch = patch(memory = played.captureState))))))
+    portion (sound, patch, first, count, rate) =
+        use played <- andThen (renderedPortion (patch, count, rate))
+        use lanes <- andThen (shapedAll (patch, played.captureLanes, satSub first sound.cue.due, rate))
+        ok (sound(at = first, lanes = lanes, driver = PerformingNote(patch = patch(memory = played.captureState))))
 
     (** Start a built-in voice at its first frame; it makes only the blocks the graph asks for. *)
     export voiceStarted (song, voice, sends, cue) = builtinStarted (song, voice, cue, \(note, span, rate, instrument) => NoteRenders::voiceStarted (note, span, rate, instrument, sends), \built => PerformingVoice(voice = built))
@@ -198,15 +226,14 @@ module SendRenders
     // A built-in voice or the operator pair starts at its first frame and makes only the blocks the graph asks for.
     builtinStarted (song, voice, cue, build, driver) =
         rate = toFloat song.sampleRate
-        Outcomes::carried (NoteRenders::checkedSpan (cue.note, song.tempo, rate, voice.instrument), \span =>
-            Outcomes::carried (build (cue.note, span, rate, voice.instrument), \built => ok (Sounding(cue = cue, at = cue.due, lanes = [], driver = driver built))))
+        use span <- andThen (NoteRenders::checkedSpan (cue.note, song.tempo, rate, voice.instrument))
+        use built <- andThen (build (cue.note, span, rate, voice.instrument))
+        ok (Sounding(cue = cue, at = cue.due, lanes = [], driver = driver built))
 
     // A built-in voice's or the operator pair's frames from `first` to its stop, continuing from its held state.
     builtinPortion (sound, first, stop, rate, frames, sends, driver) =
         run = frames (sound.cue.note, rate, satSub first sound.cue.due, satSub stop sound.cue.due)
-        match run.fault == ""
-            false => Error(message = run.fault)
-            true => ok (sound(at = first, lanes = builtIn (run.samples, sends), driver = driver run.held))
+        if run.fault == "" => ok (sound(at = first, lanes = builtIn (run.samples, sends), driver = driver run.held)) else Error(message = run.fault)
 
     (** Render the overlap with this device block, continuing the same note at its exact sample age.
         [DAW-TRANSPORT-LIVE-SPEED] A prepared note already holds every sample of its whole life. *)
@@ -229,9 +256,9 @@ module SendRenders
 
     transfer (fresh, old, from, rate) = match fresh.driver
         PerformingNote patch => match old.driver
-            PerformingNote last => match structuralEquals (structure last.plan.graph, structure patch.plan.graph) && structuralEquals (last.plan.graph.cables, patch.plan.graph.cables)
-                true => ok (fresh(driver = PerformingNote(patch = patch(memory = last.memory))))
-                false => window (fresh, fresh.cue.due, from, rate)
+            PerformingNote last =>
+                if structuralEquals (structure last.plan.graph, structure patch.plan.graph) && structuralEquals (last.plan.graph.cables, patch.plan.graph.cables) => ok (fresh(driver = PerformingNote(patch = patch(memory = last.memory))))
+                else window (fresh, fresh.cue.due, from, rate)
             _ => window (fresh, fresh.cue.due, from, rate)
         _ => Error(message = "The edited note has no prepared patch.")
 
@@ -240,4 +267,6 @@ module SendRenders
         _ => PatchVoices::patched (note, routing)
 
     (** Switch a sounding note to the accepted parameters without replaying its attack or losing its phase. *)
-    export retuned (song, voice, sends, sound, from, routing) = Outcomes::carried (starting (song, voice, sends, routing, sound.cue, rebuilt (sound, sound.cue.note, routing)), \fresh => transfer (fresh, sound, from, toFloat song.sampleRate))
+    export retuned (song, voice, sends, sound, from, routing) =
+        use fresh <- andThen (starting (song, voice, sends, routing, sound.cue, rebuilt (sound, sound.cue.note, routing)))
+        transfer (fresh, sound, from, toFloat song.sampleRate)

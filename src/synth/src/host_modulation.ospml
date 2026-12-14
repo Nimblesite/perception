@@ -7,15 +7,11 @@ module HostModulation
         [p] => Valid(value = p)
         _ => Invalid(fault = InvalidParameter)
 
-    named (n, key, at) = match listGet n.inputs at
-        Error _ => false
-        Success port => port.name == key
+    named (n, key, at) = Sequences::holdsAt (n.inputs, at, \port => port.name == key)
 
     index (n, key) = listGet (filterList (toList (range (0, length n.inputs)), \at => named (n, key, at))) 0
 
-    replaced (next, old) = match old.identity == next.identity
-        true => next
-        false => old
+    replaced (next, old) = if old.identity == next.identity => next else old
 
     wired (graph, source, outlet, n, key) = match index (n, key)
         Success inlet => Graphs::rewire (graph, Components::route (source, outlet, n.identity, inlet))
@@ -30,14 +26,10 @@ module HostModulation
     ```osprey
     external = Node(identity = 2, processor = External(identifier = "com.acme.fx", latency = 0), inputs = [Port(name = "in", rate = Audio, channels = 1, unit = Amplitude)], outputs = [Port(name = "out", rate = Audio, channels = 1, unit = Amplitude)], parameters = [Parameter(key = "vst:7", label = "Mix", unit = Normalised, minimum = 0.0, maximum = 1.0, initial = 0.5, automatable = true)])
     graph = Graph(modulations = [], nodes = [Components::lfo (1, 2.0), external], cables = [])
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => HostModulation::connect (Graphs::empty, 1, 0, 2, "mix"))} ${arithmetic (\() => HostModulation::connect (Graph(modulations = [], nodes = [Components::gain (2, 1.0)], cables = []), 1, 0, 2, "mix"))} ${arithmetic (\() => HostModulation::connect (graph, 1, 0, 2, "level"))}"
+    print "${try (HostModulation::connect (Graphs::empty, 1, 0, 2, "mix"))} ${try (HostModulation::connect (Graph(modulations = [], nodes = [Components::gain (2, 1.0)], cables = []), 1, 0, 2, "mix"))} ${try (HostModulation::connect (graph, 1, 0, 2, "level"))}"
     ```
     ```output
-    Invalid { fault: MissingNode } Invalid { fault: InvalidNode } Invalid { fault: InvalidParameter }
+    Success(Invalid { fault: MissingNode }) Success(Invalid { fault: InvalidNode }) Success(Invalid { fault: InvalidParameter })
     ```
     *)
     export connect (graph, source, outlet, destination, key) = match Graphs::node (graph, destination)
@@ -54,63 +46,49 @@ module HostModulation
 
     value (clips, cable, offset) = match ClipInputs::completed (clips, cable.source)
         Error why => Error(message = why)
-        Success clip => match clip.clipChannels == 1
-            false => Error(message = IncompatibleLayout(detail = "A parameter modulator must have one control channel."))
-            true => match listGet clip.clipSamples offset
-                Error _ => Error(message = Outcomes::indexOutOfBounds)
-                Success sample => Success(value = sample)
+        Success clip =>
+            if clip.clipChannels == 1 => mapError (listGet clip.clipSamples offset, \_ => Outcomes::indexOutOfBounds)
+            else Error(message = IncompatibleLayout(detail = "A parameter modulator must have one control channel."))
 
-    point (values, p, offset, number) = match startsWith p.key "vst:" && Ranges::within (number, 0.0, 1.0) && length values < 1024
-        false => Error(message = InvalidConfiguration(detail = "Invalid or excessive VST parameter automation."))
-        true => match parseInt (drop p.key 4)
+    point (values, p, offset, number) =
+        if startsWith p.key "vst:" && Ranges::within (number, 0.0, 1.0) && length values < 1024 => match parseInt (drop p.key 4)
             Error _ => Error(message = InvalidConfiguration(detail = "A VST parameter key must end in a whole-number identity."))
             Success identity => Ranges::guard (identity >= 0 && identity <= 4294967295, "VST parameter identity is outside its native range.", \() => Success(value = listAppend values (HostParameter(identity = identity, offset = offset, value = number))))
+        else Error(message = InvalidConfiguration(detail = "Invalid or excessive VST parameter automation."))
 
     sampled (graph, clips, n, first, offset, outcome, p) = match outcome
         Error why => Error(message = why)
         Success values => match binding (graph, n, p.key)
-            [] => match first == 0 && offset == 0
-                true => point (values, p, offset, p.initial)
-                false => Success(value = values)
-            [cable] => Outcomes::carried (value (clips, cable, offset), \number => point (values, p, offset, number))
+            [] => if first == 0 && offset == 0 => point (values, p, offset, p.initial) else Success(value = values)
+            [cable] => andThen (value (clips, cable, offset), \number => point (values, p, offset, number))
             _ => Error(message = IncompatibleLayout(detail = "A parameter has more than one modulation source."))
 
     frame (graph, clips, n, first, outcome, offset) = foldList (filterList (n.parameters, \p => p.automatable), outcome, \(values, p) => sampled (graph, clips, n, first, offset, values, p))
 
-    aligned first = match first % 128 == 0
-        true => 0
-        false => satSub 128 (first % 128)
+    aligned first = if first % 128 == 0 => 0 else satSub 128 (first % 128)
 
     (** Anchor automation to the graph clock, even across unequal block partitions.
     # Examples
     ```osprey
     automated = Node(identity = 1, processor = Sink, inputs = [], outputs = [], parameters = [Parameter(key = "vst:7", label = "Mix", unit = Normalised, minimum = 0.0, maximum = 1.0, initial = 0.25, automatable = true)])
     silent = Node(identity = 1, processor = Sink, inputs = [], outputs = [], parameters = [])
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => HostModulation::window (Graphs::empty, [], automated, 0, 256))} ${arithmetic (\() => HostModulation::window (Graphs::empty, [], silent, 0, 256))} ${arithmetic (\() => HostModulation::window (Graphs::empty, [], silent, -1, 256))}"
+    print "${HostModulation::window (Graphs::empty, [], automated, 0, 256)} ${HostModulation::window (Graphs::empty, [], silent, 0, 256)} ${HostModulation::window (Graphs::empty, [], silent, -1, 256)}"
     ```
     ```output
     Success([{ identity: 7, offset: 0, value: 0.25 }]) Success([]) Error(InvalidConfiguration { detail: "Invalid automation clip length or timeline." })
     ```
     *)
-    export window (graph, clips, n, first, frames) = match first >= 0 && frames > 0 && frames <= 32768 && first <= satSub 9223372036854775807 frames
-        false => Error(message = InvalidConfiguration(detail = "Invalid automation clip length or timeline."))
-        true =>
-            offsets = mapList (toList (range (0, intDiv (satAdd frames 127) 128)), \index => satAdd (aligned first) (satMul index 128))
+    export window (graph, clips, n, first, frames) =
+        if !(first >= 0 && frames > 0 && frames <= 32768 && first <= satSub 9223372036854775807 frames) => Error(message = InvalidConfiguration(detail = "Invalid automation clip length or timeline."))
+        else
+            offsets = Sequences::tabulate (intDiv (satAdd frames 127) 128, \index => satAdd (aligned first) (satMul index 128))
             foldList (filterList (offsets, \offset => offset < frames), Success(value = []), \(outcome, offset) => frame (graph, clips, n, first, outcome, offset))
 
     (** Emit a stable 128-frame automation grid, with defaults once and exact event offsets.
     # Examples
     ```osprey
     automated = Node(identity = 1, processor = Sink, inputs = [], outputs = [], parameters = [Parameter(key = "vst:7", label = "Mix", unit = Normalised, minimum = 0.0, maximum = 1.0, initial = 0.25, automatable = true)])
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => HostModulation::points (Graphs::empty, [], automated, 1))}"
+    print "${HostModulation::points (Graphs::empty, [], automated, 1)}"
     ```
     ```output
     Success([{ identity: 7, offset: 0, value: 0.25 }])
@@ -122,13 +100,11 @@ module HostModulation
         External _ _ => true
         _ => false
 
-    boundKey (n, keys, c) = match c.destination == n.identity
-        false => keys
-        true => match listGet n.inputs c.inlet
-            Success port => match (port.rate == Control)
-                true => listPrepend keys port.name
-                false => keys
+    boundKey (n, keys, c) =
+        if c.destination == n.identity => match listGet n.inputs c.inlet
+            Success port => if (port.rate == Control) => listPrepend keys port.name else keys
             Error _ => keys
+        else keys
 
     (** Remember the dials without a connected modulator so unplugging one restores its stored value. *)
     manual (graph, n) =
@@ -151,7 +127,7 @@ module HostModulation
 
     // A changed dial on a retained worker takes effect on the next block, also off the modulation grid.
     edit (prior, outcome, p) = match filterList (prior.stampControls, \old => old.stampKey == p.key && old.stampValue == p.initial)
-        [] => Outcomes::carried (outcome, \points => point (points, p, 0, p.initial))
+        [] => andThen (outcome, \points => point (points, p, 0, p.initial))
         _ => outcome
 
     (** Prepend changed manual controls at sample zero while keeping scheduled automation within the block budget.
@@ -159,11 +135,7 @@ module HostModulation
     ```osprey
     external = Node(identity = 2, processor = External(identifier = "com.acme.fx", latency = 0), inputs = [Port(name = "in", rate = Audio, channels = 1, unit = Amplitude)], outputs = [Port(name = "out", rate = Audio, channels = 1, unit = Amplitude)], parameters = [Parameter(key = "vst:7", label = "Mix", unit = Normalised, minimum = 0.0, maximum = 1.0, initial = 0.5, automatable = true)])
     prior = HostedStamp(stampNode = 2, stampControls = [ParameterStamp(stampKey = "vst:7", stampValue = 0.25)])
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => HostModulation::edits (Graphs::empty, [prior], external, []))} ${arithmetic (\() => HostModulation::edits (Graphs::empty, [], external, []))}"
+    print "${HostModulation::edits (Graphs::empty, [prior], external, [])} ${HostModulation::edits (Graphs::empty, [], external, [])}"
     ```
     ```output
     Success([{ identity: 7, offset: 0, value: 0.5 }]) Success([])
@@ -173,9 +145,8 @@ module HostModulation
         [prior] => changedPoints (prior, manual (graph, n), automation)
         _ => Success(value = automation)
 
-    changedPoints (prior, parameters, automation) = match structuralEquals (prior.stampControls, controls parameters)
-        true => Success(value = automation)
-        false => Outcomes::carried (foldList (parameters, Success(value = []), \(outcome, p) => edit (prior, outcome, p)), \changed =>
-            match satAdd (length changed) (length automation) <= 1024
-                true => Success(value = listConcat changed automation)
-                false => Error(message = InvalidConfiguration(detail = "VST edits exceed the block automation budget.")))
+    changedPoints (prior, parameters, automation) =
+        if structuralEquals (prior.stampControls, controls parameters) => Success(value = automation)
+        else andThen (foldList (parameters, Success(value = []), \(outcome, p) => edit (prior, outcome, p)), \changed =>
+            if satAdd (length changed) (length automation) <= 1024 => Success(value = listConcat changed automation)
+            else Error(message = InvalidConfiguration(detail = "VST edits exceed the block automation budget.")))

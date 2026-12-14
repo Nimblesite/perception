@@ -25,49 +25,42 @@ module AutoTune
     Success(1023) Error(InvalidConfiguration { detail: "Pitch shifter FFT size must be a power of two from 256 to 4096." })
     ```
     *)
-    export latency fftSize = match validFft fftSize
-        false => Error(message = InvalidConfiguration(detail = latWhy))
-        true => Success(value = SpectralStreams::latency fftSize)
+    export latency fftSize =
+        if validFft fftSize => Success(value = SpectralStreams::latency fftSize)
+        else Error(message = InvalidConfiguration(detail = latWhy))
 
-    keepFlag keep = match keep
-        true => 1.0
-        false => 0.0
+    keepFlag keep = if keep => 1.0 else 0.0
 
     runShift (samples, rate, semitones, cents, keepFormants, fftSize, mix) =
         ratio = SpectralMath::semitoneRatio (semitones, cents)
         formant = SpectralMath::formantRatio (keepFlag keepFormants, ratio)
         cfg = SpectralConfig(sampleRate = rate, size = fftSize, hop = intDiv fftSize 4, transform = SpectralPitch(ratio = ratio, formant = formant), mix = mix)
-        Outcomes::carried (SpectralStreams::configure cfg, \checked =>
+        andThen (SpectralStreams::configure cfg, \checked =>
             zeros = Sequences::zeros (length samples)
-            Outcomes::carried (SpectralStreams::block (checked, SpectralStreams::initial checked, samples, zeros, length samples), \res =>
+            andThen (SpectralStreams::block (checked, SpectralStreams::initial checked, samples, zeros, length samples), \res =>
                 Success(value = { samples = res.samples, latency = SpectralStreams::latency fftSize, ratio = ratio })))
 
     (** Shift an audio buffer by `semitones` (−24 to +24) and `cents` (−100 to +100) through the
         phase-vocoder `SpectralStreams` engine with optional formant preservation [DAW-PITCH-EFFECTS].
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => Outcomes::carried (AutoTune::shift (Sequences::zeros 512, 48000.0, 0.0, 0.0, true, 256, 1.0), \r => Success(value = r.latency)))}"
+    print "${Outcomes::exact (\() => andThen (AutoTune::shift (Sequences::zeros 512, 48000.0, 0.0, 0.0, true, 256, 1.0), \r => Success(value = r.latency)))}"
     ```
     ```output
     Success(255)
     ```
     *)
-    export shift (samples, rate, semitones, cents, keepFormants, fftSize, mix) = match Ranges::audioRate rate && Ranges::within (semitones, -24.0, 24.0) && Ranges::within (cents, -100.0, 100.0) && validFft fftSize && Ranges::within (mix, 0.0, 1.0)
-        false => Error(message = InvalidConfiguration(detail = shiftWhy))
-        true => Channels::finite ([samples], \() => runShift (samples, rate, semitones, cents, keepFormants, fftSize, mix))
+    export shift (samples, rate, semitones, cents, keepFormants, fftSize, mix) =
+        if Ranges::audioRate rate && Ranges::within (semitones, -24.0, 24.0) && Ranges::within (cents, -100.0, 100.0) && validFft fftSize && Ranges::within (mix, 0.0, 1.0) => Channels::finite ([samples], \() => runShift (samples, rate, semitones, cents, keepFormants, fftSize, mix))
+        else Error(message = InvalidConfiguration(detail = shiftWhy))
 
     validConfig (c: AutoTuneConfig) = Ranges::audioRate c.sampleRate && c.minHz >= 20.0 && c.maxHz > c.minHz && c.maxHz <= c.sampleRate * 0.25 && Ranges::within (c.threshold, 0.01, 0.99) && Ranges::within (c.strength, 0.0, 1.0) && Ranges::within (c.deadzoneCents, 0.0, 100.0) && validFft c.fftSize && Ranges::within (c.mix, 0.0, 1.0)
 
     applyCorrection (samples, c: AutoTuneConfig, det, targetMidi) =
-        Outcomes::carried (PitchTrackers::correction (det.midi, toFloat targetMidi, c.strength, c.deadzoneCents), \corr =>
-            match abs corr.semitones <= 0.0001
-                true => Success(value = AutoTuneResult(samples = samples, detectedHz = det.frequency, detectedMidi = det.midi, targetMidi = targetMidi, appliedSemitones = 0.0, latency = 0, voiced = true))
-                false => Outcomes::carried (runShift (samples, c.sampleRate, corr.semitones, 0.0, c.keepFormants, c.fftSize, c.mix), \shifted =>
-                    Success(value = AutoTuneResult(samples = shifted.samples, detectedHz = det.frequency, detectedMidi = det.midi, targetMidi = targetMidi, appliedSemitones = corr.semitones, latency = shifted.latency, voiced = true))))
+        andThen (PitchTrackers::correction (det.midi, toFloat targetMidi, c.strength, c.deadzoneCents), \corr =>
+            if abs corr.semitones <= 0.0001 => Success(value = AutoTuneResult(samples = samples, detectedHz = det.frequency, detectedMidi = det.midi, targetMidi = targetMidi, appliedSemitones = 0.0, latency = 0, voiced = true))
+            else andThen (runShift (samples, c.sampleRate, corr.semitones, 0.0, c.keepFormants, c.fftSize, c.mix), \shifted =>
+                Success(value = AutoTuneResult(samples = shifted.samples, detectedHz = det.frequency, detectedMidi = det.midi, targetMidi = targetMidi, appliedSemitones = corr.semitones, latency = shifted.latency, voiced = true))))
 
     unvoicedResult samples = AutoTuneResult(samples = samples, detectedHz = 0.0, detectedMidi = 0.0, targetMidi = 0, appliedSemitones = 0.0, latency = 0, voiced = false)
 
@@ -75,41 +68,31 @@ module AutoTune
         `strength` and `deadzoneCents` [DAW-PITCH-EFFECTS].
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
     cfg = AutoTuneConfig(sampleRate = 48000.0, minHz = 80.0, maxHz = 1000.0, threshold = 0.15, strength = 1.0, deadzoneCents = 5.0, keepFormants = true, fftSize = 512, mix = 1.0)
-    print "${arithmetic (\() => Outcomes::carried (AutoTune::tuneScale (Sequences::zeros 2048, cfg, 9, [0, 2, 3, 5, 7, 8, 10]), \r => Success(value = r.voiced)))}"
+    print "${Outcomes::exact (\() => andThen (AutoTune::tuneScale (Sequences::zeros 2048, cfg, 9, [0, 2, 3, 5, 7, 8, 10]), \r => Success(value = r.voiced)))}"
     ```
     ```output
     Success(false)
     ```
     *)
-    export tuneScale (samples, c: AutoTuneConfig, root, intervals) = match validConfig c
-        false => Error(message = InvalidConfiguration(detail = tuneWhy))
-        true => Outcomes::carried (PitchTrackers::detect (samples, c.sampleRate, c.minHz, c.maxHz, c.threshold), \det =>
-            match det.voiced
-                false => Success(value = unvoicedResult samples)
-                true => Outcomes::carried (PitchTrackers::quantize (det.midi, root, intervals), \q => applyCorrection (samples, c, det, q.targetMidi)))
+    export tuneScale (samples, c: AutoTuneConfig, root, intervals) =
+        if validConfig c => andThen (PitchTrackers::detect (samples, c.sampleRate, c.minHz, c.maxHz, c.threshold), \det =>
+            if !det.voiced => Success(value = unvoicedResult samples)
+            else andThen (PitchTrackers::quantize (det.midi, root, intervals), \q => applyCorrection (samples, c, det, q.targetMidi)))
+        else Error(message = InvalidConfiguration(detail = tuneWhy))
 
     (** Autotune an audio buffer toward the nearest explicit timeline MIDI note in `notes` (0–127) [DAW-PITCH-EFFECTS].
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
     cfg = AutoTuneConfig(sampleRate = 48000.0, minHz = 80.0, maxHz = 1000.0, threshold = 0.15, strength = 1.0, deadzoneCents = 5.0, keepFormants = true, fftSize = 512, mix = 1.0)
-    print "${arithmetic (\() => Outcomes::carried (AutoTune::tuneToNotes (Sequences::zeros 2048, cfg, [60, 64, 67]), \r => Success(value = r.voiced)))}"
+    print "${Outcomes::exact (\() => andThen (AutoTune::tuneToNotes (Sequences::zeros 2048, cfg, [60, 64, 67]), \r => Success(value = r.voiced)))}"
     ```
     ```output
     Success(false)
     ```
     *)
-    export tuneToNotes (samples, c: AutoTuneConfig, notes) = match validConfig c
-        false => Error(message = InvalidConfiguration(detail = tuneWhy))
-        true => Outcomes::carried (PitchTrackers::detect (samples, c.sampleRate, c.minHz, c.maxHz, c.threshold), \det =>
-            match det.voiced
-                false => Success(value = unvoicedResult samples)
-                true => Outcomes::carried (PitchTrackers::nearestNote (det.midi, notes), \q => applyCorrection (samples, c, det, q.targetMidi)))
+    export tuneToNotes (samples, c: AutoTuneConfig, notes) =
+        if validConfig c => andThen (PitchTrackers::detect (samples, c.sampleRate, c.minHz, c.maxHz, c.threshold), \det =>
+            if !det.voiced => Success(value = unvoicedResult samples)
+            else andThen (PitchTrackers::nearestNote (det.midi, notes), \q => applyCorrection (samples, c, det, q.targetMidi)))
+        else Error(message = InvalidConfiguration(detail = tuneWhy))

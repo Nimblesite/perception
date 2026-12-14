@@ -21,22 +21,20 @@ module DynamicEqs
             Tilt => EqMath::tilt (w, a)
             _ => EqMath::bell (w, a, al)
 
-    delta (reductionDb, rangeDb) = match rangeDb < 0.0
-        true => FitMath::clip (reductionDb, rangeDb, 0.0)
-        false => FitMath::clip (-1.0 * reductionDb, 0.0, rangeDb)
+    delta (reductionDb, rangeDb) = if rangeDb < 0.0 => FitMath::clip (reductionDb, rangeDb, 0.0) else FitMath::clip (-1.0 * reductionDb, 0.0, rangeDb)
 
     stepSample (acc, s, x) =
         y = EqMath::output (s, x, acc.first)
         { first = EqMath::firstState (s, x, y, acc.second), second = EqMath::secondState (s, x, y), out = listPrepend acc.out y }
 
     processSide (side, sections) =
-        done = foldList (toList (range (0, length side)), { first = 0.0, second = 0.0, out = [] }, \(acc, i) =>
+        done = Sequences::foldRange (length side, { first = 0.0, second = 0.0, out = [] }, \(acc, i) =>
             stepSample (acc, listGet sections i ?: EqMath::bell (1.0, 1.0, 0.5), listGet side i ?: 0.0))
         listReverse done.out
 
-    sidechainKey (sidechain, rate, band: EqBand, bandKeyed) = match bandKeyed
-        false => Success(value = sidechain)
-        true => Equalisers::filtered (sidechain, rate, [EqBand(shape = BandPass, frequency = band.frequency, gain = 0.0, q = band.q, slope = 12)])
+    sidechainKey (sidechain, rate, band: EqBand, bandKeyed) =
+        if bandKeyed => Equalisers::filtered (sidechain, rate, [EqBand(shape = BandPass, frequency = band.frequency, gain = 0.0, q = band.q, slope = 12)])
+        else Success(value = sidechain)
 
     validInputs (channels, sidechain, band: EqBand, rangeDb, detector: CompressorConfig) = Channels::aligned channels && Channels::aligned sidechain && Channels::frames channels == Channels::frames sidechain && dynamicShape band.shape && Ranges::within (rangeDb, -24.0, 24.0) && detector.makeup == 0.0
 
@@ -46,26 +44,22 @@ module DynamicEqs
         Success(value = mapList (channels, \side => processSide (side, sections)))
 
     runDynamic (channels, sidechain, band, rangeDb, detector, bandKeyed) =
-        Outcomes::carried (Equalisers::sections (detector.sampleRate, [band]), \_ =>
-            Outcomes::carried (sidechainKey (sidechain, detector.sampleRate, band, bandKeyed), \key =>
-                Outcomes::carried (Compressors::gains (key, detector), \gains => applyGains (channels, band, rangeDb, detector.sampleRate, gains))))
+        andThen (Equalisers::sections (detector.sampleRate, [band]), \_ =>
+            andThen (sidechainKey (sidechain, detector.sampleRate, band, bandKeyed), \key =>
+                andThen (Compressors::gains (key, detector), \gains => applyGains (channels, band, rangeDb, detector.sampleRate, gains))))
 
     (** Filter every channel of `channels` through a dynamic `band` keyed by `sidechain` (`channels` for
         internal keying, or any aligned sidechain of the same length) [DAW-MIX-BUS-EQ].
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
     band = EqBand(shape = Bell, frequency = 1000.0, gain = 0.0, q = 1.0, slope = 12)
     det = CompressorConfig(sampleRate = 48000.0, threshold = -12.0, ratio = 4.0, knee = 0.0, attack = 0.005, release = 0.05, window = 0.01, detector = 1.0, makeup = 0.0)
-    print "${arithmetic (\() => DynamicEqs::filtered ([[0.01, -0.01]], [[0.01, -0.01]], band, -6.0, det, false))}"
+    print "${Outcomes::exact (\() => DynamicEqs::filtered ([[0.01, -0.01]], [[0.01, -0.01]], band, -6.0, det, false))}"
     ```
     ```output
     Success([[0.01, -0.01]])
     ```
     *)
-    export filtered (channels, sidechain, band: EqBand, rangeDb, detector: CompressorConfig, bandKeyed) = match validInputs (channels, sidechain, band, rangeDb, detector)
-        false => Error(message = InvalidConfiguration(detail = why))
-        true => Channels::finite (channels, \() => Channels::finite (sidechain, \() => runDynamic (channels, sidechain, band, rangeDb, detector, bandKeyed)))
+    export filtered (channels, sidechain, band: EqBand, rangeDb, detector: CompressorConfig, bandKeyed) =
+        if validInputs (channels, sidechain, band, rangeDb, detector) => Channels::finite (channels, \() => Channels::finite (sidechain, \() => runDynamic (channels, sidechain, band, rangeDb, detector, bandKeyed)))
+        else Error(message = InvalidConfiguration(detail = why))

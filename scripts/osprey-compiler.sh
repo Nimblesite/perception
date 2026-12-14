@@ -5,6 +5,7 @@
 # Usage: scripts/osprey-compiler.sh [cache]
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
+. "$here/scripts/platform.sh"
 tag=$(tr -d '[:space:]' < "$here/scripts/osprey-version")
 version=${tag#v}
 case "$(uname -s)-$(uname -m)" in
@@ -15,7 +16,7 @@ case "$(uname -s)-$(uname -m)" in
 esac
 cache=${1:-$HOME/.cache/perception/osprey}
 archive=osprey-$version-$platform.tar.gz
-bin=$cache/$version/osprey-$version-$platform/osprey
+bin=$cache/$version/osprey-$version-$platform/osprey$exe
 if [ ! -x "$bin" ]; then
     want=$(awk -v f="$archive" '$2 == f { print $1 }' "$here/scripts/osprey-version.sha256")
     [ -n "$want" ] || { echo "$archive has no SHA-256 in scripts/osprey-version.sha256" >&2; exit 1; }

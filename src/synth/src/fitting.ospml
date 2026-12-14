@@ -9,18 +9,18 @@ module Fitting
         Invalid _ => Error(message = MissingResource(detail = "A fitted parameter names an absent node."))
         Valid n => match listGet (filterList (n.parameters, \p => p.key == parameter.key && p.automatable)) 0
             Error _ => Error(message = InvalidConfiguration(detail = "A fitted parameter is not an automatable parameter of its node."))
-            Success found => match parameter.minimum < parameter.maximum && parameter.minimum >= found.minimum && parameter.maximum <= found.maximum
-                false => Error(message = InvalidConfiguration(detail = "A fitted range must be non-empty and inside the parameter's declared range."))
-                true => Success(value = found.initial)
+            Success found =>
+                if parameter.minimum < parameter.maximum && parameter.minimum >= found.minimum && parameter.maximum <= found.maximum => Success(value = found.initial)
+                else Error(message = InvalidConfiguration(detail = "A fitted range must be non-empty and inside the parameter's declared range."))
 
     starting (graph, outcome, parameter) = match outcome
         Error why => Error(message = why)
-        Success values => Outcomes::carried (descriptor (graph, parameter), \initial => Success(value = listAppend values (FitMath::normalised (FitMath::clip (initial, parameter.minimum, parameter.maximum), parameter.minimum, parameter.maximum))))
+        Success values => andThen (descriptor (graph, parameter), \initial => Success(value = listAppend values (FitMath::normalised (FitMath::clip (initial, parameter.minimum, parameter.maximum), parameter.minimum, parameter.maximum))))
 
     // Replace one node parameter's initial value; renders read initial values as their snapshot.
-    retuned (p, parameter, value) = match p.key == parameter.key
-        true => p(initial = FitMath::denormalised (value, parameter.minimum, parameter.maximum))
-        false => p
+    retuned (p, parameter, value) =
+        if p.key == parameter.key => p(initial = FitMath::denormalised (value, parameter.minimum, parameter.maximum))
+        else p
 
     invalidValues () = Error(message = InvalidConfiguration(detail = "Fitted values must match the parameters one-to-one and lie in [0, 1]."))
 
@@ -30,11 +30,7 @@ module Fitting
     gain = FitParameter(node = 1, key = "gain", minimum = 0.0, maximum = 1.0)
     none : List<FitParameter>
     none = []
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => Fitting::applied (Graphs::empty, none, []))} ${arithmetic (\() => Fitting::applied (Graphs::empty, [gain], [2.0]))}"
+    print "${Fitting::applied (Graphs::empty, none, [])} ${Fitting::applied (Graphs::empty, [gain], [2.0])}"
     ```
     ```output
     Success({ nodes: [], cables: [], modulations: [] }) Error(InvalidConfiguration { detail: "Fitted values must match the parameters one-to-one and lie in [0, 1]." })
@@ -46,23 +42,19 @@ module Fitting
             _ => invalidValues ()
         [parameter, ...rest] => match values
             [] => invalidValues ()
-            [value, ...others] => match Ranges::within (value, 0.0, 1.0)
-                false => invalidValues ()
-                true => Outcomes::carried (descriptor (graph, parameter), \_ =>
+            [value, ...others] =>
+                if Ranges::within (value, 0.0, 1.0) => andThen (descriptor (graph, parameter), \_ =>
                     applied (graph(nodes = mapList (graph.nodes, \n => Macros::retargeted (n, parameter.node, \p => retuned (p, parameter, value)))), rest, others))
+                else invalidValues ()
 
     windowed samples = Sequences::mapIndexed (samples, \(index, value) => value * SpectralMath::hann (toFloat index, toFloat (length samples)))
 
     (** Hann-windowed power spectrum of a power-of-two block.
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
     silence : List<float>
     silence = []
-    print "${arithmetic (\() => Fitting::spectrum silence)}"
+    print "${Fitting::spectrum silence}"
     ```
     ```output
     Error(InvalidConfiguration { detail: "FFT size must be a power of two from 64 to 4096." })
@@ -74,8 +66,8 @@ module Fitting
 
     rendered (graph, frames) =
         use plan <- Renderer::validated (graph, InvalidConfiguration(detail = "A candidate graph is invalid."))
-        use initial <- Outcomes::carried (Renderer::start graph)
-        Outcomes::carried (Renderer::block (plan, 48000.0, Parameters::initial graph, initial, frames), \block => spectrum block.samples)
+        use initial <- andThen (Renderer::start graph)
+        andThen (Renderer::block (plan, 48000.0, Parameters::initial graph, initial, frames), \block => spectrum block.samples)
 
     loss (candidate, target) = foldList (Sequences::combined (candidate, target, \(c, t) => FitMath::binLoss (c, t)), 0.0, \(sum, value) => sum + value) / toFloat (length target)
 
@@ -83,11 +75,7 @@ module Fitting
     # Examples
     ```osprey
     config = FitConfig(parameters = [], seed = 1, evaluations = 8, tolerance = 0.001)
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => Fitting::evaluate (Graphs::empty, config, [0.0], [0.5]))}"
+    print "${Outcomes::exact (\() => Fitting::evaluate (Graphs::empty, config, [0.0], [0.5]))}"
     ```
     ```output
     Error(InvalidConfiguration { detail: "Fitted values must match the parameters one-to-one and lie in [0, 1]." })
@@ -97,44 +85,38 @@ module Fitting
         Error why => Error(message = why)
         Success candidate => match rendered (candidate, satMul (satSub (length target) 1) 2)
             Error why => Error(message = why)
-            Success powers => match length powers == length target
-                false => Error(message = IncompatibleLayout(detail = "Candidate and target spectra differ in size."))
-                true => Success(value = FitCandidate(values = values, loss = loss (powers, target)))
+            Success powers =>
+                if length powers == length target => Success(value = FitCandidate(values = values, loss = loss (powers, target)))
+                else Error(message = IncompatibleLayout(detail = "Candidate and target spectra differ in size."))
 
-    valid (config, target) = length config.parameters >= 1 && length config.parameters <= 16 && config.seed >= 1 && config.seed <= 2147483646 && config.evaluations >= 1 && config.evaluations <= 10000 && config.tolerance > 0.0 && config.tolerance < 1.0 && Ffts::valid (length target)
+    valid (config, target) = Ranges::within (length config.parameters, 1, 16) && config.seed >= 1 && config.seed <= 2147483646 && config.evaluations >= 1 && config.evaluations <= 10000 && config.tolerance > 0.0 && config.tolerance < 1.0 && Ffts::valid (length target)
 
     (** Validate the job and score the graph's current values; the target is a power-of-two block at 48 kHz.
     # Examples
     ```osprey
     config = FitConfig(parameters = [], seed = 1, evaluations = 8, tolerance = 0.001)
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
     silence : List<float>
     silence = []
-    print "${arithmetic (\() => Fitting::start (Graphs::empty, config, silence))}"
+    print "${Outcomes::exact (\() => Fitting::start (Graphs::empty, config, silence))}"
     ```
     ```output
     Error(InvalidConfiguration { detail: "A fit needs 1-16 parameters, a seed, 1-10000 evaluations, a tolerance in (0, 1) and a 64-4096 sample target." })
     ```
     *)
-    export start (graph, config, target) = match valid (config, target)
-        false => Error(message = InvalidConfiguration(detail = "A fit needs 1-16 parameters, a seed, 1-10000 evaluations, a tolerance in (0, 1) and a 64-4096 sample target."))
-        true => match spectrum target
+    export start (graph, config, target) =
+        if valid (config, target) => match spectrum target
             Error why => Error(message = why)
             Success powers => match foldList (config.parameters, Success(value = []), \(outcome, parameter) => starting (graph, outcome, parameter))
                 Error why => Error(message = why)
-                Success values => Outcomes::carried (evaluate (graph, config, powers, values), \first => Success(value = FitSearch(best = first, step = 0.25, seed = toFloat config.seed, evaluations = 1, history = [first.loss])))
+                Success values => andThen (evaluate (graph, config, powers, values), \first => Success(value = FitSearch(best = first, step = 0.25, seed = toFloat config.seed, evaluations = 1, history = [first.loss])))
+        else Error(message = InvalidConfiguration(detail = "A fit needs 1-16 parameters, a seed, 1-10000 evaluations, a tolerance in (0, 1) and a 64-4096 sample target."))
 
     // The draw carries proposed values in `best.values` and the advancing seed; its loss is not yet known.
     drawn (values, seed) = FitSearch(best = FitCandidate(values = values, loss = 0.0), step = 0.0, seed = seed, evaluations = 0, history = [])
 
     exploring (config, search) = search.evaluations < intDiv config.evaluations 4
 
-    moved (config, search, value, seed) = match exploring (config, search)
-        true => FitMath::explored seed
-        false => FitMath::perturbed (value, search.step, seed)
+    moved (config, search, value, seed) = if exploring (config, search) => FitMath::explored seed else FitMath::perturbed (value, search.step, seed)
 
     perturbation (config, search, outcome, value) =
         seed = GrainMath::nextSeed outcome.seed
@@ -157,13 +139,11 @@ module Fitting
     export finished (config, search) = search.evaluations >= config.evaluations || search.step < config.tolerance
 
     // Exploration keeps the step; refinement adapts it by the one-fifth rule.
-    step (config, search, improved) = match exploring (config, search)
-        true => search.step
-        false => FitMath::adapted (search.step, improved)
+    step (config, search, improved) = if exploring (config, search) => search.step else FitMath::adapted (search.step, improved)
 
-    chosen (config, search, draw, candidate) = match candidate.loss < search.best.loss
-        true => FitSearch(best = candidate, step = step (config, search, 1.0), seed = draw.seed, evaluations = satAdd search.evaluations 1, history = listAppend search.history candidate.loss)
-        false => FitSearch(best = search.best, step = step (config, search, 0.0), seed = draw.seed, evaluations = satAdd search.evaluations 1, history = listAppend search.history search.best.loss)
+    chosen (config, search, draw, candidate) =
+        if candidate.loss < search.best.loss => FitSearch(best = candidate, step = step (config, search, 1.0), seed = draw.seed, evaluations = satAdd search.evaluations 1, history = listAppend search.history candidate.loss)
+        else FitSearch(best = search.best, step = step (config, search, 0.0), seed = draw.seed, evaluations = satAdd search.evaluations 1, history = listAppend search.history search.best.loss)
 
     (** One evaluation: uniform exploration for the first quarter of the budget, then a (1+1)-ES with the
         one-fifth rule; history records the best loss after each.
@@ -171,13 +151,9 @@ module Fitting
     ```osprey
     config = FitConfig(parameters = [], seed = 1, evaluations = 8, tolerance = 0.001)
     search = FitSearch(best = FitCandidate(values = [], loss = 0.0), step = 0.25, seed = 1.0, evaluations = 1, history = [0.0])
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
     silence : List<float>
     silence = []
-    print "${arithmetic (\() => Fitting::advance (Graphs::empty, config, silence, search))}"
+    print "${Outcomes::exact (\() => Fitting::advance (Graphs::empty, config, silence, search))}"
     ```
     ```output
     Error(InvalidConfiguration { detail: "FFT size must be a power of two from 64 to 4096." })
@@ -187,25 +163,21 @@ module Fitting
         Error why => Error(message = why)
         Success powers =>
             draw = proposed (config, search)
-            Outcomes::carried (evaluate (graph, config, powers, draw.best.values), \candidate => Success(value = chosen (config, search, draw, candidate)))
+            andThen (evaluate (graph, config, powers, draw.best.values), \candidate => Success(value = chosen (config, search, draw, candidate)))
 
     running (graph, config, target, outcome) = match outcome
         Error why => Error(message = why)
-        Success search => match finished (config, search)
-            true => Success(value = FitResult(best = search.best, evaluations = search.evaluations, history = search.history, converged = search.step < config.tolerance))
-            false => running (graph, config, target, advance (graph, config, target, search))
+        Success search =>
+            if finished (config, search) => Success(value = FitResult(best = search.best, evaluations = search.evaluations, history = search.history, converged = search.step < config.tolerance))
+            else running (graph, config, target, advance (graph, config, target, search))
 
     (** Run to completion. Failure returns an error and leaves the caller's graph untouched.
     # Examples
     ```osprey
     config = FitConfig(parameters = [], seed = 1, evaluations = 8, tolerance = 0.001)
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
     silence : List<float>
     silence = []
-    print "${arithmetic (\() => Fitting::fit (Graphs::empty, config, silence))}"
+    print "${Outcomes::exact (\() => Fitting::fit (Graphs::empty, config, silence))}"
     ```
     ```output
     Error(InvalidConfiguration { detail: "A fit needs 1-16 parameters, a seed, 1-10000 evaluations, a tolerance in (0, 1) and a 64-4096 sample target." })
@@ -218,17 +190,13 @@ module Fitting
     ```osprey
     config = FitConfig(parameters = [FitParameter(node = 1, key = "gain", minimum = 0.0, maximum = 1.0)], seed = 1, evaluations = 8, tolerance = 0.001)
     result = FitResult(best = FitCandidate(values = [2.0], loss = 0.0), evaluations = 1, history = [0.0], converged = false)
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => Fitting::apply (Graphs::empty, config, result))}"
+    print "${Outcomes::exact (\() => Fitting::apply (Graphs::empty, config, result))}"
     ```
     ```output
     Error(InvalidConfiguration { detail: "Fitted values must match the parameters one-to-one and lie in [0, 1]." })
     ```
     *)
     export apply (graph, config, result) =
-        use candidate <- Outcomes::carried (applied (graph, config.parameters, result.best.values))
+        use candidate <- andThen (applied (graph, config.parameters, result.best.values))
         use plan <- Renderer::validated (candidate, InvalidConfiguration(detail = "The fitted graph failed validation; keep the original."))
         Success(value = plan.graph)

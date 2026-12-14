@@ -23,29 +23,25 @@ module SpectralKernels
         0.0 => Success(value = SpectralPass)
         1.0 => Success(value = SpectralFreeze(held = hold >= 0.5))
         2.0 => Success(value = SpectralBand(low = low, high = high))
-        3.0 => Outcomes::carried (Outcomes::integer (shift, "Spectral shift must be a whole number of bins."), \bins => Success(value = SpectralShift(bins = bins)))
+        3.0 => andThen (Outcomes::integer (shift, "Spectral shift must be a whole number of bins."), \bins => Success(value = SpectralShift(bins = bins)))
         4.0 => Success(value = SpectralSmear(amount = amount))
-        5.0 => Outcomes::carried (Outcomes::chosen (morphMode, [Blend, Envelope, Partial], "Morph mode must be 0 blend, 1 envelope or 2 partial."), \mode => Success(value = SpectralMorph(amount = amount, mode = mode)))
+        5.0 => andThen (Outcomes::chosen (morphMode, [Blend, Envelope, Partial], "Morph mode must be 0 blend, 1 envelope or 2 partial."), \mode => Success(value = SpectralMorph(amount = amount, mode = mode)))
         6.0 => Success(value = pitched pitch)
         _ => Error(message = InvalidConfiguration(detail = "Transform must be 0 pass, 1 freeze, 2 band, 3 shift, 4 smear, 5 morph or 6 pitch."))
 
-    configured (rate, size, hop, chosen, mix) = Outcomes::carried (chosen, \kind => SpectralStreams::configure (SpectralConfig(sampleRate = rate, size = size, hop = hop, transform = kind, mix = mix)))
+    configured (rate, size, hop, chosen, mix) = andThen (chosen, \kind => SpectralStreams::configure (SpectralConfig(sampleRate = rate, size = size, hop = hop, transform = kind, mix = mix)))
 
     (** Decode and validate spectral stream controls for a block.
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => SpectralKernels::configure (48000.0, Parameters::initial Graphs::empty, 1, 256, 64))}"
+    print "${Outcomes::exact (\() => SpectralKernels::configure (48000.0, Parameters::initial Graphs::empty, 1, 256, 64))}"
     ```
     ```output
     Error(MissingResource { detail: "Required render parameter is missing." })
     ```
     *)
     export configure (rate, snapshot, identity, size, hop) =
-        use values <- Outcomes::carried (RenderInputs::settings (snapshot, identity, ["transform", "hold", "low", "high", "shift", "amount", "morphMode", "mix", "semitones", "cents", "keepFormants"]))
+        use values <- andThen (RenderInputs::settings (snapshot, identity, ["transform", "hold", "low", "high", "shift", "amount", "morphMode", "mix", "semitones", "cents", "keepFormants"]))
         match values
             [selector, hold, low, high, shift, amount, morphMode, mix, semitones, cents, keep] => configured (rate, size, hop, transform (selector, hold, low, high, shift, amount, morphMode, { semitones = semitones, cents = cents, keep = keep }), mix)
             _ => Error(message = MissingResource(detail = "Incomplete spectral controls."))
@@ -53,55 +49,43 @@ module SpectralKernels
     (** Resolve fixed FFT parameters once; automated blocks resolve them at each sample.
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
 
     example () =
         snapshot = Parameters::initial (Graph(modulations = [], nodes = [Components::spectral (1, 256, 64, 0.0)], cables = []))
         print "${SpectralKernels::prepare (48000.0, snapshot, 1, Spectral(size = 256, hop = 64), true)} ${SpectralKernels::prepare (48000.0, snapshot, 1, Spectral(size = 256, hop = 64), false)}"
 
-    arithmetic example
+    try example () ?: print "arithmetic fault"
     ```
     ```output
     FixedSpectrum { config: { sampleRate: 48000.0, size: 256, hop: 64, transform: SpectralPass, mix: 1.0 } } LiveSpectrum
     ```
     *)
     export prepare (rate, snapshot, identity, processor, fixed) = match processor
-        Spectral size hop => match fixed
-            true => match configure (rate, snapshot, identity, size, hop)
+        Spectral size hop =>
+            if fixed => match configure (rate, snapshot, identity, size, hop)
                 Success config => FixedSpectrum(config = config)
                 Error _ => LiveSpectrum
-            false => LiveSpectrum
+            else LiveSpectrum
         _ => LiveSpectrum
 
-    stages size = match size <= 1
-        true => 0
-        false => satAdd 1 (stages (intDiv size 2))
+    stages size = if size <= 1 => 0 else satAdd 1 (stages (intDiv size 2))
 
     (** A conservative cost per output sample for one node: three transforms (main, side, inverse), each billed
         `size · log2 size` operations (one complex multiply and add per point per stage, twice the radix-2 butterfly
         count of `size / 2 · log2 size`), every `hop` samples. The side transform is billed even when no morph reads it.
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
 
     example () =
         print "${SpectralKernels::cost (256, 64)} ${SpectralKernels::cost (4096, 1024)} ${SpectralKernels::cost (512, 0)}"
 
-    arithmetic example
+    try example () ?: print "arithmetic fault"
     ```
     ```output
     96 144 2147483647
     ```
     *)
-    export cost (size, hop) = match hop >= 1
-        true => intDiv (satMul 3 (satMul size (stages size))) hop
-        false => 2147483647
+    export cost (size, hop) = if hop >= 1 => intDiv (satMul 3 (satMul size (stages size))) hop else 2147483647
 
     (** The whole graph's spectral budget: 1,024 butterflies per sample — e.g. seven 4,096/1,024 nodes
         (144 each) or nine 512/128 nodes (108 each).
@@ -122,16 +106,12 @@ module SpectralKernels
     (** Whether a graph's spectral nodes fit the budget; checked before any buffer is allocated.
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
 
     example () =
         one = Components::spectral (1, 4096, 1024, 0.0)
-        print "${SpectralKernels::affordable (Graph(modulations = [], nodes = [one], cables = []))} ${SpectralKernels::affordable (Graph(modulations = [], nodes = mapList (toList (range (0, 8)), \i => Components::spectral (i, 4096, 1024, 0.0)), cables = []))}"
+        print "${SpectralKernels::affordable (Graph(modulations = [], nodes = [one], cables = []))} ${SpectralKernels::affordable (Graph(modulations = [], nodes = Sequences::tabulate (8, \i => Components::spectral (i, 4096, 1024, 0.0)), cables = []))}"
 
-    arithmetic example
+    try example () ?: print "arithmetic fault"
     ```
     ```output
     true false

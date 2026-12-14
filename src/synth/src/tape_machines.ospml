@@ -20,49 +20,45 @@ module TapeMachines
     (** Allocate silent initial multichannel reel-to-reel tape state for `channelCount` channels [DAW-MIX-BUS].
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
     cfg = TapeConfig(sampleRate = 48000.0, drive = 2.0, bias = 0.1, headBumpDb = 2.0, headBumpHz = 80.0, hfRolloffHz = 12000.0, wowDepthMs = 0.3, flutterDepthMs = 0.1, hissLevel = 0.0, mix = 1.0, seed = 1)
-    print "${arithmetic (\() => Outcomes::carried (TapeMachines::initial (2, cfg), \st => Success(value = length st.channels)))}"
+    print "${andThen (TapeMachines::initial (2, cfg), \st => Success(value = length st.channels))}"
     ```
     ```output
     Success(2)
     ```
     *)
-    export initial (channelCount, c: TapeConfig) = match channelCount >= 1 && validConfig c
-        false => Error(message = InvalidConfiguration(detail = cfgWhy))
-        true =>
+    export initial (channelCount, c: TapeConfig) =
+        if !(channelCount >= 1 && validConfig c) => Error(message = InvalidConfiguration(detail = cfgWhy))
+        else
             cap = delayCap c
-            Outcomes::carried (Outcomes::every (toList (range (0, channelCount)), \_ =>
-                Outcomes::carried (DelayLines::prepare cap, \line =>
+            andThen (Outcomes::every (toList (range (0, channelCount)), \_ =>
+                andThen (DelayLines::prepare cap, \line =>
                     Success(value = TapeChannelState(delay = line, hfState = 0.0, dcIn = 0.0, dcOut = 0.0, bump1 = 0.0, bump2 = 0.0)))), \chs =>
                 Success(value = TapeState(channels = chs, wowPhase = 0.0, flutterPhase = 0.0, frame = 0)))
 
-    bumpSection c = match c.headBumpDb <= 0.0
-        true => EqMath::unity ()
-        false => match Equalisers::sections (c.sampleRate, [EqBand(shape = Bell, frequency = c.headBumpHz, gain = c.headBumpDb, q = 1.2, slope = 12)])
+    bumpSection c =
+        if c.headBumpDb <= 0.0 => EqMath::unity ()
+        else match Equalisers::sections (c.sampleRate, [EqBand(shape = Bell, frequency = c.headBumpHz, gain = c.headBumpDb, q = 1.2, slope = 12)])
             Error _ => EqMath::unity ()
             Success secs => listGet secs 0 ?: EqMath::unity ()
 
-    applyTransport (line, x, delaySamp, hasMod) = match hasMod
-        false => { sig = x, line = line }
-        true =>
+    applyTransport (line, x, delaySamp, hasMod) =
+        if !hasMod => { sig = x, line = line }
+        else
             read = match DelayLines::tap (line, TableMath::larger (1.0, delaySamp))
                 Error _ => x
                 Success v => v
             { sig = read, line = DelayLines::push (line, x) }
 
-    applyFlux (x, drive, bias) = match drive == 0.0 && bias == 0.0
-        true => x
-        false =>
+    applyFlux (x, drive, bias) =
+        if drive == 0.0 && bias == 0.0 => x
+        else
             gain = 1.0 + drive
             floatDiv (NonlinearMath::tanh (gain * (x + bias)) - NonlinearMath::tanh (gain * bias), gain)
 
-    applyDc (x, pIn, pOut, dcCoeff, active) = match active
-        false => { sig = x, pIn = pIn, pOut = pOut }
-        true =>
+    applyDc (x, pIn, pOut, dcCoeff, active) =
+        if !active => { sig = x, pIn = pIn, pOut = pOut }
+        else
             y = NonlinearMath::dcBlock (x, pIn, pOut, dcCoeff)
             { sig = y, pIn = x, pOut = y }
 
@@ -75,9 +71,7 @@ module TapeMachines
         sat = applyFlux (bOut, c.drive, c.bias)
         dc = applyDc (sat, st.dcIn, st.dcOut, dcCoeff, c.bias != 0.0)
         hf = NonlinearMath::optionalDamp (dc.sig, st.hfState, hfCoeff)
-        hiss = match c.hissLevel > 0.0
-            true => c.hissLevel * Channels::signedNoise (c.seed, chIdx, frame)
-            false => 0.0
+        hiss = if c.hissLevel > 0.0 => c.hissLevel * Channels::signedNoise (c.seed, chIdx, frame) else 0.0
         wet = hf + hiss
         y = Interpolation::linear (x, wet, c.mix)
         { sample = y, next = TapeChannelState(delay = tr.line, hfState = hf, dcIn = dc.pIn, dcOut = dc.pOut, bump1 = b1, bump2 = b2) }
@@ -86,7 +80,7 @@ module TapeMachines
         modMs = c.wowDepthMs * Waves::sine acc.wow + c.flutterDepthMs * Waves::sine acc.flut
         delSamp = baseDel + floatDiv (modMs * c.sampleRate, 1000.0)
         n = length frameSamples
-        stepped = foldList (toList (range (0, n)), { sts = [], out = [] }, \(sAcc, k) =>
+        stepped = Sequences::foldRange (n, { sts = [], out = [] }, \(sAcc, k) =>
             res = stepChannel (listGet acc.chs k ?: emptyChState (), listGet frameSamples k ?: 0.0, delSamp, hasMod, bump, hfCoeff, dcCoeff, k, acc.frame, c)
             { sts = listPrepend sAcc.sts res.next, out = listPrepend sAcc.out res.sample })
         { chs = listReverse stepped.sts, wow = Waves::wrap (acc.wow + wowStep), flut = Waves::wrap (acc.flut + flutStep), frame = satAdd acc.frame 1, cols = Channels::prependFrame (acc.cols, listReverse stepped.out) }
@@ -100,7 +94,7 @@ module TapeMachines
         wowStep = floatDiv (0.7, c.sampleRate)
         flutStep = floatDiv (6.3, c.sampleRate)
         start = { chs = prior.channels, wow = prior.wowPhase, flut = prior.flutterPhase, frame = prior.frame, cols = mapList (channels, \_ => []) }
-        done = foldList (toList (range (0, Channels::frames channels)), start, \(acc, i) =>
+        done = Sequences::foldRange (Channels::frames channels, start, \(acc, i) =>
             stepFrame (acc, Channels::frameAt (channels, i), bump, hfCoeff, dcCoeff, hasMod, baseDel, wowStep, flutStep, c))
         Success(value = { channels = mapList (done.cols, listReverse), next = TapeState(channels = done.chs, wowPhase = done.wow, flutterPhase = done.flut, frame = done.frame) })
 
@@ -108,12 +102,8 @@ module TapeMachines
         bit-identical across arbitrary block splits [DAW-MIX-BUS].
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
     cfg = TapeConfig(sampleRate = 48000.0, drive = 0.0, bias = 0.0, headBumpDb = 0.0, headBumpHz = 80.0, hfRolloffHz = 0.0, wowDepthMs = 0.0, flutterDepthMs = 0.0, hissLevel = 0.0, mix = 1.0, seed = 1)
-    print "${arithmetic (\() => Outcomes::carried (TapeMachines::initial (1, cfg), \st => Outcomes::carried (TapeMachines::block ([[0.5, -0.25]], st, cfg), \r => Success(value = r.channels))))}"
+    print "${Outcomes::exact (\() => andThen (TapeMachines::initial (1, cfg), \st => andThen (TapeMachines::block ([[0.5, -0.25]], st, cfg), \r => Success(value = r.channels))))}"
     ```
     ```output
     Success([[0.5, -0.25]])

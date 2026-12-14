@@ -10,7 +10,7 @@ module SpectralFrames
 
     scaled (value, gain) = Complex(re = value.re * gain, im = value.im * gain)
 
-    silent count = mapList (toList (range (0, count)), \_ => Complex(re = 0.0, im = 0.0))
+    silent count = Sequences::tabulate (count, \_ => Complex(re = 0.0, im = 0.0))
 
     unchanged (bins, memory, motion, captured) = SpectralFrame(bins = bins, memory = memory, motion = motion, captured = captured)
 
@@ -28,19 +28,15 @@ module SpectralFrames
 
     peak (bins, index) = level (bins, index) > level (bins, satSub index 1) && level (bins, index) >= level (bins, satAdd index 1)
 
-    latest (bins, scan, index) = match peak (bins, index)
-        true => index
-        false => scan.latest
+    latest (bins, scan, index) = if peak (bins, index) => index else scan.latest
 
     before (bins, scan, index) = PeakScan(latest = latest (bins, scan, index), owners = listAppend scan.owners (latest (bins, scan, index)))
 
     after (bins, scan, index) = PeakScan(latest = latest (bins, scan, index), owners = listPrepend scan.owners (latest (bins, scan, index)))
 
-    nearer (index, lower, upper) = match lower < 0
-        true => upper
-        false => match upper < 0 || satSub index lower <= satSub upper index
-            true => lower
-            false => upper
+    nearer (index, lower, upper) =
+        if lower < 0 => upper
+        else if upper < 0 || satSub index lower <= satSub upper index => lower else upper
 
     // Identity phase locking (Laroche & Dolson 1999): every bin turns with its nearest magnitude peak, so
     // the bins of one partial stay in phase and a held sound does not beat against itself.
@@ -52,25 +48,23 @@ module SpectralFrames
 
     // Phase-vocoder freeze: capture magnitudes and each bin's measured hop rotation, phase-locked to its
     // peak, then keep rotating.
-    frozen (bins, memory, motion, captured) = match captured
-        false => SpectralFrame(bins = bins, memory = bins, motion = locked (bins, Sequences::combined (bins, memory, \(current, previous) => rotation (current, previous))), captured = true)
-        true =>
+    frozen (bins, memory, motion, captured) =
+        if !captured => SpectralFrame(bins = bins, memory = bins, motion = locked (bins, Sequences::combined (bins, memory, \(current, previous) => rotation (current, previous))), captured = true)
+        else
             advanced = Sequences::combined (memory, motion, \(value, phasor) => turned (value, phasor))
             SpectralFrame(bins = advanced, memory = advanced, motion = motion, captured = true)
 
     // While released, memory tracks the previous analysis frame so a capture can measure motion.
-    freeze (bins, memory, motion, captured, held) = match held
-        true => frozen (bins, memory, motion, captured)
-        false => unchanged (bins, bins, motion, false)
+    freeze (bins, memory, motion, captured, held) = if held => frozen (bins, memory, motion, captured) else unchanged (bins, bins, motion, false)
 
     band (config, bins, low, high) = Sequences::mapIndexed (bins, \(index, value) => scaled (value, SpectralMath::bandGain (SpectralMath::binFrequency (toFloat index, toFloat config.size, config.sampleRate), low, high, config.sampleRate / toFloat config.size)))
 
     // Integer bin shift with the hop-coherent phase rotation that keeps shifted sinusoids continuous.
     shift (config, bins, offset, frames) =
         count = length bins
-        moved = match offset >= 0
-            true => listConcat (silent offset) (Sequences::take (bins, satSub count offset))
-            false => listConcat (Sequences::drop (bins, satSub 0 offset)) (silent (satSub 0 offset))
+        moved =
+            if offset >= 0 => listConcat (silent offset) (Sequences::take (bins, satSub count offset))
+            else listConcat (Sequences::drop (bins, satSub 0 offset)) (silent (satSub 0 offset))
         mapList (moved, \value => Ffts::rotated (value, SpectralMath::hopAdvance (toFloat offset, toFloat config.hop, toFloat config.size) * toFloat frames))
 
     // Temporal magnitude smoothing; memory holds the smoothed magnitude in each real part.
@@ -149,23 +143,19 @@ module SpectralFrames
     false true false
     ```
     *)
-    export compatible steps = length steps >= 1 && length steps <= 8 && length (filterList (steps, stateless)) == length steps
+    export compatible steps = Ranges::within (length steps, 1, 8) && length (filterList (steps, stateless)) == length steps
 
-    series (config, bins, sides, held, steps) = match compatible steps
-        false => Error(message = InvalidConfiguration(detail = "A spectral series accepts 1-8 band, shift or morph steps only."))
-        true => Success(value = unchanged (foldList (steps, bins, \(current, step) => seriesStep (config, sides, held, current, step)), held.memory, held.motion, false))
+    series (config, bins, sides, held, steps) =
+        if compatible steps => Success(value = unchanged (foldList (steps, bins, \(current, step) => seriesStep (config, sides, held, current, step)), held.memory, held.motion, false))
+        else Error(message = InvalidConfiguration(detail = "A spectral series accepts 1-8 band, shift or morph steps only."))
 
     (** Apply the configured transformation to one analysed frame; pitch and series can fail.
     # Examples
     ```osprey
     config = SpectralConfig(sampleRate = 48000.0, size = 64, hop = 16, transform = SpectralSeries(steps = []), mix = 1.0)
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
     none : List<Complex>
     none = []
-    print "${arithmetic (\() => SpectralFrames::apply (config, none, none, SpectralStreams::initial config))} ${arithmetic (\() => SpectralFrames::apply (SpectralConfig(sampleRate = 48000.0, size = 64, hop = 16, transform = SpectralPass, mix = 1.0), none, none, SpectralStreams::initial config))}"
+    print "${Outcomes::exact (\() => SpectralFrames::apply (config, none, none, SpectralStreams::initial config))} ${Outcomes::exact (\() => SpectralFrames::apply (SpectralConfig(sampleRate = 48000.0, size = 64, hop = 16, transform = SpectralPass, mix = 1.0), none, none, SpectralStreams::initial config))}"
     ```
     ```output
     Error(InvalidConfiguration { detail: "A spectral series accepts 1-8 band, shift or morph steps only." }) Success({ bins: [], memory: [{ re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }], motion: [{ re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }, { re: 0.0, im: 0.0 }], captured: false })

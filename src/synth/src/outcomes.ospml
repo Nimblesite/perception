@@ -16,21 +16,6 @@ module Outcomes
     *)
     export indexOutOfBounds = MissingResource(detail = "index out of bounds")
 
-    (** An Error passes through; a Success payload continues into `step`.
-    # Examples
-    ```osprey
-    raised : float -> Result<float, Fault>
-    raised v = Success(value = v + 1.0)
-    print "${Outcomes::carried (Error(message = MissingResource(detail = "x")), raised)} ${Outcomes::carried (Success(value = 1.0), raised)}"
-    ```
-    ```output
-    Error(MissingResource { detail: "x" }) Success(2.0)
-    ```
-    *)
-    export carried (outcome, step) = match outcome
-        Error why => Error(message = why)
-        Success value => step value
-
     (** Produce a success when `condition` holds, otherwise return the caller's typed `fault`.
     # Examples
     ```osprey
@@ -40,9 +25,7 @@ module Outcomes
     Success(1) Error(InvalidConfiguration { detail: "bad" })
     ```
     *)
-    export requiring (condition, value, fault) = match condition
-        true => Success(value = value ())
-        false => Error(message = fault)
+    export requiring (condition, value, fault) = if condition => Success(value = value ()) else Error(message = fault)
 
     (** Whether a sample rate is inside the reference renderer's supported range.
     # Examples
@@ -59,16 +42,14 @@ module Outcomes
     # Examples
     ```osprey
     halved : float -> Result<float, Fault>
-    halved v = match v > 0.0
-        true => Success(value = v / 2.0)
-        false => Error(message = MissingResource(detail = "not positive"))
+    halved v = if v > 0.0 => Success(value = v / 2.0) else Error(message = MissingResource(detail = "not positive"))
     print "${Outcomes::every ([2.0, 4.0], halved)} ${Outcomes::every ([2.0, -1.0], halved)}"
     ```
     ```output
     Success([1.0, 2.0]) Error(MissingResource { detail: "not positive" })
     ```
     *)
-    export every (items, step) = foldList (items, Success(value = []), \(sofar, item) => carried (sofar, \done => carried (step item, \value => Success(value = listAppend done value))))
+    export every (items, step) = foldList (items, Success(value = []), \(sofar, item) => andThen (sofar, \done => andThen (step item, \value => Success(value = listAppend done value))))
 
     (** Item `index` of `options`, or `message` as an invalid configuration when there is none.
     # Examples
@@ -79,9 +60,7 @@ module Outcomes
     Success(2) Error(InvalidConfiguration { detail: "none" })
     ```
     *)
-    export picked (options, index, message) = match listGet options index
-        Error _ => Error(message = InvalidConfiguration(detail = message))
-        Success option => Success(value = option)
+    export picked (options, index, message) = mapError (listGet options index, \_ => InvalidConfiguration(detail = message))
 
     (** Decode a discrete graph control without truncating fractional settings.
     # Examples
@@ -94,9 +73,7 @@ module Outcomes
     *)
     export integer (selector, message) = match floatToInt selector
         Error _ => Error(message = InvalidConfiguration(detail = message))
-        Success index => match toFloat index == selector
-            false => Error(message = InvalidConfiguration(detail = message))
-            true => Success(value = index)
+        Success index => if toFloat index == selector => Success(value = index) else Error(message = InvalidConfiguration(detail = message))
 
     (** The option a whole-number selector names, starting at zero.
     # Examples
@@ -107,16 +84,12 @@ module Outcomes
     Success(b) Error(InvalidConfiguration { detail: "bad" }) Error(InvalidConfiguration { detail: "bad" })
     ```
     *)
-    export chosen (selector, options, message) = carried (integer (selector, message), \index => picked (options, index, message))
+    export chosen (selector, options, message) = andThen (integer (selector, message), \index => picked (options, index, message))
 
     (** `value` as a whole number into `step`; a nonfinite or out-of-range value is a numerical fault.
     # Examples
     ```osprey
-    arithmetic = handler Arith
-        overflow _ _ _ wrapped => wrapped
-        divideByZero _ _ => 0.0
-        remainderByZero _ => 0
-    print "${arithmetic (\() => Outcomes::whole (3.0, \n => Success(value = n * 2)))} ${arithmetic (\() => Outcomes::whole (3.5, \n => Success(value = n)))}"
+    print "${Outcomes::exact (\() => Outcomes::whole (3.0, \n => Success(value = n * 2)))} ${Outcomes::exact (\() => Outcomes::whole (3.5, \n => Success(value = n)))}"
     ```
     ```output
     Success(6) Success(3)
@@ -125,3 +98,34 @@ module Outcomes
     export whole (value, step) = match floatToInt value
         Error _ => Error(message = NumericalFailure(detail = "A whole-number value is not finite or is out of range."))
         Success number => step number
+
+    (** `work`, a printing driver, under `try`: an overflow or a zero divisor or remainder prints a typed fault on
+        standard output, so a hunted path over symbolic input never ends at an unhandled `Arith` [CI-HUNT].
+    # Examples
+    ```osprey
+    Outcomes::reported (\() => print "${intDiv 10 2}")
+    Outcomes::reported (\() => print "${intDiv 10 0}")
+    ```
+    ```output
+    5
+    arithmetic fault: DivideByZero
+    ```
+    *)
+    export reported work = match try work ()
+        Success done => done
+        Error fault => print "arithmetic fault: ${fault.kind}"
+
+    (** `work` under `try`: an overflow or a zero divisor or remainder becomes a typed numerical fault instead of
+        ending the program, and the outcome `work` returns otherwise passes through unchanged.
+    # Examples
+    ```osprey
+    halved n = Success(value = intDiv 10 n)
+    print "${Outcomes::exact (\() => halved 2)} ${Outcomes::exact (\() => halved 0)}"
+    ```
+    ```output
+    Success(5) Error(NumericalFailure { detail: "Arithmetic fault: DivideByZero." })
+    ```
+    *)
+    export exact work = match try work ()
+        Success outcome => outcome
+        Error fault => Error(message = NumericalFailure(detail = "Arithmetic fault: ${fault.kind}."))
