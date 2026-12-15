@@ -3,7 +3,7 @@
 # bound: inside a module an unbounded argument is refused, and a call between modules may not leave the range. The
 # judge is ospreylang's `bounded` discipline, whose interval arithmetic is proved in Lean; it is not in the registry
 # yet, so its files alone are fetched at a pinned tag, like the proof kernel. The promises and the proved calls only
-# ever rise: both floors are in src/proofs/guarantees/floor. A planted call outside its range must be refused.
+# ever rise: both floors are in src/proofs/guarantees/floor. Planted bad calls must be refused.
 # Usage: OSPREY_BIN=<osprey> scripts/proof/guarantees.sh [module.ospml ...]. Modules given: judge those, with no floor.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -27,6 +27,9 @@ if [ "$(cat "$checker.digest" 2>/dev/null)" != "$digest" ]; then
     mkdir -p "$out"
     cp -R "$kit/src/osprey/examples/disciplines/bounded/src" "$work/checker"
     cp "$root"/src/proofs/guarantees/*.ospml "$work/checker/"
+    # The stock judge knows literals, bounded names and + - *; here it also knows the saturating builtins.
+    sed 's/^        "Block" => operand (Scopes::kept/        "Call" => Builtins::of (bounds, node)\n&/' "$kit/src/osprey/examples/disciplines/bounded/src/intervals.ospml" > "$work/checker/intervals.ospml"
+    grep -q 'Builtins::of' "$work/checker/intervals.ospml"
     "$OSPREY_BIN" "$work/checker" --compile --quiet -o "$checker"
     echo "$digest" > "$checker.digest"
 fi
@@ -49,8 +52,5 @@ while read -r name floor; do
     [ "$(figure "$name")" -ge "$floor" ] || { echo "guarantees: $name fell below $floor" >&2; exit 1; }
 done < "$root/src/proofs/guarantees/floor"
 
-# The gate must be able to fail: 129 equal steps is outside `steps in 1..128`.
-sed 's/=> equalDivision (12,/=> equalDivision (129,/' "$root/src/synth/src/microtonal_tunings.ospml" > "$work/mutant.ospml"
-request "$work/mutant.ospml" | "$checker" > "$work/mutant"
-grep -q 'bounded/out-of-range: argument .steps. to .equalDivision. is in \[129, 129\]' "$work/mutant" || { echo "guarantees: accepted a call outside its range" >&2; exit 1; }
-echo "REJECT equalDivision (129, 1200.0)"
+# The gate must be able to fail: its verdict on the planted calls is pinned.
+request "$root/src/proofs/guarantees/planted/planted.ospml" | "$checker" | diff "$root/src/proofs/guarantees/planted/verdict" - || { echo "guarantees: the judge changed its mind on the planted calls" >&2; exit 1; }
