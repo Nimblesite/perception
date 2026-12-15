@@ -2,6 +2,12 @@
 
 Designs for the reference Perception Studio device and its face in Perception Studio. See [Perception Studio device hardware](../../specs/device/hardware.md#perception-device-hardware-device-hw), the [Instrument builder](../../specs/studio/patch-editor.md#instrument-builder-studio-instrument) and the [typed device model](device.td).
 
+## Desktop Instrument Mode [STUDIO-INSTRUMENT-DEVICE]
+
+Open the [interactive design](instrument.html) in a desktop browser. [Instrument](instrument-play.png) puts the patch’s macros at the physical centres in the enclosure drawing. Drag a knob vertically, use the arrow keys or click a switch. [Patch](instrument-graph.png) shows the same sound as connected modules. Switching views preserves the current amounts.
+
+Choose [Edit mappings](instrument-map.png) and select Brightness. [Learn](instrument-learn.png) waits for the next MIDI controller. Click the MIDI test input to simulate that movement, then send OSC 0.75. At 75% the squared cutoff rises to 4700 Hz while linear damping falls to 30%. Switch to Patch to check both values. The example uses simulated inputs and produces no audio.
+
 ## Top panel [DEVICE-HW-CONTROLS]
 
 The front edge faces the player, with the footswitches closest and the knobs above them.
