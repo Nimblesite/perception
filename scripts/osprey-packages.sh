@@ -13,14 +13,16 @@ stamp=$(cksum < "$lock")
 store=$HOME/.cache/perception/packages
 mkdir -p "$store"
 cp "$here/scripts/packages/osprey.toml" "$lock" "$store/"
-# Quiet when it works; a failing fetch or verify prints osprey-pkg's report and fails the lay.
-quiet() { local out; out=$(cd "$store" && "$pkg" "$@" 2>&1) || { echo "osprey-pkg $*: $out" >&2; probe >&2; return 1; }; }
+# Quiet when it works; a failing fetch or verify prints osprey-pkg's report and fails the lay. One that stalls is
+# stopped after PKG_SECONDS: a fetch takes seconds, and a silent stall once held CI's job until its 10-minute limit.
+bounded() { perl -e 'alarm shift; exec @ARGV or die "cannot run $ARGV[0]: $!\n"' "${PKG_SECONDS:-120}" "$@"; }
+quiet() { local out; out=$(cd "$store" && bounded "$pkg" "$@" 2>&1) || { echo "osprey-pkg $*: $out" >&2; probe >&2; return 1; }; }
 # What packages-api answered this host, per request (osprey-pkg gives each 10 s), so a failed fetch names its cause.
 probe() {
     local api=https://packages-api.ospreylang.dev digest
-    curl -sS -o /dev/null -w "%{http_code} %{size_download}B %{time_total}s /v1/packages\n" "$api/v1/packages" || true
+    curl -sS -m 10 -o /dev/null -w "%{http_code} %{size_download}B %{time_total}s /v1/packages\n" "$api/v1/packages" || true
     for digest in $(python3 -c 'import json,sys; [print(p["release"]["digest"]) for p in json.load(open(sys.argv[1]))["packages"]]' "$lock" | tr -d '\r'); do
-        curl -sS -o /dev/null -w "%{http_code} %{size_download}B %{time_total}s $digest\n" "$api/v1/releases/$digest/source" || true
+        curl -sS -m 10 -o /dev/null -w "%{http_code} %{size_download}B %{time_total}s $digest\n" "$api/v1/releases/$digest/source" || true
     done
 }
 # Windows: released osprey-pkg.exe cannot run fetch/verify yet (osprey-packages#127 POSIX shell host,
@@ -111,7 +113,7 @@ case "$(uname -s)" in
     MINGW* | MSYS* | CYGWIN*) fetch_windows ;;
     *)
         pkg=$(bash "$here/scripts/osprey-pkg.sh")
-        quiet fetch
+        quiet fetch || quiet fetch
         quiet verify --offline
         ;;
 esac
