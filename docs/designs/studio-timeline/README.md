@@ -22,7 +22,7 @@ On keysL, the Patch sends inspector shows four sends from the loss filter. Three
 
 ## Patch controls [DAW-CONTROLS-DIAL]
 
-Use the Instrument dial across Perception Studio. Its recessed violet face sits inside a 270° track with a warm orange fill and a pale radial indicator. Compact module cards, Patch Controls and the Instrument face keep the same proportions at their control sizes. The focus ring sits outside the track, so the fill and indicator stay visible when the dial takes focus. [Instrument reference](instrument-play.png)
+Use the Instrument dial across Perception Studio. Its recessed violet face sits inside a 270° track with a warm orange fill and a pale radial indicator. Compact module cards, Patch Controls and the Instrument face keep the same proportions at their control sizes. The focus ring sits outside the track, so the fill and indicator stay visible when the dial takes focus. [Instrument reference](../studio-device/approved-device.png)
 
 The panel and module card share the same Drive value on keysL’s Waveshaper 4. The example opens at 1.40×, with zero bias and an output level of 0.60. Curve selects a named shape. Antialiasing and oversampling are switches. The ports show the actual connection from Loss filter 3 through Waveshaper 4 to Output 5. [Design screenshot](patch-controls.png) · [Fine adjustment in the inspector](dial-detail.png) · [Interactive dial prototype](patch-controls.html)
 
@@ -30,13 +30,7 @@ Press the dial or its number and drag vertically. A 180-pixel upward drag traver
 
 ## Instrument builder [STUDIO-INSTRUMENT]
 
-The three proposed Instrument views use the Hook track’s FM pluck in *Lagos After Rain*. Play shows the same four controls at their saved sizes. Edit adds the spacing grid, resize handles and the selected control’s targets. Brightness opens the filter while decreasing high damping in the short room. MIDI learn waits for a controller movement. The OSC address stays visible and copies with one action. [Instrument builder specification](../../specs/studio/patch-editor.md#instrument-builder-studio-instrument)
-
-| Design screenshot | What to inspect |
-| --- | --- |
-| [Play](instrument-play.png) | Three knobs and a Room switch on the instrument face. |
-| [Edit and macro mapping](instrument-edit.png) | The selected knob’s two targets, opposite ranges and independent curves. |
-| [MIDI learn and OSC address](instrument-learn.png) | The listening state, cancel action and copyable OSC address. |
+The [device designs](../studio-device/README.md) cover the hardware face, the [custom screen Designer](../studio-device/instrument-designer.png), [macro targets](../studio-device/instrument-map.png) and [MIDI learn](../studio-device/instrument-learn.png). The [Patch view](../studio-device/instrument-graph.png) shows the modulator modules and their control cables. See the [Instrument builder specification](../../specs/studio/patch-editor.md#instrument-builder-studio-instrument).
 
 ## Window commands [STUDIO-TIMELINE-MENU]
 
