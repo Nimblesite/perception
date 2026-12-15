@@ -83,9 +83,22 @@ The graph document composes the existing synth node and port types with the DAW 
 
 ### Bus wiring [DAW-MIX-BUS-OUTPUT]
 
-Open Bus Routing and drag the keysL dry output to a free sum inlet on Keys bus. The preview identifies the dry cable it will replace. The existing Space send remains on its own branch with its own level. Wire Keys bus onward to Master and add keysR to another inlet. Select either cable to inspect its endpoints. An invalid drop or a refused cycle leaves the audible routing intact. Undo restores the prior route in one edit.
+Open [the cable prototype](bus-cables.html) in a desktop browser. This is a design proposal using Silt Relay’s track names and connections. Gain, pan, levels and wiring are interactive in the browser. The prototype produces no audio.
 
-The project graph owns these connections. Timeline’s output chooser edits the same dry cable as the canvas. Use the shared Patch renderer, hit testing and drag handling. Keep bus-specific endpoint validation and project persistence behind those shared interactions. The earlier split-table [mockup](bus-routing.png) records the previous design and has been superseded.
+| View | What to try |
+| --- | --- |
+| [Project overview](bus-cables-overview.png) | Select a track or bus to highlight all of its cables. Other connections stay visible. Rivet pulse uses a second output from its patch. The violet cable keys Undertow’s compressor. |
+| [Connect another cable](bus-cables-connect.png) | Add Reverb and drag an existing track outlet to its input. The earlier connection remains in place. Several cables can share a jack. |
+| [Adjust a cable](bus-cables-level.png) | Select the new cable and change its level. The graph shows the level alongside other cables from that track. |
+| [Pull the plug](bus-cables-unplug.png) | Drag the selected cable’s highlighted input plug into open space to unplug. Drop it on another input to move it. Undo restores the previous connection. |
+
+**What the musician is doing.** Follow the whole song’s wiring, branch one output to several destinations and balance those branches. Track gain and pan stay on the track and its output meter stays beside its name. Cable level belongs to a single wire.
+
+**Why it belongs here.** This is the same canvas interaction as Patch, at the level of the whole project. A patch exposes Audio Output jacks on its track. The project canvas joins those jacks to other equipment. Master and each bus expose one shared audio input. A compressor key has its own socket because its signal controls the compressor.
+
+**At different sizes.** The prototype’s example selector shows one track directly connected to Master, all 19 tracks and no buses, Silt Relay’s 19 tracks and three buses, and the same graph with five buses. Fit frames the graph. Selection emphasizes a path while keeping the rest visible.
+
+The project graph owns these connections. Timeline’s output chooser edits the same project as the canvas. Reuse Patch rendering, hit testing and drag handling. Unplugging affects only the held cable. A refused connection leaves the graph and audio intact. The earlier split-table [mockup](bus-routing.png) has been superseded.
 
 ## Integration in the combined app [STUDIO-TIMELINE-INTEGRATION]
 
