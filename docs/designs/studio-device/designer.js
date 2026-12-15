@@ -4,7 +4,7 @@ studio.id='studio'
 studio.setAttribute('aria-label','Instrument Designer')
 studio.innerHTML=`
 <header><div><strong>Instrument Designer</strong><span>/</span>FM pluck</div>
-<nav><button id="layout">Design</button><button id="preview">Preview</button></nav>
+<nav><button id="layout">Design</button><button id="routes">Modulation</button><button id="preview">Preview</button></nav>
 <div><button id="cancel">Cancel</button> <button id="save">Save layout</button></div></header>
 <div id="workspace">
 <aside><h3>Add control</h3><div id="palette"></div>
@@ -221,6 +221,8 @@ function attach(o){
  }
 }
 function draw(){
+ studio.classList.remove("routing")
+ $("#routes").setAttribute("aria-pressed",false)
  studio.classList.toggle('preview',preview)
  $('#layout').setAttribute('aria-pressed',!preview)
  $('#preview').setAttribute('aria-pressed',preview)
