@@ -43,12 +43,9 @@ Updated 2026-12-07 (after PR #9, PR #15 / v0.3.0, `@osprey/signal-flow` e1.r6, `
 
 ## Osprey 0.42 upgrade [REPO-SPLIT-OSPREY-042]
 
-Blocked until `osprey-native` releases a host built for Osprey 0.42.1. The newest release, v0.10.9, is for 0.39.2. Earlier upgrade work cannot build on 0.39.2, so it is kept as tags and all current work stays on one branch:
+Osprey 0.42.1 with `osprey-native` v0.10.12, whose kits serve 0.42.1 only. Move to 0.43 once `osprey-native` ships kits for it. CI installs the newest `osprey-native` from brew, so a new host release for another compiler breaks CI's macOS jobs until this repository moves too.
 
-- `parked/osprey-0.42-studio` (1bab7e0): Studio's source changes for 0.42. `osprey-native`'s CI checks out this commit, so keep the tag until that pin moves.
-- `parked/osprey-0.41-upgrade` (798c635): the earlier 0.41 attempt.
-
-- [ ] Bump `scripts/osprey-version` and the host and package pins together
-- [ ] Apply the source changes from `parked/osprey-0.42-studio`
-- [ ] Every project checks clean with `--warnings-as-errors`, and Studio's tests pass
-- [ ] Delete both tags once the upgrade is on `main` and `osprey-native` no longer pins 1bab7e0
+- [x] Bump `scripts/osprey-version`, `osprey-pkg` (v0.12.0) and the packages together: `native` r12, `graphics` r4, `json` r2, `signal-flow` r10. Re-lock with `osprey-pkg lock` in a copy of `scripts/packages`, and `osprey-pkg update` in `src/studio`
+- [x] Apply the source changes from `parked/osprey-0.42-studio`: arithmetic faults are caught with `try`, and `input` returns an `Option`
+- [x] Every project checks clean with `--warnings-as-errors`, and the tests, goldens and proofs pass
+- [ ] Delete the tags `parked/osprey-0.42-studio` and `parked/osprey-0.41-upgrade` once this is on `main` and `osprey-native`'s CI no longer pins 1bab7e0
