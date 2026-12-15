@@ -2,7 +2,7 @@
 
 Perception Studio is the daw. It is one app: it plays and renders a project, edits the patch graph of `@osprey/synth` sources, effects, MIDI generators, modulators and VST3 nodes, and builds instruments with macros and faces on the same patch. It must play a project in real time at 1.5× or better and lay its pages out to any window without resizing its controls. Real-time play is the first blocker: the user's verdict is that without it the app is useless, and it comes before every other item here. Studio runs on the FerroUI host only; GPUI is banned [DAW-HOST-FERROUI].
 
-Requirements: [Perception Studio](../../specs/studio/studio.md), [patch editor and instrument builder](../../specs/studio/patch-editor.md), [VST3 hosting](../../specs/synth/vst-hosting.md) and the [scope](../../specs/studio/studio.md#scope-daw-scope). Designs: [timeline](../../designs/studio-timeline/README.md) and [device](../../designs/studio-device/README.md). Checks: `make test`, `make -C src/toolchain/targets/macos/tests daw-playback-rate`, `daw-profile`, `daw-events-headless`, `daw-video`; `make -C src/toolchain/targets/tests synth`, `synth-vst`.
+Requirements: [Perception Studio](../../specs/studio/studio.md), [patch editor and instrument builder](../../specs/studio/patch-editor.md), [VST3 hosting](../../specs/synth/vst-hosting.md) and the [scope](../../specs/studio/studio.md#scope-daw-scope). Designs: [timeline](../../designs/studio-timeline/README.md) and [device](../../designs/studio-device/README.md). Checks: `make test`, `make _daw-playback-rate`, `make _daw-master-test`, `make _synth-headless`, `make _synth-vst`, `src/studio/run.sh --goldens`.
 
 ## Modulator modules [DAW-MODULATORS]
 
@@ -21,7 +21,7 @@ The patch palette has an LFO with seven shapes, wired only into Modulated gain a
 
 ## Real-time play [DAW-TRANSPORT-LIVE]
 
-- [ ] **Keep Elise Unbound supplied through the first 16 beats**: `make -C src/toolchain/targets/macos/tests daw-playback-rate DAW_RATE_SONG=src/studio/tracks/elise-unbound.json DAW_RATE_BEATS=16` reports zero deadline misses and at least 1.5× on ARC and GC (today 0.71× and 0.22×; 909 of 1,538 main-thread samples sit under `SpectralKernels::streamed`) [DAW-TRANSPORT-LIVE-SPEED].
+- [ ] **Keep Elise Unbound supplied through the first 16 beats**: `make _daw-playback-rate DAW_RATE_SONGS=src/studio/tracks/elise-unbound.json DAW_RATE_BARS=4` reports zero deadline misses and at least 1.5× on ARC and GC (today 0.71× and 0.22×; 909 of 1,538 main-thread samples sit under `SpectralKernels::streamed`) [DAW-TRANSPORT-LIVE-SPEED].
 - [ ] **Keep the device queue supplied through 48 beats of Elise**, counting empty callbacks as well as returned frames (`daw-playback-rate DAW_RATE_BEATS=48`) [DAW-TRANSPORT-LIVE-SPEED].
 - [ ] **Engine at 1.5× real time or better on the codex song on one core** (today 0.37× under load, mostly reference counting and allocation; owners: synth kernels and delay lines, stream encoding, block loop, code generation) [DAW-TRANSPORT-LIVE-SPEED].
 - [ ] **No cold Elise dropouts or underruns, and a shorter cold start**: beats 8–24 with no late note or empty callback (today two Throat morph notes 159 and 319 ms late, and two empty callbacks after a 4.27 s cold start; none after 89.5 ms warm) [DAW-TRANSPORT-LIVE-SPEED].
@@ -56,15 +56,15 @@ The project is one graph of cables and a patch is a subgraph of it: tracks, buse
 ## The FerroUI host [NATIVE-FERROUI-RETARGET]
 
 - [x] GPUI is banned: every GPUI host, build and fallback is deleted, and every smoke test and host journey now runs on osprey-native's released FerroUI kit through `src/studio/ferroui.sh` [DAW-HOST-FERROUI].
-- [ ] Run the smoke test and host journeys green on the released FerroUI kit: `brew install nimblesite/tap/osprey-native` (or `scoop install osprey-native`), then `src/studio/ferroui.sh` runs `osprey-native run --host ferroui` [NATIVE-KIT]. Hosts ship as kits on osprey-native's release, never as packages. Blocked on that release, and on the kit replaying an app's journey (`--smoke --machine <m> --journey <jsonl>`, `--self-test`, `--bundle`) [REPO-SPLIT].
-  - [ ] osprey-native v0.1.2 publishes the FerroUI kits (brew, scoop, release assets).
-  - [ ] osprey-native v0.2.0 adds, in this order: `--machine` and `--smoke --journey`; then `--self-test` with `--headless`, `--empty`, `--live-processes` and `--defer-processes`; then `--bundle`; then windowed self-tests with PNG shots. Contract: [ferroui-host.md](../../specs/studio/ferroui-host.md).
+- [x] Run the smoke test and host journeys green on the released FerroUI kit: `brew install nimblesite/tap/osprey-native` (or `scoop install osprey-native`), then `src/studio/ferroui.sh` runs `osprey-native run --host ferroui` [NATIVE-KIT] [REPO-SPLIT]. Smoke (`src/studio/run.sh --smoke`), 72 headless goldens (`src/studio/run.sh --goldens`) and bundling (`make _studio-bundle`) run on the released FerroUI kit (`osprey-native` v0.10.9).
+  - [x] osprey-native publishes the FerroUI kits (brew, scoop, release assets; currently v0.10.9).
+  - [x] osprey-native adds `--machine`, `--smoke --journey`, `--self-test` with `--headless`, `--empty`, `--live-processes`, `--defer-processes`, `--bundle`, and headless PNG shots. Contract: [ferroui-host.md](../../specs/studio/ferroui-host.md).
 
 ## Window layout [DAW-LAYOUT-FILL]
 
-- [ ] **Hard rule ([DAW-LAYOUT-FIXED-SCALE]): resizing the window never resizes the controls**; confirmed in a rebuilt app at small, wide and tall window sizes, every control, label, card and cable keeping its size.
-- [ ] **Resizing never changes the zoom**: one scene unit is one point at 100% zoom on every page, the scene drawn unscaled by the host (or the region's size in points given to the app) and every page laid out from the region's width and height instead of 1440 × 940; only the user's zoom commands change the scale.
-- [ ] **Song pages use the whole window**: the Timeline and Bus routing pages lay out to the region's real width and height (more lanes, a taller roll and routing table), replacing the fixed widths and heights in `timeline_view.ospml`, `header_view.ospml`, `timeline_geometry.ospml` and `mix_view.ospml` with values measured from the viewport; a window smaller than the page scrolls instead of cutting it off.
+- [x] **Hard rule ([DAW-LAYOUT-FIXED-SCALE]): resizing the window never resizes the controls**; `pageZoom = -1.0` keeps 1:1 fixed scale across Timeline, Mix, Header, RoutingPicker and Patch (`0d2015c`, verified in `src/studio/test/responsive_fill.ospml` and headless FerroUI PNGs at `1152x756`, `1440x940` and `1920x1080`).
+- [x] **Resizing never changes the zoom**: one scene unit is one point at 100% zoom on every page (`SongLayout`), every page laid out from the viewport's width and height instead of 1440 × 940; only the user's zoom commands change the scale (`0d2015c`).
+- [x] **Song pages use the whole window**: the Timeline and Bus routing pages lay out to the region's real width and height via `SongLayout` (dynamic lane count, taller piano roll, responsive Signal flow grid and bottom-pinned Bus Inspector) (`0d2015c`, `src/studio/test/responsive_fill.ospml`).
 - [ ] **The patch canvas pans and zooms**: drag on empty canvas or two-finger scroll pans, pinch or Cmd-wheel zooms, Zoom to Fit shows the whole patch; needs the wheel and pinch events the host does not send yet.
 - [ ] **Visible zoom and pan controls ([DAW-ZOOM-PAN-CONTROLS])**. The patch canvas, the Timeline lanes and the piano roll each need:
   - an on-surface zoom bar: −, the zoom percentage, + and Fit;
@@ -78,7 +78,7 @@ The project is one graph of cables and a patch is a subgraph of it: tracks, buse
 - [ ] A journey test at three window shapes (wide, square, tall) asserts each page's body reaches the bottom of its region and a module dragged to the bottom edge lands there.
 - [ ] **Windows docked patch panel**: the toolbar band spans the pane the panel leaves and a docked panel narrows or overlays the canvas instead of hiding its right side in a window narrower than 1536 points; the panel stops following the runner's light theme beside the dark canvas (the Windows goldens of 2026-11-23 record both defects) [DAW-INSPECTOR].
 - [ ] Separate Timeline and Mix windows where the host supports them [DAW-MENU] [DAW-HEADER].
-- [ ] Screenshot goldens compared automatically in the daw's app test targets on macOS; the Windows goldens under `studio/goldens/windows` rewritten for the new header and inspector with `make -C src/toolchain/targets/windows/tests synth-update` (`routed-delay.png` is the one reported) [DAW-PAGES].
+- [ ] Screenshot goldens compared automatically on Windows as well as macOS (macOS FerroUI goldens run in the canary via `src/studio/run.sh --goldens`); the Windows goldens under `src/studio/goldens/windows` rewritten for the new header and inspector (`routed-delay.png` is the one reported) [DAW-PAGES].
 - [ ] Real mouse drag on sockets and the menu bar rechecked in the live app [DAW-PAGES].
 
 ## Patch windows and routing interactions [DAW-PAGES-PATCH-WINDOW]

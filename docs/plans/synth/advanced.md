@@ -16,7 +16,7 @@
 
 ## Advanced synthesis: Perception Studio integration [SYNTH-ADVANCED-STUDIO]
 
-- [ ] Perception Studio logo, original node styling, visible cables, inspector and bottom-docked closable keyboard preserved: `make -C src/toolchain/targets/tests synth` [SYNTH-ADVANCED-STUDIO].
+- [ ] Perception Studio logo, original node styling, visible cables, inspector and bottom-docked closable keyboard preserved: `make _synth-headless` (`make _synth` windowed) [SYNTH-ADVANCED-STUDIO].
 - [ ] Module browser grouped by Sources, Grains, Physical, Spectral, Modulators, Effects, Utilities and Output with search and drag/click insertion (the native picker lists all 29 kinds as "Category · Title") [SYNTH-ADVANCED-STUDIO].
 - [ ] Cable creation and removal, node movement and removal, Undo and Redo work for every advanced family [SYNTH-ADVANCED-STUDIO].
 - [ ] Controls bound to applied parameter Signals; loading, failure, pending and rejected states shown on the affected control and node; an unavailable sample, model or plug-in is never a silent working instrument [SYNTH-ADVANCED-STUDIO].

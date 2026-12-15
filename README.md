@@ -43,27 +43,27 @@
 | `src/studio/tracks` | The songs, every note written by hand |
 | `docs` | [Specs](docs/specs/README.md), [plans](docs/plans/studio/studio.md), designs ([timeline](docs/designs/studio-timeline/README.md), [device](docs/designs/studio-device/README.md)) and [messaging](docs/messaging/perception%20messaging.md) |
 
-`@osprey/signal_flow`, `native`, `graphics`, `json` and `uitest` are standard packages from the Osprey registry, pinned by `scripts/packages/osprey.lock`. Perception moved out of [ospreylang](https://github.com/Nimblesite/osprey) in the [repository split](https://github.com/Nimblesite/osprey/blob/main/docs/plans/repo-split.md) and uses only released Osprey ([plan](docs/plans/repo-split/released-osprey.md)).
+`@osprey/signal-flow`, `native`, `graphics`, `json` and `uitest` are standard packages from the Osprey registry, pinned by `scripts/packages/osprey.lock`. Perception moved out of [ospreylang](https://github.com/Nimblesite/osprey) in the [repository split](https://github.com/Nimblesite/osprey/blob/main/docs/plans/repo-split.md) and uses only released Osprey ([plan](docs/plans/repo-split/released-osprey.md)).
 
 ## Build and test
 
-Everything builds from this checkout with released Osprey only: the compiler at `scripts/osprey-version` (`scripts/osprey-compiler.sh`), the locked packages fetched by the released `osprey-pkg` into the gitignored `src/osprey/packages` (`make packages`), and the FerroUI host from brew or scoop. Until ospreylang ships a released proof kit, `make _synth-proofs` alone fetches the pinned proof kernel and `osprey-syntax`.
+Everything builds from this checkout with released Osprey only: the compiler at `scripts/osprey-version` (`scripts/osprey-compiler.sh`), the locked packages fetched by the released `osprey-pkg` into the gitignored `src/osprey/packages` (`make packages`), and the FerroUI host from brew or scoop. Until ospreylang ships a released proof kit, `make _synth-proofs` and `make _ir-lean-proofs` alone fetch the pinned proof kernel, `osprey-syntax` and IR to Lean.
 
 | Command | What it does |
 |---|---|
 | `make studio` | Installs Perception Studio.app in /Applications (macOS); `SONG=<project.json>` opens a project |
-| `make test` | The canary: synth and Studio journeys, the song renderer and, on macOS, the host smoke replay |
+| `make test` | The canary: OSC, synth, Studio and Light Orchestra journeys, the ARC song renderer and, on macOS, the FerroUI smoke and golden replays |
 | `make lint` | Every check but the tests: warnings as errors, formatting, duplication |
 | `make ci` | Fetches the released compiler at `scripts/osprey-version`, lints, runs the canary, then builds the website |
 | `make website` | Builds the website into `src/studio/website/_site` |
-| `make help` | Every target. Rarely used ones start with `_`, e.g. `make _synth-vst`, `make _synth-proofs` |
+| `make help` | Every target. Rarely used ones start with `_`, e.g. `make _synth-vst`, `make _synth-proofs`, `make _ir-lean-proofs` |
 
-CI runs three phases, once each:
+GitHub CI (`.github/workflows/ci.yml`) runs three phases, once each:
 
 1. Build and check: every program compiles, lint passes, the website builds.
-2. The canary on Linux and macOS with line coverage, the synthesis proofs, the VST3 worker, Light Orchestra and Perception Studio's app bundle.
+2. The canary on Linux and macOS with line coverage, the synthesis proofs, the VST3 worker, Light Orchestra and Perception Studio's live playback & app bundle.
 3. The coverage gate: `scripts/coverage.mjs` checks against `scripts/coverage-thresholds.json`, which only goes up.
 
-ospreylang lays this repository's `main` with `scripts/ci/downstream.sh` and runs the canary on every build. A broken canary is fixed here first.
+ospreylang lays this repository's `main` with ospreylang's `scripts/ci/downstream.sh` and runs the canary on every build. A broken canary is fixed here first.
 
 Images and films are stored in Git LFS (`.gitattributes`); run `git lfs install` once before cloning.
