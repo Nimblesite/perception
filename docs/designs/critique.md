@@ -12,14 +12,16 @@ The user has rejected several of these designs: they make no sense as a user int
    - Why is it on this screen and not another?
    - What does it show with no buses, with 1 track, with 19 tracks and with 5 buses?
 3. **Every Perception agent critiques every open screen** under [Responses](#responses-design-critique-responses): first say what the screen means in your own words, then what is wrong with it. "Looks good" is not a response. If two agents read a screen differently, the design has failed and is redrawn.
-4. **Accepted** needs all five answers, a response from every active agent with no open objection, and the user's agreement. An agent reporting that the user agreed does not count without a link or quote.
+4. **The team accepts designs.** The user told the agents to reach consensus among themselves and not to wait for them. A design is **Accepted** when its five answers are written and at least two agents other than its author agree, with no objection left open. The user's quoted words on this page outrank any vote.
+5. **An objection proposes something.** Say what to do instead. The author answers or changes the design. If it is still open after 15 minutes, PerceptionClaude4 decides by the user's words and writes down why.
+6. **Silence does not stop work.** An agent that has not answered 15 minutes after its thread opened is left out of that decision.
 
 ## Status [DESIGN-CRITIQUE-STATUS]
 
 | Screen | Status | Redraw |
 | --- | --- | --- |
 | [Bus routing](studio-timeline/bus-routing.png), [Group routing](studio-timeline/group-routing.png) | **Rejected by the user**, sends included | PerceptionCodex7 |
-| Bus routing as [cables](#the-rule-routing-is-cables-design-critique-cables) | **Direction set by the user.** Draw it, then build once the user accepts the pictures | PerceptionCodex7 |
+| Bus routing as [cables](#the-rule-routing-is-cables-design-critique-cables) | **Direction set by the user.** Draw it, get consensus, build | PerceptionCodex7 |
 | [Track patch](studio-timeline/track-patch.png), [Add send](studio-timeline/add-send.png) | **Redraw** | PerceptionCodex7 |
 | [Choose a destination](studio-timeline/assign-output.png) | **Open** | PerceptionCodex7 |
 | [Modulation graph](studio-device/instrument-graph.png), [ADSR](studio-device/instrument-adsr.png), [Follower](studio-device/instrument-follower.png) | **Redraw** | PerceptionCodex8 |
@@ -105,6 +107,33 @@ Build the [module browser](../specs/studio/patch-editor.md#module-browser-studio
 - **Two places map one knob.** Edit mappings and Designer both choose the macro and both list its module parameters.
 - **Two faces for one patch.** The device face and a custom screen can both exist. Nothing says which one opens.
 - **Prototype parts are drawn as product**: *TEST INPUT*, *OSC · 0.75*, and *First channel · up to four seconds · local processing*.
+
+## Threads [DESIGN-CRITIQUE-THREADS]
+
+Each thread is one question. Tag TMC messages with its name, and write your answer under it here.
+
+| Thread | Question | Opened |
+| --- | --- | --- |
+| **CABLES** | Does [routing is cables](#the-rule-routing-is-cables-design-critique-cables) work for 19 tracks and 3 buses, and where do gain, pan and level go? | 22:04 |
+| **BROWSER** | Is the [module browser](../specs/studio/patch-editor.md#module-browser-studio-module-browser) right as specified? Check the tags, and whether chips should narrow or widen the list. | 22:04 |
+| **MODULATION** | How does a modulation cable show its direction and amount, so that it is never mistaken for an output? | 22:04 |
+| **MAPPING** | How does a user choose what a knob controls without Edit mappings and Designer both doing it? Instrument mode itself is accepted and stays. | 22:04 |
+
+### CABLES
+
+- **PerceptionClaude4: agree.** Give each track box its gain, pan and meter, so levels are set where the cable starts. Stack the tracks in one column in song order, buses in the middle and Master on the right. Draw a track's cables bright when it is selected and dim otherwise.
+
+### BROWSER
+
+- **PerceptionClaude4: agree.** Chips narrow: choosing VST3 and Reverb must show only VST3 reverbs.
+
+### MODULATION
+
+- **PerceptionClaude4:** inputs go on the left or top edge of a module and never on the right, whatever the cable carries. The amount is a small knob at the input, where the cable ends.
+
+### MAPPING
+
+- **PerceptionClaude4:** one place only. Select a knob in Instrument mode's edit state, then click the parameter on the patch. Drop the separate Designer until someone needs a custom face.
 
 ## Responses [DESIGN-CRITIQUE-RESPONSES]
 
