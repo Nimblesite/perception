@@ -100,6 +100,17 @@ Four host-free journeys failed independently ([screenshots and review](../../des
 - [ ] The patch popup, focused-window Close, application Quit, keyboard focus return and screen-reader announcements verified on macOS and Windows.
 - [ ] Spectral, shifter and reverb state after the generic fold fix: fractional samples under GC and ARC and the rendered audio against a known-good reference (float samples were read as integers when a generic function was passed directly to `foldList`; [compiler regression](https://github.com/Nimblesite/osprey/blob/main/docs/regressions.md)).
 
+## Module browser [STUDIO-MODULE-BROWSER]
+
+Spec: [module browser](../../specs/studio/patch-editor.md#module-browser-studio-module-browser). The user has rejected choosing a module through two menus. Owner of the first item: PerceptionClaude1.
+
+- [ ] **One list of every module**: *Add component* and *Module* are gone, all 37 built-in modules and the scanned plug-ins are in one list in the main window and in patch windows, and each added module is selected, on screen and clear of the others. Journey: `src/studio/test/add_module.ospml` [STUDIO-MODULE-BROWSER-ALL] [STUDIO-MODULE-BROWSER-ADD].
+- [ ] **Types and tags** for every built-in module in one table in code, and a test that every module the patch can add has a type [STUDIO-MODULE-BROWSER-TAGSET].
+- [ ] **Name filter and tag chips**, with counts, disabled chips, Clear and the empty result. Journey: several words, chips alone and together, and both at once, over built-in modules and plug-ins [STUDIO-MODULE-BROWSER-FILTER] [STUDIO-MODULE-BROWSER-TAGS].
+- [ ] **Grouping and sorting**: Type, Maker or None; Name or Recently used; collapsed groups; all kept between sessions [STUDIO-MODULE-BROWSER-GROUP] [STUDIO-MODULE-BROWSER-SORT].
+- [ ] **Plug-in maker and sub-categories**: find a source Osprey can read for installed VST3 bundles, add both to `PluginClass`, and cover a plug-in that declares nothing [STUDIO-MODULE-BROWSER-VST].
+- [ ] **Keyboard, accessibility and goldens** for the open browser, a filtered list, chosen chips, each grouping and no results [DAW-ACCESS] [STUDIO-GOLDENS].
+
 ## Patch layout [STUDIO-PATCH-LAYOUT]
 
 - [x] A patch with no saved positions is laid out along its signal flow: sources on the left, the Output on the right, one column per step, branches stacked, no card over another or over a saved card and no cable through a card; a card fed over more than one column takes its source's row, kept clear (`flowLayoutJourney`: fan-out and merge, two skip shapes, with and without saved cards) [STUDIO-PATCH-LAYOUT].

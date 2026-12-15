@@ -2,13 +2,49 @@
 
 ## Patch editor [STUDIO-ROUTING-EDITOR]
 
-The Track patch page is Perception Studio's modular instrument editor for `@osprey/synth`: node cards, cables, an inspector and meters on one canvas. Its native component picker, port controls and parameter fields share one typed graph with the canvas. A new patch starts with an oscillator, filter, gain and output.
+The Track patch page is Perception Studio's modular instrument editor for `@osprey/synth`: node cards, cables, an inspector and meters on one canvas. Its module browser, port controls and parameter fields share one typed graph with the canvas. A new patch starts with an oscillator, filter, gain and output.
 
-- **Modules.** **Patch Controls → Add component** inserts a built-in module or a discovered VST3 instance: grain clouds, sine oscillators, low-pass filters, gains, mixers, delays, MIDI note generators, formula melodies ([SYNTH-FORMULA-NOTES]), normalised LFOs, stereo conversion, modulated stereo gain and mono or stereo outputs. Selecting a module edits its parameters, checked against its descriptor. Right-click a module and choose **Delete node** to remove it and its cables.
+- **Modules.** **Add module** opens the [module browser](#module-browser-studio-module-browser), the only way to choose a built-in module or VST3 plug-in. Selecting a module on the canvas edits its parameters, checked against its descriptor. Right-click a module and choose **Delete node** to remove it and its cables.
 - **Validation.** The graph library checks port rates, units, channel counts and feedback cycles. A rejected edit leaves the previous graph unchanged.
 - **Undo.** Undo and Redo restore every edit, including a deleted node with its cables ([DAW-HUMAN]).
 - **Ends in Audio Output ([STUDIO-PATCH-OUTPUT]).** Every patch ends in one module called **Audio Output**. A patch does not know which channel, bus or device it will be heard on, so no module, card, control or accessible name in a patch says Master or Scope. Master is the project mixer's output and appears only on the Timeline and Mix pages. A level control before the output is called **Gain**. A patch can also have one **MIDI Output** for the notes and controllers it generates. It is optional, most patches leave it out, and it is not built yet.
 - **Heard only through Master ([DAW-GRAPH-OUTPUT]).** A patch is heard only as part of the project graph, through Master, when the song plays. There is no Play patch, no Audition and no on-screen keyboard that sounds a patch by itself.
+
+### Module browser [STUDIO-MODULE-BROWSER]
+
+One searchable list of everything that can go in a patch. It replaces the two menus, *Add component* and *Module*. To select a module already in the patch, click it on the canvas. Delivery: [plan](../../plans/studio/studio.md#module-browser-studio-module-browser).
+
+- **One way in ([STUDIO-MODULE-BROWSER-OPEN]).** **Add module** is on the Patch page, in every track's patch window and in the command list ([DAW-COMMANDS]). The browser opens beside the canvas. It stays open while modules are added, and closes with Escape or **Add module**.
+- **Everything is listed ([STUDIO-MODULE-BROWSER-ALL]).** All built-in modules and every discovered VST3 plug-in share the list, the filter, the tags, the groups and the sorting. While plug-ins are being scanned the browser says so and is usable. A plug-in that fails to scan is named with its reason.
+- **Name filter ([STUDIO-MODULE-BROWSER-FILTER]).** The filter has focus when the browser opens. Each typed letter narrows the list to entries whose name, maker or tags contain every typed word, in any order and any case.
+- **Tag chips ([STUDIO-MODULE-BROWSER-TAGS]).** Tags are a row of chips above the list. Click chips to turn them on and off. An entry is shown when it has every chosen tag and matches the filter. Each chip shows how many entries it would leave, and a chip that would leave none is disabled. **Clear** removes every chip and the filter text.
+- **Grouping ([STUDIO-MODULE-BROWSER-GROUP]).** Group by **Type** (the default), **Maker** or **None**. Each heading shows its count and can be collapsed. Empty groups are hidden. An entry appears once, under its first type.
+- **Sorting ([STUDIO-MODULE-BROWSER-SORT]).** Sort by **Name** (the default) or **Recently used**, inside each group.
+- **Rows.** A row shows the name, its tags and, for a plug-in, its maker and a VST3 mark.
+- **Adding ([STUDIO-MODULE-BROWSER-ADD]).** Click a row, or press Return on it, to add the module in view beside the selected one. It never lands on another module. Drag the row to the canvas to choose the place. The new module is selected, and one Undo removes it.
+- **Nothing found.** The list says what was searched for and offers **Clear**.
+- **Remembered.** Grouping, sorting, collapsed groups and recent modules are kept between sessions. The filter text and chips start empty.
+- **Keyboard and accessibility.** Up and Down move through the list from the filter. Every chip, heading and row takes focus and reports its name and state ([DAW-ACCESS]).
+
+#### Tags [STUDIO-MODULE-BROWSER-TAGSET]
+
+Every built-in module has one type, which is also its group, and any extra tags listed here.
+
+| Type | Modules (extra tags) |
+| --- | --- |
+| Sound source | Sine oscillator; Wavetable oscillator; Additive partials; Phase operator (FM); Sample; Grain cloud (Grains, Stereo); Exciter (Physical); Bowed string (Physical); Waveguide string (Physical) |
+| Notes | MIDI note generator; Formula melody |
+| Filter | Low-pass filter; Loss filter (Physical); Strike position comb (Physical); Resonator (Physical); Modal bank (Physical); Allpass dispersion (Physical) |
+| Effect | Delay (Time); Fractional delay (Time); FDN reverb (Time); Waveshaper (Distortion); Frequency shifter (Pitch); FFT pitch shifter (Pitch, Spectral); Spectral processor (Spectral) |
+| Modulation | LFO modulator; ADSR envelope; Smoother |
+| Mixing | Gain; Modulated stereo gain (Stereo, Modulation); Mixer; Panner (Stereo); Mono to stereo (Stereo); Channel split (Stereo); Channel join (Stereo); Channel route (Stereo) |
+| Output | Audio Output; Audio Output (stereo) (Stereo) |
+
+#### VST3 plug-ins in the browser [STUDIO-MODULE-BROWSER-VST]
+
+Every plug-in has the **VST3** tag, and every built-in module has **Built-in**. A plug-in's type, extra tags and maker come from the plug-in itself: its VST3 sub-categories, such as `Instrument|Synth` or `Fx|Reverb`, and its vendor. `Instrument` becomes Sound source, `Fx` becomes Effect, and the remaining words become tags. Studio never guesses from the name. A plug-in that declares nothing has the type **Plug-in** and no maker.
+
+Today the scan keeps only a plug-in's class, name and bundle (`PluginClass` in [daw.td](../../../src/studio/daw.td)), so its maker and sub-categories must be added before plug-ins can be tagged or grouped by maker. That work is Osprey only: the C++ worker does not grow.
 
 ### Cables [STUDIO-ROUTING-CABLES]
 
@@ -16,11 +52,11 @@ Drag from an output socket to a compatible input socket to draw a cable, or clic
 
 ### VST3 plug-ins [STUDIO-ROUTING-VST]
 
-**File → Settings…** sets the VST3 folder. Perception Studio discovers plug-ins in the background at startup and whenever a new folder is saved. For now, each bundle runs in its own Perception Modular worker process. This is a **temporary workaround** until Studio hosts VST3 directly ([SYNTH-HOST-VST-TEMPORARY], [SYNTH-HOST-VST-INPROCESS]). Its instruments and effects appear in **Add component** as independent instances. A failed scan or descriptor is reported, never replaced with a fake success.
+**File → Settings…** sets the VST3 folder. Perception Studio discovers plug-ins in the background at startup and whenever a new folder is saved. For now, each bundle runs in its own Perception Modular worker process. This is a **temporary workaround** until Studio hosts VST3 directly ([SYNTH-HOST-VST-TEMPORARY], [SYNTH-HOST-VST-INPROCESS]). Its instruments and effects appear in the [module browser](#module-browser-studio-module-browser) as independent instances. A failed scan or descriptor is reported, never replaced with a fake success.
 
 ### Grain cloud [SYNTH-ADVANCED-GRAINS-INTEGRATION]
 
-**Add component → Grain cloud** adds an independent granular instrument whose card shows its real source waveform. It starts with a built-in 1,024-frame harmonic sample. With playback stopped, select the cloud, open **Patch controls** and choose **Load WAV sample**; **Use built-in harmonic sample** restores the original. The import accepts what `WaveImport.decode` accepts ([SYNTH-ADVANCED-GRAINS-PLAYBACK]), takes middle C (MIDI 60) as the root, and averages stereo to mono. A cancelled choice or failed import keeps the current source. Undo and Redo keep samples in patch history.
+**Add module → Grain cloud** adds an independent granular instrument whose card shows its real source waveform. It starts with a built-in 1,024-frame harmonic sample. With playback stopped, select the cloud, open **Patch controls** and choose **Load WAV sample**; **Use built-in harmonic sample** restores the original. The import accepts what `WaveImport.decode` accepts ([SYNTH-ADVANCED-GRAINS-PLAYBACK]), takes middle C (MIDI 60) as the root, and averages stereo to mono. A cancelled choice or failed import keeps the current source. Undo and Redo keep samples in patch history.
 
 Connect its stereo output to **Audio Output (stereo)**, or through **Modulated stereo gain** and compatible stereo effects. A patch plays through exactly one output, so the old mono output is removed when replacing the initial patch. **Patch controls** edits source position, playback rate, grain duration, per-grain gain, pan, onset interval and timing jitter. Timing fields are whole 48 kHz frame counts, and jitter must be less than the onset interval. Zero rate holds a position and a negative rate reverses. The default pool allows 16 overlapping grains and reports exhaustion explicitly.
 

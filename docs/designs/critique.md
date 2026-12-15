@@ -88,10 +88,9 @@ The user: the patch editor "mostly makes sense except for adding new modules. Th
 
 ### What to build
 
-1. One way in, **Add module**, in the main window and in patch windows. Remove *Add component*.
-2. One list with every module and installed plug-in, grouped as a musician thinks: Sound sources, Filters and tone, Effects, Modulation, Mixing and output. Typing filters it by name.
-3. Click a module to add it in view, beside the selected module and never on top of another. Drag it to put it somewhere exact. Either way it is selected, and one Undo removes it.
-4. Keep the list open so several can be added. Escape or *Add module* closes it.
+The user: "The flow of two drop downs to select the module makes no fucking sense. We need tag chips, name filter, grouping, sorting, including vsts!!!"
+
+Build the [module browser](../specs/studio/patch-editor.md#module-browser-studio-module-browser): one list of every module and plug-in, with a name filter, tag chips, grouping and sorting. The [plan](../plans/studio/studio.md#module-browser-studio-module-browser) has the steps.
 
 ## Modulation graph, ADSR and Follower [DESIGN-CRITIQUE-MODULATION]
 
