@@ -40,3 +40,15 @@ Updated 2026-12-07 (after PR #9, PR #15 / v0.3.0, `@osprey/signal-flow` e1.r6, `
 | A released proof kit. `synth-proofs` fetches the proof kernel's batch checker (`scripts/proof/proof-kernel.sh`) and `osprey-syntax` (`src/proofs/synth/reflect`) at the pinned tag: no release ships either. Tracked as osprey#501 | ospreylang | [SYNTH-DSP-PROOFS] with no source fetch |
 | Plain `osprey` / `osprey test` resolving `[dependencies]` natively across all sub-projects (today `src/studio` uses `osprey-pkg build`, while test/render/synth/osc sub-projects read laid `src/osprey/packages`) | ospreylang | retiring `scripts/osprey-packages.sh` and `scripts/packages/osprey.lock` |
 | Publishing `@osprey/osc` and `@osprey/synth` from CI (`.github/workflows/registry-release.yml`) | osprey-packages | external consumers depending on `@osprey/synth` and `@osprey/osc` |
+
+## Osprey 0.42 upgrade [REPO-SPLIT-OSPREY-042]
+
+Blocked until `osprey-native` releases a host built for Osprey 0.42.1. The newest release, v0.10.9, is for 0.39.2. Earlier upgrade work cannot build on 0.39.2, so it is kept as tags and all current work stays on one branch:
+
+- `parked/osprey-0.42-studio` (1bab7e0): Studio's source changes for 0.42. `osprey-native`'s CI checks out this commit, so keep the tag until that pin moves.
+- `parked/osprey-0.41-upgrade` (798c635): the earlier 0.41 attempt.
+
+- [ ] Bump `scripts/osprey-version` and the host and package pins together
+- [ ] Apply the source changes from `parked/osprey-0.42-studio`
+- [ ] Every project checks clean with `--warnings-as-errors`, and Studio's tests pass
+- [ ] Delete both tags once the upgrade is on `main` and `osprey-native` no longer pins 1bab7e0
