@@ -8,10 +8,23 @@ const SIGNATURES: &[(&str, &[Signature])] = &[
     ),
     ("DialMath", &[("moved", &["α", "α"], "α")]),
     (
+        "Ranges",
+        &[
+            ("within", &["α", "α", "α"], "Bool"),
+            ("finite", &["α"], "Bool"),
+            ("withinOrZero", &["α", "α", "α"], "Bool"),
+            ("audioRate", &["α"], "Bool"),
+        ],
+    ),
+    (
         "FitMath",
         &[
+            ("normalised", &["α", "α", "α"], "α"),
+            ("denormalised", &["α", "α", "α"], "α"),
             ("clip", &["α", "α", "α"], "α"),
             ("macroValue", &["α", "α", "α", "α"], "α"),
+            ("logarithmic", &["α", "α", "α"], "α"),
+            ("logarithmicControl", &["α", "α", "α"], "α"),
         ],
     ),
     (
