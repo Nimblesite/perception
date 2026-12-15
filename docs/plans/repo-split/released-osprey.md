@@ -43,7 +43,7 @@ Updated 2026-12-07 (after PR #9, PR #15 / v0.3.0, `@osprey/signal-flow` e1.r6, `
 
 ## Osprey 0.42 upgrade [REPO-SPLIT-OSPREY-042]
 
-Osprey 0.42.1 with `osprey-native` v0.10.12, whose kits serve 0.42.1 only. Move to 0.43 once `osprey-native` ships kits for it. CI installs the newest `osprey-native` from brew, so a new host release for another compiler breaks CI's macOS jobs until this repository moves too.
+Osprey 0.42.1 with `osprey-native` v0.10.12, whose kits serve 0.42.1 only. Move to 0.43 once `osprey-native` ships kits for it. CI installs `osprey-native` from brew at a pinned commit of the tap (`TAP_COMMIT` in `.github/workflows/ci.yml`), because a kit serves one compiler version: move that commit and `scripts/osprey-version` together.
 
 - [x] Bump `scripts/osprey-version`, `osprey-pkg` (v0.12.0) and the packages together: `native` r12, `graphics` r4, `json` r2, `signal-flow` r10. Re-lock with `osprey-pkg lock` in a copy of `scripts/packages`, and `osprey-pkg update` in `src/studio`
 - [x] Apply the source changes from `parked/osprey-0.42-studio`: arithmetic faults are caught with `try`, and `input` returns an `Option`

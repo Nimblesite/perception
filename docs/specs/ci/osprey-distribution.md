@@ -7,7 +7,7 @@ Perception is fully decoupled from the ospreylang and osprey-native repositories
 | What | The only legal channel | Why |
 |---|---|---|
 | **Osprey packages** (`@osprey/native`, `graphics`, `json`, `signal_flow`, `uitest` and any other) | The standard package manager: `osprey.toml` `[dependencies]`, resolved by `osprey-pkg` from `packages-api.ospreylang.dev` and locked by digest in `osprey.lock` [REPO-SPLIT-PACKAGES] | A package is Osprey source. Source is what the package manager is for. |
-| **Hosts** (FerroUI, and any other native host) | brew `nimblesite/tap/osprey-native` and scoop `osprey-native`: the launcher and the host kits it fetches from osprey-native's GitHub Release [REPO-SPLIT-HOSTS] | A host holds native binaries other than Osprey files, which the package registry refuses. |
+| **Hosts** (FerroUI, and any other native host) | brew `nimblesite/tap/osprey-native` and scoop `osprey-native`: the launcher and the host kits it fetches from osprey-native's GitHub Release. CI pins the tap commit whose osprey-native matches `scripts/osprey-version` [REPO-SPLIT-HOSTS] | A host holds native binaries other than Osprey files, which the package registry refuses. |
 | **The compiler and its runtimes** | brew `nimblesite/tap/osprey`, scoop `osprey`, the VS Code extension, or the Osprey GitHub release tarball, pinned by version and SHA-256 [REPO-SPLIT-COMPILER] | It is a native binary. |
 
 ## Banned
