@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # [CI-LINT] Every check of this checkout that is not the Osprey compiler's: any finding fails. Tools run
-# at pinned versions through uvx, so a laptop and CI agree byte for byte. Needs uv, node and deslop.
+# at pinned versions through uvx, so a laptop and CI agree byte for byte. Needs uv and node.
 # Usage: scripts/lint.sh (from anywhere).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -53,4 +53,5 @@ echo "==> JavaScript"
 for file in "${scripts[@]}"; do node --check "$file"; done
 
 echo "==> Duplication (.deslop.toml gate)"
-deslop . --nohtml --nojson --output target/deslop-report --log-to-console --log-level error --no-color
+[ "$(target/bin/deslop --version 2>/dev/null)" = "deslop $(sed -n 's/^version=//p' scripts/install-deslop.sh)" ] || scripts/install-deslop.sh target/bin
+target/bin/deslop . --nohtml --nojson --output target/deslop-report --log-to-console --log-level error --no-color

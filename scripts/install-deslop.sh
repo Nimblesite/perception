@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The deslop duplication gate scripts/lint.sh runs, at the release it pins, SHA-256 verified, into <dir> (on PATH in CI).
+# The deslop duplication gate scripts/lint.sh runs, at the release it pins, SHA-256 verified, into <dir>.
 # Usage: scripts/install-deslop.sh <dir>
 set -euo pipefail
 version=0.41.0
@@ -21,5 +21,4 @@ curl -sSfL --retry 3 -o "$tmp/$asset.sha256" "$url.sha256"
 tar -xzf "$tmp/$asset" -C "$tmp"
 mkdir -p "$dest"
 install -m 0755 "$(find "$tmp" -type f -name deslop | head -n 1)" "$dest/deslop"
-[ -z "${GITHUB_PATH:-}" ] || echo "$dest" >> "$GITHUB_PATH"
 "$dest/deslop" --version
