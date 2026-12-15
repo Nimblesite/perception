@@ -119,7 +119,8 @@ From the [design critique](../../designs/critique.md#decisions-design-critique-d
 - [ ] **Routing model**: a track's or bus's output feeds any number of inputs, each cable with its own level; cables into one input add; cycles are refused. Existing projects open with the same sound, their `bus` and `sends` read as cables [DESIGN-CRITIQUE-CABLES] [DAW-MIX-BUS-OUTPUT] [DAW-MIX-BUS-TAP].
 - [ ] **Routing canvas** in place of the Bus routing page, drawn and handled by the patch canvas's own code: tracks on the left, nested buses in columns, Master on the right, no cable behind a box, gain and meter on every box [DESIGN-CRITIQUE-CABLES].
 - [ ] **Cable gestures**: drag to connect, pull the plug to disconnect or move, drag the level on the cable, one Undo each. The send forms and the Group outputs dialog are deleted [DESIGN-CRITIQUE-CABLES].
-- [ ] **A second Audio Output** in a patch is a second, named output jack on its track [STUDIO-PATCH-OUTPUT].
+- [ ] **One patch per track, one output per patch** ([DAW-TERMS-PATCH]): built-in instruments (pluck, bow, bell, mallet, operator and the rest of `Instrument` in `daw.td`) become patches, and a track's internal outlet sends become cables between channels. Every song in `src/studio/tracks/` keeps its sound, compared by signal [DAW-TERMS].
+- [ ] **30 or more channels**: Timeline and the routing canvas stay readable and quick with 40 tracks and 8 buses, and work with 64 tracks. Goldens and a journey at each size [DAW-TERMS-SCALE].
 - [ ] **Sockets**: every input on the left edge of a card and every output on the right, modulation included; depth set at the destination [DESIGN-CRITIQUE-MODULATION].
 - [ ] **Instrument Edit**: one button opens the mapping beside the panel, and an unassigned control takes a parameter directly [STUDIO-INSTRUMENT-EDIT].
 

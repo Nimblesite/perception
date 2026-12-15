@@ -17,6 +17,41 @@
 - **Rendering** dumps Master's output to the export file. It plays nothing ([DAW-RENDER-MASTER]).
 - No track, note, bus or stem is ever played, rendered or exported on its own.
 
+## 🚨 CRITICAL: A TRACK IS NOT A CHANNEL [DAW-TERMS] 🚨
+
+These words mean exactly this in the app, the specs, the designs and the code. Never use one for another.
+
+- **Track ([DAW-TERMS-TRACK]).** A row on the Timeline, with notes. Tracks run **top to bottom**, and each track's roll runs **left to right** in time.
+- **Patch ([DAW-TERMS-PATCH]).** What makes a track's sound. **A track and a patch are one to one:** every track has exactly one patch, and every patch in a project belongs to exactly one track. The patch generates the sound on its track and sends the audio out of its one output.
+- **Channel ([DAW-TERMS-CHANNEL]).** **An audio stream.** Inside, one channel holds two signals, left and right, or more: stereo is one channel, not two. A track's output is a channel, a bus is a channel and Master is a channel.
+- **Bus ([DAW-TERMS-BUS]).** **A channel with no track.** It carries signal from one channel to another. It has no row on the Timeline, no notes and no patch. Buses are how signal is split and joined across tracks.
+
+```mermaid
+flowchart LR
+    subgraph Timeline["Timeline: tracks, top to bottom"]
+        T1["Track 1 = patch 1"]
+        T2["Track 2 = patch 2"]
+        T3["Track 3 = patch 3"]
+    end
+    T1 -- channel --> B1["Bus: no track"]
+    T2 -- channel --> B1
+    T2 -- channel --> B2["Bus: no track"]
+    B1 --> M["Master"]
+    B2 --> M
+    T3 -- channel --> M
+```
+
+Track 1 and track 2 are joined on the first bus. Track 2 is split between two buses.
+
+| Say | Never say |
+| --- | --- |
+| A song has 19 tracks and 3 buses, so 22 channels and Master | A song has 22 tracks |
+| A bus | A bus track |
+| The left and right of a channel | The two channels of a track |
+| Open the track's patch | Open one of the track's patches |
+
+**Songs get big ([DAW-TERMS-SCALE]).** Expect 30 or more channels. Every page that shows tracks, buses or cables must stay readable and quick with 40 tracks and 8 buses, and work at the engine's limit of 64 tracks.
+
 ## 🚨 CRITICAL: FERROUI ONLY, FROM RELEASED OSPREY BINARIES [DAW-HOST-FERROUI] 🚨
 
 - **Perception Studio and Perception Modular run on the FerroUI host only.** GPUI is banned: no GPUI host, no GPUI build, no GPUI test, no GPUI fallback.
@@ -47,12 +82,12 @@ Each screen serves one task: writing a part, hearing it, mixing it or routing it
 
 ## Infinitely modular [DAW-MODULAR]
 
-A patch holds any number of modules and cables, a track any patch, and a project any number of tracks, buses and sends. A bus can feed another bus.
+A patch holds any number of modules and cables, a track has exactly one patch ([DAW-TERMS-TRACK]), and a project has any number of tracks, buses and cables between them. A bus can feed another bus.
 
 - **A module has fixed ports ([DAW-MODULAR-PORTS]).** Each module has a fixed set of inputs (audio, MIDI, control) and a single audio output, plus MIDI or OSC outputs where it makes them. The number of modules and cables is unbounded; a module's ports are not.
 - **An output fans out by itself ([DAW-MODULAR-FANOUT]).** A single output can feed any number of inputs. The user drags cables from the same output to each input they want, and every one receives the same signal. Splitting a signal needs no Split module, no extra step and no loss of level.
 - **Only what reaches the Output sounds ([DAW-PATCH-HEARD]).** A patch can hold any number of modules, but none of them does anything until its audio is cabled, directly or through other modules, to the patch's Output. Unwired modules are silent and cost nothing.
-- **Every channel has the project's layout ([DAW-MODULAR-LAYOUT]).** Every audio channel (track, bus, Space and Master) carries as many physical audio channels as the project's layout sets: mono, stereo (the default), 5.1, 7.1 or any other. Changing the layout changes it everywhere. A feature is a module, a command or a store, never a special case in one screen.
+- **Every channel has the project's layout ([DAW-MODULAR-LAYOUT]).** Every channel ([DAW-TERMS-CHANNEL]: a track's output, a bus, Space or Master) holds as many signals as the project's layout sets: one for mono, two for stereo (the default), and more for 5.1, 7.1 or any other. Changing the layout changes it everywhere. A feature is a module, a command or a store, never a special case in one screen.
 
 ### The project is a graph [DAW-GRAPH]
 
@@ -220,7 +255,7 @@ The compressor and the limiter are modules the user adds to a track's patch, a b
 
 ## Buses and sidechain [DAW-MIX-BUS]
 
-A project declares buses next to its tracks ([daw.td](https://perceptionsynth.studio/): `Bus`, `Equaliser`, `Compressor`). A track with `bus` set sums into that bus instead of Master; an empty `bus` goes straight to Master. A track may only name a bus the song declares. The Output chooser in Timeline and Mix lists Master and every declared group. Creating a stereo group and assigning the track writes a single project edit. Empty names, Master and case-insensitive duplicates are refused.
+A bus is a channel with no track ([DAW-TERMS-BUS]). A project declares its buses beside its tracks ([daw.td](https://perceptionsynth.studio/): `Bus`, `Equaliser`, `Compressor`). A track with `bus` set sums into that bus instead of Master; an empty `bus` goes straight to Master. A track may only name a bus the song declares. The Output chooser in Timeline and Mix lists Master and every declared group. Creating a stereo group and assigning the track writes a single project edit. Empty names, Master and case-insensitive duplicates are refused.
 
 **Every path ends in Master ([DAW-MIX-MASTER]).** A track reaches Master directly, through any chain of groups ([DAW-MIX-BUS-OUTPUT]), through its Space send or through its patch's outlet sends ([DAW-MIX-BUS-TAP]). Master sums them all. No route ends anywhere else.
 
@@ -345,7 +380,7 @@ Not runnable yet: the journey drove FerroUI's Cargo source, which hosts from bre
 
 The [Timeline designs](../../designs/studio-timeline/README.md) propose more than this application ships. Only the parts with a clear use are in scope:
 
-- The current app includes the timeline and piano roll, one patch per track, main outputs, stereo groups, group sidechains and the independent Space send. Transport and project commands are available from the menu bar.
+- The current app includes the timeline and piano roll, one instrument per track (a patch, or a built-in instrument that is not yet a patch, against [DAW-TERMS-PATCH]), main outputs, stereo groups, group sidechains and the independent Space send. Transport and project commands are available from the menu bar.
 - Nested racks still require engine and editor support. A detached Timeline requires a second FerroUI window sharing the project session.
-- **Channels ([SYNTH-GRAPH-CHANNELS], [DAW-MODULAR-LAYOUT]):** every track, bus, Space and Master carries as many channels as the project's layout sets, stereo by default. Playing and rendering carry every channel from source to Master. Nothing folds a track to mono.
+- **Channels ([SYNTH-GRAPH-CHANNELS], [DAW-MODULAR-LAYOUT]):** every channel (a track's output, a bus, Space and Master) holds as many signals as the project's layout sets, stereo by default. Playing and rendering carry all of them from source to Master. Nothing folds a track to mono.
 - **Engine limits:** at most 64 tracks. Its limits are documented in the [daw README](https://perceptionsynth.studio/).

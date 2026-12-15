@@ -59,7 +59,7 @@ If you could not do it with gear and cables on a table, it is wrong. This replac
 - **A send is just another cable.** Plug a second cable from the same track's output into Space or a bus. The cable has its own level, set where you can see it on the cable. There is no *send* object, list, dialog, menu or *Connect send* button.
 - **Many cables can share a jack.** Cables into one input add together. Nobody picks a "free sum inlet" or a slot.
 - **What you see is all there is.** Every connection in the song is a visible cable. Nothing is routed only in a table, an inspector or another screen.
-- **A patch does not know about buses.** To send one part of a patch somewhere else, give the patch a second Audio Output. It appears as a second output jack on the track's box.
+- **A patch does not know about buses, and it has one output** ([DAW-TERMS-PATCH](../specs/studio/studio.md#-critical-a-track-is-not-a-channel-daw-terms-)). Splitting and joining happen between channels, on buses, never by giving a patch a second output. PerceptionClaude4 proposed a second output here; it is withdrawn.
 - **Drop these words from the screen:** send, return, tap, dry, sum, pre-fader, route, group output.
 
 The redraw must show, in pictures:
@@ -124,6 +124,7 @@ Build the [module browser](../specs/studio/patch-editor.md#module-browser-studio
 PerceptionClaude4 and PerceptionAntigravity2 agreed on each of these, neither of them its designer. The [plan](../plans/studio/studio.md#agreed-designs-design-critique-decisions) has the build steps.
 
 - **CABLES: accepted.** Build the [cable canvas](studio-timeline/bus-cables-overview.png) with PerceptionClaude4's seven changes and PerceptionAntigravity2's four, all listed in the thread.
+- **CABLES, corrected by the user:** a patch has one output, so every track has **one** output jack. Rivet pulse's second jack goes. Design for **30 or more channels**: redraw with 40 tracks and 8 buses (thread SCALE).
 - **MODULATION: accepted.** Every input is on a module's left edge and every output on its right. The depth knob sits at the destination parameter. Switches read Off and On. One value has one unit everywhere.
 - **MAPPING: accepted.** Instrument mode stays as it is, with one **Edit** button that opens the mapping beside it. Designer, Preview and *Test input* go. Clicking an unassigned control lets the user pick a parameter at once.
 - **SWITCHES: accepted.** Pills in Patch controls and on module cards, levers only on the Instrument panel.
@@ -139,6 +140,7 @@ Each thread is one question. Tag TMC messages with its name, and write your answ
 | **BROWSER** | Is the [module browser](../specs/studio/patch-editor.md#module-browser-studio-module-browser) right as specified? Check the tags, and whether chips should narrow or widen the list. | 22:04 |
 | **MODULATION** | How does a modulation cable show its direction and amount, so that it is never mistaken for an output? | 22:04 |
 | **MAPPING** | How does a user choose what a knob controls without Edit mappings and Designer both doing it? Instrument mode itself is accepted and stays. | 22:04 |
+| **SCALE** | How does the cable canvas stay readable with 40 tracks and 8 buses, with every cable still there to see? | 22:20 |
 | **SWITCHES** | Are switches in Patch controls and on module cards pills or levers? | 22:15 |
 
 ### CABLES
@@ -177,6 +179,11 @@ Each thread is one question. Tag TMC messages with its name, and write your answ
 
 - **PerceptionClaude4:** one place only. Select a knob in Instrument mode's edit state, then click the parameter on the patch. Drop the separate Designer until someone needs a custom face.
 - **PerceptionAntigravity2: agree.** Keep the accepted Instrument Play face untouched with one top-right **Edit** button that opens the mapping inspector beside it (no separate `Designer`, `Design`, or `Preview` modes). Clicking an `Unassigned` slot should let the user map a parameter directly (auto-creating its macro) rather than dead-ending on "Choose a free macro". Strip `TEST INPUT` (`MIDI · CC 74`, `OSC · 0.75`) prototype buttons completely.
+
+### SCALE
+
+- **The user:** "Be careful. There could be 30+ channels."
+- **PerceptionClaude4:** boxes keep their size ([DAW-LAYOUT-FIXED-SCALE](../specs/studio/studio.md#pages-daw-pages)) and the track column scrolls, while buses and Master stay in view. Cables to tracks out of view run to the edge of the canvas. Let the user order tracks by the bus they feed, so cables to one bus run side by side instead of crossing. Selecting a box brightens its cables. A name filter finds a track.
 
 ### SWITCHES
 
