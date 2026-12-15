@@ -11,9 +11,10 @@ mapfile -t python < <(tracked '*.py')
 mapfile -t native < <(tracked '*.c' '*.cpp' '*.h' '*.mm')
 mapfile -t scripts < <(tracked '*.mjs' ':!src/studio/website')
 
+# The guarantees judge needs a newer compiler than the pin: scripts/proof/guarantees.sh checks it with its own.
 echo "==> Every Osprey project is checked with warnings as errors (LINT_PROJECTS in scripts/make/perception.mk)"
 listed=" $(printf "include scripts/make/perception.mk\nlisted:\n\t@echo \$(LINT_PROJECTS)\n" | make -s -f - BIN=: listed) "
-unchecked=$(tracked '*osprey.toml' ':!scripts/packages' ':!src/studio/osprey.toml' | xargs -n1 dirname | while read -r project; do
+unchecked=$(tracked '*osprey.toml' ':!scripts/packages' ':!src/studio/osprey.toml' ':!src/proofs/guarantees/osprey.toml' | xargs -n1 dirname | while read -r project; do
   [[ "$listed" == *" $project "* ]] || echo "$project"
 done)
 [ -z "$unchecked" ] || { echo "never checked by perception-lint:"; echo "$unchecked"; exit 1; }

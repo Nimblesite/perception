@@ -24,14 +24,18 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 checker="$out/checker"
 digest=$(cat "$root"/src/proofs/guarantees/*.ospml "$kit"/src/osprey/examples/disciplines/bounded/src/*.ospml | cat - <("$OSPREY_BIN" --version) | shasum | cut -c1-40)
-if [ "$(cat "$checker.digest" 2>/dev/null)" != "$digest" ]; then
-    mkdir -p "$out"
-    cp -R "$kit/src/osprey/examples/disciplines/bounded/src" "$work/checker"
-    cp "$root"/src/proofs/guarantees/*.ospml "$work/checker/"
-    # The stock judge knows literals, bounded names and + - *; here it also knows the saturating builtins.
-    sed 's/^        "Block" => operand (Scopes::kept/        "Call" => Builtins::of (bounds, node)\n&/' "$kit/src/osprey/examples/disciplines/bounded/src/intervals.ospml" > "$work/checker/intervals.ospml"
-    grep -q 'Builtins::of' "$work/checker/intervals.ospml"
-    "$OSPREY_BIN" "$work/checker" --compile --quiet -o "$checker"
+# The checker's modules are laid where src/proofs/guarantees/osprey.toml finds them, so an editor resolves them too.
+# Its entry is ours, and its interval judge, which knows literals, bounded names and + - *, learns the saturating builtins.
+if [ ! -d "$out/bounded" ] || [ "$(cat "$checker.digest" 2>/dev/null)" != "$digest" ]; then
+    stock="$kit/src/osprey/examples/disciplines/bounded/src"
+    mkdir -p "$out/bounded"
+    for module in "$stock"/*.ospml; do
+        [ "${module##*/}" = main.ospml ] || cp "$module" "$out/bounded/"
+    done
+    sed 's/^        "Block" => operand (Scopes::kept/        "Call" => Builtins::of (bounds, node)\n&/' "$stock/intervals.ospml" > "$out/bounded/intervals.ospml"
+    grep -q 'Builtins::of' "$out/bounded/intervals.ospml"
+    "$OSPREY_BIN" --check --warnings-as-errors "$root/src/proofs/guarantees"
+    "$OSPREY_BIN" "$root/src/proofs/guarantees" --compile --quiet -o "$checker"
     echo "$digest" > "$checker.digest"
 fi
 
