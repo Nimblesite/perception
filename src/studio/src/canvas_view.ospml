@@ -1,0 +1,195 @@
+// [DAW-ZOOM-PAN-CONTROLS] [DAW-LAYOUT-FILL] The patch canvas is drawn at the user's zoom under fixed controls. Cards,
+// sockets and cables keep their own canvas units; this module alone turns canvas units into screen points and back.
+namespace synth
+
+import ui::Scenes
+
+(** The patch canvas's zoom, its pan and the controls for both. *)
+module CanvasView
+    least = 0.25
+
+    most = 2.0
+
+    // The canvas hangs from the header's lower edge, so zooming never slides the top row under the header.
+    origin = 66.0
+
+    (** A canvas position across the screen. *)
+    export screenX (editor, x: float) = x * editor.canvasZoom
+
+    (** A canvas position down the screen. *)
+    export screenY (editor, y: float) = origin + (y - origin) * editor.canvasZoom
+
+    (** The canvas position under a screen position across. *)
+    export canvasX (editor, x: float) = floatDiv (x, editor.canvasZoom)
+
+    (** The canvas position under a screen position down. *)
+    export canvasY (editor, y: float) = origin + floatDiv (y - origin, editor.canvasZoom)
+
+    measured (editor, name, otherwise) =
+        size = ui::Machines::number (editor.skin, name)
+        ui::Pick::either (size > 0.0, size, otherwise)
+
+    lesser (one: float, other) = ui::Pick::either (one < other, one, other)
+
+    (** The right edge of the canvas on screen. *)
+    export right editor = measured (editor, "viewWidth", ui::Pick::either (editor.detailsShown, 1212.0, 1536.0))
+
+    (** The bottom edge of the canvas on screen: the window's, or the legend's top once that shows. *)
+    export bottom editor = lesser (measured (editor, "viewHeight", 828.0), 789.0 + ui::Machines::number (editor.skin, "spareHeight"))
+
+    (** A canvas shape where it belongs on screen. A path is moved before it is scaled, so its shift is undone by its scale. *)
+    export shape (editor, primitive) =
+        k = editor.canvasZoom
+        lift = origin * (1.0 - k)
+        match primitive
+            ui::Rect x y w h angle colour depth => ui::Rect(x = x * k, y = y * k + lift, w = w * k, h = h * k, angle = angle, color = colour, depth = depth)
+            ui::Disc x y radius colour depth => ui::Disc(x = x * k, y = y * k + lift, radius = radius * k, color = colour, depth = depth)
+            ui::Strip points colour stroke depth => ui::Strip(points = mapList (daw::ArrangeMath::indices points, \i => (listGet points i ?: 0.0) * k + ui::Pick::either (i % 2 == 0, 0.0, lift)), color = colour, stroke = stroke * k, depth = depth)
+            ui::Sprite sprite x y w h angle colour depth => ui::Sprite(sprite = sprite, x = x * k, y = y * k + lift, w = w * k, h = h * k, angle = angle, color = colour, depth = depth)
+            ui::Glyphs words x y size colour depth => ui::Glyphs(glyphs = words, x = x * k, y = y * k + lift, size = size * k, color = colour, depth = depth)
+            ui::Lettering words x y size colour depth anchor weight => ui::Lettering(letters = words, x = x * k, y = y * k + lift, size = size * k, color = colour, depth = depth, anchor = anchor, weight = weight)
+            ui::Path steps outline paint x y scale depth => ui::Path(steps = steps, outline = thinned (outline, k), paint = paint, moveX = x, moveY = y + floatDiv (lift, k * scale), scale = scale * k, depth = depth)
+
+    thinned (outline, k) = match outline
+        ui::Fill => ui::Fill
+        ui::Line width dashes bevel => ui::Line(width = width * k, dashes = mapList (dashes, \dash => dash * k), bevel = bevel)
+
+    (** A canvas hit area where it belongs on screen. *)
+    export area (editor, a) = a(accessLeft = screenX (editor, a.accessLeft), accessTop = screenY (editor, a.accessTop), accessWidth = a.accessWidth * editor.canvasZoom, accessHeight = a.accessHeight * editor.canvasZoom)
+
+    // Half a card and its sockets, with a little air.
+    cardWide = 160.0
+
+    cardTall = 100.0
+
+    // The furthest saved position along each axis, or the nearest.
+    edge (editor, first, pick) = foldList (editor.graph.nodes, first, \(held, n) =>
+        at = EditorLayout::stored (editor, n.identity)
+        { x = pick (held.x, at.layoutX), y = pick (held.y, at.layoutY) })
+
+    far editor = edge (editor, { x = 0.0, y = 0.0 }, TableMath::larger)
+
+    (** How far the canvas can be panned each way: until the last card is where the first one starts, or wholly in view. *)
+    export limits editor =
+        last = far editor
+        wide = last.x + cardWide - canvasX (editor, right editor)
+        tall = last.y + cardTall - canvasY (editor, bottom editor)
+        { x = TableMath::larger (0.0, TableMath::larger (last.x - CanvasGeometry::gridX 0.0, wide)), y = TableMath::larger (0.0, TableMath::larger (last.y - CanvasGeometry::gridY 0.0, tall)) }
+
+    // The editor looking from `x`, `y`, as far as the canvas goes.
+    looking (editor, x, y) =
+        most = limits editor
+        editor(panX = FitMath::clip (x, 0.0, most.x), panY = FitMath::clip (y, 0.0, most.y))
+
+    (** The canvas at `zoom`, about the middle of the view. *)
+    export zoomedTo (editor, zoom) =
+        next = editor(canvasZoom = FitMath::clip (zoom, least, most))
+        midX = right editor / 2.0
+        midY = (origin + bottom editor) / 2.0
+        looking (next, editor.panX + canvasX (editor, midX) - canvasX (next, midX), editor.panY + canvasY (editor, midY) - canvasY (next, midY))
+
+    (** Every card and cable in view, never larger than life. *)
+    export fitted editor = match editor.graph.nodes
+        [] => editor(canvasZoom = 1.0, panX = 0.0, panY = 0.0)
+        _ =>
+            last = far editor
+            first = edge (editor, last, lesser)
+            from = looking (editor, first.x - cardWide, first.y - cardTall - origin)
+            wide = floatDiv (right editor, last.x + cardWide - from.panX)
+            tall = floatDiv (barTop editor - 8.0 - origin, last.y + cardTall - from.panY - origin)
+            zoomed = from(canvasZoom = FitMath::clip (lesser (wide, tall), least, 1.0))
+            looking (zoomed, from.panX, from.panY)
+
+    (** The canvas `factor` times closer; 0 fits the whole patch. *)
+    export zoomedBy (editor, factor) = ui::Pick::either (factor <= 0.0, fitted editor, zoomedTo (editor, editor.canvasZoom * factor))
+
+    (** The canvas panned just far enough to show a new card whole, clear of the panel choosing it docks. *)
+    export revealing (editor, identity) =
+        at = EditorLayout::position (editor, identity)
+        edgeX = canvasX (editor, right editor - ui::Pick::either (editor.detailsShown, 0.0, 320.0))
+        looking (editor, editor.panX + brought (at.layoutX, cardWide, 0.0, edgeX), editor.panY + brought (at.layoutY, cardTall, origin, canvasY (editor, barTop editor)))
+
+    // How far a card centred on `at` must move to lie between `first` and `last`.
+    brought (at, half, first, last) = ui::Pick::either (at + half > last, at + half - last, ui::Pick::either (at - half < first, at - half - first, 0.0))
+
+    (** An arrow key moves the view by a step the same size at every zoom. *)
+    export nudged (editor, key) =
+        by = floatDiv (40.0, editor.canvasZoom)
+        match key
+            "left" => looking (editor, editor.panX - by, editor.panY)
+            "right" => looking (editor, editor.panX + by, editor.panY)
+            "up" => looking (editor, editor.panX, editor.panY - by)
+            "down" => looking (editor, editor.panX, editor.panY + by)
+            _ => editor
+
+    // ---- the controls ----
+
+    barTop editor = bottom editor - 50.0
+
+    buttons editor =
+        left = right editor - 178.0
+        [{ label = "Zoom canvas out", words = "−", x = left, w = 32.0 }, { label = "Zoom level ${percent editor}", words = percent editor, x = left + 32.0, w = 54.0 }, { label = "Zoom canvas in", words = "+", x = left + 86.0, w = 32.0 }, { label = "Fit patch", words = "Fit", x = left + 118.0, w = 42.0 }]
+
+    percent editor = "${floatToInt (floor (editor.canvasZoom * 100.0 + 0.5)) ?: 100}%"
+
+    // A scrollbar: its track's start and length on screen, what the view shows and how far it can go in canvas units.
+    track (editor, vertical) = match vertical
+        false => { start = 16.0, length = right editor - 40.0, shown = canvasX (editor, right editor), room = (limits editor).x, pan = editor.panX }
+        true => { start = 74.0, length = barTop editor - 84.0, shown = canvasY (editor, bottom editor) - origin, room = (limits editor).y, pan = editor.panY }
+
+    thumb (editor, vertical) =
+        t = track (editor, vertical)
+        whole = t.shown + t.room
+        { from = t.start + t.length * floatDiv (t.pan, whole), long = t.length * floatDiv (t.shown, whole), per = floatDiv (whole, t.length), room = t.room }
+
+    scrollArea (editor, vertical) =
+        bar = thumb (editor, vertical)
+        place = match vertical
+            true => EditorView::accessible ("Pan canvas down", right editor - 15.0, bar.from, 14.0, bar.long, false)
+            false => EditorView::accessible ("Pan canvas across", bar.from, bottom editor - 13.0, bar.long, 12.0, false)
+        ui::Pick::either (bar.room > 0.0, [place(accessValue = ui::Pick::either (vertical, editor.panY, editor.panX), accessMax = bar.room)], [])
+
+    scrollShape a =
+        wide = a.accessWidth > a.accessHeight
+        x = a.accessLeft + ui::Pick::either (wide, 0.0, 5.0)
+        y = a.accessTop + ui::Pick::either (wide, 4.0, 0.0)
+        EditorView::rounded (x, y, ui::Pick::either (wide, a.accessWidth, 5.0), ui::Pick::either (wide, 5.0, a.accessHeight), 2.5, ui::Fill, SpriteArt::solid 5919878, 12)
+
+    (** [DAW-ACCESS] The zoom bar's four buttons, then a scrollbar for each way there is more to see. *)
+    export areas editor = ui::Lists::flatten [mapList (buttons editor, \b => EditorView::accessible (b.label, b.x, barTop editor, b.w, 30.0, false)), scrollArea (editor, false), scrollArea (editor, true)]
+
+    (** The zoom bar and scrollbars, at the same size whatever the zoom. *)
+    export shapes editor =
+        top = barTop editor
+        bars = listConcat (scrollArea (editor, false)) (scrollArea (editor, true))
+        plate = Header::plaque (right editor - 178.0, top, 160.0, 30.0, Scenes::rgb (41, 33, 63), 13)
+        ui::Lists::flatten [plate, mapList (buttons editor, \b => Scenes::lettering (b.words, b.x + b.w / 2.0, top + 7.0, 13.0, Scenes::rgb (240, 236, 255), 1, 500.0, 15)), mapList (bars, scrollShape)]
+
+    grabbed (editor, vertical, at) = editor(panning = ScrollHeld(vertical = vertical, fromPan = ui::Pick::either (vertical, editor.panY, editor.panX), fromAt = at))
+
+    (** The pointer over the controls: a button acts on the press and a scrollbar is held; anywhere else is an error. *)
+    export pointed (editor, x, y, down) = match listGet (areas editor) (EditorView::areaAt (areas editor, x, y))
+        Error _ => Error(message = "")
+        Success a => match down
+            false => Success(value = editor)
+            true => Success(value = controlled (editor, a.accessLabel, x, y))
+
+    controlled (editor, label, x, y) = match label
+        "Zoom canvas out" => zoomedBy (editor, 0.8)
+        "Zoom canvas in" => zoomedBy (editor, 1.25)
+        "Fit patch" => fitted editor
+        "Pan canvas across" => grabbed (editor, false, x)
+        "Pan canvas down" => grabbed (editor, true, y)
+        _ => zoomedTo (editor, 1.0)
+
+    scrolled (editor, vertical, fromPan, fromAt, x, y, down) =
+        held = editor(panning = ui::Pick::either (down, editor.panning, PanIdle))
+        to = fromPan + (ui::Pick::either (vertical, y, x) - fromAt) * (thumb (editor, vertical)).per
+        match CanvasGeometry::valid (x, y)
+            false => editor(panning = PanIdle)
+            true => looking (held, ui::Pick::either (vertical, editor.panX, to), ui::Pick::either (vertical, to, editor.panY))
+
+    (** The view following a held scrollbar or a drag of the empty canvas, until its release. *)
+    export panned (editor, x, y, down) = match editor.panning
+        ScrollHeld vertical fromPan fromAt => scrolled (editor, vertical, fromPan, fromAt, x, y, down)
+        _ => EditorLayout::panned (editor, canvasX (editor, x), canvasY (editor, y), down)

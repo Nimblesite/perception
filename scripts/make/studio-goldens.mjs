@@ -93,6 +93,8 @@ try {
   runJourney(resolve(root, 'src/studio/self-test.json'), shots);
   // [STUDIO-INSTRUMENT-MODES] The starter patch played as an instrument: a knob turned, undone, and back to the patch (5 shots).
   runJourney(resolve(root, 'src/studio/goldens/journeys/instrument-mode.json'), shots);
+  // [STUDIO-ROUTING-EDITOR] [DAW-ZOOM-PAN-CONTROLS] A module added, zoomed and fitted in a track's own patch window (5 shots).
+  runJourney(resolve(root, 'src/studio/goldens/journeys/patch-window.json'), shots, ['--song', stagedSong('codex-version.json')]);
   // 2. Full multi-page Studio journey on codex-version (Timeline, Patch, Mix, live edits, dialogs, keymaps).
   runJourney(resolve(root, 'src/studio/goldens/journeys/studio-pages.json'), shots, ['--song', stagedSong('codex-version.json')]);
   // 3. Every remaining hand-written song across Timeline, Track patch and Bus routing (+ Patch sends on silt-relay).

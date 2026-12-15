@@ -68,14 +68,15 @@ The project is one graph of cables and a patch is a subgraph of it: tracks, buse
 - [x] **Hard rule ([DAW-LAYOUT-FIXED-SCALE]): resizing the window never resizes the controls**; `pageZoom = -1.0` keeps 1:1 fixed scale across Timeline, Mix, Header, RoutingPicker and Patch (`0d2015c`, verified in `src/studio/test/responsive_fill.ospml` and headless FerroUI PNGs at `1152x756`, `1440x940` and `1920x1080`).
 - [x] **Resizing never changes the zoom**: one scene unit is one point at 100% zoom on every page (`SongLayout`), every page laid out from the viewport's width and height instead of 1440 × 940; only the user's zoom commands change the scale (`0d2015c`).
 - [x] **Song pages use the whole window**: the Timeline and Bus routing pages lay out to the region's real width and height via `SongLayout` (dynamic lane count, taller piano roll, responsive Signal flow grid and bottom-pinned Bus Inspector) (`0d2015c`, `src/studio/test/responsive_fill.ospml`).
-- [ ] **The patch canvas pans and zooms**: drag on empty canvas or two-finger scroll pans, pinch or Cmd-wheel zooms, Zoom to Fit shows the whole patch; needs the wheel and pinch events the host does not send yet.
-- [ ] **Visible zoom and pan controls ([DAW-ZOOM-PAN-CONTROLS])**. The patch canvas, the Timeline lanes and the piano roll each need:
+- [ ] **Wheel and pinch on the patch canvas**: two-finger scroll pans, pinch or Cmd-wheel zooms; needs the wheel and pinch events the host does not send yet. Dragging empty canvas, the arrow keys, the zoom bar and the scrollbars are built (`CanvasView`).
+- [x] **Visible zoom and pan controls on the patch canvas ([DAW-ZOOM-PAN-CONTROLS])**: zoom bar (−, percentage, +, Fit) and scrollbars on both axes, in the main window and in patch windows. A patch opens at 80%. Journey: `src/studio/test/canvas_zoom.ospml`.
+- [ ] **Visible zoom and pan controls on the Timeline lanes and the piano roll ([DAW-ZOOM-PAN-CONTROLS])**. Each needs:
   - an on-surface zoom bar: −, the zoom percentage, + and Fit;
   - scrollbars on both axes;
   - panning by dragging empty canvas;
   - the zoom kept per project and per patch.
 
-  None of this exists today: the Airlock hatch patch window of 2026-12-08 cuts its modules off at the right edge with no way to reach them. A journey test must zoom, fit and pan each surface with the controls alone and assert that the modules and notes that were off-screen come into view.
+  The patch canvas's zoom is not kept per patch yet either. A journey test must zoom, fit and pan each surface with the controls alone and assert that the notes that were off-screen come into view.
 - [ ] **Lists and lanes scroll**: lanes one row at a time with the wheel (the scrollbar already does), and the track list, lanes and the Routing page's track column scroll with the wheel when they hold more rows than fit.
 - [ ] **Timeline zoom**: pinch, Cmd-wheel, Zoom to Selection, dragging the song strip's frame, row height with Alt, the piano roll's own zoom, zoom kept per project (Zoom In, Out and Fit with keys in all three keymaps are built) [DAW-TIMELINE-ZOOM].
 - [ ] A journey test at three window shapes (wide, square, tall) asserts each page's body reaches the bottom of its region and a module dragged to the bottom edge lands there.
@@ -105,7 +106,7 @@ Four host-free journeys failed independently ([screenshots and review](../../des
 
 Spec: [module browser](../../specs/studio/patch-editor.md#module-browser-studio-module-browser). The user has rejected choosing a module through two menus. Owner of the first item: PerceptionClaude1.
 
-- [ ] **One list of every module**: *Add component* and *Module* are gone, all 37 built-in modules and the scanned plug-ins are in one list in the main window and in patch windows, and each added module is selected, on screen and clear of the others. Journey: `src/studio/test/add_module.ospml` [STUDIO-MODULE-BROWSER-ALL] [STUDIO-MODULE-BROWSER-ADD].
+- [x] **One list of every module**: *Add component* and *Module* are gone, all 37 built-in modules and the scanned plug-ins are in one list in the main window and in patch windows, and each added module is selected, on screen and clear of the others. Journey: `src/studio/test/add_module.ospml` [STUDIO-MODULE-BROWSER-ALL] [STUDIO-MODULE-BROWSER-ADD].
 - [x] **Types and tags** for every built-in module in one table in code, and a test that every module the patch can add has a type (`ModuleBrowser`, journey `src/studio/test/module_browser.ospml`) [STUDIO-MODULE-BROWSER-TAGSET].
 - [x] **What the browser shows** for any words, chips, grouping, sorting and recent modules, with each chip's count, over built-in modules and plug-ins: `ModuleBrowser::groups`, `chips`, `toggled` and `used` [STUDIO-MODULE-BROWSER-FILTER] [STUDIO-MODULE-BROWSER-TAGS] [STUDIO-MODULE-BROWSER-GROUP] [STUDIO-MODULE-BROWSER-SORT].
 - [ ] **On screen: name filter and tag chips**, with counts, disabled chips, Clear and the empty result. Journey: several words, chips alone and together, and both at once, over built-in modules and plug-ins [STUDIO-MODULE-BROWSER-FILTER] [STUDIO-MODULE-BROWSER-TAGS].
