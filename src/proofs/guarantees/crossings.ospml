@@ -1,0 +1,57 @@
+namespace bounded
+
+
+(** The calls one module makes to the bounded functions of the others. *)
+module Crossings
+    (** What the calls so far proved, left to run time, and broke. *)
+    export type Tally =
+        proved : int
+        open : int
+        problems : List<string>
+
+    // One argument on its way into a bounded parameter of another module.
+    type Passed =
+        param : string
+        bound : Words::Bound
+        node : Words::Node
+
+    (** A tally of no calls. *)
+    export none () = Tally(proved = 0, open = 0, problems = [])
+
+    (** `tally` with every call `source` makes into another module of `sources`. *)
+    export of (sources, tally, source) = walk (sources, source, Sites::outside (), source.request.tree, tally)
+
+    walk (sources, source, caller, node, tally) =
+        owner = match node.kind
+            "Function" => Sites::owner (source.readings.definitions, node, caller)
+            _ => caller
+        foldList (node.parts, called (sources, source, owner, node, tally), \(seen, part) => foldList (part.nodes, seen, \(gathered, child) => walk (sources, source, owner, child, gathered)))
+
+    called (sources, source, caller, node, tally) = match node.kind
+        "Call" => match Tree::under (node, "function")
+            [target] => reached (sources, source, caller, node, Paths::segments (Tree::under (target, "_0")), tally)
+            _ => tally
+        _ => tally
+
+    reached (sources, source, caller, node, path, tally) = match definitions (sources, path)
+        [callee, ..._] => foldList (paired (callee, callee.header.params, Tree::under (node, "arguments")), tally, \(seen, pair) => argument (source, caller, path, pair, seen))
+        [] => tally
+
+    definitions (sources, path) = match filterList (sources, \other => other.name == Paths::owner path)
+        [found, ..._] => filterList (found.readings.definitions, \definition => definition.header.name == Paths::last path && !isEmpty definition.bounds)
+        [] => []
+
+    // Each bounded parameter beside the argument the call gives it.
+    paired (callee, params, given) = match params
+        [] => []
+        [param, ...rest] => match given
+            [] => []
+            [node, ...others] => match mapGet (callee.bounds, param)
+                Success bound => listPrepend (paired (callee, rest, others), Passed(param = param, bound = bound, node = node))
+                Error _ => paired (callee, rest, others)
+
+    argument (source, caller, path, pair, tally) = match Intervals::at (caller.bounds, pair.node)
+        Words::Unknown => tally(open = satAdd (tally.open, 1))
+        Words::Known actual => match Bounds::covers (pair.bound, actual)
+            true => tally(proved = satAdd (tally.proved, 1))
+            false => tally(problems = listAppend (tally.problems, "${source.request.path}:${toString caller.line}: bounded/out-of-range: `${caller.header.name}` passes ${Bounds::written actual} as `${pair.param}` to `${join (path, "::")}`, outside ${Bounds::written pair.bound}"))

@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# [SYNTH-GUARANTEES] Every `// @bound p in lo..hi` promise in src/synth/src holds for every call the checker can
+# bound: inside a module an unbounded argument is refused, and a call between modules may not leave the range. The
+# judge is ospreylang's `bounded` discipline, whose interval arithmetic is proved in Lean; it is not in the registry
+# yet, so its files alone are fetched at a pinned tag, like the proof kernel. The promises and the proved calls only
+# ever rise: both floors are in src/proofs/guarantees/floor. A planted call outside its range must be refused.
+# Usage: OSPREY_BIN=<osprey> scripts/proof/guarantees.sh [module.ospml ...]. Modules given: judge those, with no floor.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd)
+: "${OSPREY_BIN:?the released compiler}"
+tag=v0.42.0
+kit="$HOME/.cache/perception/bounded/$tag"
+out="$root/target/proof/guarantees"
+if [ ! -f "$kit/.fetched" ]; then
+    mkdir -p "$kit"
+    git -C "$kit" init --quiet
+    git -C "$kit" sparse-checkout set --no-cone /src/osprey/examples/disciplines/bounded/src/
+    git -C "$kit" fetch --quiet --depth 1 --filter=blob:none https://github.com/Nimblesite/osprey.git "refs/tags/$tag"
+    GIT_LFS_SKIP_SMUDGE=1 git -C "$kit" -c advice.detachedHead=false checkout --quiet --force FETCH_HEAD
+    touch "$kit/.fetched"
+fi
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+checker="$out/checker"
+digest=$(cat "$root"/src/proofs/guarantees/*.ospml "$kit"/src/osprey/examples/disciplines/bounded/src/*.ospml | cat - <("$OSPREY_BIN" --version) | shasum | cut -c1-40)
+if [ "$(cat "$checker.digest" 2>/dev/null)" != "$digest" ]; then
+    mkdir -p "$out"
+    cp -R "$kit/src/osprey/examples/disciplines/bounded/src" "$work/checker"
+    cp "$root"/src/proofs/guarantees/*.ospml "$work/checker/"
+    "$OSPREY_BIN" "$work/checker" --compile --quiet -o "$checker"
+    echo "$digest" > "$checker.digest"
+fi
+
+# One JSON line per module: its path, its source and the syntax tree the compiler parses from it.
+request() {
+    "$OSPREY_BIN" "$1" --ast-json > "$work/ast.json"
+    jq -cn --arg path "${1#"$root"/}" --rawfile source "$1" --slurpfile ast "$work/ast.json" '{path: $path, source: $source, ast: $ast[0]}'
+}
+
+modules=("$@")
+[ $# -gt 0 ] || modules=("$root"/src/synth/src/*.ospml)
+for module in "${modules[@]}"; do request "$module"; done > "$work/modules.jsonl"
+"$checker" < "$work/modules.jsonl" | tee "$work/verdict"
+grep -q '^GUARANTEES .* broken=0$' "$work/verdict" || { echo "guarantees: a promise is broken" >&2; exit 1; }
+[ $# -eq 0 ] || exit 0
+
+figure() { sed -n "s/^GUARANTEES.* $1=\([0-9]*\).*/\1/p" "$work/verdict"; }
+while read -r name floor; do
+    [ "$(figure "$name")" -ge "$floor" ] || { echo "guarantees: $name fell below $floor" >&2; exit 1; }
+done < "$root/src/proofs/guarantees/floor"
+
+# The gate must be able to fail: 129 equal steps is outside `steps in 1..128`.
+sed 's/=> equalDivision (12,/=> equalDivision (129,/' "$root/src/synth/src/microtonal_tunings.ospml" > "$work/mutant.ospml"
+request "$work/mutant.ospml" | "$checker" > "$work/mutant"
+grep -q 'bounded/out-of-range: argument .steps. to .equalDivision. is in \[129, 129\]' "$work/mutant" || { echo "guarantees: accepted a call outside its range" >&2; exit 1; }
+echo "REJECT equalDivision (129, 1200.0)"

@@ -110,6 +110,12 @@ SYNTHESIS_THEOREMS := weightedOverlapAdd travelingWavePropagation additivePeriod
 SYNTHESIS_THEOREMS += allpassMagnitude allpassRecurrence antiderivativeAverage antiderivativeOffset antiderivativeConstantCurve hannQuarterEnergy hannEighthEnergy
 SYNTHESIS_THEOREMS += radixTwoSplit radixTwoUpper realBinConjugate binAdditive binHomogeneous
 SYNTHESIS_THEOREMS += accumulatedPhaseDrift blockPhaseDrift accumulatorClosedForm blockPartitionExact blockLoopIsScan delayLineBlock shiftLineBlock chunkedTapExact anchoredRampPartition rampRunSplit waveguideHistoryTap stereoPacketSplit stereoFrameAt balancedMasterTail
+## guarantees: [SYNTH-GUARANTEES] Every `// @bound p in lo..hi` promise in src/synth/src holds for every call the
+##             checker can bound, inside a module and between modules; promises and proved calls only rise. Needs jq.
+.PHONY: guarantees
+guarantees:
+	OSPREY_BIN="$(abspath $(BIN))" bash scripts/proof/guarantees.sh
+
 ## ir-lean-proofs: [IR-LEAN] [SYNTH-RENDER-BLOCK] Theorems about the LLVM IR the released compiler emits for
 ##                  Renderer::sooner, through Osprey's IR to Lean, replayed in Osprey's proof kernel (gc, arc, wasm,
 ##                  no axioms); a mutated binary must lose its theorem. Needs Lean (elan), LLVM's MLIR tools and node.
