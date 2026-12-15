@@ -154,8 +154,11 @@ const SIGNATURES: &[(&str, &[Signature])] = &[
     (
         "PhaseMath",
         &[
+            ("carrier", &["α"], "α"),
             ("window", &["α"], "α"),
             ("windowedPhase", &["α", "α", "α"], "α"),
+            ("modulated", &["α", "α", "α", "α", "α", "α"], "α"),
+            ("instantaneous", &["α", "α", "α"], "α"),
         ],
     ),
     (
@@ -166,7 +169,21 @@ const SIGNATURES: &[(&str, &[Signature])] = &[
             ("shaped", &["PhaseShape α", "α"], "α"),
         ],
     ),
-    ("GrainMath", &[("asr", &["α", "α", "α", "α"], "α")]),
+    (
+        "GrainMath",
+        &[
+            ("leftGain", &["α"], "α"),
+            ("rightGain", &["α"], "α"),
+            ("asr", &["α", "α", "α", "α"], "α"),
+            ("weighted", &["α", "α", "α"], "α"),
+            ("placed", &["α", "α"], "α"),
+            ("summed", &["α", "α"], "α"),
+            ("density", &["α", "α"], "α"),
+            ("uniform", &["α", "α", "α"], "α"),
+            ("spreadLow", &["α", "α", "α"], "α"),
+            ("spreadHigh", &["α", "α", "α"], "α"),
+        ],
+    ),
     (
         "GrainWindows",
         &[
