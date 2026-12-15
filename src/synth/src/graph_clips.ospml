@@ -92,10 +92,12 @@ module GraphClips
             ChannelMemory states => match n.processor
                 Granular _ _ _ => false
                 Adsr => false
-                Oscillator => !MidiOscillators::connected (graph, n) && length states == 1 && Seek::count (states, \saved => saved.identity == n.identity) == 1
+                Oscillator => !MidiOscillators::connected (graph, n) && ownedStates (states, n.identity, 1)
                 _ => match ClipLayouts::channels n
                     Error _ => false
-                    Success count => stateful n && length states == count && Seek::count (states, \saved => saved.identity == n.identity) == count
+                    Success count => stateful n && ownedStates (states, n.identity, count)
+
+    ownedStates (states, identity, count) = length states == count && Seek::count (states, \saved => saved.identity == identity) == count
 
     clipsAt (clips, identity) = Seek::count (clips, \clip => clip.clipNode == identity)
 
@@ -121,9 +123,11 @@ module GraphClips
             false => Error(message = MissingResource(detail = missing))
         _ => Error(message = IncompatibleLayout(detail = duplicate))
 
+    wrongMemory kind = Error(message = IncompatibleLayout(detail = "The ${kind} has incompatible DSP memory."))
+
     channelMemory memory = match memory
         ChannelMemory states => Success(value = states)
-        _ => Error(message = IncompatibleLayout(detail = "The component has incompatible DSP memory."))
+        _ => wrongMemory "component"
 
     kernels (held, n, channels) =
         prepare = \() => Success(value = mapList (toList (range (0, channels)), \_ => RenderInputs::initialState n))
@@ -138,51 +142,36 @@ module GraphClips
         Outcomes::carried (ClipKernels::packed (slices, frames), \packed =>
             emitted (plan, clips, stored (held, n, ChannelMemory(channels = saved)), frames, n, channels, packed.kernelSamples, [], remaining, useSnap, snap))
 
-    processed (plan, clips, held, frames, n, channels, remaining, useSnap, snap) = match kernels (held, n, channels)
-        Error why => Error(message = why)
-        Success saved => match isLooped (plan, n)
+    processed (plan, clips, held, frames, n, channels, remaining, useSnap, snap) =
+        use saved <- Outcomes::carried (kernels (held, n, channels))
+        match isLooped (plan, n)
             true => loopedDelay (plan, clips, held, frames, n, channels, saved, remaining, useSnap, snap)
-            false => match runKernel (plan, held.graphRate, clips, n, frames, saved, useSnap, snap)
-                Error why => Error(message = why)
-                Success rendered =>
-                    nextHeld = stored (held, n, ChannelMemory(channels = rendered.heldKernel))
-                    emitted (plan, clips, nextHeld, frames, n, channels, rendered.kernelSamples, [], remaining, useSnap, snap)
+            false =>
+                use rendered <- Outcomes::carried (runKernel (plan, held.graphRate, clips, n, frames, saved, useSnap, snap))
+                emitted (plan, clips, stored (held, n, ChannelMemory(channels = rendered.heldKernel)), frames, n, channels, rendered.kernelSamples, [], remaining, useSnap, snap)
 
     grainMemory memory = match memory
         GrainMemory cloud => Success(value = cloud)
-        _ => Error(message = IncompatibleLayout(detail = "The grain cloud has incompatible DSP memory."))
+        _ => wrongMemory "grain cloud"
 
-    grainState (held, n) =
-        resumeState (held, n.identity, grainMemory, \() => GrainGraph::prepare n, "A continuing graph lost its grain-cloud state.", "A grain cloud has duplicate DSP memory.")
-
-    granular (plan, clips, held, frames, n, remaining, useSnap, snap) = match grainState (held, n)
-        Error why => Error(message = why)
-        Success cloud => match GrainGraph::block (n, cloud, frames)
-            Error why => Error(message = why)
-            Success rendered => match GrainGraph::interleaved rendered
-                Error why => Error(message = why)
-                Success samples =>
-                    nextHeld = stored (held, n, GrainMemory(cloud = rendered.next))
-                    emitted (plan, clips, nextHeld, frames, n, 2, samples, [], remaining, useSnap, snap)
+    granular (plan, clips, held, frames, n, remaining, useSnap, snap) =
+        use cloud <- Outcomes::carried (resumeState (held, n.identity, grainMemory, \() => GrainGraph::prepare n, "A continuing graph lost its grain-cloud state.", "A grain cloud has duplicate DSP memory."))
+        use rendered <- Outcomes::carried (GrainGraph::block (n, cloud, frames))
+        use samples <- Outcomes::carried (GrainGraph::interleaved rendered)
+        emitted (plan, clips, stored (held, n, GrainMemory(cloud = rendered.next)), frames, n, 2, samples, [], remaining, useSnap, snap)
 
     midiMemory memory = match memory
         MidiMemory voice => Success(value = voice)
-        _ => Error(message = IncompatibleLayout(detail = "The MIDI oscillator has incompatible DSP memory."))
+        _ => wrongMemory "MIDI oscillator"
 
-    midiState (held, n) =
-        resumeState (held, n.identity, midiMemory, \() => Success(value = MidiOscillators::initial n), "A continuing MIDI oscillator lost its voice state.", "A MIDI oscillator has duplicate DSP memory.")
-
-    midi (plan, clips, held, frames, n, remaining, useSnap, snap) = match midiState (held, n)
-        Error why => Error(message = why)
-        Success voice => match MidiOscillators::block (plan, held.graphRate, clips, n, voice, frames)
-            Error why => Error(message = why)
-            Success rendered =>
-                next = stored (held, n, MidiMemory(voice = rendered.heldKernel))
-                emitted (plan, clips, next, frames, n, 1, rendered.kernelSamples, [], remaining, useSnap, snap)
+    midi (plan, clips, held, frames, n, remaining, useSnap, snap) =
+        use voice <- Outcomes::carried (resumeState (held, n.identity, midiMemory, \() => Success(value = MidiOscillators::initial n), "A continuing MIDI oscillator lost its voice state.", "A MIDI oscillator has duplicate DSP memory."))
+        use rendered <- Outcomes::carried (MidiOscillators::block (plan, held.graphRate, clips, n, voice, frames))
+        emitted (plan, clips, stored (held, n, MidiMemory(voice = rendered.heldKernel)), frames, n, 1, rendered.kernelSamples, [], remaining, useSnap, snap)
 
     gateMemory memory = match memory
         EnvelopeMemory gate => Success(value = gate)
-        _ => Error(message = IncompatibleLayout(detail = "The envelope has incompatible DSP memory."))
+        _ => wrongMemory "envelope"
 
     // [DAW-MODULATORS] An envelope keeps its stage, level and held note between blocks.
     envelope (plan, clips, held, frames, n, remaining, useSnap, snap) =
@@ -190,17 +179,19 @@ module GraphClips
         use rendered <- Outcomes::carried (EnvelopeModules::block (plan.graph, held.graphRate, clips, n, gate, frames))
         emitted (plan, clips, stored (held, n, EnvelopeMemory(gate = rendered.heldKernel)), frames, n, 1, rendered.kernelSamples, [], remaining, useSnap, snap)
 
+    routedZero (graph, clips, n, next) = Outcomes::carried (ClipInputs::routed (graph, clips, n.identity, 0), next)
+
     // [SYNTH-ADVANCED-CORE-PORTS] Explicit stereo-to-mono adapter: the documented (left + right) / 2 downmix.
-    downmixed (graph, clips, n) = match ClipInputs::routed (graph, clips, n.identity, 0)
-        Error why => Error(message = why)
-        Success clip => match clip.clipChannels == 2
+    downmixed (graph, clips, n) =
+        use clip <- routedZero (graph, clips, n)
+        match clip.clipChannels == 2
             false => Error(message = IncompatibleLayout(detail = "Stereo-to-mono requires two audio channels."))
             true => Success(value = ClipKernels::downmixPairs clip.clipSamples)
 
     // [SYNTH-GRAPH-CHANNELS] Split's one interleaved clip serves every outlet: an outlet indexes its channel.
-    splitClip (graph, clips, n) = match ClipInputs::routed (graph, clips, n.identity, 0)
-        Error why => Error(message = why)
-        Success clip => match clip.clipChannels == length n.outputs
+    splitClip (graph, clips, n) =
+        use clip <- routedZero (graph, clips, n)
+        match clip.clipChannels == length n.outputs
             false => Error(message = IncompatibleLayout(detail = "Split outlets must match the input layout."))
             true => Success(value = clip.clipSamples)
 
@@ -215,9 +206,9 @@ module GraphClips
         Success clip => listGet clip.clipSamples (intDiv k width) ?: 0.0
 
     (** Interleave N one-channel inputs into one N-channel clip, in inlet order. *)
-    joined (graph, clips, n) = match joinedInlets (graph, clips, n)
-        Error why => Error(message = why)
-        Success sources => match sources
+    joined (graph, clips, n) =
+        use sources <- Outcomes::carried (joinedInlets (graph, clips, n))
+        match sources
             [] => Error(message = InvalidConfiguration(detail = "A join needs at least one input."))
             [first, ..._] => match Seek::count (sources, \clip => clip.clipChannels == 1 && length clip.clipSamples == length first.clipSamples) == length sources
                 false => Error(message = IncompatibleLayout(detail = "Join inputs need one channel each and equal sample counts."))
@@ -230,9 +221,9 @@ module GraphClips
             false => listGet clip.clipSamples (satAdd (satMul (intDiv k width) clip.clipChannels) entry) ?: 0.0
 
     (** Copy each mapped input channel (or silence) per frame; the map length fixes the output width. *)
-    routing (graph, clips, n, entries) = match ClipInputs::routed (graph, clips, n.identity, 0)
-        Error why => Error(message = why)
-        Success clip => match Seek::count (entries, \e => e < clip.clipChannels) == length entries
+    routing (graph, clips, n, entries) =
+        use clip <- routedZero (graph, clips, n)
+        match Seek::count (entries, \e => e < clip.clipChannels) == length entries
             false => Error(message = Outcomes::indexOutOfBounds)
             true => Success(value = toList (map (range (0, satMul (intDiv (length clip.clipSamples) clip.clipChannels) (length entries)), \k => routeAt (clip, entries, length entries, k))))
 
@@ -247,32 +238,36 @@ module GraphClips
             false => Error(message = InvalidConfiguration(detail = "Pan must be between -1 and 1."))
             true =>
                 gains = mapList (toList (range (0, channels)), \lane => WaveMath::panGain (toFloat channels, toFloat lane, pan.initial))
-                Outcomes::carried (ClipInputs::routed (graph, clips, n.identity, 0), \input => Success(value = pannedSamples (input.clipSamples, gains))))
+                routedZero (graph, clips, n, \input => Success(value = pannedSamples (input.clipSamples, gains))))
 
-    stereoCopied (graph, clips, n) = Outcomes::carried (ClipInputs::routed (graph, clips, n.identity, 0), \clip => Success(value = ClipKernels::stereoScale (clip.clipSamples, 1.0, 1.0)))
+    stereoCopied (graph, clips, n) = routedZero (graph, clips, n, \clip => Success(value = ClipKernels::stereoScale (clip.clipSamples, 1.0, 1.0)))
 
-    routed (plan, clips, held, frames, n, channels, remaining, useSnap, snap) = match n.processor
-        Stereo => copied (plan, clips, held, frames, n, channels, remaining, useSnap, snap, stereoCopied (plan.graph, clips, n))
-        Panner => copied (plan, clips, held, frames, n, channels, remaining, useSnap, snap, panned (plan.graph, clips, n, channels))
-        Split => copied (plan, clips, held, frames, n, channels, remaining, useSnap, snap, splitClip (plan.graph, clips, n))
-        Join => copied (plan, clips, held, frames, n, channels, remaining, useSnap, snap, joined (plan.graph, clips, n))
-        Route entries => copied (plan, clips, held, frames, n, channels, remaining, useSnap, snap, routing (plan.graph, clips, n, entries))
-        Downmix => copied (plan, clips, held, frames, n, channels, remaining, useSnap, snap, downmixed (plan.graph, clips, n))
-        Sink => Outcomes::carried (ClipInputs::routed (plan.graph, clips, n.identity, 0), \clip => emitted (plan, clips, held, frames, n, channels, clip.clipSamples, [], remaining, useSnap, snap))
-        _ => processed (plan, clips, held, frames, n, channels, remaining, useSnap, snap)
+    routed (plan, clips, held, frames, n, channels, remaining, useSnap, snap) =
+        emit = \outcome => copied (plan, clips, held, frames, n, channels, remaining, useSnap, snap, outcome)
+        match n.processor
+            Stereo => emit (stereoCopied (plan.graph, clips, n))
+            Panner => emit (panned (plan.graph, clips, n, channels))
+            Split => emit (splitClip (plan.graph, clips, n))
+            Join => emit (joined (plan.graph, clips, n))
+            Route entries => emit (routing (plan.graph, clips, n, entries))
+            Downmix => emit (downmixed (plan.graph, clips, n))
+            Sink => emit (routedZero (plan.graph, clips, n, \clip => Success(value = clip.clipSamples)))
+            _ => processed (plan, clips, held, frames, n, channels, remaining, useSnap, snap)
 
     hostRequest (graph, clips, n, held, frames) = Outcomes::carried (ClipInputs::requestAt (graph, clips, n, held.graphPosition, frames), \request =>
         Outcomes::carried (HostModulation::edits (graph, held.graphHosted, n, request.parameters), \points => Success(value = request(parameters = points))))
 
-    node (plan, clips, held, frames, n, remaining, useSnap, snap) = match n.processor
-        Oscillator => match MidiOscillators::connected (plan.graph, n)
-            true => midi (plan, clips, held, frames, n, remaining, useSnap, snap)
-            false => processed (plan, clips, held, frames, n, 1, remaining, useSnap, snap)
-        Granular _ _ _ => granular (plan, clips, held, frames, n, remaining, useSnap, snap)
-        Adsr => envelope (plan, clips, held, frames, n, remaining, useSnap, snap)
-        External _ _ => Outcomes::carried (hostRequest (plan.graph, clips, n, held, frames), \request => Success(value = BlockWaiting(request = request, pending = GraphPending(pendingGraph = plan.graph, pendingState = held, pendingClips = clips, pendingFrames = frames, pendingNode = n.identity))))
-        MidiNotes | FormulaNotes _ => Outcomes::carried (MidiClips::timeline (n, held.graphPosition, frames), \notes => emitted (plan, clips, held, frames, n, 0, [], notes, remaining, useSnap, snap))
-        _ => Outcomes::carried (ClipLayouts::channels n, \count => routed (plan, clips, held, frames, n, count, remaining, useSnap, snap))
+    node (plan, clips, held, frames, n, remaining, useSnap, snap) =
+        run = \handlerFn => handlerFn (plan, clips, held, frames, n, remaining, useSnap, snap)
+        match n.processor
+            Oscillator => match MidiOscillators::connected (plan.graph, n)
+                true => run midi
+                false => processed (plan, clips, held, frames, n, 1, remaining, useSnap, snap)
+            Granular _ _ _ => run granular
+            Adsr => run envelope
+            External _ _ => Outcomes::carried (hostRequest (plan.graph, clips, n, held, frames), \request => Success(value = BlockWaiting(request = request, pending = GraphPending(pendingGraph = plan.graph, pendingState = held, pendingClips = clips, pendingFrames = frames, pendingNode = n.identity))))
+            MidiNotes | FormulaNotes _ => Outcomes::carried (MidiClips::timeline (n, held.graphPosition, frames), \notes => emitted (plan, clips, held, frames, n, 0, [], notes, remaining, useSnap, snap))
+            _ => Outcomes::carried (ClipLayouts::channels n, \count => routed (plan, clips, held, frames, n, count, remaining, useSnap, snap))
 
     scheduled (plan, clips, held, frames, identities, useSnap, snap) = match identities
         [] => Success(value = BlockReady(held = held(graphPosition = satAdd held.graphPosition frames, graphHosted = HostModulation::stamps plan.graph), clips = clips))
@@ -280,13 +275,18 @@ module GraphClips
             true => scheduled (plan, clips, held, frames, remaining, useSnap, snap)
             false => Outcomes::carried (RenderInputs::component (plan, identity), \n => node (plan, clips, held, frames, n, remaining, useSnap, snap))
 
-    delayLimit (held, n, outcome) =
-        use limit <- Outcomes::carried outcome
+    loopedNodes plan = filterList (plan.graph.nodes, \n => isLooped (plan, n))
+
+    withNodeKernels (held, n, next) =
         use ch <- Outcomes::carried (ClipLayouts::channels n)
         use saved <- Outcomes::carried (kernels (held, n, ch))
-        Success(value = foldList (saved, limit, \(best, s) => Ranges::smallerInt (best, length s.delay)))
+        next saved
 
-    spanLimit (plan, held, frames) = foldList (filterList (plan.graph.nodes, \n => isLooped (plan, n)), Success(value = frames), \(acc, n) => delayLimit (held, n, acc))
+    delayLimit (held, n, outcome) =
+        use limit <- Outcomes::carried outcome
+        withNodeKernels (held, n, \saved => Success(value = foldList (saved, limit, \(best, s) => Ranges::smallerInt (best, length s.delay))))
+
+    spanLimit (plan, held, frames) = foldList (loopedNodes plan, Success(value = frames), \(acc, n) => delayLimit (held, n, acc))
 
     advanceDelayChannels (srcClip, saved, frames, ch, acc) = match listGet saved ch
         Error _ => Success(value = acc)
@@ -297,13 +297,12 @@ module GraphClips
 
     advanceLoopedNode (plan, spanClips, frames, outcome, n) =
         use held <- Outcomes::carried outcome
-        use ch <- Outcomes::carried (ClipLayouts::channels n)
-        use saved <- Outcomes::carried (kernels (held, n, ch))
-        use srcClip <- Outcomes::carried (ClipInputs::routed (plan.graph, spanClips, n.identity, 0))
-        use next <- Outcomes::carried (advanceDelayChannels (srcClip, saved, frames, 0, []))
-        Success(value = stored (held, n, ChannelMemory(channels = next)))
+        withNodeKernels (held, n, \saved =>
+            use srcClip <- Outcomes::carried (ClipInputs::routed (plan.graph, spanClips, n.identity, 0))
+            use next <- Outcomes::carried (advanceDelayChannels (srcClip, saved, frames, 0, []))
+            Success(value = stored (held, n, ChannelMemory(channels = next))))
 
-    advanceLooped (plan, spanClips, held, frames) = foldList (filterList (plan.graph.nodes, \n => isLooped (plan, n)), Success(value = held), \(acc, n) => advanceLoopedNode (plan, spanClips, frames, acc, n))
+    advanceLooped (plan, spanClips, held, frames) = foldList (loopedNodes plan, Success(value = held), \(acc, n) => advanceLoopedNode (plan, spanClips, frames, acc, n))
 
     mergeClip (rest, c) = match Seek::first (rest, \r => r.clipNode == c.clipNode)
         Error _ => c
@@ -316,21 +315,22 @@ module GraphClips
             true => Error(message = MissingResource(detail = "Delay state is empty."))
             false => runSpan (plan, clips, held, size, remaining, useSnap, snap)
 
-    runSpan (plan, clips, held, size, remaining, useSnap, snap) =
-        use action <- Outcomes::carried (scheduled (plan, clips, held, size, plan.order, useSnap, snap))
+    whenReady (outcome, onReady) =
+        use action <- Outcomes::carried outcome
         match action
             BlockWaiting request pending => Success(value = BlockWaiting(request = request, pending = pending))
-            BlockReady afterSpan spanClips =>
-                use advanced <- Outcomes::carried (advanceLooped (plan, spanClips, afterSpan, size))
-                match size >= remaining
-                    true => Success(value = BlockReady(held = advanced, clips = spanClips))
-                    false => continueSpans (plan, advanced, spanClips, satSub remaining size, useSnap, snap)
+            BlockReady nextHeld nextClips => onReady (nextHeld, nextClips)
+
+    runSpan (plan, clips, held, size, remaining, useSnap, snap) =
+        whenReady (scheduled (plan, clips, held, size, plan.order, useSnap, snap), \(afterSpan, spanClips) =>
+            use advanced <- Outcomes::carried (advanceLooped (plan, spanClips, afterSpan, size))
+            match size >= remaining
+                true => Success(value = BlockReady(held = advanced, clips = spanClips))
+                false => continueSpans (plan, advanced, spanClips, satSub remaining size, useSnap, snap))
 
     continueSpans (plan, advanced, spanClips, remaining, useSnap, snap) =
-        use restAction <- Outcomes::carried (runSpans (plan, [], advanced, remaining, useSnap, snap))
-        match restAction
-            BlockWaiting request pending => Success(value = BlockWaiting(request = request, pending = pending))
-            BlockReady finalHeld restClips => Success(value = BlockReady(held = finalHeld, clips = mapList (spanClips, \c => mergeClip (restClips, c))))
+        whenReady (runSpans (plan, [], advanced, remaining, useSnap, snap), \(finalHeld, restClips) =>
+            Success(value = BlockReady(held = finalHeld, clips = mapList (spanClips, \c => mergeClip (restClips, c)))))
 
     runPlan (plan, clips, held, frames, useSnap, snap) = match hasLooped plan
         false => scheduled (plan, clips, held, frames, plan.order, useSnap, snap)

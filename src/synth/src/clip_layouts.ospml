@@ -3,9 +3,13 @@ namespace synth
 
 (** Layout and resource limits for the offline multichannel graph executor. *)
 module ClipLayouts
-    audio ports = Seek::count (ports, \p => p.rate == Audio && p.unit == Amplitude) == length ports
+    isAudio p = p.rate == Audio && p.unit == Amplitude
 
-    notes ports = Seek::count (ports, \p => p.rate == Events && p.unit == Notes && p.channels == 1) == length ports
+    isNotes p = p.rate == Events && p.unit == Notes && p.channels == 1
+
+    audio ports = Seek::count (ports, \p => isAudio p) == length ports
+
+    notes ports = Seek::count (ports, \p => isNotes p) == length ports
 
     // @bound inputs in 0..2
     // @bound outputs in 0..1
@@ -13,47 +17,41 @@ module ClipLayouts
         Error _ => false
         Success first => length n.inputs == inputs && length n.outputs == outputs && audio (listConcat n.inputs n.outputs) && Seek::count (listConcat n.inputs n.outputs, \p => p.channels == first.channels) == inputs + outputs
 
-    monoTo (n, acceptsWidth) = match n.inputs
+    oneToOne (n, check) = match n.inputs
         [input] => match n.outputs
-            [output] => input.channels == 1 && acceptsWidth output.channels && audio [input, output]
+            [output] => audio [input, output] && check (input, output)
             _ => false
         _ => false
 
-    downmix n = match n.inputs
-        [input] => match n.outputs
-            [output] => input.channels == 2 && output.channels == 1 && audio [input, output]
-            _ => false
-        _ => false
+    monoTo (n, acceptsWidth) = oneToOne (n, \(input, output) => input.channels == 1 && acceptsWidth output.channels)
+
+    downmix n = oneToOne (n, \(input, output) => input.channels == 2 && output.channels == 1)
 
     (** One audio port fanned to `many` mono outlets of the same total width. *)
     linked (single, many) = audio [single] && audio many && length many == single.channels && Seek::count (many, \port => port.channels == 1) == length many
 
-    splitting n = match n.inputs
-        [input] => linked (input, n.outputs)
+    linkedSingle (single, many) = match single
+        [only] => linked (only, many)
         _ => false
 
-    joining n = match n.outputs
-        [output] => linked (output, n.inputs)
-        _ => false
+    splitting n = linkedSingle (n.inputs, n.outputs)
+
+    joining n = linkedSingle (n.outputs, n.inputs)
 
     mapped n = match n.processor
         Route entries => entries
         _ => []
 
     (** [SYNTH-GRAPH-CHANNELS] Route's map length fixes the output width; graph validation ranged its entries. *)
-    routing n = match n.inputs
-        [input] => match n.outputs
-            [output] => audio [input, output] && length (mapped n) == output.channels && length (mapped n) >= 1
-            _ => false
-        _ => false
+    routing n = oneToOne (n, \(_, output) => length (mapped n) == output.channels && length (mapped n) >= 1)
 
-    modulation (n, port) = port.rate == Control && port.unit == Normalised && port.channels == 1 && Seek::count (n.parameters, \p => p.key == port.name && p.automatable && p.unit == Normalised && p.minimum == 0.0 && p.maximum == 1.0) == 1 && Seek::count (n.inputs, \other => other.name == port.name) == 1
+    modulation (n, port) = control port && Seek::count (n.parameters, \p => p.key == port.name && p.automatable && p.unit == Normalised && p.minimum == 0.0 && p.maximum == 1.0) == 1 && Seek::count (n.inputs, \other => other.name == port.name) == 1
 
     external n = match ClipInputs::layout n
         Error _ => false
         Success layout =>
-            audioCount = Seek::count (n.inputs, \p => p.rate == Audio && p.unit == Amplitude)
-            noteCount = Seek::count (n.inputs, \p => p.rate == Events && p.unit == Notes && p.channels == 1)
+            audioCount = Seek::count (n.inputs, \p => isAudio p)
+            noteCount = Seek::count (n.inputs, \p => isNotes p)
             controlCount = Seek::count (n.inputs, \port => modulation (n, port))
             audioFirst = match n.inputs
                 [] => true
@@ -201,13 +199,13 @@ module ClipLayouts
     *)
     export channels n = match n.processor
         MidiNotes | FormulaNotes _ => Success(value = 0)
-        Sink => match listGet n.inputs 0
-            Error _ => Error(message = Outcomes::indexOutOfBounds)
-            Success port => Success(value = port.channels)
+        Sink => firstChannels n.inputs
         Split => Success(value = length n.outputs)
-        _ => match listGet n.outputs 0
-            Error _ => Error(message = Outcomes::indexOutOfBounds)
-            Success port => Success(value = port.channels)
+        _ => firstChannels n.outputs
+
+    firstChannels ports = match listGet ports 0
+        Error _ => Error(message = Outcomes::indexOutOfBounds)
+        Success port => Success(value = port.channels)
 
     delay n = match n.processor
         SamplePlayer resource => length resource.samples

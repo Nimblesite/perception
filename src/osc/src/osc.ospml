@@ -19,8 +19,19 @@ module Osc
 
     ranged = "An OSC packet holds bytes 0 to 255."
 
+    bundleHeader = [35, 98, 117, 110, 100, 108, 101, 0]
+
     // IEEE 754 binary32 finite limit (3.4028234663852886e38) as exact binary64 bits.
     maxFloat32 () = floatFromBits 5183643170566569984
+
+    validFloat32 value = value == value && abs value <= maxFloat32 ()
+
+    validBytes bytes = length (filterList (bytes, \held => held >= 0 && held <= 255)) == length bytes
+
+    collectRange (from, end, read) = carried (foldList (toList (range (from, end)), Success(value = []), \(outcome, index) =>
+        use parts <- carried outcome
+        use value <- carried (read index)
+        Success(value = listPrepend parts value)), \parts => Success(value = listReverse parts))
 
     carried (outcome, step) = match outcome
         Error why => Error(message = why)
@@ -74,12 +85,6 @@ module Osc
             Error _ => refused ascii
             Success shown => Success(value = shown)
 
-    spelled (bytes, outcome, at) =
-        use parts <- carried (outcome)
-        use code <- carried (byte (bytes, at))
-        use shown <- carried (glyph code)
-        Success(value = listPrepend parts shown)
-
     // The text of at most `limit` bytes starting at `at`, with the cursor after its zero padding.
     // @bound limit in 1024..1025
     text (bytes, at, limit) =
@@ -89,19 +94,14 @@ module Osc
             false => refused "OSC text ends with a zero byte within ${limit} bytes."
             true => match zeros (bytes, end, next)
                 false => refused "OSC text is padded with zero bytes to four."
-                true => carried (foldList (toList (range (at, end)), Success(value = []), \(outcome, index) => spelled (bytes, outcome, index)), \parts => Success(value = OscRead(item = join (listReverse parts) "", next = next)))
+                true => carried (collectRange (at, end, \index => carried (byte (bytes, index), glyph)), \parts => Success(value = OscRead(item = join parts "", next = next)))
 
     real (bytes, at) =
         use bits <- carried (word (bytes, at))
         held = toFloat (float32FromBits (toInt32 (signed bits)))
-        match held == held && abs held <= maxFloat32 ()
+        match validFloat32 held
             false => refused "An OSC float is finite."
             true => Success(value = OscRead(item = OscFloat(real = held), next = satAdd at 4))
-
-    octet (bytes, outcome, at) =
-        use held <- carried (outcome)
-        use value <- carried (byte (bytes, at))
-        Success(value = listPrepend held value)
 
     blob (bytes, at) =
         use size <- carried (word (bytes, at))
@@ -109,7 +109,7 @@ module Osc
         next = satAdd start (aligned size)
         match size <= satSub (length bytes) start && zeros (bytes, satAdd start size, next)
             false => refused "An OSC blob fits its packet and is padded with zero bytes to four."
-            true => carried (foldList (toList (range (start, satAdd start size)), Success(value = []), \(outcome, index) => octet (bytes, outcome, index)), \held => Success(value = OscRead(item = OscBlob(bytes = listReverse held), next = next)))
+            true => carried (collectRange (start, satAdd start size, \index => byte (bytes, index)), \held => Success(value = OscRead(item = OscBlob(bytes = held), next = next)))
 
     // One argument of type `tag` at `at`.
     argument (bytes, tag, at) = match tag
@@ -161,7 +161,7 @@ module Osc
                     true => carried (packet (slice (bytes, satAdd at 4, size), satAdd depth 1), \element => elements (bytes, satAdd (satAdd at 4) size, depth, listPrepend held element)))
 
     // @bound depth in 0..9223372036854775807
-    bundle (bytes, depth) = match depth < 8 && length bytes >= 16 && structuralEquals (slice (bytes, 0, 8), [35, 98, 117, 110, 100, 108, 101, 0])
+    bundle (bytes, depth) = match depth < 8 && length bytes >= 16 && structuralEquals (slice (bytes, 0, 8), bundleHeader)
         false => refused "An OSC bundle starts with #bundle and a time tag, at most eight deep."
         true =>
             use seconds <- carried (word (bytes, 8))
@@ -192,24 +192,20 @@ module Osc
     *)
     export decode bytes = match length bytes >= 4 && length bytes <= 65507 && bitAnd (length bytes) 3 == 0
         false => refused "An OSC packet is 4 to 65507 bytes, a multiple of four."
-        true => match length (filterList (bytes, \held => held >= 0 && held <= 255)) == length bytes
+        true => match validBytes bytes
             false => refused ranged
             true => exact (\() => packet (bytes, 0))
 
     big bits = [bitAnd (shiftRight bits 24) 255, bitAnd (shiftRight bits 16) 255, bitAnd (shiftRight bits 8) 255, bitAnd bits 255]
 
-    lettered (source, outcome, at) =
-        use held <- carried (outcome)
-        use code <- carried (letter (source, at))
-        use _ <- carried (glyph code)
-        Success(value = listPrepend held code)
+    zeroPad (from, to) = mapList (toList (range (from, to)), \_ => 0)
 
     // The text's bytes, its terminator and its padding.
     // @bound limit in 1024..1025
     written (source, limit) = match length source <= limit
         false => refused "OSC text is at most ${limit} bytes."
-        true => carried (foldList (toList (range (0, length source)), Success(value = []), \(outcome, index) => lettered (source, outcome, index)), \held =>
-            Success(value = listConcat (listReverse held) (mapList (toList (range (length source, aligned (satAdd (length source) 1))), \_ => 0))))
+        true => carried (collectRange (0, length source, \index => carried (letter (source, index), \code => carried (glyph code, \_ => Success(value = code)))), \held =>
+            Success(value = listConcat held (zeroPad (length source, aligned (satAdd (length source) 1)))))
 
     tag held = match held
         OscInt _ => "i"
@@ -221,13 +217,13 @@ module Osc
         OscInt whole => match whole >= -2147483648 && whole <= 2147483647
             false => refused "An OSC int is 32 bits."
             true => Success(value = big (bitAnd whole 4294967295))
-        OscFloat real => match real == real && abs real <= maxFloat32 ()
+        OscFloat real => match validFloat32 real
             false => refused "An OSC float is finite."
             true => Success(value = big (bitAnd (toInt (float32Bits (toFloat32 real))) 4294967295))
         OscText body => written (body, 1024)
-        OscBlob bytes => match length (filterList (bytes, \value => value >= 0 && value <= 255)) == length bytes
+        OscBlob bytes => match validBytes bytes
             false => refused ranged
-            true => Success(value = listConcat (big (length bytes)) (listConcat bytes (mapList (toList (range (length bytes, aligned (length bytes))), \_ => 0))))
+            true => Success(value = listConcat (big (length bytes)) (listConcat bytes (zeroPad (length bytes, aligned (length bytes)))))
 
     joined (outcome, held) =
         use bytes <- carried (outcome)
@@ -254,7 +250,7 @@ module Osc
         OscSingle message => lone message
         OscBundle seconds fraction items => match depth < 8 && stamp seconds && stamp fraction && length items <= 1024
             false => refused "An OSC bundle has a 64-bit time tag and at most 1024 elements, at most eight deep."
-            true => foldList (items, Success(value = listConcat [35, 98, 117, 110, 100, 108, 101, 0] (listConcat (big seconds) (big fraction))), \(outcome, element) => sized (depth, outcome, element))
+            true => foldList (items, Success(value = listConcat bundleHeader (listConcat (big seconds) (big fraction))), \(outcome, element) => sized (depth, outcome, element))
 
     (** Write one packet as the bytes of a datagram; a packet `decode` would refuse is refused here too.
     # Examples

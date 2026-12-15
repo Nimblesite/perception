@@ -59,8 +59,9 @@ pressUnity () =
     loud = [pressTone (1.0, 997.0), pressTone (0.5, 50.0)]
     pressGains (loud, pressConfig (-40.0, 1.0, 6.0, 0.0), \gains => forEachList (gains, \g => near (g, 1.0, 0.000000000001)))
     pressGains ([pressTone (0.0, 1.0), pressTone (0.0, 1.0)], pressConfig (-96.0, 100.0, 0.0, 0.0), \gains => forEachList (gains, \g => expect (g, 1.0)))
-    pressGains (loud, pressConfig (-30.0, 8.0, 0.0, 0.0), \gains => forEachList (loud, \side => succeeds (Compressors::applied (side, gains, 0.0), \out => expect (out, side))))
-    pressGains (loud, pressConfig (-30.0, 8.0, 0.0, 0.0), \gains => forEachList (loud, \side => succeeds (Compressors::applied (side, gains, 1.0), \out => forEachList (out, \x => expect (abs x <= 1.0, true)))))
+    pressGains (loud, pressConfig (-30.0, 8.0, 0.0, 0.0), \gains => forEachList (loud, \side =>
+        succeeds (Compressors::applied (side, gains, 0.0), \out => expect (out, side))
+        succeeds (Compressors::applied (side, gains, 1.0), \out => forEachList (out, \x => expect (abs x <= 1.0, true)))))
     forEachList ([{ gains = [1.0], mix = 0.5 }, { gains = [1.0, 1.0, 1.0], mix = 0.5 }, { gains = [1.0, 1.0], mix = -0.1 }, { gains = [1.0, 1.0], mix = 1.1 }], \row => refusedWith (Compressors::applied ([0.5, -0.5], row.gains, row.mix), "A compressor applies one gain per sample at a mix of 0 to 1."))
 
 pressWhy = "A compressor needs at least one channel, every channel the same length, a rate of 8 to 384 kHz, a threshold of -96 to 0 dB, a ratio of 1 to 100, a knee of 0 to 48 dB, an attack of 0 to 1 s, a release of 1 ms to 5 s, an RMS window of 0.1 ms to 1 s, a detector of 0 (peak) to 1 (RMS) and make-up of 0 to 1."
@@ -214,9 +215,9 @@ streamingDynamicsJourney () =
     refusedWith (Compressors::block (nanStereo (), Compressors::initial 2, c), finiteWhy)
     eqBlockWhy = "A streaming EQ block needs at least one aligned channel and one biquad state per channel and section."
     refusedWith (synth::Equalisers::initial (0, rate, bands), eqBlockWhy)
-    succeeds (synth::Equalisers::initial (1, rate, bands), \oneSt => refusedWith (synth::Equalisers::block (stereo, oneSt, rate, bands), eqBlockWhy))
     unitBell = [band12 (synth::Bell, 1000.0, 0.0, 1.0)]
-    succeeds (synth::Equalisers::initial (2, rate, unitBell), \wrongSec => refusedWith (synth::Equalisers::block (stereo, wrongSec, rate, bands), eqBlockWhy))
+    forEachList ([{ ch = 1, init = bands }, { ch = 2, init = unitBell }], \r =>
+        succeeds (synth::Equalisers::initial (r.ch, rate, r.init), \st => refusedWith (synth::Equalisers::block (stereo, st, rate, bands), eqBlockWhy)))
     refusedWith (synth::Equalisers::block (nanStereo (), [[{ first = 0.0, second = 0.0 }], [{ first = 0.0, second = 0.0 }]], rate, unitBell), finiteWhy)
 
 // [DAW-DYNAMICS] [SYNTH-DYNAMICS-LIMITER] Causal streaming 16× true-peak lookahead limiter E2E journey:
@@ -394,17 +395,21 @@ expectStereoSplit (stereo, cutsList, initRes, stepFn) =
 streamMonoChunks (samples, cuts, st0, stepFn) =
     foldChunks (cuts, st0, [], \(off, sz, st) => stepFn (synth::Channels::slice (samples, off, sz), st), \(out, res) => listConcat out res.samples)
 
+emptyLanes xs = mapList (xs, \_ => [])
+
+sliceStep (channels, stepFn) = \(off, sz, st) => stepFn (sliceChannels (channels, off, sz), st)
+
 streamChunks (channels, cuts, st0, stepFn) =
-    foldChunks (cuts, st0, mapList (channels, \_ => []), \(off, sz, st) => stepFn (sliceChannels (channels, off, sz), st), \(ch, res) => joinChannels (ch, res.channels))
+    foldChunks (cuts, st0, emptyLanes channels, sliceStep (channels, stepFn), \(ch, res) => joinChannels (ch, res.channels))
 
 streamGainChunks (channels, cuts, st0, stepFn) =
-    foldChunks (cuts, st0, { channels = mapList (channels, \_ => []), gains = [] }, \(off, sz, st) => stepFn (sliceChannels (channels, off, sz), st), \(cur, res) => { channels = joinChannels (cur.channels, res.channels), gains = listConcat cur.gains res.gains })
+    foldChunks (cuts, st0, { channels = emptyLanes channels, gains = [] }, sliceStep (channels, stepFn), \(cur, res) => { channels = joinChannels (cur.channels, res.channels), gains = listConcat cur.gains res.gains })
 
 xoverStreamChunks (channels, cuts, start) =
-    foldChunks (cuts, start, mapList (start.bands, \_ => mapList (channels, \_ => [])), \(off, sz, st) => synth::Crossovers::streamBlock (sliceChannels (channels, off, sz), st), \(bands, res) => synth::Sequences::mapIndices (length bands, \b => joinChannels (listGet bands b ?: [], listGet res.bands b ?: [])))
+    foldChunks (cuts, start, mapList (start.bands, \_ => emptyLanes channels), sliceStep (channels, \(blk, st) => synth::Crossovers::streamBlock (blk, st)), \(bands, res) => synth::Sequences::mapIndices (length bands, \b => joinChannels (listGet bands b ?: [], listGet res.bands b ?: [])))
 
 mbStreamChunks (channels, cuts, start) =
-    foldChunks (cuts, start, { channels = mapList (channels, \_ => []), gains = mapList (start.configs, \_ => []) }, \(off, sz, st) => synth::Multibands::streamBlock (sliceChannels (channels, off, sz), st), \(cur, res) => { channels = joinChannels (cur.channels, res.channels), gains = joinChannels (cur.gains, res.bandGains) })
+    foldChunks (cuts, start, { channels = emptyLanes channels, gains = emptyLanes start.configs }, sliceStep (channels, \(blk, st) => synth::Multibands::streamBlock (blk, st)), \(cur, res) => { channels = joinChannels (cur.channels, res.channels), gains = joinChannels (cur.gains, res.bandGains) })
 
 streamingMultibandJourney () =
     n = 256

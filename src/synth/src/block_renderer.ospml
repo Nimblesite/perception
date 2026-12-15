@@ -245,39 +245,49 @@ module BlockRenderer
 
     unsupported () = Error(message = IncompatibleLayout(detail = "Unsupported block processor."))
 
+    entrySources entries = mapList (entries, \e => e.sourceId)
+
+    entryOrders entries = mapList (entries, \e => e.orderIdx)
+
     // [SYNTH-RENDER-BLOCK] [DAW-MODULATORS] One engine: every processor runs natively in blocks; modulated nodes scan via BlockKernels::modulated or 1-frame native blocks.
     // @bound count in 0..9223372036854775807
     dispatchNode (plan, rate, snapshot, scheduled, held, outs, in0, in1, entries, count) = match scheduled.fixed
-        false => BlockKernels::modulated (plan, rate, snapshot, scheduled, held, outs, in0, in1, mapList (entries, \e => e.sourceId), mapList (entries, \e => e.orderIdx), count, \() => controlled (plan, rate, snapshot, { scheduled = scheduled, node = scheduled.node, entries = entries, in0 = in0, in1 = in1 }, held, outs, 0, count, []))
+        false => BlockKernels::modulated (plan, rate, snapshot, scheduled, held, outs, in0, in1, entrySources entries, entryOrders entries, count, \() => controlled (plan, rate, snapshot, { scheduled = scheduled, node = scheduled.node, entries = entries, in0 = in0, in1 = in1 }, held, outs, 0, count, []))
         true => native (plan, rate, snapshot, scheduled, held, outs, in0, in1, entries, count)
 
-    native (plan, rate, snapshot, scheduled, held, outs, in0, in1, entries, count) = match scheduled.node.processor
-        Sink | Split | Join | Panner => passthroughBlock (held, outs, in0)
-        Route channelMap => Outcomes::carried (routedBlock (channelMap, outs, in0, count), \xs => Success(value = { held = held, samples = xs }))
-        Amplifier => gainBlock (snapshot, held, outs, in0)
-        Mixer => mixerBlock (snapshot, held, outs, in0, in1, count)
-        ModulatedGain => modGainBlock (snapshot, held, outs, in0, in1, count)
-        Oscillator => oscBlock (rate, snapshot, scheduled, held, count)
-        Lfo => lfoBlock (rate, snapshot, held, count)
-        SamplePlayer resource => samplePlayerBlock (resource, rate, snapshot, held, count)
-        TableOscillator wavetable => BlockKernels::table (plan, rate, snapshot, held, outs, mapList (entries, \e => e.sourceId), mapList (entries, \e => e.orderIdx), wavetable, count)
-        Filter => match scheduled.filter
-            FixedFilter c => withInlet (outs, in0, \xs => filterBlock (c, held, xs, count))
-            LiveFilter => BlockKernels::run (rate, scheduled, held, outs, in0, in1, count, unsupported)
-        Spectral size hop => match scheduled.spectrum
-            FixedSpectrum config => spectralAt (config, held, outs, in0, in1, count)
-            LiveSpectrum => Outcomes::carried (SpectralKernels::configure (rate, snapshot, held.identity, size, hop), \config => spectralAt (config, held, outs, in0, in1, count))
-        Additive => match scheduled.bank
-            FixedPartials settings coeffs => additiveBlock (settings, coeffs, held, count)
-            DynamicPartials => Outcomes::carried (TableKernels::configure (rate, snapshot, held.identity), \settings => additiveBlock (settings, [], held, count))
-        Modal => match scheduled.physical
-            FixedModal config => withInlet (outs, in0, \xs => modalBlock (config, held, xs, count))
-            _ => Outcomes::carried (PhysicalKernels::configureModal (rate, snapshot, held.identity), \config => withInlet (outs, in0, \xs => modalBlock (config, held, xs, count)))
-        _ => BlockKernels::run (rate, scheduled, held, outs, in0, in1, count, unsupported)
+    native (plan, rate, snapshot, scheduled, held, outs, in0, in1, entries, count) =
+        fallback = \() => BlockKernels::run (rate, scheduled, held, outs, in0, in1, count, unsupported)
+        runModal = \config => withInlet (outs, in0, \xs => modalBlock (config, held, xs, count))
+        match scheduled.node.processor
+            Sink | Split | Join | Panner => passthroughBlock (held, outs, in0)
+            Route channelMap => Outcomes::carried (routedBlock (channelMap, outs, in0, count), \xs => Success(value = { held = held, samples = xs }))
+            Amplifier => gainBlock (snapshot, held, outs, in0)
+            Mixer => mixerBlock (snapshot, held, outs, in0, in1, count)
+            ModulatedGain => modGainBlock (snapshot, held, outs, in0, in1, count)
+            Oscillator => oscBlock (rate, snapshot, scheduled, held, count)
+            Lfo => lfoBlock (rate, snapshot, held, count)
+            SamplePlayer resource => samplePlayerBlock (resource, rate, snapshot, held, count)
+            TableOscillator wavetable => BlockKernels::table (plan, rate, snapshot, held, outs, entrySources entries, entryOrders entries, wavetable, count)
+            Filter => match scheduled.filter
+                FixedFilter c => withInlet (outs, in0, \xs => filterBlock (c, held, xs, count))
+                LiveFilter => fallback ()
+            Spectral size hop => match scheduled.spectrum
+                FixedSpectrum config => spectralAt (config, held, outs, in0, in1, count)
+                LiveSpectrum => Outcomes::carried (SpectralKernels::configure (rate, snapshot, held.identity, size, hop), \config => spectralAt (config, held, outs, in0, in1, count))
+            Additive => match scheduled.bank
+                FixedPartials settings coeffs => additiveBlock (settings, coeffs, held, count)
+                DynamicPartials => Outcomes::carried (TableKernels::configure (rate, snapshot, held.identity), \settings => additiveBlock (settings, [], held, count))
+            Modal => match scheduled.physical
+                FixedModal config => runModal config
+                _ => Outcomes::carried (PhysicalKernels::configureModal (rate, snapshot, held.identity), runModal)
+            _ => fallback ()
+
+    // @bound count in 0..9223372036854775807
+    dispatchScheduled (plan, rate, scheduled, held, outs, entry, count) = dispatchNode (plan, rate, scheduled.controls, scheduled, held, outs, entry.in0, entry.in1, entry.entries, count)
 
     // @bound count in 0..9223372036854775807
     runSwitchable (plan, rate, scheduled, held, outs, entry, count, enabled) = match enabled
-        1.0 => dispatchNode (plan, rate, scheduled.controls, scheduled, held, outs, entry.in0, entry.in1, entry.entries, count)
+        1.0 => dispatchScheduled (plan, rate, scheduled, held, outs, entry, count)
         0.0 => Outcomes::carried (bypassBlock (scheduled.node, outs, entry.in0, count), \xs => Success(value = { held = held, samples = xs }))
         _ => Error(message = InvalidConfiguration(detail = "Enabled must be zero or one."))
 
@@ -290,7 +300,7 @@ module BlockRenderer
 
     // @bound count in 0..9223372036854775807
     runReady (plan, rate, entry, scheduled, held, outs, count) = match scheduled.switchable
-        false => dispatchNode (plan, rate, scheduled.controls, scheduled, held, outs, entry.in0, entry.in1, entry.entries, count)
+        false => dispatchScheduled (plan, rate, scheduled, held, outs, entry, count)
         true => Outcomes::carried (RenderInputs::parameter (scheduled.controls, held.identity, "enabled"), \enabled => runSwitchable (plan, rate, scheduled, held, outs, entry, count, enabled))
 
     (** [SYNTH-RENDER-BLOCK] One channel of one node for a whole block: `lanes` holds each source's block, `entries`
