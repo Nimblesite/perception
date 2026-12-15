@@ -96,3 +96,35 @@ verify_ir_function '_6x52616e676573_9x76616c696453656564' validSeed EmittedValid
 verify_ir_function '_6x52616e676573_10x736d616c6c6572496e74' smallerInt EmittedSmallerInt \
     's/icmp slt i64/icmp sgt i64/' firstSmaller \
     firstSmaller secondSmaller equalValues negativeFirst bothNegative extremeMin extremeMax
+
+verify_ir_function '_12x477261696e43617074757265_6x636f6e666967' grainCaptureConfig EmittedGrainCaptureConfig \
+    's/1048576/1048575/' validBounds \
+    validBounds rejectedBounds
+
+verify_ir_function '_9x4f7363496e70757473_13x69735061747465726e42797465' isPatternByte EmittedOscPatternByte \
+    's/, 42$/, 43/' patternBytesRejected \
+    patternBytesRejected ordinaryBytesAllowed
+
+verify_ir_function '_14x4c696e6561725068617365457173_10x64657369676e53697a65' designSize EmittedLinearPhaseSize \
+    's/icmp sgt i64/icmp sge i64/' designBoundaries \
+    designBoundaries
+
+verify_ir_function '_14x4c696e6561725068617365457173_12x636f6e766f6c766553697a65' convolveSize EmittedLinearPhaseConvolve \
+    's/, 511$/, 510/' tierBoundaries \
+    tierBoundaries extremes
+
+verify_ir_function '_13x486f7374526573706f6e736573_5x636f756e74' hostChunkCount EmittedHostChunkCount \
+    's/icmp slt i64/icmp sgt i64/' belowCap \
+    belowCap atAndAboveCap
+
+verify_ir_function '_13x486f7374526573706f6e736573_9x73616d654e6f746573' sameNotes EmittedHostSameNotes \
+    's/, 1$/, 2/' matchingFlags \
+    matchingFlags mismatchedFlags
+
+verify_ir_function '_8x466f726d756c6173_5x6469676974' formulaDigit EmittedFormulaDigit \
+    's/, 57$/, 56/' validDigits \
+    validDigits rejectedBytes
+
+verify_ir_function '_8x466f726d756c6173_6x6c6574746572' formulaLetter EmittedFormulaLetter \
+    's/, 122$/, 121/' validLetters \
+    validLetters rejectedBytes
