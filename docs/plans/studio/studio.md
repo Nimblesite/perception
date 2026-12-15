@@ -46,7 +46,7 @@ The project is one graph of cables and a patch is a subgraph of it: tracks, buse
 
 - [ ] One block loop runs every track, bus, send, pad and the Space into Master through `daw::Playback`; patch modules stop rendering a whole note when it starts and run in the same block loop [DAW-RENDER-PLAY] [DAW-GRAPH-SUBGRAPH].
 - [ ] A patch's audio and MIDI inputs take cables from other nodes in the project graph; a patch ends in an Audio Output routed to Master by default [DAW-MODULAR].
-- [ ] No module, card or control in a patch is called Master or Scope: the cards are Gain and Audio Output [STUDIO-PATCH-OUTPUT].
+- [x] No module, card or control in a patch is called Master or Scope: the cards are Gain and Audio Output [STUDIO-PATCH-OUTPUT].
 - [ ] An optional MIDI Output module carries the notes and controllers a patch generates to other nodes [STUDIO-PATCH-OUTPUT].
 
 ## Controls while playing [DAW-MIX-DRAG]
@@ -264,8 +264,8 @@ Macro controls build on the synth package's `Macros`, [DAW-CONTROLS-DIAL], [DAW-
 
 ## Instrument face [STUDIO-INSTRUMENT-FACE]
 
-- [ ] **Patch and Instrument toggle ([STUDIO-INSTRUMENT-MODES]).** The toggle on the Patch page and in detached Patch windows, with **View → Instrument Mode** in all three keymaps; journey: both windows, many sizes, no module or cable drawn in Instrument mode, no value changed by switching.
-- [ ] **Default controls ([STUDIO-INSTRUMENT-DEFAULT]).** The reference panel filled from the patch's own parameters; journey: each control across its range, one undo step a turn, OSC and MIDI controller messages routed and refused.
+- [x] **Patch and Instrument toggle ([STUDIO-INSTRUMENT-MODES]).** The toggle on the Patch page and in detached Patch windows, with **View → Instrument Mode** in all three keymaps; journey: both windows, many sizes, no module or cable drawn in Instrument mode, no value changed by switching.
+- [x] **Default controls ([STUDIO-INSTRUMENT-DEFAULT]).** The reference panel filled from the patch's own parameters; journey: each control across its range, one undo step a turn, OSC and MIDI controller messages routed and refused.
 
 - [ ] **Model ([STUDIO-INSTRUMENT-MACRO]).** Declare the instrument in `daw.td` (controls with id, label, kind, position, size; macro targets with node, parameter, range, curve; MIDI and OSC bindings), generate the code, store it with the patch in the project file; journey: save, reopen, compare every field; a deleted module removes its targets with a notice; a second macro on one parameter is refused with the reason.
 - [ ] **Views and modes ([STUDIO-INSTRUMENT-MODES]).** Patch view and Instrument view on one track patch; Play and Edit mode commands with keys in all three keymaps; switching renders identical Master PCM.

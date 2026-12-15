@@ -86,12 +86,36 @@ knobTurned (shown) = succeeds (knobOf (Drive::holding shown).graph, \knob =>
     // Escape in the middle of a turn puts the knob back.
     held = Drive::pointer (Drive::pointer (shown, at.x, at.y, true), at.x, at.y - lift, true)
     alike ((synth::InstrumentFace::escaped (Drive::holding held)).graph, (Drive::holding shown).graph)
+    // A command in the middle of a turn finishes it first: Undo takes back that turn alone, and Redo brings it back.
+    undoneHeld = Drive::holding (Drive::press (held, "Undo"))
+    alike (undoneHeld.graph, (Drive::holding shown).graph)
+    expect ([undoneHeld.dial == synth::DialIdle, undoneHeld.dragging == -1, length undoneHeld.past == length (Drive::holding shown).past, length undoneHeld.future == 1], [true, true, true, true])
+    alike ((Drive::holding (Drive::press (Drive::press (held, "Undo"), "Redo"))).graph, (Drive::holding held).graph)
+    forEachList (["Instrument Mode", "Timeline", "Patch Controls", "Modules"], \command =>
+        left = Drive::holding (Drive::press (held, command))
+        alike (left.graph, (Drive::holding held).graph)
+        expect ({ command = command, idle = left.dial == synth::DialIdle, dragging = left.dragging, past = length left.past }, { command = command, idle = true, dragging = -1, past = satAdd (length (Drive::holding shown).past) 1 }))
     // A press on the bare panel moves nothing.
     alike ((Drive::holding (draggedUp (shown, at.x + 70.0, at.y, lift))).graph, (Drive::holding shown).graph)
     back = studioTap (turned, "Patch mode")
     expect ((Drive::holding back).instrumentShown, false)
     alike ((Drive::holding back).graph, after.graph)
-    offeredIn (back, "Filter Cutoff", true))
+    offeredIn (back, "Filter Cutoff", true)
+    // The module list left open is hidden while the instrument is played and open again afterwards.
+    listed = studioTap (back, "Modules")
+    offeredIn (listed, "Add Delay", true)
+    playing = studioTap (listed, "Instrument mode")
+    offeredIn (playing, "Add Delay", false)
+    offeredIn (studioTap (playing, "Patch mode"), "Add Delay", true))
+
+// In a header wide enough the toggle stays on it, right of the tabs and clear of Add module; otherwise it is centred below.
+toggleKept (editor, w) = match synth::InstrumentFace::toggleAreas editor
+    [patch, instrument] =>
+        expect (instrument.accessLeft - patch.accessLeft, 106.0)
+        expect (patch.accessTop < 66.0, w >= 806.0)
+        expect (w < 806.0 || (patch.accessLeft >= 576.0 && instrument.accessLeft + 106.0 <= w), true)
+        expect (w < 940.0 || instrument.accessLeft + 106.0 < 943.0, true)
+    _ => expect ("two segments", "other")
 
 // At every window size the panel keeps its size, stays clear of the header and is centred.
 panelSized (d, w, h) =
@@ -103,6 +127,7 @@ panelSized (d, w, h) =
     expect (one.y > 66.0 + 47.0, true)
     expect (abs ((one.x + four.x) / 2.0 - w / 2.0) < 1.0, true)
     expect ((sceneSketch (sized, synth::Surface)).sketchZoom, -1.0)
+    toggleKept (editor, w)
     sized
 
 // [DAW-OSC-ADDRESS] The same controls by project address: one track's patch changes and the others stay.
@@ -116,12 +141,41 @@ instrumentOsc () =
         failsWith (daw::OscRoutes::edited (song, oscValue (address, 1.5)), "An instrument control is 0 to 1.")))
     failsWith (daw::OscRoutes::edited (song, oscValue ("/track/2/instrument/nothing", 0.5)), "This instrument has no control called nothing.")
 
+aimedAt (slot, label, steps, targets) = daw::PatchControl(slot = slot, label = label, steps = steps, targets = targets)
+
+onGain (slot, label, steps) = aimedAt (slot, label, steps, [daw::ControlTarget(identity = 2, key = "gain", low = 0.0, high = 1.0, curve = 2.0)])
+
+controlled stored =
+    keys = keysTrack ()
+    routing = daw::TrackPatches::routing keys.instrument
+    timeline [keys(instrument = daw::PatchInstrument(routing = routing(controls = stored)))]
+
+// [STUDIO-INSTRUMENT-MACRO] Stored controls come back exactly, and one the panel could not show or turn refuses the project.
+controlsStored () =
+    many = [onGain (0, "Loud", 0), onGain (7, "Stepped", 5), onGain (8, "Mute", 2), onGain (10, "Level", 3), onGain (13, "Kill", 2)]
+    forEachList ([[], [onGain (3, "Loud", 0)], many], \stored => succeeds (reopened (controlled stored), \song =>
+        alike (song, controlled stored)
+        succeeds (daw::TrackPatches::picked (song, 0), \graph =>
+            shown = synth::Instruments::controls (synth::Instruments::stored (song, 0), graph)
+            expect (length shown, ui::Pick::either (length stored == 0, length (controlsOf graph), length stored))
+            // With the module they turn gone, the patch suggests its own controls again.
+            bare = graph(nodes = filterList (graph.nodes, \n => n.identity != 2))
+            alike (synth::Instruments::controls (synth::Instruments::stored (song, 0), bare), controlsOf bare))))
+    needs = "keys: An instrument control needs a slot of 0 to 13, a label and 1 to 32 targets."
+    forEachList ([onGain (-1, "Loud", 0), onGain (14, "Loud", 0), onGain (0, "", 0), aimedAt (0, "Loud", 0, [])], \bad => failsWith (reopened (controlled [bad]), needs))
+    forEachList ([onGain (0, "Odd", 1), onGain (0, "Odd", -2), onGain (0, "Odd", 129), onGain (8, "Odd", 0), onGain (9, "Odd", 3), onGain (10, "Odd", 2), onGain (12, "Odd", 1)], \bad => failsWith (reopened (controlled [bad]), "keys: The instrument control \"Odd\" has the wrong number of steps for its slot."))
+    forEachList ([[onGain (0, "Loud", 0), onGain (0, "Soft", 0)], [onGain (0, "Loud", 0), onGain (1, "Loud", 0)]], \twins => failsWith (reopened (controlled twins), "keys: Two instrument controls share a slot or a label."))
+    aim = daw::ControlTarget(identity = 2, key = "gain", low = 0.0, high = 1.0, curve = 1.0)
+    forEachList ([aim(key = ""), aim(curve = 0.0), aim(curve = 4.1)], \bad => failsWith (reopened (controlled [aimedAt (0, "Loud", 0, [bad])]), "keys: An instrument control's target needs a module, a parameter, a low and a high value and a curve of 0.25 to 4."))
+    encoded (controlled [], \text => forEachList (["null", "{}", "3"], \bad => failsWith (daw::SongFiles::decode (replace text "\"controls\":[]" "\"controls\":${bad}" ?: ""), "keys: A patch's instrument controls must be a list.")))
+
 instrumentModeJourney () =
+    controlsStored ()
     opened = editorLaunched []
     graphPlayed (Drive::holding opened).graph
     forEachList (synth::EditorState::pickerKinds (), \kind => graphPlayed (Drive::holding (component (opened, kind))).graph)
     instrumentOsc ()
     shown = switchedOver opened
     knobTurned shown
-    large = panelSized (panelSized (panelSized (shown, 1152.0, 756.0), 1440.0, 940.0), 2560.0, 1440.0)
+    large = panelSized (panelSized (panelSized (panelSized (shown, 826.0, 756.0), 1152.0, 756.0), 1440.0, 940.0), 2560.0, 1440.0)
     expect ((Drive::holding large).instrumentShown, true)
