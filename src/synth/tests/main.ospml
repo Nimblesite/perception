@@ -130,14 +130,13 @@ test ("graph validation covers corrupt persisted metadata, missing endpoints, fa
     invalidParameter = parameter "cutoff"
     forEachList ([{ bad = source(identity = -1), why = synth::InvalidNode }, { bad = source(outputs = [audio(channels = 0)]), why = synth::InvalidNode }, { bad = source(processor = synth::External(latency = 0, identifier = "")), why = synth::InvalidNode }, { bad = source(parameters = [parameter "cutoff", parameter "cutoff"]), why = synth::DuplicateParameter }, { bad = source(parameters = [invalidParameter(initial = -1.0)]), why = synth::InvalidParameter }], \r => refused (Graphs::add (Graphs::empty, r.bad), r.why))
     stereo = graph(nodes = [source, output(inputs = [audio(channels = 2)])])
-    refusedCable (stereo, cable (1, 2), synth::IncompatiblePorts)
     outlets = toList (range (2, 2052))
     sinks = mapList (outlets, \identity => output(identity = identity))
     bank = accepted (Graphs::add (graph(nodes = sinks), source))
     routes = mapList (outlets, \identity => cable (1, identity))
     crowded = bank(cables = routes)
     forEachList ([{ frames = 1024, bounded = true }, { frames = 32768, bounded = false }], \c => expect (synth::ClipLayouts::bounded (bank, c.frames), c.bounded))
-    refusedCable (crowded, cable (1, 2), synth::OccupiedInput)
+    forEachList ([{ g = stereo, why = synth::IncompatiblePorts }, { g = crowded, why = synth::OccupiedInput }], \c => refusedCable (c.g, cable (1, 2), c.why))
     extended = accepted (Graphs::add (crowded, output(identity = 2052)))
     connected = accepted (Graphs::connect (extended, cable (1, 2052)))
     valid (Graphs::prepare connected, \plan =>
@@ -165,9 +164,10 @@ test ("module switches pick the waveform, bypass a module and modulate the filte
     expect (structuralEquals (modulated, plainLowpass ()), false)
     sameStructure (switchedSamples (sine, filter, disabled lfo), plainLowpass ())
     forEachList (toList (range (0, 64)), \i => near (listGet (switchedSamples (sine, disabled filter, lfo)) i ?: 9.0, sineWave (440.0, i), 0.00000000001))
-    sameStructure (switchedSamples (sine, switched (filter, "enabled", 1.0, 1.0), lfo), modulated)
+    enabledFilter = \v => switched (filter, "enabled", v, v)
+    sameStructure (switchedSamples (sine, enabledFilter 1.0, lfo), modulated)
     sameStructure (switchedSamples (disabled sine, filter, lfo), mapList (modulated, \_ => 0.0))
-    renderRefused (switchedRender (sine, switched (filter, "enabled", 2.0, 2.0), lfo))))
+    renderRefused (switchedRender (sine, enabledFilter 2.0, lfo))))
 
 test ("a routed oscillator and gain render exact continuous PCM across unequal blocks", \() => arithmetic (\() =>
     graph = sineChain ()
@@ -242,27 +242,29 @@ test ("same-frame automation applies in order and every block split renders the 
 
 test ("performance timbres and metallic warp stay bounded across rates and control extremes", \() => arithmetic (\() =>
     forEachList ([8000.0, 44100.0, 48000.0, 96000.0], \rate => forEachList ([0, 1, 2, 3], \instrument => forEachList ([0.0, 0.5, 1.0], \amount => performanceCase (rate, instrument, amount))))
-    near (Performance::wave (0, 0.25, 0.01, 0.0, 0.0), 1.0, 0.000000001)
-    near (Performance::wave (0, 0.25, 0.01, 0.0, 1.0), -1.0, 0.000000001)))
+    forEachList ([{ warp = 0.0, want = 1.0 }, { warp = 1.0, want = -1.0 }], \c => near (Performance::wave (0, 0.25, 0.01, 0.0, c.warp), c.want, 0.000000001))))
 
 // Each routed output channel carries its mapped join channel, or silence where the map entry is -1.
 routedCarries (route, join, f, out, source) = match source < 0
     true => near (channelOf (route, f, out), 0.0, 0.0)
     false => near (channelOf (route, f, out), channelOf (join, f, source), 0.0)
 
-// Each route-map row's output channel carries its source channel of the join over the 64 frames, or silence where it is -1.
-routedRows (route, join, rows) = forEachList (toList (range (0, 64)), \f => forEachList (rows, \m => routedCarries (route, join, f, m.out, m.src)))
+// Each route-map entry's output channel carries its source channel of the join over the 64 frames, or silence where it is -1.
+routedRows (route, join, sources) = forEachList (toList (range (0, 64)), \f =>
+    forEachList (toList (range (0, length sources)), \out => routedCarries (route, join, f, out, listGet sources out ?: -1)))
+
+// A channel chain joined on `joinId` of width `count`, extended with downstream nodes and wires.
+extendChain (joinId, count, extraNodes, extraWires) = built (listConcat (channelChain (1, 2, 3, joinId, count)) extraNodes, listConcat (channelCables (1, 2, 3, joinId, count)) extraWires)
 
 // The five-channel chain ends in route map `routeMap` on 9 and a sink of `width` channels on 10.
-routedChain (routeMap, width) = built (listConcat (channelChain (1, 2, 3, 8, 5)) [Components::routeChannels (9, 5, routeMap), sinkOf (10, width)], listConcat (channelCables (1, 2, 3, 8, 5)) [cable (8, 9), cable (9, 10)])
+routedChain (routeMap, width) = extendChain (8, 5, [Components::routeChannels (9, 5, routeMap), sinkOf (10, width)], [cable (8, 9), cable (9, 10)])
 
 test ("an 8-channel graph splits, joins and route-reorders every 7.1 channel sample-for-sample", \() => arithmetic (\() =>
     forEachList ([1, 2, 6, 8, 12], \width => forEachList ([-1.0, -0.4, 0.0, 0.7, 1.0], \pan => pannerJourney (width, pan)))
     frames = toList (range (0, 64))
     channels = toList (range (0, 8))
-    nodes = listConcat (channelChain (1, 2, 3, 11, 8)) [Components::routeChannels (12, 8, [7, 6, 5, 4, 3, 2, 1, 0]), Components::mix (13, 8, 0.25, 0.75), sinkOf (14, 8)]
-    wires = listConcat (channelCables (1, 2, 3, 11, 8)) [cable (11, 12), cable (11, 13), Components::route (12, 0, 13, 1), cable (13, 14)]
-    succeeds (clipsOf (built (nodes, wires), 64), \clips =>
+    graph8 = extendChain (11, 8, [Components::routeChannels (12, 8, [7, 6, 5, 4, 3, 2, 1, 0]), Components::mix (13, 8, 0.25, 0.75), sinkOf (14, 8)], [cable (11, 12), cable (11, 13), Components::route (12, 0, 13, 1), cable (13, 14)])
+    succeeds (clipsOf (graph8, 64), \clips =>
         source = clipFrom (clips, 1)
         split = clipFrom (clips, 2)
         gains = mapList (channels, \index => clipFrom (clips, satAdd 3 index))
@@ -292,13 +294,13 @@ test ("a five-channel graph duplicates, silences and resizes channels through ex
         withRoute (clips, 8, 9, \join route =>
             clipIs (join, 5, 320)
             clipIs (route, 6, 384)
-            routedRows (route, join, [{ out = 0, src = 1 }, { out = 1, src = 1 }, { out = 2, src = -1 }, { out = 3, src = 4 }, { out = 4, src = 0 }, { out = 5, src = 0 }])
+            routedRows (route, join, [1, 1, -1, 4, 0, 0])
             forEachList (toList (range (0, 5)), \c => forEachList (frames, \f => near (channelOf (join, f, c), channelOf (clipFrom (clips, satAdd 3 c), f, 0), 0.0)))))
     // The same five-channel join shrinks to three: duplicated, duplicated, silenced.
     succeeds (clipsOf (routedChain ([4, 4, -1], 3), 64), \clips =>
         withRoute (clips, 8, 9, \join route =>
             clipIs (route, 3, 192)
-            routedRows (route, join, [{ out = 0, src = 4 }, { out = 1, src = 4 }, { out = 2, src = -1 }])))))
+            routedRows (route, join, [4, 4, -1])))))
 
 test ("channel maps out of range and mismatched channel cables are refused with typed faults", \() => arithmetic (\() =>
     forEachList ([[0, -2], [0, 5], [0, 1, 9]], \entries => refused (Graphs::add (Graphs::empty, Components::routeChannels (1, 5, entries)), synth::InvalidNode))
@@ -322,14 +324,16 @@ test ("non-finite or runaway node output is refused, finite output up to the bou
 (** [SYNTH-ADVANCED-CORE-PORTS] Inspect the actual inlet selected by each parameter. *)
 checkRule (n, key, wanted) = sameStructure (Descriptors::modulation (n, key), wanted)
 
+checkRules (n, rows) = forEachList (rows, \r => checkRule (n, r.key, r.rule))
+
 descriptorRoutes () =
     succeeds (synth::Wavetables::classic (64, 3), \table =>
         n = Components::wavetable (1, table, 440.0)
         // One row per parameter: the inlet that replaces, multiplies or sweeps it, or none.
-        forEachList ([{ n = n, key = "position", rule = synth::Replacing(inlet = 0) }, { n = n, key = "amplitude", rule = synth::Multiplying(inlet = 1) }, { n = n, key = "frequency", rule = synth::Exponential(inlet = 2, octaves = 2.0) }, { n = n, key = "phase", rule = synth::Unmodulated }], \r => checkRule (r.n, r.key, r.rule)))
-    filter = Components::modulatedLowpass (2, 440.0, 0.7)
-    gain = Components::modulatedGain (3, 2, 0.5)
-    forEachList ([{ n = filter, key = "cutoff", rule = synth::Multiplying(inlet = 1) }, { n = filter, key = "resonance", rule = synth::Unmodulated }, { n = gain, key = "gain", rule = synth::Multiplying(inlet = 1) }, { n = gain, key = "frequency", rule = synth::Unmodulated }, { n = Components::gain (4, 1.0), key = "gain", rule = synth::Unmodulated }], \r => checkRule (r.n, r.key, r.rule))
+        checkRules (n, [{ key = "position", rule = synth::Replacing(inlet = 0) }, { key = "amplitude", rule = synth::Multiplying(inlet = 1) }, { key = "frequency", rule = synth::Exponential(inlet = 2, octaves = 2.0) }, { key = "phase", rule = synth::Unmodulated }]))
+    checkRules (Components::modulatedLowpass (2, 440.0, 0.7), [{ key = "cutoff", rule = synth::Multiplying(inlet = 1) }, { key = "resonance", rule = synth::Unmodulated }])
+    checkRules (Components::modulatedGain (3, 2, 0.5), [{ key = "gain", rule = synth::Multiplying(inlet = 1) }, { key = "frequency", rule = synth::Unmodulated }])
+    checkRule (Components::gain (4, 1.0), "gain", synth::Unmodulated)
     graph = hostGraph ()
     forEachList ([{ g = graph, key = "vst:100", rule = synth::Unmodulated }, { g = reconnected graph, key = "vst:100", rule = synth::Replacing(inlet = 1) }, { g = reconnected graph, key = "vst:101", rule = synth::Unmodulated }], \r => valid (Graphs::node (r.g, 2), \h => checkRule (h, r.key, r.rule)))
 
@@ -345,7 +349,8 @@ test ("every component declares coherent port rates, channels, units and unique 
     expect (length nodes, 32)
     storedProcessors nodes
     forEachList (nodes, declared)
-    forEachList ([{ side = \n => n.inputs, rate = synth::Control, count = 2 }, { side = \n => n.outputs, rate = synth::Events, count = 1 }, { side = \n => n.outputs, rate = synth::Control, count = 1 }], \c => expect (portCount (nodes, c.side, c.rate), c.count))
+    expect (portCount (nodes, \n => n.inputs, synth::Control), 2)
+    forEachList ([{ rate = synth::Events, count = 1 }, { rate = synth::Control, count = 1 }], \c => expect (portCount (nodes, \n => n.outputs, c.rate), c.count))
     expect (length (filterList (nodes, \n => length (filterList (n.outputs, \p => p.channels == 2)) > 0)) >= 2, true)))
 
 test ("controller writes stay pending until resolved, then apply with a revision or reject with a typed fault", \() => arithmetic (\() =>
@@ -371,15 +376,17 @@ test ("controller writes stay pending until resolved, then apply with a revision
 
 test ("a rendered grain shows its window: zero ends, Hann peak, ASR sustain, short grains and block-split and control-change invariance", \() => arithmetic (\() =>
     // Each window over 16 frames, or four for the three-frame grain: zero ends, its peak or sustain, then silence.
-    forEachList ([{ controls = held (synth::HannWindow, 9, 0.0), frames = 16, check = hann9 }, { controls = held (synth::AsrWindow(attack = 0.25, release = 0.25), 9, 0.0), frames = 16, check = asr9 }, { controls = held (synth::HannWindow, 3, 0.0), frames = 4, check = short3 }, { controls = held (synth::HannWindow, 9, -1.0), frames = 16, check = hardLeft }], \c => oneGrain (c.controls, c.frames, c.check))
-    forEachList ([held (synth::HannWindow, 9, 0.0), held (synth::AsrWindow(attack = 0.25, release = 0.25), 9, 0.3), held (synth::HannWindow, 3, -0.5)], \c => oneGrain (c, 16, \whole => partitioned (c, whole)))
-    oneGrain (held (synth::HannWindow, 9, 0.0), 16, retained)))
+    h9 = held (synth::HannWindow, 9, 0.0)
+    asr = synth::AsrWindow(attack = 0.25, release = 0.25)
+    forEachList ([{ controls = h9, frames = 16, check = hann9 }, { controls = held (asr, 9, 0.0), frames = 16, check = asr9 }, { controls = held (synth::HannWindow, 3, 0.0), frames = 4, check = short3 }, { controls = held (synth::HannWindow, 9, -1.0), frames = 16, check = hardLeft }], \c => oneGrain (c.controls, c.frames, c.check))
+    forEachList ([h9, held (asr, 9, 0.3), held (synth::HannWindow, 3, -0.5)], \c => oneGrain (c, 16, \whole => partitioned (c, whole)))
+    oneGrain (h9, 16, retained)))
 
 test ("the FFT pitch shifter effect is set in semitones and cents within an octave, its formants moving with the pitch unless kept", \() => arithmetic (\() =>
     forEachList ([{ size = 256, semitones = -12.0, cents = 0.0 }, { size = 1024, semitones = 7.0, cents = 1.955 }, { size = 4096, semitones = 12.0, cents = -100.0 }, { size = 512, semitones = 0.0, cents = 50.0 }], \c =>
         n = Components::pitchShifter (1, c.size, c.semitones, c.cents)
         expect (n.processor, synth::Spectral(size = c.size, hop = intDiv c.size 4))
-        exactRows ([{ got = shifterValue (n, "transform"), want = 6.0 }, { got = shifterValue (n, "semitones"), want = c.semitones }, { got = shifterValue (n, "cents"), want = c.cents }, { got = shifterValue (n, "keepFormants"), want = 0.0 }, { got = shifterValue (n, "mix"), want = 1.0 }])
+        forEachList ([kv ("transform", 6.0), kv ("semitones", c.semitones), kv ("cents", c.cents), kv ("keepFormants", 0.0), kv ("mix", 1.0)], \r => expect (shifterValue (n, r.key), r.value))
         expect (Kinds::kind n.processor, "synth.spectral"))
     // 2 ^ ((semitones + cents / 100) / 12): an octave doubles, a fifth is 1.4983, a cent is 1.000578.
     forEachList ([{ s = 12.0, c = 0.0, want = 2.0 }, { s = -12.0, c = 0.0, want = 0.5 }, { s = 7.0, c = 0.0, want = 1.4983070768766815 }, { s = 7.0, c = 1.955, want = 1.5 }, { s = 0.0, c = 1.0, want = 1.0005777895065548 }, { s = 0.0, c = -100.0, want = 0.9438743126816935 }, { s = 0.0, c = 0.0, want = 1.0 }], \r => near (SpectralMath::semitoneRatio (r.s, r.c), r.want, 0.00001))
