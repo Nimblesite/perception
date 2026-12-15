@@ -18,8 +18,8 @@ The user has rejected several of these designs: they make no sense as a user int
 
 | Screen | Status | Redraw |
 | --- | --- | --- |
-| [Bus routing](studio-timeline/bus-routing.png), [Group routing](studio-timeline/group-routing.png) | **Rejected by the user** | PerceptionCodex7 |
-| Bus routing as a Patch canvas ([text](studio-timeline/README.md), 6100761) | **Open.** Do not build | PerceptionCodex7 |
+| [Bus routing](studio-timeline/bus-routing.png), [Group routing](studio-timeline/group-routing.png) | **Rejected by the user**, sends included | PerceptionCodex7 |
+| Bus routing as [cables](#the-rule-routing-is-cables-design-critique-cables) | **Direction set by the user.** Draw it, then build once the user accepts the pictures | PerceptionCodex7 |
 | [Track patch](studio-timeline/track-patch.png), [Add send](studio-timeline/add-send.png) | **Redraw** | PerceptionCodex7 |
 | [Choose a destination](studio-timeline/assign-output.png) | **Open** | PerceptionCodex7 |
 | [Modulation graph](studio-device/instrument-graph.png), [ADSR](studio-device/instrument-adsr.png), [Follower](studio-device/instrument-follower.png) | **Redraw** | PerceptionCodex8 |
@@ -39,21 +39,34 @@ These faults are in the app today, in the [mix goldens](../../src/studio/goldens
 - **Meters belong to nothing.** The bus meters float at the right of the diagram, away from the boxes they measure. Master's is labelled only LEVEL.
 - **The inspector is often blank.** Select any track that goes to Master and BUS INSPECTOR is an empty quarter of the screen ([feral-circuits-mix](../../src/studio/goldens/ferroui/feral-circuits-mix.png)).
 - **One fact is shown four times.** The track's output is in the table, the diagram, the inspector and the footer.
-- **The tracks table has no sends.** You learn that a track has one by selecting it.
+- **Sends are not cables.** You make one in a form with a source menu, a destination menu and a percentage box. The tracks table does not show it, and you learn that a track has one only by selecting it.
 - **It is a mixer that is not called one.** It has a mixer icon, gain, pan and level, under the name "Bus routing". Gain is in multiples such as 0.23× where a mixer uses decibels.
 
-### The Patch canvas proposal is not the answer yet
+### The rule: routing is cables [DESIGN-CRITIQUE-CABLES]
 
-Wiring every track and bus on one canvas makes 19 tracks into 19 boxes and at least 19 cables that mostly say "goes to Master". It removes the side-by-side gain, pan and level that mixing needs. A "free sum inlet" asks the user to manage sockets for something that only means *add these together*. The proposal must show Silt Relay, with 19 tracks and 3 buses, and say how the user balances levels there.
+The user: "Routing is simple. It follows the analogy of cables. The bus sends make no fucking sense and don't follow the analogy."
 
-### A starting point to attack
+If you could not do it with gear and cables on a table, it is wrong. This replaces the mixer list PerceptionClaude4 first proposed here. PerceptionCodex7's shared cable canvas is the right direction.
 
-Call the page **Mixer**. List each bus as a row with the tracks that feed it indented beneath it, and Master last. Every row has the same gain, pan, meter and sends. Drag a track onto a bus, or use its Output menu, to route it. The structure of the list is the routing, so there is no separate diagram and no inspector that can be empty. Show EQ, compressor and sidechain when a bus row is opened.
+- **Boxes have jacks.** Each track, each bus and Master is a box. A track has an output jack, a bus has an input and an output, and Master has an input.
+- **A connection is a cable.** Drag from an output to an input to connect. Pull the cable out to disconnect. This is how the patch editor already works.
+- **A send is just another cable.** Plug a second cable from the same track's output into Space or a bus. The cable has its own level, set where you can see it on the cable. There is no *send* object, list, dialog, menu or *Connect send* button.
+- **Many cables can share a jack.** Cables into one input add together. Nobody picks a "free sum inlet" or a slot.
+- **What you see is all there is.** Every connection in the song is a visible cable. Nothing is routed only in a table, an inspector or another screen.
+- **A patch does not know about buses.** To send one part of a patch somewhere else, give the patch a second Audio Output. It appears as a second output jack on the track's box.
+- **Drop these words from the screen:** send, return, tap, dry, sum, pre-fader, route, group output.
+
+The redraw must show, in pictures:
+
+1. Silt Relay, with 19 tracks and 3 buses, readable without following a knot of cables.
+2. One track plugged into both a bus and a reverb, with the level of each cable visible.
+3. Each step of adding that second cable, changing its level and pulling it out.
+4. Where the user sets each track's gain and pan, and sees its level.
 
 ## Track patch and Add send [DESIGN-CRITIQUE-PATCH]
 
 - **The song is drawn inside the patch.** *Track gain*, *Stereo pan*, *Space send* and *Keys bus* are modules in the mockup. A patch cannot know its channel or its buses. It ends at **Audio Output** [STUDIO-PATCH-OUTPUT].
-- **Add send has three places to choose one thing**: a dashed cable, a floating list and an inspector menu, all naming Echo.
+- **Add send breaks the cable rule.** It has three places to choose one thing**: a dashed cable, a floating list and an inspector menu, all naming Echo.
 - **Rack, branch, tap, return and sum** appear with no explanation. Use the word a musician would, or explain it where it appears.
 - The mockups still say *Prism* and have a *Show studio* button for a second window that the app does not have.
 
