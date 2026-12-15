@@ -1,0 +1,185 @@
+// [DESIGN-CRITIQUE-CABLES] [DAW-MIX-CABLES] Routing canvas cable gestures: drag output jack to input jack to connect,
+// pull the input plug to move or drop in open space to unplug, drag a cable's dB badge to adjust level, one Undo each.
+namespace synth
+
+import ui::Runtime
+
+(** Pointer and keyboard cable gestures on the Routing canvas [DESIGN-CRITIQUE-CABLES]. *)
+module RoutingGestures
+    // Whether `(x, y)` lies within `r` of `(cx, cy)`.
+    near (x, y, cx, cy, r) = EditorView::inside (x, y, cx, cy, r, r)
+
+    // Evaluate a 1D cubic Bezier at `t` in [0, 1].
+    cubic (p0, p1, p2, p3, t) =
+        u = 1.0 - t
+        u * u * u * p0 + 3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t * p3
+
+    nearStep (px, py, ax, ay, step) = match step
+        ui::MoveTo tx ty => { x = tx, y = ty, hit = false }
+        ui::LineTo tx ty => { x = tx, y = ty, hit = CanvasGeometry::nearSegment (px, py, ax, ay, tx, ty) }
+        ui::CubicTo cx1 cy1 cx2 cy2 tx ty =>
+            hit = ui::Lists::any (toList (range (0, 24)), \i =>
+                t0 = toFloat i / 24.0
+                t1 = toFloat (satAdd i 1) / 24.0
+                CanvasGeometry::nearSegment (px, py, cubic (ax, cx1, cx2, tx, t0), cubic (ay, cy1, cy2, ty, t0), cubic (ax, cx1, cx2, tx, t1), cubic (ay, cy1, cy2, ty, t1)))
+            { x = tx, y = ty, hit = hit }
+        _ => { x = ax, y = ay, hit = false }
+
+    nearPath (steps, px, py) = (foldList (steps, { x = 0.0, y = 0.0, hit = false }, \(acc, step) =>
+        next = nearStep (px, py, acc.x, acc.y, step)
+        { x = next.x, y = next.y, hit = acc.hit || next.hit })).hit
+
+    // Output jack under `(x, y)`: track right edge or non-dense bus right edge.
+    outputAt (editor, m, win, boxes, x, y) =
+        visible = ui::Lists::slice (editor.song.tracks, win.offset, win.end)
+        trackHit = ui::Lists::find (daw::ArrangeMath::indices visible, \local =>
+            cy = m.trackTop + toFloat local * m.trackPitch + m.trackRowH / 2.0
+            near (x, y, m.trackRight, cy, 11.0))
+        match trackHit
+            Success local => match listGet editor.song.tracks (satAdd win.offset local)
+                Success voice => Success(value = daw::ChannelCable(fromBus = false, source = voice.name, destination = "", level = 0.0))
+                Error _ => Error(message = "")
+            Error _ => match ui::Lists::find (filterList (boxes, \b => !b.dense), \b => near (x, y, 0.0 + b.x + b.w, b.outY, 11.0))
+                Success b => Success(value = daw::ChannelCable(fromBus = true, source = b.bus.name, destination = "", level = 0.0))
+                Error _ => Error(message = "")
+
+    // Input jack under `(x, y)`: Master left edge (`""`) or a non-dense bus left edge (`bus.name`).
+    inputAt (m, boxes, x, y) =
+        mb = RoutingCanvas::masterBox m
+        match near (x, y, mb.x, mb.inY, 14.0)
+            true => Success(value = daw::ChannelCables::master)
+            false => match ui::Lists::find (filterList (boxes, \b => !b.dense), \b => near (x, y, b.x, b.inY, 12.0))
+                Success b => Success(value = b.bus.name)
+                Error _ => Error(message = "")
+
+    // Whether the selected cable's input plug grip is under `(x, y)`.
+    plugAt (editor, m, layout, cables, x, y) = match listGet cables editor.selectedCable
+        Error _ => Error(message = "")
+        Success cable =>
+            dst = RoutingCanvas::destJack (m, layout.boxes, layout.colCount, cable.destination, false)
+            match near (x, y, dst.x - 10.0, dst.y, 12.0)
+                true => Success(value = cable)
+                false => Error(message = "")
+
+    // Cable whose visible dB badge is under `(x, y)` (invisible badges never steal clicks).
+    badgeAt (editor, m, win, layout, cables, x, y) = ui::Lists::find (daw::ArrangeMath::indices cables, \idx =>
+        match listGet cables idx
+            Error _ => false
+            Success c =>
+                g = RoutingCanvas::cableGeom (editor, m, win, layout, c, idx)
+                RoutingCanvas::showsBadge (editor, c, idx, g.src.visible) && EditorView::inside (x, y, g.midX, g.midY, 28.0, 10.0))
+
+    // Cable whose curve is under `(x, y)`.
+    curveAt (editor, m, win, layout, cables, x, y) = ui::Lists::find (daw::ArrangeMath::indices cables, \idx =>
+        match listGet cables idx
+            Error _ => false
+            Success c =>
+                g = RoutingCanvas::cableGeom (editor, m, win, layout, c, idx)
+                nearPath (g.steps, x, y))
+
+    cableIndex (cables: List<daw::ChannelCable>, fromBus, source, dest) = ui::Lists::position (cables, \c => c.fromBus == fromBus && c.source == source && c.destination == dest)
+
+    // Whether the editor currently holds a Routing cable drag (new wire, moved plug, or dragged badge).
+    export active editor = match editor.mixFader
+        RouteCableDrag _ _ _ _ _ _ => true
+        CableBadgeDrag _ _ _ _ _ _ => true
+        _ => false
+
+    // Try pressing a plug grip, cable badge, output jack or cable curve on the Routing canvas.
+    export press (editor, x, y) =
+        m = SongLayout::mix editor
+        match x >= m.inspLeft
+            true => Error(message = "")
+            false =>
+                cables = RoutingCanvas::cablesOf editor.song
+                win = RoutingCanvas::trackWindow (editor, m)
+                layout = RoutingCanvas::busBoxes (editor, m, cables)
+                match plugAt (editor, m, layout, cables, x, y)
+                    Success cable => Success(value = Runtime::step (editor(mixFader = RouteCableDrag(fromBus = cable.fromBus, source = cable.source, movingDest = cable.destination, movingLevel = cable.level, wireX = x, wireY = y))))
+                    Error _ => pressJackOrCable (editor, m, win, layout, cables, x, y)
+
+    pressJackOrCable (editor, m, win, layout, cables, x, y) = match outputAt (editor, m, win, layout.boxes, x, y)
+        Success out => Success(value = Runtime::step (editor(selectedCable = -1, mixFader = RouteCableDrag(fromBus = out.fromBus, source = out.source, movingDest = "", movingLevel = -1.0, wireX = x, wireY = y))))
+        Error _ => match badgeAt (editor, m, win, layout, cables, x, y)
+            Success idx => match listGet cables idx
+                Error _ => Error(message = "")
+                Success c => Success(value = Runtime::step (editor(selectedCable = idx, mixFader = CableBadgeDrag(fromBus = c.fromBus, source = c.source, destination = c.destination, startY = y, startLevel = c.level, moved = false))))
+            Error _ => match curveAt (editor, m, win, layout, cables, x, y)
+                Success idx => Success(value = Runtime::step (editor(selectedCable = idx, message = "Cable selected. Drag its badge for level or pull its plug to move or unplug.")))
+                Error _ => Error(message = "")
+
+    commitCable (editor, result, selectTarget, note) =
+        step = DawSession::savedTrack (editor(mixFader = FaderIdle, gesture = []), editor.track, result)
+        next = step.stepStore
+        picked = match result
+            Error _ => next.selectedCable
+            Success _ => match selectTarget
+                Success key => cableIndex (RoutingCanvas::cablesOf next.song, key.fromBus, key.source, key.destination)
+                Error _ => -1
+        step(stepStore = next(selectedCable = picked, message = ui::Pick::either (next.songPath == "" || startsWith next.message "Saved ", note, next.message)))
+
+    dropRoute (editor, fromBus, source, movingDest, movingLevel, x, y) =
+        m = SongLayout::mix editor
+        layout = RoutingCanvas::busBoxes (editor, m, RoutingCanvas::cablesOf editor.song)
+        idle = editor(mixFader = FaderIdle)
+        match inputAt (m, layout.boxes, x, y)
+            Error _ => match movingLevel >= 0.0
+                false => Runtime::step (idle(message = "Cable cancelled."))
+                true => commitCable (idle, daw::ChannelCables::unplug (editor.song, fromBus, source, movingDest), Error(message = ""), "Unplugged ${source} → ${RoutingCanvas::destTitle movingDest}.")
+            Success dest => match movingLevel >= 0.0
+                false => commitCable (idle, daw::ChannelCables::connect (editor.song, fromBus, source, dest, daw::ChannelCables::unity), Success(value = daw::ChannelCable(fromBus = fromBus, source = source, destination = dest, level = daw::ChannelCables::unity)), "Connected ${source} → ${RoutingCanvas::destTitle dest}.")
+                true => match dest == movingDest
+                    true => Runtime::step idle
+                    false => commitCable (idle, daw::ChannelCables::move (editor.song, fromBus, source, movingDest, dest), Success(value = daw::ChannelCable(fromBus = fromBus, source = source, destination = dest, level = movingLevel)), "Moved ${source} → ${RoutingCanvas::destTitle dest}.")
+
+    draggedLevel (startLevel, startY, y, fine) =
+        travel = ui::Pick::either (fine, 1800.0, 180.0)
+        raw = FitMath::clip (startLevel + (startY - y) * 4.0 / travel, 0.0, 4.0)
+        floor (raw * 100.0 + 0.5) / 100.0
+
+    moveBadge (editor, fromBus, source, dest, startY, startLevel, moved, y, down) = match down
+        false => match moved
+            true => DawSession::dropped editor
+            false => Runtime::step (editor(mixFader = FaderIdle))
+        true =>
+            nowMoved = moved || abs (y - startY) >= 2.0
+            match nowMoved
+                false => Runtime::step editor
+                true =>
+                    level = draggedLevel (startLevel, startY, y, editor.fineHeld)
+                    held = match length editor.gesture > 0
+                        true => editor
+                        false => editor(gesture = [EditorHistory::snapshot editor])
+                    next = match daw::ChannelCables::setLevel (held.song, fromBus, source, dest, level)
+                        Error _ => held
+                        Success song => held(song = song, revision = satAdd held.revision 1)
+                    Runtime::step (next(mixFader = CableBadgeDrag(fromBus = fromBus, source = source, destination = dest, startY = startY, startLevel = startLevel, moved = true)))
+
+    (** Continue or finish an active Routing cable or badge drag on pointer move/release. *)
+    export pointer (editor, x, y, down) = match editor.mixFader
+        RouteCableDrag fromBus source movingDest movingLevel _ _ => match down
+            true => Runtime::step (editor(mixFader = RouteCableDrag(fromBus = fromBus, source = source, movingDest = movingDest, movingLevel = movingLevel, wireX = x, wireY = y)))
+            false => dropRoute (editor, fromBus, source, movingDest, movingLevel, x, y)
+        CableBadgeDrag fromBus source dest startY startLevel moved => moveBadge (editor, fromBus, source, dest, startY, startLevel, moved, y, down)
+        _ => Runtime::step editor
+
+    cancelDrag editor = match listGet editor.gesture 0
+        Success start => Runtime::step (editor(song = start.savedSong, gesture = [], mixFader = FaderIdle, revision = satAdd editor.revision 1, message = "Cancelled cable edit."))
+        Error _ => Runtime::step (editor(gesture = [], mixFader = FaderIdle, selectedCable = -1, message = "Cable cancelled."))
+
+    (** Escape cancels an in-flight cable drag or live cable level edit; Backspace/Delete unplugs the selected cable. *)
+    export keyed (editor, key, down) = match down
+        false => Runtime::step editor
+        true => match key
+            "escape" => match editor.mixFader != FaderIdle || editor.selectedCable >= 0
+                true => cancelDrag editor
+                false => Runtime::step editor
+            "backspace" => removeSelected editor
+            "delete" => removeSelected editor
+            _ => Runtime::step editor
+
+    removeSelected editor = match editor.mixFader
+        FaderIdle => match listGet (RoutingCanvas::cablesOf editor.song) editor.selectedCable
+            Error _ => Runtime::step editor
+            Success c => commitCable (editor, daw::ChannelCables::unplug (editor.song, c.fromBus, c.source, c.destination), Error(message = ""), "Unplugged ${c.source} → ${RoutingCanvas::destTitle c.destination}.")
+        _ => Runtime::step editor

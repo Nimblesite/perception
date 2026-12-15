@@ -61,23 +61,19 @@ module EditorApp
         OpenPluginWindow identity => PluginWindows::open (editor, identity, context.platform)
         SaveSettings => Plugins::save editor
         ShowPage page => DawSession::shown (editor(outputEdit = OutputClosed), page)
-        PickTrack index bar => Runtime::step (TimelineView::following (DawSession::pickedAt (editor, index, bar)))
+        PickTrack index bar => Runtime::step (TimelineView::following (DawSession::pickedAt (editor(selectedCable = -1), index, bar)))
         SelectNote index => Runtime::step (editor(selectedNote = index))
         SetVelocity value => DawSession::velocity (editor, value)
         AdjustMix index gain pan => DawSession::adjusted (editor, index, gain, pan)
         AdjustBusGain name gain => DawSession::savedTrack (editor, editor.track, daw::Projects::busGain (editor.song, name, gain))
+        PickRouteCable index => Runtime::step (editor(selectedCable = index))
+        AdjustCableLevel fromBus source dest level => DawSession::savedTrack (editor, editor.track, daw::ChannelCables::setLevel (editor.song, fromBus, source, dest, level))
+        UnplugCable fromBus source dest => DawSession::unplugged (editor, fromBus, source, dest)
         ScrollLanes top => Runtime::step (TimelineView::scrolled (editor, top))
         ZoomLanes factor => Runtime::step (TimelineView::zoomedBy (editor, factor))
         ZoomCanvas factor => Runtime::step (CanvasView::zoomedBy (editor, factor))
         ChooseOutput index offset => RoutingPicker::open (editor, index, offset)
         CloseOutput => Runtime::step (editor(outputEdit = OutputClosed))
-        BrowseSends offset => DawSession::saving (editor, \ready => Runtime::step (ready(outputEdit = BrowsingSends(offset = offset), message = "")))
-        BrowseBuses => BusOutputs::open editor
-        BeginSend identity => DawSession::saving (editor, \ready => SendEditor::open (ready, identity))
-        PagePortRoutes offset => SendEditor::page (editor, offset)
-        CommitSend => SendEditor::commit editor
-        DeleteSend => SendEditor::remove editor
-        FlipSend => SendEditor::typed (editor, action, "")
         NewGroup => Runtime::step (editor(outputEdit = NamingGroup(proposed = ""), message = ""))
         CommitGroup => DawSession::group editor
         AssignBus index bus => DawSession::routed (editor, index, bus)
@@ -105,11 +101,6 @@ module EditorApp
         Error why => Runtime::step (editor(message = why))
 
     typed (editor, action, value) = match action
-        PickBus => BusOutputs::picked (editor, value)
-        RouteBus => BusOutputs::route (editor, value)
-        SendSource => SendEditor::typed (editor, action, value)
-        SendDestination => SendEditor::typed (editor, action, value)
-        SendLevel => SendEditor::typed (editor, action, value)
         GroupName => Runtime::step (editor(outputEdit = NamingGroup(proposed = value), message = ""))
         PaletteText => Palette::typed (editor, value)
         TempoText => SongTimingEditor::typed (editor, value, true)
@@ -140,9 +131,6 @@ module EditorApp
         PluginSettings _ => Runtime::step editor
         CommandPalette _ => Runtime::step editor
         NodeMenu id left top => NodeContext::pointed (editor, id, left, top, x, y, down)
-        EditingSend _ => Runtime::step editor
-        BrowsingSends _ => Runtime::step editor
-        EditingBus _ => Runtime::step editor
         _ => workspacePointer (context, editor, x, y, down)
 
     workspacePointer (context, editor, x, y, down) = match editor.page
@@ -180,6 +168,9 @@ module EditorApp
         Success (AdjustBusGain name gain) => match structuralEquals (editor.mixFader, GroupFader(name = name))
             true => DawSession::busSlid (editor, name, gain)
             false => editor
+        Success (AdjustCableLevel fromBus source dest level) => match structuralEquals (editor.mixFader, CableSlider(fromBus = fromBus, source = source, destination = dest))
+            true => DawSession::cableSlid (editor, fromBus, source, dest, level)
+            false => editor
         Success _ => editor
         Error _ => editor
 
@@ -209,17 +200,25 @@ module EditorApp
         true => moved (editor(armedNote = code))
         false => Runtime::step editor
 
-    songPointer (context, editor, x, y, down) = match editor.armedNote == endHeld
-        true => endDrag (editor, x, down)
-        false => match editor.armedNote == startHeld
-            true => startDrag (editor, x, down)
-            false => match editor.armedNote == overviewHeld
-                true => overviewDrag (editor, x, down)
-                false => match DawSession::holding editor
-                    true => faderDrag (editor, x, y, down)
-                    false => songTap (context, editor, x, y, down)
+    songPointer (context, editor, x, y, down) = match editor.page == MixPage && RoutingGestures::active editor
+        true => RoutingGestures::pointer (editor, x, y, down)
+        false => match editor.armedNote == endHeld
+            true => endDrag (editor, x, down)
+            false => match editor.armedNote == startHeld
+                true => startDrag (editor, x, down)
+                false => match editor.armedNote == overviewHeld
+                    true => overviewDrag (editor, x, down)
+                    false => match DawSession::holding editor
+                        true => faderDrag (editor, x, y, down)
+                        false => songTap (context, editor, x, y, down)
 
-    songTap (context, editor, x, y, down) = match DawSession::tappedAt (editor, x, y)
+    songTap (context, editor, x, y, down) = match editor.page == MixPage && down
+        true => match RoutingGestures::press (editor, x, y)
+            Success step => step
+            Error _ => ordinarySongTap (context, editor, x, y, down)
+        false => ordinarySongTap (context, editor, x, y, down)
+
+    ordinarySongTap (context, editor, x, y, down) = match DawSession::tappedAt (editor, x, y)
         Success (SelectNote index) => match down
             true => RollEdits::start (editor, index, x, y)
             false => Runtime::step editor
@@ -235,6 +234,9 @@ module EditorApp
             false => Runtime::step editor
         AdjustBusGain name gain => match down
             true => Runtime::step (DawSession::busSlid (editor, name, gain))
+            false => Runtime::step editor
+        AdjustCableLevel fromBus source dest level => match down
+            true => Runtime::step (DawSession::cableSlid (editor, fromBus, source, dest, level))
             false => Runtime::step editor
         SetVelocity _ => match down
             true => Runtime::step (editor(armedNote = editor.selectedNote))
@@ -295,11 +297,13 @@ module EditorApp
 
     surfaceKey (editor, key, down) = match editor.outputEdit
         ChoosingOutput focus => RoutingPicker::key (editor, focus, key, down)
-        OutputClosed => match (key == "escape" && down && editor.rollDrag != RollIdle)
-            true => Runtime::step (editor(rollDrag = RollIdle))
-            false => match (key == "escape" && down && editor.dial != DialIdle)
-                true => Runtime::step (InstrumentFace::escaped editor)
-                false => Runtime::step (ui::Pick::either (InstrumentFace::playing editor, editor, CableCanvas::keyed (editor, key, down)))
+        OutputClosed => match editor.page
+            MixPage => RoutingGestures::keyed (editor, key, down)
+            _ => match (key == "escape" && down && editor.rollDrag != RollIdle)
+                true => Runtime::step (editor(rollDrag = RollIdle))
+                false => match (key == "escape" && down && editor.dial != DialIdle)
+                    true => Runtime::step (InstrumentFace::escaped editor)
+                    false => Runtime::step (ui::Pick::either (InstrumentFace::playing editor, editor, CableCanvas::keyed (editor, key, down)))
         _ => Runtime::step (ui::Pick::either (down && key == "escape", editor(outputEdit = OutputClosed), editor))
 
     controlled (context, editor, action, input) = match action

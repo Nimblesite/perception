@@ -2,6 +2,7 @@
 // 0-bus collapse, nested bus columns, zero cables passing behind any bus box, inline knobs & meters,
 // multi-cable dB badges with zero modulation-mint audio wires, and 40/64-track fixed-scale scrolling.
 
+import uitest::Drive
 import uitest::Semantics
 
 // Every lettering text drawn in `shapes`.
@@ -186,8 +187,107 @@ scaleCanvasJourney () =
     ed64 = blank64(song = scaleSong 64, page = synth::MixPage, track = 0, songWidth = 1440.0, songHeight = 940.0)
     assertNoCableBehindBus (ed64, synth::MixView::shapes ed64)
 
+// True when a shape is the single in-hand cable drawn while dragging a plug (depth 14).
+isInHandCable shape = match shape
+    ui::Path _ (ui::Line _ _ _) _ _ _ _ depth => depth == 14
+    _ => false
+
+// Drag from `fromLabel` to `toLabel` on the Routing canvas.
+dragCable (d, fromLabel, toLabel) =
+    a = controlPoint (d, fromLabel, 0.5)
+    b = controlPoint (d, toLabel, 0.5)
+    down = Drive::pointer (d, a.pointX, a.pointY, true)
+    mid = Drive::pointer (down, (a.pointX + b.pointX) / 2.0, (a.pointY + b.pointY) / 2.0, true)
+    Drive::pointer (mid, b.pointX, b.pointY, false)
+
+// Click the middle of accessible area `label` on the Routing canvas.
+tapCable (d, label) =
+    p = controlPoint (d, label, 0.5)
+    Drive::pointer (Drive::pointer (d, p.pointX, p.pointY, true), p.pointX, p.pointY, false)
+
+hasRoute (d, fromBus, source, dest) = ui::Lists::any ((Drive::holding d).song.cables, \c => c.fromBus == fromBus && c.source == source && c.destination == dest)
+
+routeLevel (d, fromBus, source, dest) = match ui::Lists::find ((Drive::holding d).song.cables, \c => c.fromBus == fromBus && c.source == source && c.destination == dest)
+    Success c => c.level
+    Error _ => -1.0
+
+bothConnected () = [true, true]
+
+onlyFirst () = [true, false]
+
+// 5. Interactive cable gestures: drag a 2nd cable from one jack, refuse duplicate/cycle, drag dB badge,
+// pull plug to move (without double-drawing the cable) and drop in open space to unplug, Backspace/button unplug,
+// one Undo/Redo each with original cables intact.
+cableGesturesJourney () =
+    place = madeRoom "routing-gestures"
+    raw0 = bellTrack ()
+    raw1 = keysTrack ()
+    t0 = raw0(name = "Lead", bus = "pads", gain = 1.0)
+    t1 = raw1(name = "Pad", bus = "", gain = 1.0)
+    b0 = padsBus (2.0, "")
+    b1 = b0(name = "space", output = "")
+    score = routedTo (timeline [t0, t1], [b0, b1])
+    path = "${place}/cables.json"
+    succeeds (daw::Projects::saved (score, path), \_ =>
+        opened = studioTap (editorLaunched ["--song", path], "Bus routing")
+        // Drag a second cable from Lead's single output jack into space; both Lead->pads and Lead->space exist.
+        twoCables = dragCable (opened, "Track Lead output", "Bus space input")
+        expect ([hasRoute (twoCables, false, "Lead", "pads"), hasRoute (twoCables, false, "Lead", "space")], bothConnected ())
+        // One Undo removes only the second cable, keeping Lead->pads intact; Redo restores Lead->space.
+        undoneAdd = Drive::press (twoCables, "Undo")
+        expect ([hasRoute (undoneAdd, false, "Lead", "pads"), hasRoute (undoneAdd, false, "Lead", "space")], onlyFirst ())
+        redoneAdd = Drive::press (undoneAdd, "Redo")
+        expect ([hasRoute (redoneAdd, false, "Lead", "pads"), hasRoute (redoneAdd, false, "Lead", "space")], bothConnected ())
+        // Duplicate cable refused without mutating history.
+        dup = dragCable (redoneAdd, "Track Lead output", "Bus pads input")
+        expect (length (Drive::holding dup).song.cables, length (Drive::holding redoneAdd).song.cables)
+        expect (length (Drive::holding dup).past, length (Drive::holding redoneAdd).past)
+        // Dragging the cable's dB badge adjusts level directly as one Undo step; Escape cancels mid-drag.
+        badgePt = controlPoint (redoneAdd, "Cable Lead to space", 0.5)
+        badgeDown = Drive::pointer (redoneAdd, badgePt.pointX, badgePt.pointY, true)
+        badgeUp = Drive::pointer (badgeDown, badgePt.pointX, badgePt.pointY - 45.0, true)
+        expect (routeLevel (badgeUp, false, "Lead", "space"), 2.0)
+        escaped = Drive::key (badgeUp, "escape", true)
+        expect (routeLevel (escaped, false, "Lead", "space"), 1.0)
+        // Commit a real badge drag down to 0.5 (-6.0 dB), then verify one Undo restores 1.0.
+        levelDown = Drive::pointer (escaped, badgePt.pointX, badgePt.pointY, true)
+        levelMoved = Drive::pointer (levelDown, badgePt.pointX, badgePt.pointY + 22.5, true)
+        levelSaved = Drive::pointer (levelMoved, badgePt.pointX, badgePt.pointY + 22.5, false)
+        expect (routeLevel (levelSaved, false, "Lead", "space"), 0.5)
+        levelUndone = Drive::press (levelSaved, "Undo")
+        expect (routeLevel (levelUndone, false, "Lead", "space"), 1.0)
+        // Pull input plug: while held, original cable is hidden (zero double cable) and only the in-hand wire shows; drop on Master moves atomically.
+        selected = tapCable (levelSaved, "Cable Lead to space")
+        grip = controlPoint (selected, "Pull plug Lead to space", 0.5)
+        pulling = Drive::pointer (selected, grip.pointX, grip.pointY, true)
+        selPaths = length (filterList (synth::MixView::shapes (Drive::holding selected), isCablePath))
+        pullShapes = synth::MixView::shapes (Drive::holding pulling)
+        expect (length (filterList (pullShapes, isCablePath)), satSub selPaths 2)
+        expect (length (filterList (pullShapes, isInHandCable)), 1)
+        masterIn = controlPoint (selected, "Master input", 0.5)
+        moved = Drive::pointer (Drive::pointer (pulling, masterIn.pointX, masterIn.pointY, true), masterIn.pointX, masterIn.pointY, false)
+        expect ([hasRoute (moved, false, "Lead", "pads"), hasRoute (moved, false, "Lead", "space"), hasRoute (moved, false, "Lead", "")], [true, false, true])
+        expect (routeLevel (moved, false, "Lead", ""), 0.5)
+        // Pull input plug & drop in empty space unplugs only that cable; Undo restores it intact alongside Lead->pads.
+        selMoved = tapCable (moved, "Cable Lead to Master")
+        grip2 = controlPoint (selMoved, "Pull plug Lead to Master", 0.5)
+        unplugged = Drive::pointer (Drive::pointer (selMoved, grip2.pointX, grip2.pointY, true), 520.0, 200.0, false)
+        expect ([hasRoute (unplugged, false, "Lead", "pads"), hasRoute (unplugged, false, "Lead", "")], onlyFirst ())
+        restored = Drive::press (unplugged, "Undo")
+        expect ([hasRoute (restored, false, "Lead", "pads"), hasRoute (restored, false, "Lead", "")], bothConnected ())
+        // Backspace unplugs the selected cable, and Undo restores it; bus cycle drag is refused cleanly.
+        selAgain = tapCable (restored, "Cable Lead to Master")
+        deleted = Drive::key (selAgain, "backspace", true)
+        expect ([hasRoute (deleted, false, "Lead", "pads"), hasRoute (deleted, false, "Lead", "")], onlyFirst ())
+        busChain = dragCable (deleted, "Bus pads output", "Bus space input")
+        expect (hasRoute (busChain, true, "pads", "space"), true)
+        cycleRefused = dragCable (busChain, "Bus space output", "Bus pads input")
+        expect (hasRoute (cycleRefused, true, "space", "pads"), false)
+        expect (contains (Drive::holding cycleRefused).message "cycle", true))
+
 routingCanvasJourney () =
     zeroBusRoutingJourney ()
     nestedBusRoutingJourney ()
     multiCableBadgesJourney ()
     scaleCanvasJourney ()
+    hosted cableGesturesJourney
