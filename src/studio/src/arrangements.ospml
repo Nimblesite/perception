@@ -79,15 +79,23 @@ module Arrangements
 
     joined (buses, name, fed) = Buses(left = buses.left, right = buses.right, groups = listAppend (others (buses, name)) (Stereo(name = name, left = fed.left, right = fed.right)), keys = buses.keys)
 
-    // The track's two channels sum into its bus.
-    grouped (buses, voice, left, right) =
-        inner = group (buses, voice.bus)
-        sides = Buses(left = inner.left, right = inner.right, groups = [], keys = [])
-        Outcomes::carried (layered (sides, left, right, 0, voice.gain, voice.pan), \fed => Success(value = joined (buses, voice.bus, fed)))
+    // [DAW-MIX-CABLES] Feed one outgoing track cable at its own level after track gain and pan.
+    feedCable (buses, voice, left, right, cable: ChannelCable) = match ChannelCables::validLevel cable.level
+        false => Error(message = "Cable level must be 0 to 4.")
+        true =>
+            lGain = ArrangeMath::scaled (ArrangeMath::scaled (voice.gain, ArrangeMath::balanceLeft voice.pan), cable.level)
+            rGain = ArrangeMath::scaled (ArrangeMath::scaled (voice.gain, ArrangeMath::balanceRight voice.pan), cable.level)
+            match cable.destination == ChannelCables::master
+                true => Success(value = buses(left = bused (buses.left, left, 0, lGain), right = bused (buses.right, right, 0, rGain)))
+                false =>
+                    inner = group (buses, cable.destination)
+                    fed = Buses(left = bused (inner.left, left, 0, lGain), right = bused (inner.right, right, 0, rGain), groups = [], keys = [])
+                    Success(value = joined (buses, cable.destination, fed))
 
-    routed (buses, voice, left, right) = match voice.bus == ""
-        true => layered (buses, left, right, 0, voice.gain, voice.pan)
-        false => grouped (buses, voice, left, right)
+    routed (song, buses, voice, left, right) = match ArrangeMath::mixable (voice.gain, voice.pan)
+        false => Error(message = "Gain must be 0 to 4, pan -1 to 1 and the offset not negative.")
+        true => foldList (ChannelCables::outgoing (song.cables, false, voice.name), Success(value = buses), \(outcome, cable) =>
+            Outcomes::carried (outcome, \acc => feedCable (acc, voice, left, right, cable)))
 
     (** Sum a stereo signal into a named group without a second pan stage. *)
     export feedGroup (buses, name, left, right, gain) =
@@ -102,9 +110,9 @@ module Arrangements
     // Overlay the send's two channels without panning the stereo signal a second time.
     sentGroup (buses, routeSend, lanes, index) = sides (lanes, satAdd 2 (satMul 2 index), "The send has no left channel.", "The send has no right channel.", \(left, right) => Success(value = feedGroup (buses, routeSend.bus, left, right, 1.0)))
 
-    // The dry pair to its bus (and key), then each send's pair to its group.
+    // The dry pair to every outgoing track cable (and key), then each legacy send's pair to its group.
     fed (song, buses, voice, sends, lanes) = sides (lanes, 0, "The track has no left output.", "The track has no right output.", \(left, right) =>
-        Outcomes::carried (routed (kept (song, buses, voice, left, right), voice, left, right), \main =>
+        Outcomes::carried (routed (song, kept (song, buses, voice, left, right), voice, left, right), \main =>
             foldList (ArrangeMath::indices sends, Success(value = main), \(held, i) => Outcomes::carried (held, \prior =>
                 match listGet sends i
                     Error _ => Error(message = "Missing track send.")
@@ -116,10 +124,12 @@ module Arrangements
             false => Error(message = "${voice.name}: a note starts before the piece.")
             true => ok (Cue(due = due, note = note))
 
-    // A track names a bus the song declares, or plays straight into Master.
-    reachable (song, voice) = match voice.bus == ""
-        true => ok voice
-        false => PatchVoices::named (voice.name, Outcomes::carried (BusMix::named (song, voice.bus), \_ => ok voice))
+    // Every outgoing cable of the track names a bus the song declares, or Master.
+    reachableCable (song, cable: ChannelCable) = match cable.destination == ChannelCables::master
+        true => ok cable
+        false => Outcomes::carried (BusMix::named (song, cable.destination), \_ => ok cable)
+
+    reachable (song, voice) = PatchVoices::named (voice.name, Outcomes::carried (SendRenders::collect (ChannelCables::outgoing (song.cables, false, voice.name), \c => reachableCable (song, c)), \_ => ok voice))
 
     live (song, voice) = match voice.sends
         [] => ok []

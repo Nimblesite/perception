@@ -64,12 +64,17 @@ module BusMix
     // A bus's EQ and compressor state as the last block left it, or at rest before its first.
     stateOf (states, name) = ui::Lists::find (states, \s => s.name == name) ?: BusState(name = name, leftBand = rest, rightBand = rest, level = 0.0)
 
-    destined (buses, bus, left, right) = match bus.output == ""
-        true => buses(left = Arrangements::bused (buses.left, left, 0, bus.gain), right = Arrangements::bused (buses.right, right, 0, bus.gain))
-        false => Arrangements::feedGroup (buses, bus.output, left, right, bus.gain)
+    feedCable (buses, left, right, busGain, cable: ChannelCable) =
+        scale = ArrangeMath::scaled (busGain, cable.level)
+        match cable.destination == ChannelCables::master
+            true => buses(left = Arrangements::bused (buses.left, left, 0, scale), right = Arrangements::bused (buses.right, right, 0, scale))
+            false => Arrangements::feedGroup (buses, cable.destination, left, right, scale)
 
-    // EQ, then the compressor's gain on both sides, then into the selected destination at the bus gain.
-    joined (rate, mastering, bus, group, key) =
+    destined (buses, cables, bus, left, right) =
+        foldList (ChannelCables::outgoing (cables, true, bus.name), buses, \(acc, cable) => feedCable (acc, left, right, bus.gain, cable))
+
+    // EQ, then the compressor's gain on both sides, then into every outgoing cable at bus gain * cable level.
+    joined (rate, cables, mastering, bus, group, key) =
         held = stateOf (mastering.states, bus.name)
         count = length group.left
         gain = gains (rate, bus.compressor, key, group, bus.compressor.sidechain == "", count, held.level)
@@ -82,17 +87,17 @@ module BusMix
         right = eqGainLoop (lowPole, highPole, bass, mid, treble, group.right, gain.samples, 0, length group.right, held.rightBand.low, held.rightBand.band, 0.0, [])
         next = BusState(name = bus.name, leftBand = left.held, rightBand = right.held, level = gain.level)
         heard = [Level(name = Meters::busName bus.name, peak = synth::TableMath::larger (left.peak, right.peak) * bus.gain), Level(name = Meters::reductionName bus.name, peak = 1.0 - synth::DynamicsMath::linear next.level)]
-        Mastering(buses = destined (mastering.buses, bus, left.samples, right.samples), states = listAppend (filterList (mastering.states, \s => s.name != bus.name)) next, levels = listConcat mastering.levels heard)
+        Mastering(buses = destined (mastering.buses, cables, bus, left.samples, right.samples), states = listAppend (filterList (mastering.states, \s => s.name != bus.name)) next, levels = listConcat mastering.levels heard)
 
-    processed (rate, mastering, bus) = match listGet (filterList (mastering.buses.groups, \g => g.name == bus.name)) 0
+    processed (rate, cables, mastering, bus) = match listGet (filterList (mastering.buses.groups, \g => g.name == bus.name)) 0
         Error _ => Success(value = mastering)
         Success group => match ArrangeMath::busValid (bus.gain, bus.equaliser.low, bus.equaliser.mid, bus.equaliser.high, bus.compressor.ratio, bus.compressor.knee, bus.compressor.attack, bus.compressor.release)
             false => Error(message = "Bus ${bus.name}: gain must be 0 to 4, EQ -24 to 24 dB, ratio 1 to 20, knee 0 to 24 dB, attack and release 0 to 2 s.")
-            true => synth::Outcomes::carried (detector (mastering.buses, bus), \key => Success(value = joined (rate, mastering, bus, group, key)))
+            true => synth::Outcomes::carried (detector (mastering.buses, bus), \key => Success(value = joined (rate, cables, mastering, bus, group, key)))
 
-    (** One block of every group, from its inputs to Master: each group's EQ, compressor and gain run once,
-        continuing from `states` (the last block's), and the result carries this block's states on. *)
-    export stepped (arrangement, buses, states) = synth::Outcomes::carried (BusPaths::order arrangement.buses, \groups => foldList (groups, Success(value = Mastering(buses = buses, states = states, levels = [])), \(outcome, bus) => synth::Outcomes::carried (outcome, \held => processed (toFloat arrangement.sampleRate, held, bus))))
+    (** One block of every group, from its inputs through every outgoing cable: each group's EQ, compressor and gain
+        run once in upstream-first order, continuing from `states`, and the result carries this block's states on. *)
+    export stepped (arrangement, buses, states) = synth::Outcomes::carried (ChannelCables::orderBuses (arrangement.buses, arrangement.cables), \groups => foldList (groups, Success(value = Mastering(buses = buses, states = states, levels = [])), \(outcome, bus) => synth::Outcomes::carried (outcome, \held => processed (toFloat arrangement.sampleRate, arrangement.cables, held, bus))))
 
     (** One buffer of every group into Master, every processor starting at rest. *)
     export mastered (arrangement, buses) = synth::Outcomes::carried (stepped (arrangement, buses, []), \done => Success(value = done.buses))
@@ -177,41 +182,13 @@ module Meters
     (** A new play counts from nothing; a meter left red stays red. *)
     export rewound meters = mapList (meters, \m => m(level = 0.0, over = 0))
 
-(** [DAW-MIX-BUS-OUTPUT] A group has a single stereo output. Upstream groups finish before their destinations. *)
+(** [DAW-MIX-BUS-OUTPUT] [DAW-MIX-CABLES] Upstream buses finish before every downstream destination. *)
 module BusPaths
-    member (names, name) = ui::Lists::any (names, \entry => entry == name)
+    (** The ordered group names traversed along a bus's first output chain, ending at Master. *)
+    export path (groups, name) = ChannelCables::firstPath (groups, ChannelCables::fromBuses groups, name)
 
-    walk (groups: List<Bus>, name, seen) = match name == ""
-        true => Success(value = listAppend seen "Master")
-        false => match member (seen, name)
-            true => Error(message = "Bus output cycle: ${join (listAppend seen name) " → "}.")
-            false => match ui::Lists::find (groups, \bus => bus.name == name)
-                Error _ => Error(message = "Bus output ${name} is not in the project.")
-                Success bus => walk (groups, bus.output, listAppend seen name)
+    (** Validate every group from legacy `Bus.output` fields, including silent groups, and return the mixing order. *)
+    export order (groups: List<Bus>) = ChannelCables::orderBuses (groups, ChannelCables::fromBuses groups)
 
-    (** The ordered group names traversed by a signal, ending at Master. *)
-    export path (groups, name) = walk (groups, name, [])
-
-    // Discover one level of inputs to already resolved destinations, working outwards from Master.
-    layers (groups, waiting: List<Bus>, downstream, done) = match waiting
-        [] => Success(value = done)
-        [first, ..._] =>
-            ready = filterList (waiting, \bus => member (downstream, bus.output))
-            match ready
-                [] => synth::Outcomes::carried (path (groups, first.name), \_ => Error(message = "The group outputs do not lead to Master."))
-                _ =>
-                    rest = filterList (waiting, \bus => !member (downstream, bus.output))
-                    layers (groups, rest, mapList (ready, \bus => bus.name), listConcat ready done)
-
-    (** Validate every group, including silent groups, and return the mixing order. *)
-    export order (groups: List<Bus>) =
-        names = mapList (groups, \b => toLowerCase b.name)
-        invalid = ui::Lists::any (groups, \b => trim b.name == "" || toLowerCase b.name == "master" || length (filterList (names, \n => n == toLowerCase b.name)) > 1)
-        match invalid
-            true => Error(message = "Group buses need unique names other than Master.")
-            false => layers (groups, groups, [""], [])
-
-    (** Reassign one bus after checking its complete path. Preserve every other route and processor. *)
-    export routed (song, name, output) = synth::Outcomes::carried (BusMix::named (song, name), \_ =>
-        changed = mapList (song.buses, \bus => ui::Pick::either (bus.name == name, bus(output = output), bus))
-        synth::Outcomes::carried (order changed, \_ => Success(value = song(buses = changed))))
+    (** Replace one bus's outgoing cables with a single unity cable to `output`, refusing cycles and missing buses. *)
+    export routed (song, name, output) = ChannelCables::replaceOutput (song, true, name, output)

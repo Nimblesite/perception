@@ -1,0 +1,192 @@
+// [DAW-MIX-CABLES] [DESIGN-CRITIQUE-CABLES] [DAW-TERMS-SCALE] Unified channel routing as cables:
+// one output per track or bus fanning out to any number of inputs with independent levels, additive inputs,
+// unplugged silence, atomic moves, cycle and endpoint refusals, 40-track/8-bus scale, and exact legacy parity.
+
+rcBell () = "bell"
+
+rcBusA () = "BusA"
+
+rcBusB () = "BusB"
+
+rcPin () = "Pin"
+
+rcObjects () = "Objects"
+
+rcSpace () = "Space"
+
+rcPrint () = "Print"
+
+rcPads () = "pads"
+
+rcGlue () = "Glue"
+
+rcSum () = "Sum"
+
+rcAlt () = "Alt"
+
+rcOne () = "one"
+
+rcTwo () = "two"
+
+rcBus7 () = "Bus7"
+
+rcLevelWhy () = "Cable level must be 0 to 4."
+
+rcCycleWhy () = "Bus output cycle: Glue → pads → Print → Glue."
+
+rcFrames () = 200
+
+rcWire (fromBus, source, destination, level) = daw::ChannelCable(fromBus = fromBus, source = source, destination = destination, level = level)
+
+flatBus (name, gain) = daw::Bus(name = name, output = "", gain = gain, equaliser = daw::Equaliser(low = 0.0, mid = 0.0, high = 0.0), compressor = daw::Compressor(threshold = 0.0, ratio = 1.0, knee = 0.0, attack = 0.01, release = 0.1, sidechain = ""))
+
+cableTrack (name, pitch) =
+    base = arrangedBell (name, 1.0, [playedNote (0.0, 0.25)])
+    base(notes = [struck (pitch, 0.0, 0.25, 0.9)])
+
+cableSong (buses, tracks, cables) = daw::Arrangement(title = "Cables", tempo = 120.0, meterTop = 4, meterBottom = 4, sampleRate = 48000, playhead = 0.0, endBeat = 0.0, loops = false, buses = buses, tracks = tracks, cables = cables)
+
+renderPair (song, frames, check) = playBlock (song, frames, \played => check (played.left, played.right))
+
+rcSamples () = [10, 40, 90, 150]
+
+scaledClose (got, solo, factor) = forEachList (rcSamples (), \i => closeTo (listGet got i ?: -9.0, (listGet solo i ?: 0.0) * factor))
+
+scaledPair (song, soloL, soloR, factor) = renderPair (song, rcFrames (), \(l, r) =>
+    scaledClose (l, soloL, factor)
+    scaledClose (r, soloR, factor))
+
+busCol (cols, name) = match ui::Lists::find (cols, \c => c.name == name)
+    Success found => found.column
+    Error _ => -1
+
+// Track fan-out to two buses and Master simultaneously at independent levels, plus setLevel and unplugging.
+fanOutJourney (bell, soloL, soloR) =
+    a = rcBusA ()
+    b = rcBusB ()
+    who = rcBell ()
+    base = cableSong ([flatBus (a, 0.8), flatBus (b, 0.6)], [bell], [rcWire (false, who, "", 0.125), rcWire (true, a, "", 1.0), rcWire (true, b, "", 1.0)])
+    use s1 <- succeeds (daw::ChannelCables::connect (base, false, who, a, 0.5))
+    use s2 <- succeeds (daw::ChannelCables::connect (s1, false, who, b, 0.25))
+    // Total gain: 0.125 + 0.5 * 0.8 + 0.25 * 0.6 = 0.675.
+    scaledPair (s2, soloL, soloR, 0.675)
+    // Raise BusB cable level to 2.0: 0.125 + 0.4 + 2.0 * 0.6 = 1.725.
+    use s3 <- succeeds (daw::ChannelCables::setLevel (s2, false, who, b, 2.0))
+    scaledPair (s3, soloL, soloR, 1.725)
+    // Unplug every cable from bell -> exact silence.
+    use u1 <- succeeds (daw::ChannelCables::unplug (s3, false, who, a))
+    use u2 <- succeeds (daw::ChannelCables::unplug (u1, false, who, b))
+    use u3 <- succeeds (daw::ChannelCables::unplug (u2, false, who, ""))
+    expect (length (daw::ChannelCables::outgoing (u3.cables, false, who)), 0)
+    scaledPair (u3, soloL, soloR, 0.0)
+    // Unplug BusA's only output cable -> track feeds BusA, BusA emits silence to Master.
+    use b1 <- succeeds (daw::ChannelCables::connect (u3, false, who, a, 1.0))
+    use b2 <- succeeds (daw::ChannelCables::unplug (b1, true, a, ""))
+    scaledPair (b2, soloL, soloR, 0.0)
+
+// Bus fan-out + diamond DAG in shuffled bus declaration orders: Pin -> {Objects, Space} -> Print -> Master.
+diamondJourney (bell, soloL, soloR) =
+    pin = rcPin ()
+    obj = rcObjects ()
+    spc = rcSpace ()
+    prt = rcPrint ()
+    bPin = flatBus (pin, 1.0)
+    bObj = flatBus (obj, 0.8)
+    bSpc = flatBus (spc, 0.5)
+    bPrt = flatBus (prt, 1.0)
+    wires = [rcWire (false, rcBell (), pin, 1.0), rcWire (true, pin, obj, 0.5), rcWire (true, pin, spc, 0.4), rcWire (true, obj, prt, 1.0), rcWire (true, spc, prt, 1.0), rcWire (true, prt, "", 1.0)]
+    // Both shuffled and natural bus declaration orders produce exact 0.5 * 0.8 + 0.4 * 0.5 = 0.6.
+    forEachList ([[bPrt, bSpc, bObj, bPin], [bPin, bObj, bSpc, bPrt]], \order =>
+        scaledPair (cableSong (order, [bell], wires), soloL, soloR, 0.6)
+        use cols <- succeeds (daw::ChannelCables::columns (order, wires))
+        expect ([busCol (cols, pin), busCol (cols, obj), busCol (cols, spc), busCol (cols, prt)], [0, 1, 1, 2]))
+
+sumPair (song, oneL, oneR, twoL, twoR, w1, w2) = renderPair (song, rcFrames (), \(l, r) =>
+    forEachList (rcSamples (), \i =>
+        closeTo (listGet l i ?: -9.0, (listGet oneL i ?: 0.0) * w1 + (listGet twoL i ?: 0.0) * w2)
+        closeTo (listGet r i ?: -9.0, (listGet oneR i ?: 0.0) * w1 + (listGet twoR i ?: 0.0) * w2)))
+
+// Multiple cables into one input add together, and moving a cable keeps its level atomically.
+additiveAndMoveJourney () =
+    n1 = rcOne ()
+    n2 = rcTwo ()
+    sName = rcSum ()
+    aName = rcAlt ()
+    t1 = cableTrack (n1, 60)
+    t2 = cableTrack (n2, 67)
+    use oneL, oneR <- renderPair (cableSong ([], [t1], [rcWire (false, n1, "", 1.0)]), rcFrames ())
+    use twoL, twoR <- renderPair (cableSong ([], [t2], [rcWire (false, n2, "", 1.0)]), rcFrames ())
+    joined = cableSong ([flatBus (sName, 1.0), flatBus (aName, 0.5)], [t1, t2], [rcWire (false, n1, sName, 0.6), rcWire (false, n2, sName, 0.4), rcWire (true, sName, "", 1.0), rcWire (true, aName, "", 1.0)])
+    sumPair (joined, oneL, oneR, twoL, twoR, 0.6, 0.4)
+    // Move two's cable from Sum to Alt (gain 0.5): keeps level 0.4 -> Alt contributes 0.2 * two.
+    use moved <- succeeds (daw::ChannelCables::move (joined, false, n2, sName, aName))
+    sumPair (moved, oneL, oneR, twoL, twoR, 0.6, 0.2)
+
+nonListCables text = match indexOf text "\"cables\":"
+    Error _ => "{}"
+    Success at => "${substring text 0 at ?: ""}\"cables\":123}"
+
+// Cycles (self, 2-node, multi-branch 3-node), duplicates, bad endpoints, bad levels and corrupt JSON refused.
+cableRefusalsJourney bell =
+    p = rcPads ()
+    pr = rcPrint ()
+    g = rcGlue ()
+    who = rcBell ()
+    chain = cableSong ([flatBus (p, 1.0), flatBus (pr, 1.0), flatBus (g, 1.0)], [bell], [rcWire (false, who, p, 1.0), rcWire (true, p, pr, 1.0), rcWire (true, pr, g, 1.0), rcWire (true, g, "", 1.0)])
+    failsWith (daw::ChannelCables::connect (chain, true, p, p, 1.0), "Bus output cycle: pads → pads.")
+    failsWith (daw::ChannelCables::connect (chain, true, pr, p, 1.0), "Bus output cycle: Print → pads → Print.")
+    // Even with Glue also feeding Master, adding a second cable Glue -> pads must be refused as a cycle.
+    failsWith (daw::ChannelCables::connect (chain, true, g, p, 0.5), rcCycleWhy ())
+    failsWith (daw::ChannelCables::move (chain, true, g, "", p), rcCycleWhy ())
+    failsWith (daw::ChannelCables::connect (chain, false, who, p, 0.5), "That cable is already connected.")
+    failsWith (daw::ChannelCables::unplug (chain, false, who, g), "That cable is not connected.")
+    failsWith (daw::ChannelCables::setLevel (chain, false, who, g, 0.5), "That cable is not connected.")
+    failsWith (daw::ChannelCables::connect (chain, false, "ghost", p, 1.0), "Track ghost is not in the song.")
+    failsWith (daw::ChannelCables::connect (chain, true, "ghost", "", 1.0), "Bus ghost is not in the song.")
+    failsWith (daw::ChannelCables::connect (chain, false, who, "Lost", 1.0), "Bus output Lost is not in the project.")
+    forEachList ([-0.01, 4.01, sqrt (-1.0)], \bad =>
+        failsWith (daw::ChannelCables::connect (chain, false, who, g, bad), rcLevelWhy ())
+        failsWith (daw::ChannelCables::setLevel (chain, false, who, p, bad), rcLevelWhy ()))
+    encoded (chain, \text =>
+        failsWith (daw::SongFiles::decode (nonListCables text), "The project's cables must be a list.")
+        failsWith (daw::SongFiles::decode (swapped (text, "\"level\":1.0", "\"level\":9.0")), rcLevelWhy ()))
+
+// Existing shipped projects decode their bus & output fields as cables, round-trip, and render bit-identical PCM.
+legacyParityJourney () =
+    forEachList (["codex-version.json", "silt-relay.json", "airlock-09.json"], \name =>
+        use source <- succeeds (readFile (signalflow::App::fromRepository "src/studio/tracks/${name}"))
+        use song <- decoded source
+        expect (length song.cables, satAdd (length song.tracks) (length song.buses))
+        use saved <- encoded song
+        use reopened <- decoded saved
+        alike (reopened, song)
+        use l1, r1 <- renderPair (song, 128)
+        use l2, r2 <- renderPair (reopened, 128)
+        expect (l1, l2)
+        expect (r1, r2))
+
+// [DAW-TERMS-SCALE] 40 tracks and 8 nested buses with fan-out cables validate and lay out cleanly.
+scaleRoutingJourney () =
+    buses = mapList (toList (range (0, 8)), \i => flatBus ("Bus${i}", 1.0))
+    tracks = mapList (toList (range (0, 40)), \i => cableTrack ("T${i}", 48 + (i % 24)))
+    trackWires = mapList (toList (range (0, 40)), \i => rcWire (false, "T${i}", "Bus${i % 8}", 1.0))
+    extraWires = mapList (toList (range (0, 7)), \i => rcWire (false, "T${i}", rcBus7 (), 0.25))
+    busWires = listConcat (mapList (toList (range (0, 6)), \i => rcWire (true, "Bus${i}", "Bus${6 + (i % 2)}", 1.0))) [rcWire (true, "Bus6", "", 1.0), rcWire (true, rcBus7 (), "", 1.0)]
+    big = cableSong (buses, tracks, listConcat (listConcat trackWires extraWires) busWires)
+    use checked <- succeeds (daw::ChannelCables::check big)
+    use ordered <- succeeds (daw::ChannelCables::orderBuses (checked.buses, checked.cables))
+    expect (length ordered, 8)
+    use cols <- succeeds (daw::ChannelCables::columns (checked.buses, checked.cables))
+    expect ([busCol (cols, "Bus0"), busCol (cols, "Bus6"), busCol (cols, rcBus7 ())], [0, 1, 1])
+
+routingCablesJourney () =
+    bell = cableTrack (rcBell (), 60)
+    soloSong = cableSong ([], [bell], [rcWire (false, rcBell (), "", 1.0)])
+    use soloL, soloR <- renderPair (soloSong, rcFrames ())
+    expect (abs (listGet soloL 40 ?: 0.0) > 0.0001, true)
+    fanOutJourney (bell, soloL, soloR)
+    diamondJourney (bell, soloL, soloR)
+    additiveAndMoveJourney ()
+    cableRefusalsJourney bell
+    legacyParityJourney ()
+    scaleRoutingJourney ()

@@ -23,8 +23,10 @@ type Track { name: String instrument: Instrument gain: Float pan: Float bus: Str
 type Equaliser { low: Float mid: Float high: Float }
 type Compressor { threshold: Float ratio: Float knee: Float attack: Float release: Float sidechain: String }
 type Bus { name: String output: String gain: Float equaliser: Equaliser compressor: Compressor }
+# [DAW-MIX-CABLES] [DESIGN-CRITIQUE-CABLES] One cable carrying a channel's single audio output into a bus or Master input at its own linear level (0 to 4; 1 = unity).
+type ChannelCable { fromBus: Bool source: String destination: String level: Float }
 # [DAW-TRANSPORT-PLAYHEAD] The markers are saved with the project in beats: the playhead (the start marker), the end marker (0 is the song's end) and whether Play loops.
-type Arrangement { title: String tempo: Float meterTop: Int meterBottom: Int sampleRate: Int playhead: Float endBeat: Float loops: Bool buses: List<Bus> tracks: List<Track> }
+type Arrangement { title: String tempo: Float meterTop: Int meterBottom: Int sampleRate: Int playhead: Float endBeat: Float loops: Bool buses: List<Bus> tracks: List<Track> cables: List<ChannelCable> }
 type NoteRun<S> { held: S samples: List<Float> fault: String }
 type NoteSpan { gate: Float total: Int }
 type VoicePair<A, B> { one: A other: B }

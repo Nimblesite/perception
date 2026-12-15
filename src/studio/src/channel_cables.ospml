@@ -1,0 +1,240 @@
+// [DAW-MIX-CABLES] [DESIGN-CRITIQUE-CABLES] Channel routing as cables: each track or bus has one audio output
+// that fans out to any number of buses or Master, each cable with its own linear level; incoming cables add,
+// unplugged channels emit silence, and bus cycles are refused.
+namespace daw
+
+import synth::Outcomes
+
+(** Pure checked routing cables between tracks, buses and Master [DAW-MIX-CABLES]. *)
+module ChannelCables
+    (** Unity cable level (0 dB). *)
+    export unity = 1.0
+
+    (** Master's destination name. *)
+    export master = ""
+
+    (** Whether a cable's linear gain lies within 0 to 4 (mute to +12 dB) and is finite. *)
+    export validLevel level = level == level && level >= 0.0 && level <= 4.0
+
+    member (names, name) = ui::Lists::any (names, \entry => entry == name)
+
+    sameCable (a: ChannelCable, b: ChannelCable) = a.fromBus == b.fromBus && a.source == b.source && a.destination == b.destination
+
+    (** Derive one unity cable per track from legacy `Track.bus` fields. *)
+    export fromTracks (tracks: List<Track>) = mapList (tracks, \t => ChannelCable(fromBus = false, source = t.name, destination = t.bus, level = unity))
+
+    (** Derive one unity cable per bus from legacy `Bus.output` fields. *)
+    export fromBuses (buses: List<Bus>) = mapList (buses, \b => ChannelCable(fromBus = true, source = b.name, destination = b.output, level = unity))
+
+    (** Derive all channel cables from legacy `Bus.output` and `Track.bus` fields. *)
+    export fromLegacy (buses, tracks) = listConcat (fromTracks tracks) (fromBuses buses)
+
+    (** Populate `song.cables` from its tracks' `bus` and buses' `output` fields. *)
+    export fromLegacySong (song: Arrangement) = song(cables = fromLegacy (song.buses, song.tracks))
+
+    (** Every cable leaving one track (`fromBus = false`) or bus (`fromBus = true`). *)
+    export outgoing (cables: List<ChannelCable>, fromBus, source) = filterList (cables, \c => c.fromBus == fromBus && c.source == source)
+
+    (** Every cable entering a bus (`destination = name`) or Master (`destination = ""`). *)
+    export incoming (cables: List<ChannelCable>, destination) = filterList (cables, \c => c.destination == destination)
+
+    (** Every cable remaining after removing track `name`. *)
+    export withoutTrack (cables: List<ChannelCable>, name) = filterList (cables, \c => c.fromBus || c.source != name)
+
+    hasTrack (tracks: List<Track>, name) = ui::Lists::any (tracks, \t => t.name == name)
+
+    hasBus (buses: List<Bus>, name) = ui::Lists::any (buses, \b => b.name == name)
+
+    validDestination (buses, destination) = match destination == master || hasBus (buses, destination)
+        true => Success(value = destination)
+        false => Error(message = "Bus output ${destination} is not in the project.")
+
+    validSource (buses, tracks, fromBus, source) = match fromBus
+        true => match hasBus (buses, source)
+            true => Success(value = source)
+            false => Error(message = "Bus ${source} is not in the song.")
+        false => match hasTrack (tracks, source)
+            true => Success(value = source)
+            false => Error(message = "Track ${source} is not in the song.")
+
+    validCableLevel level = match validLevel level
+        true => Success(value = level)
+        false => Error(message = "Cable level must be 0 to 4.")
+
+    checkUniqueNames (groups: List<Bus>) =
+        names = mapList (groups, \b => toLowerCase b.name)
+        invalid = ui::Lists::any (groups, \b => trim b.name == "" || toLowerCase b.name == "master" || length (filterList (names, \n => n == toLowerCase b.name)) > 1)
+        match invalid
+            true => Error(message = "Group buses need unique names other than Master.")
+            false => Success(value = groups)
+
+    busCables cables = filterList (cables, \c => c.fromBus)
+
+    checkBusEndpoints (groups, cables) = foldList (busCables cables, Success(value = groups), \(outcome, c) =>
+        use _ <- Outcomes::carried outcome
+        use _ <- Outcomes::carried (validSource (groups, [], true, c.source))
+        use _ <- Outcomes::carried (validDestination (groups, c.destination))
+        Success(value = groups))
+
+    // Find a directed bus cycle reachable from `origin` when adding `origin -> target`.
+    cyclePath (cables, origin, current, trail) = match current == origin
+        true => Success(value = listAppend trail origin)
+        false => match member (trail, current)
+            true => Error(message = "")
+            false => nextInCycle (cables, origin, outgoing (cables, true, current), listAppend trail current)
+
+    nextInCycle (cables, origin, edges, trail) = match edges
+        [] => Error(message = "")
+        [edge, ...rest] => match edge.destination == master
+            true => nextInCycle (cables, origin, rest, trail)
+            false => match cyclePath (cables, origin, edge.destination, trail)
+                Success found => Success(value = found)
+                Error _ => nextInCycle (cables, origin, rest, trail)
+
+    // Trace a cycle inside the non-empty `waiting` set (every waiting bus has at least one edge into `waiting`).
+    traceWaiting (cables, waitingNames, current, seen) = match ui::Lists::position (seen, \s => s == current)
+        at => match at >= 0
+            true => listAppend (ui::Lists::slice (seen, at, length seen)) current
+            false =>
+                next = ui::Lists::find (outgoing (cables, true, current), \c => member (waitingNames, c.destination))
+                match next
+                    Error _ => listAppend seen current
+                    Success edge => traceWaiting (cables, waitingNames, edge.destination, listAppend seen current)
+
+    allResolved (cables, resolved, bus: Bus) = ui::Lists::all (outgoing (cables, true, bus.name), \c => member (resolved, c.destination))
+
+    layers (cables, waiting: List<Bus>, resolved, done) = match waiting
+        [] => Success(value = done)
+        [first, ..._] =>
+            ready = filterList (waiting, \bus => allResolved (cables, resolved, bus))
+            match ready
+                [] =>
+                    names = mapList (waiting, \b => b.name)
+                    Error(message = "Bus output cycle: ${join (traceWaiting (cables, names, first.name, [])) " → "}.")
+                _ =>
+                    readyNames = mapList (ready, \b => b.name)
+                    rest = filterList (waiting, \bus => !member (readyNames, bus.name))
+                    layers (cables, rest, listConcat resolved readyNames, listConcat ready done)
+
+    (** Validate every bus name and bus cable, refusing missing endpoints and cycles, and return buses in upstream-first mixing order. *)
+    export orderBuses (groups: List<Bus>, cables: List<ChannelCable>) =
+        use _ <- Outcomes::carried (checkUniqueNames groups)
+        use _ <- Outcomes::carried (checkBusEndpoints (groups, cables))
+        layers (cables, groups, [master], [])
+
+    missingCable () = "That cable is not connected."
+
+    duplicateCable () = "That cable is already connected."
+
+    checkDuplicate (cables, cable) = match length (filterList (cables, \other => sameCable (other, cable))) > 1
+        true => Error(message = duplicateCable ())
+        false => Success(value = cable)
+
+    checkOne (song: Arrangement, cable: ChannelCable) =
+        use _ <- Outcomes::carried (validCableLevel cable.level)
+        use _ <- Outcomes::carried (validSource (song.buses, song.tracks, cable.fromBus, cable.source))
+        use _ <- Outcomes::carried (validDestination (song.buses, cable.destination))
+        checkDuplicate (song.cables, cable)
+
+    (** Validate every bus and every channel cable in `song`: sources, destinations, levels, uniqueness and acyclicity. *)
+    export check (song: Arrangement) =
+        use _ <- Outcomes::carried (orderBuses (song.buses, song.cables))
+        use _ <- Outcomes::carried (foldList (song.cables, Success(value = song), \(outcome, c) =>
+            use _ <- Outcomes::carried outcome
+            use _ <- Outcomes::carried (checkOne (song, c))
+            Success(value = song)))
+        Success(value = song)
+
+    firstDest (cables, fromBus, source) = match outgoing (cables, fromBus, source)
+        [first, ..._] => first.destination
+        [] => master
+
+    // Keep legacy summary fields coherent for legacy inspectors until the Routing canvas replaces them.
+    syncLegacy (song: Arrangement, cables: List<ChannelCable>) =
+        tracks = mapList (song.tracks, \t => t(bus = firstDest (cables, false, t.name)))
+        buses = mapList (song.buses, \b => b(output = firstDest (cables, true, b.name)))
+        song(tracks = tracks, buses = buses, cables = cables)
+
+    checkCycle (cables, fromBus, source, destination) = match fromBus && destination != master
+        false => Success(value = destination)
+        true => match cyclePath (cables, source, destination, [source])
+            Success loop => Error(message = "Bus output cycle: ${join loop " → "}.")
+            Error _ => Success(value = destination)
+
+    (** Connect one channel output (`fromBus`, `source`) to `destination` (bus name or `""` for Master) at `level`. *)
+    export connect (song: Arrangement, fromBus, source, destination, level) =
+        use _ <- Outcomes::carried (validCableLevel level)
+        use _ <- Outcomes::carried (validSource (song.buses, song.tracks, fromBus, source))
+        use _ <- Outcomes::carried (validDestination (song.buses, destination))
+        cable = ChannelCable(fromBus = fromBus, source = source, destination = destination, level = level)
+        match ui::Lists::any (song.cables, \existing => sameCable (existing, cable))
+            true => Error(message = duplicateCable ())
+            false =>
+                use _ <- Outcomes::carried (checkCycle (song.cables, fromBus, source, destination))
+                next = listAppend song.cables cable
+                use _ <- Outcomes::carried (orderBuses (song.buses, next))
+                Success(value = syncLegacy (song, next))
+
+    (** Disconnect one cable between `(fromBus, source)` and `destination`; refuses if no such cable exists. *)
+    export unplug (song: Arrangement, fromBus, source, destination) =
+        target = ChannelCable(fromBus = fromBus, source = source, destination = destination, level = unity)
+        match ui::Lists::any (song.cables, \c => sameCable (c, target))
+            false => Error(message = missingCable ())
+            true => Success(value = syncLegacy (song, filterList (song.cables, \c => !sameCable (c, target))))
+
+    (** Change the linear gain (`0` to `4`) of an existing cable. *)
+    export setLevel (song: Arrangement, fromBus, source, destination, level) =
+        use _ <- Outcomes::carried (validCableLevel level)
+        target = ChannelCable(fromBus = fromBus, source = source, destination = destination, level = level)
+        match ui::Lists::any (song.cables, \c => sameCable (c, target))
+            false => Error(message = missingCable ())
+            true => Success(value = song(cables = mapList (song.cables, \c => ui::Pick::either (sameCable (c, target), c(level = level), c))))
+
+    (** Move an existing cable from `oldDest` to `newDest`, keeping its level and refusing cycles or duplicates atomically. *)
+    export move (song: Arrangement, fromBus, source, oldDest, newDest) =
+        target = ChannelCable(fromBus = fromBus, source = source, destination = oldDest, level = unity)
+        match ui::Lists::find (song.cables, \c => sameCable (c, target))
+            Error _ => Error(message = missingCable ())
+            Success existing => match oldDest == newDest
+                true => Success(value = song)
+                false =>
+                    use without <- Outcomes::carried (unplug (song, fromBus, source, oldDest))
+                    connect (without, fromBus, source, newDest, existing.level)
+
+    (** Replace every outgoing cable of `(fromBus, source)` with a single unity cable to `destination`. *)
+    export replaceOutput (song: Arrangement, fromBus, source, destination) =
+        use _ <- Outcomes::carried (validSource (song.buses, song.tracks, fromBus, source))
+        use _ <- Outcomes::carried (validDestination (song.buses, destination))
+        kept = filterList (song.cables, \c => !(c.fromBus == fromBus && c.source == source))
+        use _ <- Outcomes::carried (checkCycle (kept, fromBus, source, destination))
+        next = listAppend kept (ChannelCable(fromBus = fromBus, source = source, destination = destination, level = unity))
+        use _ <- Outcomes::carried (orderBuses (song.buses, next))
+        Success(value = syncLegacy (song, next))
+
+    columnOf (assigned, name) = match ui::Lists::find (assigned, \entry => entry.name == name)
+        Success entry => entry.column
+        Error _ => -1
+
+    maxInt (a, b) = ui::Pick::either (a > b, a, b)
+
+    busColumn (cables, assigned, bus: Bus) =
+        feeders = filterList (incoming (cables, bus.name), \c => c.fromBus)
+        foldList (feeders, 0, \(col, edge) => maxInt (col, satAdd (columnOf (assigned, edge.source)) 1))
+
+    (** Left-to-right column index for each bus (0 = fed only by tracks; every bus sits left of every bus it feeds). *)
+    export columns (groups: List<Bus>, cables: List<ChannelCable>) =
+        use ordered <- Outcomes::carried (orderBuses (groups, cables))
+        Success(value = foldList (ordered, [], \(assigned, bus) => listAppend assigned { name = bus.name, column = busColumn (cables, assigned, bus) }))
+
+    walkFirst (groups: List<Bus>, cables: List<ChannelCable>, name, seen) = match name == master
+        true => Success(value = listAppend seen "Master")
+        false => match member (seen, name)
+            true => Error(message = "Bus output cycle: ${join (listAppend seen name) " → "}.")
+            false => match hasBus (groups, name)
+                false => Error(message = "Bus output ${name} is not in the project.")
+                true => match outgoing (cables, true, name)
+                    [] => Success(value = listAppend seen name)
+                    [first, ..._] => walkFirst (groups, cables, first.destination, listAppend seen name)
+
+    (** Follow a bus's first outgoing cable chain to Master (or its own name when unplugged). *)
+    export firstPath (groups: List<Bus>, cables: List<ChannelCable>, name) = walkFirst (groups, cables, name, [])
