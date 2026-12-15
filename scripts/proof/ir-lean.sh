@@ -35,7 +35,7 @@ lean() { LEAN_PATH="$1:$lean_path" "$lean_bin" --root="$1" -DwarningAsError=true
 extract_ir() {
     local pattern=$1 symbol=$2 dest=$3
     { echo 'target triple = "arm64-apple-macosx15.0.0"'
-      awk -v pat="$pattern" '/^define / && index($0, pat) > 0 {on=1} on {print} on && /^}/ {exit}' "$out/program.ll" |
+      awk -v pat="$pattern" '/^define / && index($0, pat) > 0 && index($0, "double") == 0 {on=1} on {print} on && /^}/ {exit}' "$out/program.ll" |
         sed -E "1s/^define internal /define /; 1s/@[^(]+\\(/@${symbol}(/; 1s/ #[0-9]+ \\{/ {/"; } > "$dest"
     grep -q "define .* @${symbol}(" "$dest" || { echo "ir-lean: $symbol not found in the emitted IR" >&2; exit 1; }
 }
@@ -128,3 +128,27 @@ verify_ir_function '_8x466f726d756c6173_5x6469676974' formulaDigit EmittedFormul
 verify_ir_function '_8x466f726d756c6173_6x6c6574746572' formulaLetter EmittedFormulaLetter \
     's/, 122$/, 121/' validLetters \
     validLetters rejectedBytes
+
+verify_ir_function '_3x4f7363_5x7374616d70' oscStamp EmittedOscStamp \
+    's/4294967295/4294967294/' validStamps \
+    validStamps rejectedStamps
+
+verify_ir_function "_6x52616e676573_6x77697468696e\$mono" rangesWithin EmittedRangesWithin \
+    's/icmp sle i64/icmp slt i64/' inBounds \
+    inBounds outOfBounds
+
+verify_ir_function "_11x42656174536c6963657273_10x636c616d705570706572\$mono" beatClampUpper EmittedBeatClampUpper \
+    's/icmp sle i64/icmp sgt i64/' belowAndAtUpper \
+    belowAndAtUpper aboveUpper
+
+verify_ir_function "_6x486f73746564_5x6c61746572\$mono" hostedLater EmittedHostedLater \
+    's/icmp sgt i64/icmp slt i64/' firstLater \
+    firstLater secondOrEqual
+
+verify_ir_function "_12x477261696e43617074757265_14x72657461696e65644672616d6573\$mono" grainRetained EmittedGrainRetained \
+    's/icmp slt i64/icmp sgt i64/' underCapacity \
+    underCapacity atAndOverCapacity
+
+verify_ir_function "_13x537065637472616c5065616b73_6x61744d6f7374\$mono" spectralAtMost EmittedSpectralAtMost \
+    's/icmp sgt i64/icmp slt i64/' withinLimit \
+    withinLimit clampedToLimit
