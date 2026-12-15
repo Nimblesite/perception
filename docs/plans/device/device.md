@@ -15,11 +15,11 @@ The device runs the same engine as Perception Studio, on a Cortex-A76 core that 
 ## Device profiles and the virtual device [DEVICE-ENGINE-VIRTUAL]
 
 - [ ] **Profile model ([DEVICE-PROFILE]).** Move [device.td](../../designs/studio-device/device.td) into its package, generate Osprey types, and write the reference profile as data.
-- [ ] **Engine program ([DEVICE-ENGINE]).** An Osprey program linking only `@osprey/synth`: load a `PatchDocument`, check roles, nodes and budget, render; `make -C src/toolchain/targets/<platform> studio-device` with tests in each platform's tests Makefile and a headless suite in `src/toolchain/targets/tests`.
+- [ ] **Engine program ([DEVICE-ENGINE]).** An Osprey program linking only `@osprey/synth`: load a `PatchDocument`, check roles, nodes and budget, render; wired as `make _studio-device` in `scripts/make/perception.mk` with a headless suite.
 - [ ] **Controls ([DEVICE-CONTROLS]).** Knob filter, hysteresis, pickup and jump, switches, footswitch toggle, hold and long press, written in Osprey; proofs per [DEVICE-PROOFS].
 - [ ] **Link ([DEVICE-LINK]).** tdbin frames over TCP with the 1 MiB bound: Hello, live control, deploy, refusals, get patch; the virtual device listens on localhost only.
 - [ ] **Devices panel ([DEVICE-LINK-SHOW]).** Perception Studio lists devices, opens the playing patch or fetches an unknown one, and deploys with the profile check shown first.
-- [ ] **Concept test on the Mac ([DEVICE-VERIFY-CONCEPT]).** `make -C src/toolchain/targets/macos studio-device` starts the virtual device; from Perception Studio, deploy a source patch and an effect patch, play one from a MIDI keyboard and run audio through the other, turn every on-screen control, switch slots, see the playing patch in the Devices panel. This gates ordering parts.
+- [ ] **Concept test on the Mac ([DEVICE-VERIFY-CONCEPT]).** `make _studio-device` starts the virtual device; from Perception Studio, deploy a source patch and an effect patch, play one from a MIDI keyboard and run audio through the other, turn every on-screen control, switch slots, see the playing patch in the Devices panel. This gates ordering parts.
 - [ ] **Virtual device journeys ([DEVICE-VERIFY]).** In CI: many deploys across slots, every refusal kind, malformed and oversized frames, every control moved with macro and audio assertions, click-free swaps, injected faults.
 
 ## Firmware [DEVICE-OS]
