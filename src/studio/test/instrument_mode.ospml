@@ -1,0 +1,127 @@
+// [STUDIO-INSTRUMENT-MODES] [STUDIO-INSTRUMENT-PLAY] [STUDIO-INSTRUMENT-DEFAULT] [STUDIO-INSTRUMENT-REMOTE] A patch
+// played as an instrument: the controls every kind of module gives, each across its range from the screen, MIDI and
+// OSC, the toggle in both windows at many sizes, and nothing changed by switching.
+
+import uitest::Drive
+
+playedAmounts = [0.0, 0.1, 0.5, 0.75, 1.0]
+
+controlsOf graph = synth::Instruments::suggested graph
+
+amountIn (graph, control) = synth::Macros::amount (graph, control.macro)
+
+close (actual, wanted) = expect (abs (actual - wanted) < 0.000001, true)
+
+// The amount a control rests at after being sent `amount`: one with places takes the nearest.
+restingAt (control, amount) = match control.steps < 2
+    true => amount
+    false =>
+        gaps = toFloat (satSub control.steps 1)
+        floatDiv (floor (amount * gaps + 0.5), gaps)
+
+// Every amount lands where it is sent, MIDI and OSC reach the same patch as the screen, and no other control moves.
+controlPlayed (graph, control) =
+    cc = listGet synth::Instruments::controllers control.slot ?: -1
+    others = filterList (controlsOf graph, \c => c.slot != control.slot)
+    forEachList (playedAmounts, \amount => succeeds (synth::Instruments::moved (graph, control, amount), \next =>
+        close (amountIn (next, control), restingAt (control, amount))
+        forEachList (others, \other => close (amountIn (next, other), amountIn (graph, other)))
+        gives (synth::Instruments::addressed (controlsOf graph, graph, synth::Instruments::slug control.macro.name, amount), next)))
+    forEachList ([0, 1, 64, 127], \value => succeeds (synth::Instruments::controlled (controlsOf graph, graph, cc, value), \next => close (amountIn (next, control), restingAt (control, floatDiv (toFloat value, 127.0)))))
+    forEachList ([-0.000001, 1.000001, 50.0], \amount => failsWith (synth::Instruments::moved (graph, control, amount), "An instrument control is 0 to 1."))
+    forEachList ([-1, 128], \value => failsWith (synth::Instruments::controlled (controlsOf graph, graph, cc, value), "A MIDI controller value is 0 to 127."))
+
+// No two controls share a slot, a name or an OSC address, and each has one target.
+controlsDistinct graph =
+    all = controlsOf graph
+    expect (length all <= 14, true)
+    forEachList ([\c => "${c.slot}", \c => c.macro.name, \c => synth::Instruments::slug c.macro.name], \field => forEachList (all, \c => countOf (filterList (all, \other => field other == field c), 1)))
+    forEachList (all, \c => countOf (c.macro.targets, 1))
+
+graphPlayed graph =
+    controlsDistinct graph
+    forEachList (controlsOf graph, \control => controlPlayed (graph, control))
+    failsWith (synth::Instruments::controlled (controlsOf graph, graph, 99, 1), "No instrument control answers MIDI controller 99.")
+    forEachList (["", "Cutoff", "nothing", "master"], \name => failsWith (synth::Instruments::addressed (controlsOf graph, graph, name, 0.5), "This instrument has no control called ${name}."))
+
+instrumentShapes d = (sceneSketch (d, synth::Surface)).sketchShapes
+
+wordsDrawn (shapes, words) = topOf (shapes, words) >= 0.0
+
+knobOf graph = ui::Lists::find (controlsOf graph, \c => c.slot == 0)
+
+// Pointer pressed on `(x, y)`, dragged up by `lift` in two moves, and let go.
+draggedUp (d, x, y, lift) = Drive::pointer (Drive::pointer (Drive::pointer (Drive::pointer (d, x, y, true), x, y - lift / 2.0, true), x, y - lift, true), x, y - lift, false)
+
+// The toggle hides every module, cable and socket, shows the panel, and changes neither the patch nor its revision.
+switchedOver (d) =
+    before = Drive::holding d
+    shown = studioTap (d, "Instrument mode")
+    after = Drive::holding shown
+    expect (after.instrumentShown, true)
+    alike (after.graph, before.graph)
+    expect ([after.revision, after.selected], [before.revision, before.selected])
+    shapes = instrumentShapes shown
+    expect (wordsDrawn (shapes, "S"), true)
+    forEachList (["Audio Output", "Master", "Scope", "Oscillator"], \words => expect (wordsDrawn (shapes, words), false))
+    forEachList (controlsOf after.graph, \c =>
+        offeredIn (shown, c.macro.name, true)
+        expect (wordsDrawn (shapes, c.macro.name), true))
+    forEachList (["Filter Cutoff", "Gain Level"], \label => offeredIn (shown, label, false))
+    shown
+
+// A whole drag of the first knob is one step of undo, moves the module's own parameter, and Shift turns it finely.
+knobTurned (shown) = succeeds (knobOf (Drive::holding shown).graph, \knob =>
+    before = amountIn ((Drive::holding shown).graph, knob)
+    at = synth::InstrumentFace::centre (Drive::holding shown, knob.slot)
+    lift = ui::Pick::either (before > 0.5, -40.0, 40.0)
+    turned = draggedUp (shown, at.x, at.y, lift)
+    after = Drive::holding turned
+    moved = amountIn (after.graph, knob)
+    expect (abs (moved - before) > 0.05, true)
+    expect ([after.dial == synth::DialIdle, after.dragging == -1, after.revision > (Drive::holding shown).revision], [true, true, true])
+    undone = Drive::holding (studioTap (turned, "Undo"))
+    alike (undone.graph, (Drive::holding shown).graph)
+    expect (undone.instrumentShown, true)
+    // Escape in the middle of a turn puts the knob back.
+    held = Drive::pointer (Drive::pointer (shown, at.x, at.y, true), at.x, at.y - lift, true)
+    alike ((synth::InstrumentFace::escaped (Drive::holding held)).graph, (Drive::holding shown).graph)
+    // A press on the bare panel moves nothing.
+    alike ((Drive::holding (draggedUp (shown, at.x + 70.0, at.y, lift))).graph, (Drive::holding shown).graph)
+    back = studioTap (turned, "Patch mode")
+    expect ((Drive::holding back).instrumentShown, false)
+    alike ((Drive::holding back).graph, after.graph)
+    offeredIn (back, "Filter Cutoff", true))
+
+// At every window size the panel keeps its size, stays clear of the header and is centred.
+panelSized (d, w, h) =
+    sized = regionViewed (d, synth::Surface, w, h)
+    editor = Drive::holding sized
+    one = synth::InstrumentFace::centre (editor, 0)
+    four = synth::InstrumentFace::centre (editor, 3)
+    close (four.x - one.x, floatDiv (101.2 * 812.0, 145.2))
+    expect (one.y > 66.0 + 47.0, true)
+    expect (abs ((one.x + four.x) / 2.0 - w / 2.0) < 1.0, true)
+    expect ((sceneSketch (sized, synth::Surface)).sketchZoom, -1.0)
+    sized
+
+// [DAW-OSC-ADDRESS] The same controls by project address: one track's patch changes and the others stay.
+instrumentOsc () =
+    song = timeline [keysTrack (), keysTrack ()]
+    succeeds (daw::TrackPatches::picked (song, 1), \graph => forEachList (controlsOf graph, \control =>
+        address = "/track/2/instrument/${synth::Instruments::slug control.macro.name}"
+        succeeds (daw::OscRoutes::edited (song, oscValue (address, 1.0)), \edited =>
+            alike (oscTrackAt (edited, 0), oscTrackAt (song, 0))
+            succeeds (daw::TrackPatches::picked (edited, 1), \next => close (amountIn (next, control), 1.0)))
+        failsWith (daw::OscRoutes::edited (song, oscValue (address, 1.5)), "An instrument control is 0 to 1.")))
+    failsWith (daw::OscRoutes::edited (song, oscValue ("/track/2/instrument/nothing", 0.5)), "This instrument has no control called nothing.")
+
+instrumentModeJourney () =
+    opened = editorLaunched []
+    graphPlayed (Drive::holding opened).graph
+    forEachList (synth::EditorState::pickerKinds (), \kind => graphPlayed (Drive::holding (component (opened, kind))).graph)
+    instrumentOsc ()
+    shown = switchedOver opened
+    knobTurned shown
+    large = panelSized (panelSized (panelSized (shown, 1152.0, 756.0), 1440.0, 940.0), 2560.0, 1440.0)
+    expect ((Drive::holding large).instrumentShown, true)

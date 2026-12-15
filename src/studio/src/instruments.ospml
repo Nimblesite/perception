@@ -1,0 +1,106 @@
+// [STUDIO-INSTRUMENT-MODES] [STUDIO-INSTRUMENT-PLAY] A patch played as an instrument: its macro knobs and nothing else.
+namespace synth
+
+(** [STUDIO-INSTRUMENT-DEFAULT] The macros a patch is played by, chosen from its own modules, and the checked edits that
+    move them. A turn on screen, a MIDI controller and an OSC message all go through the same edit. Slots follow the
+    device's panel: 0–7 the knobs, 8–9 the two-way toggles, 10–11 the three-way toggles, 12–13 the footswitches. *)
+module Instruments
+    // What a player reaches for first, in order. Anything else a module can have turned follows in patch order.
+    reach = ["cutoff", "resonance", "brightness", "drive", "breakpoint", "index", "decay", "position", "pressure", "velocity", "tilt", "amount", "mix", "size", "damping", "shift", "semitones", "feedback", "colour", "positionSpread", "panSpread", "gain"]
+
+    // What the note, the clock or a count of frames decides is set on the module, not played.
+    fixedKeys = ["pitch", "gateFrames", "rate", "amplitude", "variationSeed", "seed", "window", "start", "regionStart", "regionEnd", "hop", "duration", "interval", "maximumGap", "delay"]
+
+    choices p = length (ParameterModes::describe p).options
+
+    playable (n, p) = p.maximum > p.minimum && !(listContains fixedKeys p.key) && !(p.key == "frequency" && Kinds::keyFrequency n.processor)
+
+    candidates graph = ui::Lists::flatten (mapList (graph.nodes, \n => mapList (filterList (n.parameters, \p => p.automatable && playable (n, p)), \p => { node = n, parameter = p })))
+
+    // How many places a control stands in: 0 for a free turn.
+    places c = ui::Pick::either (ParameterModes::binary (c.node, c.parameter), 2, choices c.parameter)
+
+    // A two-place parameter takes a switch and a three-place one a three-way toggle. A knob takes a free one, or
+    // steps through a longer list of choices.
+    twoWay c = places c == 2
+
+    threeWay c = places c == 3
+
+    turned c = !(twoWay c) && !(threeWay c)
+
+    byReach found = listConcat (ui::Lists::flatten (mapList (reach, \key => filterList (found, \c => c.parameter.key == key)))) (filterList (found, \c => !(listContains reach c.parameter.key)))
+
+    // The first of `found` in `slots`, in order.
+    seat (found, slot) = match found
+        Error _ => []
+        Success c => [{ slot = slot, node = c.node, parameter = c.parameter }]
+
+    seated (found, slots) = ui::Lists::flatten (Sequences::mapIndexed (slots, \(index, slot) => seat (listGet found index, slot)))
+
+    chosen graph =
+        all = candidates graph
+        ui::Lists::flatten [seated (byReach (filterList (all, turned)), [0, 1, 2, 3, 4, 5, 6, 7]), seated (filterList (all, twoWay), [8, 9, 12, 13]), seated (filterList (all, threeWay), [10, 11])]
+
+    // "Decay (T60)" is played as "Decay".
+    short label = listGet (split label " (" ?: []) 0 ?: label
+
+    // A wide, all-positive range (a cutoff, a time) is curved so its low end gets a fair share of the turn.
+    curve p = ui::Pick::either (p.minimum > 0.0 && floatDiv (p.maximum, p.minimum) > 100.0, 3.0, 1.0)
+
+    // A name two controls would share also says which module it is on.
+    named (all, c) =
+        words = short c.parameter.label
+        match length (filterList (all, \other => short other.parameter.label == words)) > 1
+            true => "${words} ${c.node.identity}"
+            false => words
+
+    present (graph, target) = match Graphs::node (graph, target.identity)
+        Invalid _ => false
+        Valid n => ui::Lists::any (n.parameters, \p => p.key == target.key)
+
+    // [STUDIO-INSTRUMENT-MACRO] A control the patch stores, without the targets whose module is gone.
+    restored (graph, control) = { slot = control.slot, steps = control.steps, macro = Macro(name = control.label, targets = mapList (filterList (control.targets, \target => present (graph, target)), \target => MacroTarget(node = target.identity, key = target.key, minimum = target.low, maximum = target.high, exponent = target.curve))) }
+
+    (** The controls a patch is played by: those it stores, or the ones its own modules suggest. *)
+    export controls (stored, graph) = match stored
+        [] => suggested graph
+        _ => mapList (stored, \control => restored (graph, control))
+
+    (** The controls stored with the patch of track `index`, none for a patch outside a project. *)
+    export stored (song, index) = match listGet song.tracks index
+        Error _ => []
+        Success track => (daw::TrackPatches::routing track.instrument).controls
+
+    (** Each slot of the panel in use, with the macro on it, chosen from the patch's own modules. *)
+    export suggested graph =
+        all = chosen graph
+        mapList (all, \c => { slot = c.slot, steps = places c, macro = Macro(name = named (all, c), targets = [MacroTarget(node = c.node.identity, key = c.parameter.key, minimum = c.parameter.minimum, maximum = c.parameter.maximum, exponent = curve c.parameter)]) })
+
+    (** A control's name in an OSC address: lower case, words joined by `-`. *)
+    export slug name = join (split (toLowerCase name) " " ?: [name]) "-"
+
+    (** The MIDI controller each slot answers until one is learned: the sound controllers for the knobs, general
+        purpose ones for the toggles, and the sustain and sostenuto pedals for the footswitches. *)
+    export controllers = [74, 71, 73, 72, 12, 1, 13, 91, 20, 21, 22, 23, 64, 66]
+
+    // A control with places takes the nearest, so a half-way controller value never leaves it between two.
+    settled (control, amount) = match control.steps < 2
+        true => amount
+        false => floatDiv (floor (amount * toFloat (satSub control.steps 1) + 0.5), toFloat (satSub control.steps 1))
+
+    explained applied = match applied
+        Error why => Error(message = Faults::detail why)
+        Success next => Success(value = next)
+
+    (** The patch with `control` at `amount`, 0 to 1. *)
+    export moved (graph, control, amount) = Outcomes::carried (daw::Projects::limited (amount, 0.0, 1.0, "An instrument control is 0 to 1."), \held => explained (Macros::apply (graph, control.macro, settled (control, held))))
+
+    (** [STUDIO-INSTRUMENT-REMOTE] The patch after the OSC control called `name` is set to `amount`. *)
+    export addressed (all, graph, name, amount) = match ui::Lists::find (all, \c => slug c.macro.name == name)
+        Error _ => Error(message = "This instrument has no control called ${name}.")
+        Success control => moved (graph, control, amount)
+
+    (** [STUDIO-INSTRUMENT-REMOTE] The patch after MIDI controller `number` sends `value`, 0 to 127. *)
+    export controlled (all, graph, number, value) = match ui::Lists::find (all, \c => (listGet controllers c.slot ?: -1) == number)
+        Error _ => Error(message = "No instrument control answers MIDI controller ${number}.")
+        Success control => Outcomes::carried (daw::Projects::limited (value, 0, 127, "A MIDI controller value is 0 to 127."), \held => moved (graph, control, floatDiv (toFloat held, 127.0)))

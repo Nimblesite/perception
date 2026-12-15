@@ -80,8 +80,8 @@ try {
       { wait: 'Canvas Oscillator 0' },
       { shot: 'empty-studio-with-sine' },
       { invoke: 'Modules' },
-      { invoke: 'Add Audio output' },
-      { wait: 'Canvas Output 1' },
+      { invoke: 'Add Audio Output' },
+      { wait: 'Canvas Audio Output 1' },
       { invoke: 'Canvas output 0:0' },
       { invoke: 'Canvas input 1:0' },
       { wait: 'Cable 0:0 to 1:0' },
@@ -91,6 +91,8 @@ try {
   runJourney(emptyScript, shots, ['--empty']);
   // 1. Standalone Patch editor editing journey (11 shots).
   runJourney(resolve(root, 'src/studio/self-test.json'), shots);
+  // [STUDIO-INSTRUMENT-MODES] The starter patch played as an instrument: a knob turned, undone, and back to the patch (5 shots).
+  runJourney(resolve(root, 'src/studio/goldens/journeys/instrument-mode.json'), shots);
   // 2. Full multi-page Studio journey on codex-version (Timeline, Patch, Mix, live edits, dialogs, keymaps).
   runJourney(resolve(root, 'src/studio/goldens/journeys/studio-pages.json'), shots, ['--song', stagedSong('codex-version.json')]);
   // 3. Every remaining hand-written song across Timeline, Track patch and Bus routing (+ Patch sends on silt-relay).
@@ -106,6 +108,9 @@ try {
       { shot: `${slug}-timeline` },
       { invoke: 'Track patch' },
       { shot: [`${slug}-patch`, `Patch — ${first}`] },
+      { invoke: 'Instrument mode' },
+      { shot: [`${slug}-instrument`, `Patch — ${first}`] },
+      { invoke: 'Patch mode' },
       { invoke: 'Bus routing' },
       { shot: `${slug}-mix` },
     ];
