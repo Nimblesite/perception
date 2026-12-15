@@ -108,7 +108,7 @@ Spec: [module browser](../../specs/studio/patch-editor.md#module-browser-studio-
 - [ ] **Types and tags** for every built-in module in one table in code, and a test that every module the patch can add has a type [STUDIO-MODULE-BROWSER-TAGSET].
 - [ ] **Name filter and tag chips**, with counts, disabled chips, Clear and the empty result. Journey: several words, chips alone and together, and both at once, over built-in modules and plug-ins [STUDIO-MODULE-BROWSER-FILTER] [STUDIO-MODULE-BROWSER-TAGS].
 - [ ] **Grouping and sorting**: Type, Maker or None; Name or Recently used; collapsed groups; all kept between sessions [STUDIO-MODULE-BROWSER-GROUP] [STUDIO-MODULE-BROWSER-SORT].
-- [ ] **Plug-in maker and sub-categories**: find a source Osprey can read for installed VST3 bundles, add both to `PluginClass`, and cover a plug-in that declares nothing [STUDIO-MODULE-BROWSER-VST].
+- [ ] **Plug-in maker and sub-categories**: read them from each bundle's `Contents/Resources/moduleinfo.json` or `Contents/moduleinfo.json` and add both to `PluginClass`. The file has trailing commas, so a strict JSON parser refuses it. Only 3 of the 28 bundles on the development Mac have the file, so find an Osprey-only source for the rest: the worker knows both, but it is C++ and may not grow. Cover a plug-in that declares nothing [STUDIO-MODULE-BROWSER-VST].
 - [ ] **Keyboard, accessibility and goldens** for the open browser, a filtered list, chosen chips, each grouping and no results [DAW-ACCESS] [STUDIO-GOLDENS].
 
 ## Patch layout [STUDIO-PATCH-LAYOUT]
