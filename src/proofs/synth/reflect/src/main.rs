@@ -124,6 +124,7 @@ fn callee(e: &Expr, module: &str) -> Result<String, String> {
                 }
             }
             return match path.to_string().as_str() {
+                "Ranges::audioRate" => Ok("Ranges.audioRate ops".into()),
                 "FitMath::clip" => Ok("FitMath.clip ops".into()),
                 "GrainMath::asr" => Ok("GrainMath.asr ops".into()),
                 "PhaseMath::window" => Ok("PhaseMath.window ops".into()),
@@ -166,6 +167,7 @@ fn primitive(name: &str) -> Option<&'static str> {
         "exp" => "ops.exp",
         "ln" => "ops.ln",
         "pow" => "ops.pow",
+        "sqrt" => "ops.sqrt",
         "sin" => "ops.sin",
         "cos" => "ops.cos",
         "tan" => "ops.tan",
