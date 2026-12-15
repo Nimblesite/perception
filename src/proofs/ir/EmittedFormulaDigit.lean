@@ -2,6 +2,7 @@
    `Formulas::digit b`: returns 1 iff `48 <= b <= 57` (ASCII `'0'`..`'9'`), else 0. -/
 import LlvmSubset
 import Emitted
+import EveryInput
 
 namespace EmittedFormulaDigit
 open LlvmSubset
@@ -20,5 +21,9 @@ theorem rejectedBytes :
      answer (-9223372036854775808), answer 9223372036854775807] =
     [some (.int 0), some (.int 0), some (.int 0), some (.int 0),
      some (.int 0), some (.int 0)] := by kernel_rfl
+
+/-- For every input: 48 to 57 and nothing else. -/
+theorem every (byte : Int) : answer byte =
+    some (.int (if intLe 48 byte && intLe byte 57 then 1 else 0)) := by every_input
 
 end EmittedFormulaDigit

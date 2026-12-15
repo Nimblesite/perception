@@ -2,6 +2,7 @@
    `Graphs::channelCount count`: returns 1 iff `1 <= count <= 64`, else 0. -/
 import LlvmSubset
 import Emitted
+import EveryInput
 
 namespace EmittedChannelCount
 open LlvmSubset
@@ -20,5 +21,9 @@ theorem negativeRejected : answer (-1) = some (.int 0) := by kernel_rfl
 theorem overMaxRejected : answer 65 = some (.int 0) := by kernel_rfl
 theorem minInt64Rejected : answer (-9223372036854775808) = some (.int 0) := by kernel_rfl
 theorem maxInt64Rejected : answer 9223372036854775807 = some (.int 0) := by kernel_rfl
+
+/-- For every input: one to 64 and nothing else. -/
+theorem every (count : Int) : answer count =
+    some (.int (if intLe 1 count && intLe count 64 then 1 else 0)) := by every_input
 
 end EmittedChannelCount

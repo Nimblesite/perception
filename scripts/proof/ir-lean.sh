@@ -29,7 +29,11 @@ tools="$kit/src/toolchain/benchmarks/proof/tools"
 lean_path=$(cd "$tools" && lake env printenv LEAN_PATH)
 lean_bin=$(cd "$tools" && lake env which lean)
 exporter=$(cd "$tools" && lake env which lean4export)
+# [SYNTH-GUARANTEES] `every_input`, the tactic that proves an answer for every input, shared by every suite.
+cp "$root/src/proofs/ir/EveryInput.lean" "$out/"
+lean_path="$out:$lean_path"
 lean() { LEAN_PATH="$1:$lean_path" "$lean_bin" --root="$1" -DwarningAsError=true -o "$1/$2.olean" "$1/$2.lean"; }
+lean "$out" EveryInput
 
 # Extract one compiled function (module and name hex-mangled) into its own standalone LLVM module.
 extract_ir() {
@@ -82,16 +86,16 @@ verify_ir_function() {
 }
 
 verify_ir_function "_8x52656e6465726572_6x736f6f6e6572\$mono" sooner EmittedSooner \
-    's/icmp sgt i64/icmp sge i64/' atPosition \
-    inside atPosition atSoonest beforePosition afterSoonest nextFrame lastFrame negative extremes emptyWindow
+    's/icmp sgt i64/icmp sge i64/' every \
+    every inside atPosition atSoonest beforePosition afterSoonest nextFrame lastFrame negative extremes emptyWindow
 
 verify_ir_function '_6x477261706873_12x6368616e6e656c436f756e74' channelCount EmittedChannelCount \
-    's/icmp sle i64/icmp slt i64/' maxChannel \
-    minChannel stereoChannel maxChannel zeroRejected negativeRejected overMaxRejected minInt64Rejected maxInt64Rejected
+    's/icmp sle i64/icmp slt i64/' every \
+    every minChannel stereoChannel maxChannel zeroRejected negativeRejected overMaxRejected minInt64Rejected maxInt64Rejected
 
 verify_ir_function '_6x52616e676573_9x76616c696453656564' validSeed EmittedValidSeed \
-    's/icmp sge i64/icmp sgt i64/' minSeed \
-    minSeed typicalSeed maxSeed zeroSeedRejected negativeSeedRejected modulusRejected minInt64SeedRejected maxInt64SeedRejected
+    's/icmp sge i64/icmp sgt i64/' every \
+    every minSeed typicalSeed maxSeed zeroSeedRejected negativeSeedRejected modulusRejected minInt64SeedRejected maxInt64SeedRejected
 
 verify_ir_function '_6x52616e676573_10x736d616c6c6572496e74' smallerInt EmittedSmallerInt \
     's/icmp slt i64/icmp sgt i64/' firstSmaller \
@@ -122,8 +126,8 @@ verify_ir_function '_13x486f7374526573706f6e736573_9x73616d654e6f746573' sameNot
     matchingFlags mismatchedFlags
 
 verify_ir_function '_8x466f726d756c6173_5x6469676974' formulaDigit EmittedFormulaDigit \
-    's/, 57$/, 56/' validDigits \
-    validDigits rejectedBytes
+    's/, 57$/, 56/' every \
+    every validDigits rejectedBytes
 
 verify_ir_function '_8x466f726d756c6173_6x6c6574746572' formulaLetter EmittedFormulaLetter \
     's/, 122$/, 121/' validLetters \
