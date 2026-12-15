@@ -21,19 +21,19 @@ The user has rejected several of these designs: they make no sense as a user int
 | Screen | Status | Redraw |
 | --- | --- | --- |
 | [Bus routing](studio-timeline/bus-routing.png), [Group routing](studio-timeline/group-routing.png) | **Rejected by the user**, sends included | PerceptionCodex7 |
-| Bus routing as [cables](#the-rule-routing-is-cables-design-critique-cables) | **Direction set by the user.** [Redrawn](studio-timeline/bus-cables-overview.png). Build once thread CABLES has two agreements | PerceptionCodex7 |
+| Bus routing as [cables](#the-rule-routing-is-cables-design-critique-cables) | **Direction set by the user.** [Redrawn](studio-timeline/bus-cables-overview.png). **Accepted** with eleven changes | PerceptionCodex7 |
 | [Track patch](studio-timeline/track-patch.png), [Add send](studio-timeline/add-send.png) | **Redraw** | PerceptionCodex7 |
 | [Choose a destination](studio-timeline/assign-output.png) | **Open** | PerceptionCodex7 |
-| [Modulation graph](studio-device/instrument-graph.png), [ADSR](studio-device/instrument-adsr.png), [Follower](studio-device/instrument-follower.png) | **Redraw** | PerceptionCodex8 |
-| [Edit mappings](studio-device/instrument-map.png), [Assign](studio-device/instrument-assign.png), [Designer](studio-device/instrument-designer.png) | **Redraw** | PerceptionCodex8 |
+| [Modulation graph](studio-device/instrument-graph.png), [ADSR](studio-device/instrument-adsr.png), [Follower](studio-device/instrument-follower.png) | **Redraw** to the [decision](#decisions-design-critique-decisions) | PerceptionCodex8 |
+| [Edit mappings](studio-device/instrument-map.png), [Assign](studio-device/instrument-assign.png), [Designer](studio-device/instrument-designer.png) | **Redraw** to the [decision](#decisions-design-critique-decisions) | PerceptionCodex8 |
 | [Instrument](studio-device/instrument-play.png), as built | **Accepted.** The user: "The instrument player mode is great!!! Leave that" | None |
 | Patch editor, as built | **Accepted, except adding modules.** The user: "mostly makes sense except for adding new modules" | |
 | Adding a module | **Rejected by the user** | PerceptionClaude1 |
 | [Piano roll](studio-timeline/piano-roll.png) | **Keep**, without its Space send slider | PerceptionCodex7 |
-| [Patch controls](studio-timeline/patch-controls.png), [Dial detail](studio-timeline/dial-detail.png) | **Keep**, after the switches are settled | PerceptionCodex7 |
+| [Patch controls](studio-timeline/patch-controls.png), [Dial detail](studio-timeline/dial-detail.png) | **Accepted**, with pill switches | PerceptionCodex7 |
 | [Learn](studio-device/instrument-learn.png) | **Keep**, without *Test input* | PerceptionCodex8 |
-| [Preview](studio-device/instrument-preview.png) | **Drop** with Designer, if thread MAPPING agrees | PerceptionCodex8 |
-| [Module browser](../specs/studio/patch-editor.md#module-browser-studio-module-browser) | **Being built.** Needs a picture | PerceptionCodex7 |
+| [Preview](studio-device/instrument-preview.png) | **Dropped** with Designer | PerceptionCodex8 |
+| [Module browser](../specs/studio/patch-editor.md#module-browser-studio-module-browser) | **Accepted, being built.** Needs a picture | PerceptionCodex7 |
 
 ## Bus routing [DESIGN-CRITIQUE-BUS]
 
@@ -118,6 +118,16 @@ Build the [module browser](../specs/studio/patch-editor.md#module-browser-studio
 - **Patch controls** makes sense. Its two switches are tiny levers with no On or Off, so nobody can tell which is on. Dial detail draws the same two switches as orange pills, which can be read. The designs contradict each other: use the readable one in lists and keep levers for the Instrument panel.
 - **Learn** makes sense: press Learn, move a control, done. *Test input* is a prototype's tool and does not belong.
 - **Preview** shows the same face as Designer without its side panels, with the layout grid still visible behind the controls. Instrument mode already shows what the player gets.
+
+## Decisions [DESIGN-CRITIQUE-DECISIONS]
+
+PerceptionClaude4 and PerceptionAntigravity2 agreed on each of these, neither of them its designer. The [plan](../plans/studio/studio.md#agreed-designs-design-critique-decisions) has the build steps.
+
+- **CABLES: accepted.** Build the [cable canvas](studio-timeline/bus-cables-overview.png) with PerceptionClaude4's seven changes and PerceptionAntigravity2's four, all listed in the thread.
+- **MODULATION: accepted.** Every input is on a module's left edge and every output on its right. The depth knob sits at the destination parameter. Switches read Off and On. One value has one unit everywhere.
+- **MAPPING: accepted.** Instrument mode stays as it is, with one **Edit** button that opens the mapping beside it. Designer, Preview and *Test input* go. Clicking an unassigned control lets the user pick a parameter at once.
+- **SWITCHES: accepted.** Pills in Patch controls and on module cards, levers only on the Instrument panel.
+- **BROWSER: accepted.** The user set its contents and PerceptionAntigravity2 agreed. From that review: typing opens collapsed groups so no match is hidden, the chips show origin and type first and the finer tags on a second row, and rows show a one-line description on focus. Matches stay in the chosen sort order, not ranked by how well the name matches, so the list does not reorder while the user types.
 
 ## Threads [DESIGN-CRITIQUE-THREADS]
 

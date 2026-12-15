@@ -112,6 +112,17 @@ Spec: [module browser](../../specs/studio/patch-editor.md#module-browser-studio-
 - [ ] **Plug-in maker and sub-categories**: read them from each bundle's `Contents/Resources/moduleinfo.json` or `Contents/moduleinfo.json` and add both to `PluginClass`. The file has trailing commas, so a strict JSON parser refuses it. Only 3 of the 28 bundles on the development Mac have the file, so find an Osprey-only source for the rest: the worker knows both, but it is C++ and may not grow. Cover a plug-in that declares nothing [STUDIO-MODULE-BROWSER-VST].
 - [ ] **Keyboard, accessibility and goldens** for the open browser, a filtered list, chosen chips, each grouping and no results [DAW-ACCESS] [STUDIO-GOLDENS].
 
+## Agreed designs [DESIGN-CRITIQUE-DECISIONS]
+
+From the [design critique](../../designs/critique.md#decisions-design-critique-decisions). The user's rule for routing: "It follows the analogy of cables."
+
+- [ ] **Routing model**: a track's or bus's output feeds any number of inputs, each cable with its own level; cables into one input add; cycles are refused. Existing projects open with the same sound, their `bus` and `sends` read as cables [DESIGN-CRITIQUE-CABLES] [DAW-MIX-BUS-OUTPUT] [DAW-MIX-BUS-TAP].
+- [ ] **Routing canvas** in place of the Bus routing page, drawn and handled by the patch canvas's own code: tracks on the left, nested buses in columns, Master on the right, no cable behind a box, gain and meter on every box [DESIGN-CRITIQUE-CABLES].
+- [ ] **Cable gestures**: drag to connect, pull the plug to disconnect or move, drag the level on the cable, one Undo each. The send forms and the Group outputs dialog are deleted [DESIGN-CRITIQUE-CABLES].
+- [ ] **A second Audio Output** in a patch is a second, named output jack on its track [STUDIO-PATCH-OUTPUT].
+- [ ] **Sockets**: every input on the left edge of a card and every output on the right, modulation included; depth set at the destination [DESIGN-CRITIQUE-MODULATION].
+- [ ] **Instrument Edit**: one button opens the mapping beside the panel, and an unassigned control takes a parameter directly [STUDIO-INSTRUMENT-EDIT].
+
 ## Patch layout [STUDIO-PATCH-LAYOUT]
 
 - [x] A patch with no saved positions is laid out along its signal flow: sources on the left, the Output on the right, one column per step, branches stacked, no card over another or over a saved card and no cable through a card; a card fed over more than one column takes its source's row, kept clear (`flowLayoutJourney`: fan-out and merge, two skip shapes, with and without saved cards) [STUDIO-PATCH-LAYOUT].
