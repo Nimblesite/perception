@@ -41,11 +41,11 @@ Updated 2026-12-07 (after PR #9, PR #15 / v0.3.0, `@osprey/signal-flow` e1.r6, `
 | Plain `osprey` / `osprey test` resolving `[dependencies]` natively across all sub-projects (today `src/studio` uses `osprey-pkg build`, while test/render/synth/osc sub-projects read laid `src/osprey/packages`) | ospreylang | retiring `scripts/osprey-packages.sh` and `scripts/packages/osprey.lock` |
 | Publishing `@osprey/osc` and `@osprey/synth` from CI (`.github/workflows/registry-release.yml`) | osprey-packages | external consumers depending on `@osprey/synth` and `@osprey/osc` |
 
-## Osprey 0.42 upgrade [REPO-SPLIT-OSPREY-042]
+## Osprey 0.43 upgrade [REPO-SPLIT-OSPREY-043]
 
-Osprey 0.42.1 with `osprey-native` v0.10.12, whose kits serve 0.42.1 only. Move to 0.43 once `osprey-native` ships kits for it. CI installs `osprey-native` from brew at a pinned commit of the tap (`TAP_COMMIT` in `.github/workflows/ci.yml`), because a kit serves one compiler version: move that commit and `scripts/osprey-version` together.
+Osprey 0.43.0 with `osprey-native` v0.10.13 and `osprey-pkg` v0.12.1, whose kits serve 0.43.0. CI installs `osprey-native` from brew at a pinned commit of the tap (`TAP_COMMIT` in `.github/workflows/ci.yml`), because a kit serves one compiler version: move that commit and `scripts/osprey-version` together.
 
-- [x] Bump `scripts/osprey-version`, `osprey-pkg` (v0.12.0) and the packages together: `native` r12, `graphics` r4, `json` r2, `signal-flow` r10. Re-lock with `osprey-pkg lock` in a copy of `scripts/packages`, and `osprey-pkg update` in `src/studio`
+- [x] Bump `scripts/osprey-version` (`v0.43.0`), `scripts/osprey-pkg-version` (`v0.12.1`) and `.github/workflows/ci.yml` `TAP_COMMIT` (`osprey-native 0.10.13`) together with the locked packages (`native` r12, `graphics` r4, `json` r2, `signal-flow` r10)
 - [x] Apply the source changes from `parked/osprey-0.42-studio`: arithmetic faults are caught with `try`, and `input` returns an `Option`
 - [x] Every project checks clean with `--warnings-as-errors`, and the tests, goldens and proofs pass
 - [ ] Delete the tags `parked/osprey-0.42-studio` and `parked/osprey-0.41-upgrade` once this is on `main` and `osprey-native`'s CI no longer pins 1bab7e0

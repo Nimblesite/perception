@@ -4,11 +4,11 @@
 # judge is ospreylang's `bounded` discipline, whose interval arithmetic is proved in Lean; it is not in the registry
 # yet, so its files alone are fetched at a pinned tag, like the proof kernel. The promises and the proved calls only
 # ever rise: both floors are in src/proofs/guarantees/floor. Planted bad calls must be refused.
-# The judge and its syntax trees need Osprey 0.42, whichever release builds Perception, so it brings its own.
+# The judge and its syntax trees need Osprey 0.43, whichever release builds Perception, so it brings its own.
 # Usage: scripts/proof/guarantees.sh [module.ospml ...]. Modules given: judge those, with no floor.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-tag=v0.42.1
+tag=v0.43.0
 OSPREY_BIN=$(OSPREY_TAG=$tag "$root/scripts/osprey-compiler.sh")
 kit="$HOME/.cache/perception/bounded/$tag"
 out="$root/target/proof/guarantees"
