@@ -265,7 +265,20 @@ A bus is a channel with no track ([DAW-TERMS-BUS]). A project declares its buses
 - **Group output ([DAW-MIX-BUS-OUTPUT]).** After EQ, compression and gain, a stereo group feeds its named `output` group. An empty or omitted output feeds Master. All upstream groups mix into a destination before its processing runs. The group declaration order does not change the sound. Paths may span any number of declared groups. The editor refuses missing destinations and feedback cycles, including on silent groups, and preserves the previous route. A track’s Space send remains independent of its dry groups.
 - The codex project routes `glow` and `tablepad` to a `pads` bus keyed by `kick`.
 
+### Routing between channels is cables [DAW-MIX-CABLES]
+
+Routing follows the analogy of cables. Delivery: [plan](../../plans/studio/studio.md#agreed-designs-design-critique-decisions). The app does not work this way yet.
+
+- **One jack each way.** A track has one output jack. A bus has one input and one output. Master has one input.
+- **Plug and unplug.** Drag from an output to an input to connect two channels. Pull the plug out to disconnect them.
+- **Split.** One output can feed any number of inputs, each through its own cable with its own level. A send is nothing more than this second cable: it has no form, list or dialog of its own.
+- **Join.** Cables into one input add together. The user never picks a slot.
+- **Nothing hidden.** Every connection between channels is a cable the user can see. One that would make a loop is refused, and the existing cables stay.
+- **A compressor's key** has its own labelled input on the bus ([DAW-MIX-BUS-SIDECHAIN]).
+
 ### Internal outlet sends [DAW-MIX-BUS-TAP]
+
+**To be replaced** by [cables between channels](#routing-between-channels-is-cables-daw-mix-cables), because a patch has one output ([DAW-TERMS-PATCH]). This section describes what the app does until then.
 
 A track’s `sends` list connects its patch outlets to named stereo groups. Each send has a track-local `sendId`, a source node identity, a zero-based outlet, a bus name, an independent linear level from 0 to 1 and an enabled flag. Projects without this list open with an empty list.
 
