@@ -2,6 +2,19 @@
 
 These are proposals. Several have been rejected or are being redrawn: check the [design critique](../critique.md) before building from any of them.
 
+## 🚨 Rules every design here must obey [DAW-TERMS]
+
+From the user. The [specification](../../specs/studio/studio.md#-critical-a-track-is-not-a-channel-daw-terms-) is the authority. A picture that breaks one is wrong and gets redrawn.
+
+1. **One track, one patch.** A track is a row on the Timeline. Tracks run top to bottom, and their rolls run left to right.
+2. **A patch has at most one audio output**, and optionally one MIDI output. A track box never has two audio output jacks.
+3. **A patch also works alone as a self-contained VST3.** Never draw a track, bus, send or Master inside a patch.
+4. **A channel is an audio stream**, with left and right or more inside it. Stereo is one channel.
+5. **A bus is a channel with no track.** Never draw one on the Timeline or give it notes or a patch. Buses split and join signal across tracks.
+6. **Routing is cables.** A send is a second cable with its own level. No send forms, lists or dialogs.
+7. **Expect 30 or more channels.** Draw every mixing or routing screen with 40 tracks and 8 buses as well as a small song.
+8. **Instrument mode is accepted.** Leave it alone.
+
 The Timeline is a second window of the combined Perception Studio DAW. Select a track to inspect its notes, open its patch, or trace it all the way to the speakers. The three views share the same track and playhead. The current FerroUI host can present the same workspace in its main window until it supports detaching it.
 
 ## Running FerroUI window

@@ -2,6 +2,19 @@
 
 These are proposals. Several have been rejected or are being redrawn: check the [design critique](../critique.md) before building from any of them.
 
+## 🚨 Rules every design here must obey [DAW-TERMS]
+
+From the user. The [specification](../../specs/studio/studio.md#-critical-a-track-is-not-a-channel-daw-terms-) is the authority. A picture that breaks one is wrong and gets redrawn.
+
+1. **One track, one patch.** A track is a row on the Timeline. Tracks run top to bottom, and their rolls run left to right.
+2. **A patch has at most one audio output**, and optionally one MIDI output. A track box never has two audio output jacks.
+3. **A patch also works alone as a self-contained VST3.** Never draw a track, bus, send or Master inside a patch.
+4. **A channel is an audio stream**, with left and right or more inside it. Stereo is one channel.
+5. **A bus is a channel with no track.** Never draw one on the Timeline or give it notes or a patch. Buses split and join signal across tracks.
+6. **Routing is cables.** A send is a second cable with its own level. No send forms, lists or dialogs.
+7. **Expect 30 or more channels.** Draw every mixing or routing screen with 40 tracks and 8 buses as well as a small song.
+8. **Instrument mode is accepted.** Leave it alone.
+
 Designs for the reference Perception Studio device and its face in Perception Studio. See [Perception Studio device hardware](../../specs/device/hardware.md#perception-device-hardware-device-hw), the [Instrument builder](../../specs/studio/patch-editor.md#instrument-builder-studio-instrument) and the [typed device model](device.td).
 
 ## Desktop Instrument Mode [STUDIO-INSTRUMENT-DEVICE]
