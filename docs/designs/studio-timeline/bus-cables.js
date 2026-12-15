@@ -144,6 +144,13 @@ function paint() {
     const a = output(node(w.from)), b = input(node(w.to), w.key)
     const color = w.key ? '#c39bff' : w === picked ? '#ffbb8a' : orange
     const muted = w.key ? '#66517f' : '#75515f'
+    const tone = hot(w) ? color : muted
+    let paint = tone
+    if(node(w.from).type==='track'&&(node(w.from).y===19||node(w.from).y===719)){
+      paint=ctx.createLinearGradient(a[0],0,a[0]+85,0)
+      paint.addColorStop(0,tone+'00')
+      paint.addColorStop(1,tone)
+    }
     if(w.to==='Master' && node(w.from).type==='track' && node('Undertow')){
       const path=new Path2D()
       const lane=77+(a[1]-50)*.04
@@ -151,12 +158,12 @@ function paint() {
       path.bezierCurveTo(a[0]+70,a[1],356,lane,410,lane)
       path.lineTo(806,lane)
       path.quadraticCurveTo(837,lane,...b)
-      ctx.strokeStyle=hot(w)?color:muted
+      ctx.strokeStyle=paint
       ctx.lineWidth=hot(w)?3:1.3
       ctx.stroke(path)
       return [w,path]
     }
-    return [w, stroke(a, b, hot(w) ? color : muted, hot(w) ? 3 : 1.3)]
+    return [w, stroke(a, b, paint, hot(w) ? 3 : 1.3)]
   })
   if (drag && drag.point) stroke(output(node(drag.from)), drag.point, '#ffbb8a', 2.5)
 }
