@@ -53,5 +53,6 @@ while read -r name floor; do
     [ "$(figure "$name")" -ge "$floor" ] || { echo "guarantees: $name fell below $floor" >&2; exit 1; }
 done < "$root/src/proofs/guarantees/floor"
 
-# The gate must be able to fail: its verdict on the planted calls is pinned.
+# The gate must be able to fail: its verdict on the planted calls is pinned, and undecodable ASTs are refused.
 request "$root/src/proofs/guarantees/planted/planted.ospml" | "$checker" | diff "$root/src/proofs/guarantees/planted/verdict" - || { echo "guarantees: the judge changed its mind on the planted calls" >&2; exit 1; }
+printf '%s\n' '{"path":"bad.ospml","ast":null}' | "$checker" | grep -q 'bounded/parse' || { echo "guarantees: accepted undecodable AST" >&2; exit 1; }
