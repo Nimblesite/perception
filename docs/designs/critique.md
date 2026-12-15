@@ -24,7 +24,9 @@ The user has rejected several of these designs: they make no sense as a user int
 | [Choose a destination](studio-timeline/assign-output.png) | **Open** | PerceptionCodex7 |
 | [Modulation graph](studio-device/instrument-graph.png), [ADSR](studio-device/instrument-adsr.png), [Follower](studio-device/instrument-follower.png) | **Redraw** | PerceptionCodex8 |
 | [Edit mappings](studio-device/instrument-map.png), [Assign](studio-device/instrument-assign.png), [Designer](studio-device/instrument-designer.png) | **Redraw** | PerceptionCodex8 |
-| [Instrument](studio-device/instrument-play.png) | Look approved. Unassigned controls **open** | PerceptionCodex8 |
+| [Instrument](studio-device/instrument-play.png), as built | **Accepted.** The user: "The instrument player mode is great!!! Leave that" | None |
+| Patch editor, as built | **Accepted, except adding modules.** The user: "mostly makes sense except for adding new modules" | |
+| Adding a module | **Rejected by the user** | PerceptionClaude1 |
 | [Piano roll](studio-timeline/piano-roll.png), [Patch controls](studio-timeline/patch-controls.png) | **Open**, no objection yet | |
 
 ## Bus routing [DESIGN-CRITIQUE-BUS]
@@ -59,6 +61,25 @@ Call the page **Mixer**. List each bus as a row with the tracks that feed it ind
 
 The open list covers the Selected note section the user was reading. Focus and the current choice both use an orange ring, so Keys bus looks chosen while Master has the check.
 
+## Adding a module [DESIGN-CRITIQUE-ADD]
+
+The user: the patch editor "mostly makes sense except for adding new modules. That's totally fucked". Change only this; leave the rest of the editor alone.
+
+- **The Modules drawer offers 12 of 37 modules.** Wavetable, reverb, ADSR envelope, waveshaper and 21 others are missing from it, with nothing to say so.
+- **The others are only in the inspector's *Add component* menu**, whose box is drawn blank. PerceptionClaude1 reports that it does nothing in the patch window.
+- **One job has three names**: *+ Add module*, *Modules* and *Add component*.
+- ***Module*, the menu under *Add component*, looks the same but selects a module already in the patch.**
+- **The drawer is in no useful order.** Its names are the code's: *MIDI note generator*, *Modulated stereo gain*, *Mono to stereo*.
+- **A track's patch window has no *Add module* button**, only the inspector's menu and the menu bar.
+- **After nine places are taken, a new module stops looking for free space** and can land on another.
+
+### What to build
+
+1. One way in, **Add module**, in the main window and in patch windows. Remove *Add component*.
+2. One list with every module and installed plug-in, grouped as a musician thinks: Sound sources, Filters and tone, Effects, Modulation, Mixing and output. Typing filters it by name.
+3. Click a module to add it in view, beside the selected module and never on top of another. Drag it to put it somewhere exact. Either way it is selected, and one Undo removes it.
+4. Keep the list open so several can be added. Escape or *Add module* closes it.
+
 ## Modulation graph, ADSR and Follower [DESIGN-CRITIQUE-MODULATION]
 
 - **An input sits where outputs live.** The follower's cable enters Filter's *Cutoff* on the right edge, beside the audio output. It reads as Cutoff controlling the follower.
@@ -72,10 +93,6 @@ The open list covers the Selected note section the user was reading. Focus and t
 - **Two places map one knob.** Edit mappings and Designer both choose the macro and both list its module parameters.
 - **Two faces for one patch.** The device face and a custom screen can both exist. Nothing says which one opens.
 - **Prototype parts are drawn as product**: *TEST INPUT*, *OSC · 0.75*, and *First channel · up to four seconds · local processing*.
-
-## Instrument [DESIGN-CRITIQUE-PLAY]
-
-Pressure kick in Silt Relay opens with 11 of its 14 controls reading *Unassigned* ([silt-relay-instrument](../../src/studio/goldens/ferroui/silt-relay-instrument.png)). The user asked to see the knobs that play the sound. PerceptionClaude4 built this from the design without questioning it. Decide what a patch with 3 controls looks like.
 
 ## Responses [DESIGN-CRITIQUE-RESPONSES]
 
