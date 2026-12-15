@@ -4,7 +4,7 @@ studio.id='studio'
 studio.setAttribute('aria-label','Instrument Designer')
 studio.innerHTML=`
 <header><div><strong>Instrument Designer</strong><span>/</span>FM pluck</div>
-<nav><button id="layout">Design</button><button id="routes">Modulation</button><button id="preview">Preview</button></nav>
+<nav><button id="layout">Design</button><button id="preview">Preview</button></nav>
 <div><button id="cancel">Cancel</button> <button id="save">Save layout</button></div></header>
 <div id="workspace">
 <aside><h3>Add control</h3><div id="palette"></div>
@@ -126,16 +126,11 @@ function place(o,i){
 }
 function perform(e,b,o){
  if(o.macro<0)return
- const i=o.macro,start=values[i]
- if(o.type>=2)update(i,(start+step(i))%(100+step(i)))
- paint(b,o)
- b.setPointerCapture(e.pointerId)
- b.onpointermove=m=>{
-  if(o.type>=2)return
-  update(i,start+(o.type===0?e.clientY-m.clientY:m.clientX-e.clientX))
-  paint(b,o)
- }
- b.onlostpointercapture=()=>b.onpointermove=null
+ const i=o.macro
+ const set=v=>{update(i,v);paint(b,o)}
+ if(o.type>=2)set((values[i]+step(i))%(100+step(i)))
+ else dragAmount(b,e,values[i],100,set,o.type===1)
+
 }
 function moveItem(e,b,o,i){
  const resize=e.target.matches('.handle'),before=snapshot(),start={...o}
@@ -218,8 +213,6 @@ function attach(o){
  }
 }
 function draw(){
- studio.classList.remove("routing")
- $("#routes").setAttribute("aria-pressed",false)
  studio.classList.toggle('preview',preview)
  $('#layout').setAttribute('aria-pressed',!preview)
  $('#preview').setAttribute('aria-pressed',preview)
@@ -243,7 +236,7 @@ $('#edit').addEventListener('click',()=>{
  if(resume&&!editing)openDesigner()
 })
 showFace()
-if(location.hash==='#designer')openDesigner()
+
 $('#layout').onclick=()=>{preview=false;draw()}
 $('#preview').onclick=()=>{preview=true;draw()}
 $('#undo').onclick=()=>travel(back,forward)

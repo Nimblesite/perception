@@ -19,6 +19,24 @@ Open [Designer](instrument.html#designer) to edit a custom screen for the same p
 
 The prototype saves the layout in browser storage for this example. Cancel discards layout edits. Playing the instrument changes the shared amounts immediately. The product stores faces with the patch under [STUDIO-INSTRUMENT-PATCH](../../specs/studio/patch-editor.md#macros-in-the-patch-studio-instrument-patch).
 
+## Modulators in Patch [DAW-MODULATORS]
+
+Open the [Patch prototype](instrument.html#patch). The [graph](instrument-graph.png) shows three modules in the **Modulator** class. Their mint output sockets emit control signals. Click an output, then click a parameter row. Choose the parameter to change a cable’s signed depth, invert it, disconnect it or inspect the sound at a point in the example.
+
+| Module | Input | Control signal |
+| --- | --- | --- |
+| LFO | Internal phase | A repeating bipolar waveform with rate and shape |
+| [ADSR](instrument-adsr.png) | Violet note gate | Attack, decay, sustain and release for each note |
+| [Envelope follower](instrument-follower.png) | Orange audio cable | Peak or RMS amplitude with attack, release and sensitivity |
+
+The follower is the audio-to-control converter. Select its module and load a local recording to trace its first channel for up to four seconds. The audio input stays an audio signal all the way to the converter. Only its control output can connect to a parameter.
+
+In the Filter inspector, scrub across Cutoff. The dashed line is the base set by Brightness. The white trace adds every incoming control signal times its cable depth, then clips once to the parameter range. At 1.5 seconds the example’s LFO contributes +1200 Hz, while the follower subtracts about 21.51 Hz. The 3476.8 Hz base therefore becomes 4655.29 Hz. Removing a control cable leaves the base and its macro binding intact. See [SYNTH-GRAPH-MODULATION](../../specs/synth/graph.md#routed-modulation-synth-graph-modulation).
+
+## Shared controls [DAW-CONTROLS-DIAL]
+
+[Patch Controls](../studio-timeline/patch-controls.html), the device, the module inspector and Designer use [one control stylesheet](../controls.css) and [one value renderer](../controls.js). Size and state belong to each use. The [approved reference](approved-device.png) fixes the desktop panel at 812 × 678 px inside the 998 × 792 px canvas at (0, 68) in the 1350 × 900 capture. Match the selected K1 state separately from Play.
+
 ## Top panel [DEVICE-HW-CONTROLS]
 
 The front edge faces the player, with the footswitches closest and the knobs above them.
