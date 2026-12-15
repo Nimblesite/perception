@@ -51,6 +51,7 @@ cmp -s "$repo/src/studio/tracks/codex-version.json" "$song" || fail "the first l
 [[ $(after --song "$work/first") == "$song" ]] || fail "the app did not open the example project in Application Support"
 [[ $(after --machine "$work/first") == "$moved/Contents/Resources/signal_flow.machine.json" && -r "$moved/Contents/Resources/signal_flow.machine.json" ]] ||
     fail "the machine is not the bundle's own"
+[[ "window=$(after --window "$work/first")" == "$(grep '^window=' "$work/first")" ]] || fail "the app is not told the size its window opens at"
 for tool in renderer:daw vst-worker:osprey-vst-worker; do
     [[ $(after "--${tool%%:*}" "$work/first") == "$moved/Contents/MacOS/${tool#*:}" && -x "$moved/Contents/MacOS/${tool#*:}" ]] ||
         fail "--${tool%%:*} is not the bundle's own ${tool#*:}"

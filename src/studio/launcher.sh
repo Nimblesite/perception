@@ -15,5 +15,5 @@ song="\$support/codex-version.json"
 mkdir -p "\$support"
 [ -e "\$song" ] || cp "\$resources/codex-version.json" "\$song"
 exec "\$macos/ferroui-osprey-native" "\$@" --song "\$song" --renderer "\$macos/daw" --vst-worker "\$macos/osprey-vst-worker" \\
-    --machine "\$resources/signal_flow.machine.json"
+    --machine "\$resources/signal_flow.machine.json" --window "$OSPREY_NATIVE_WINDOW"
 LAUNCHER

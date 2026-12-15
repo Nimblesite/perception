@@ -27,6 +27,9 @@ const songCopies = join(work, 'tracks');
 mkdirSync(shots, { recursive: true });
 mkdirSync(songCopies, { recursive: true });
 
+// The window's size, told to the host and to the app, so the first frame is already laid out for it.
+const openingSize = '1152x756';
+
 // Every journey starts from an empty home at one fixed path, for the same reason.
 const fixedHome = join(work, 'home');
 
@@ -34,7 +37,7 @@ function runJourney(scriptPath, outDir, extraArgs = []) {
   const home = fixedHome;
   rmSync(home, { recursive: true, force: true });
   mkdirSync(home, { recursive: true });
-  const res = spawnSync(host, ['--machine', machine, ...extraArgs, '--self-test', scriptPath, outDir, '--headless'], {
+  const res = spawnSync(host, ['--machine', machine, '--window', openingSize, ...extraArgs, '--self-test', scriptPath, outDir, '--headless'], {
     cwd: root,
     encoding: 'utf8',
     timeout: 120_000,
@@ -44,7 +47,7 @@ function runJourney(scriptPath, outDir, extraArgs = []) {
       USERPROFILE: home,
       XDG_CONFIG_HOME: join(home, '.config'),
       OSPREY_NATIVE_TITLE: 'Perception Studio',
-      OSPREY_NATIVE_WINDOW: '1152x756',
+      OSPREY_NATIVE_WINDOW: openingSize,
       OSPREY_NATIVE_APPEARANCE: 'dark',
     },
   });
