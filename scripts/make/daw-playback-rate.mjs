@@ -18,7 +18,7 @@ assert(renderer && songs.length, 'Pass the renderer, the bar count and at least 
 function pcm(line) {
   const wav = Buffer.from(line, 'hex');
   assert(wav.toString('ascii', 0, 4) === 'RIFF' && wav.toString('ascii', 8, 12) === 'WAVE', 'Not a WAV block.');
-  assert(wav.readUInt16LE(20) === 3 && wav.readUInt16LE(22) === 2 && wav.readUInt32LE(24) === Rate, 'Not stereo 48 kHz float.');
+  assert(wav.readUInt16LE(20) === 3 && wav.readUInt16LE(22) === 2 && wav.readUInt32LE(24) === Rate && wav.readUInt16LE(34) === 32, 'Not stereo 48 kHz float32.');
   const data = wav.indexOf('data', 36);
   assert(data > 0 && wav.readUInt32LE(data + 4) === wav.length - data - 8 && (wav.length - data - 8) % 8 === 0, 'Incomplete PCM block.');
   return wav.subarray(data + 8);
@@ -75,11 +75,13 @@ function headroom(packets) {
   return Math.floor(low * 100) / 100;
 }
 
-// Each bar's quietest Master channel RMS.
+// Each bar's quietest Master channel RMS (bounded by available frames so short audio reports cleanly).
 function barLevels(audio, barFrames, count) {
+  const frames = audio.length / 8;
   return Array.from({ length: count }, (_, bar) => Math.min(...[0, 1].map((channel) => {
     let energy = 0;
-    const first = Math.floor(bar * barFrames), end = Math.floor((bar + 1) * barFrames);
+    const first = Math.floor(bar * barFrames), end = Math.min(frames, Math.floor((bar + 1) * barFrames));
+    if (first >= end) return 0;
     for (let i = first; i < end; ++i) energy += audio.readFloatLE(i * 8 + channel * 4) ** 2;
     return Math.sqrt(energy / (end - first));
   })));
