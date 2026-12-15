@@ -55,6 +55,12 @@ Click **Output** in the Timeline inspector or the output name in a Mix row to ch
 
 Verify the change through the native menu and its keyboard shortcuts, including after opening another project. Run the video journey through the same menus, check that clicks on former toolbar positions have no effect, and capture the menu and the resulting Mix view. The Perception Studio lead owns the native menu exporter and Patch page. Timeline and Mix use the same command layout.
 
+## Module browser [STUDIO-MODULE-BROWSER]
+
+The [interactive proposal](module-browser.html) keeps the patch visible when adding modules. [The full list](module-browser.png) contains 37 built-ins and 20 illustrative VST3 entries. [The filtered state](module-browser-filtered.png) shows VST3, Reverb and a typed name working together. Group by Type, Maker or None. Sort by Name or Recently used. Each chip narrows the same list.
+
+Click an entry or press Return to add it. Drag the entry to place it. The browser stays open, and Undo removes the last addition. The project’s track and bus count does not change this patch-level workflow. The browser prototype models placement and filtering. It does not scan plug-ins or generate audio.
+
 ## Screens
 
 | Design screenshot | What to inspect |
