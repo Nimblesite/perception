@@ -114,7 +114,7 @@ SYNTHESIS_THEOREMS += accumulatedPhaseDrift blockPhaseDrift accumulatorClosedFor
 ##             checker can bound, inside a module and between modules; promises and proved calls only rise. Needs jq.
 .PHONY: guarantees
 guarantees:
-	OSPREY_BIN="$(abspath $(BIN))" bash scripts/proof/guarantees.sh
+	bash scripts/proof/guarantees.sh
 
 ## ir-lean-proofs: [IR-LEAN] [SYNTH-RENDER-BLOCK] Theorems about the LLVM IR the released compiler emits for
 ##                  Renderer::sooner, through Osprey's IR to Lean, replayed in Osprey's proof kernel (gc, arc, wasm,

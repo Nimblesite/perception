@@ -2,10 +2,10 @@
 # The released Osprey compiler at scripts/osprey-version [REPO-SPLIT]: its release tarball from
 # github.com/Nimblesite/osprey, checked against scripts/osprey-version.sha256 before it is unpacked, into
 # ~/.cache/perception/osprey/<version>. Nothing is built from source. Prints the binary's path.
-# Usage: scripts/osprey-compiler.sh [cache]
+# Usage: [OSPREY_TAG=vX.Y.Z] scripts/osprey-compiler.sh [cache]. OSPREY_TAG names another release with a pinned SHA-256.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
-tag=$(tr -d '[:space:]' < "$here/scripts/osprey-version")
+tag=${OSPREY_TAG:-$(tr -d '[:space:]' < "$here/scripts/osprey-version")}
 version=${tag#v}
 case "$(uname -s)-$(uname -m)" in
     Darwin-arm64) platform=darwin-arm64 ;;
