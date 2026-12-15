@@ -1,0 +1,193 @@
+// [DESIGN-CRITIQUE-CABLES] [DAW-MIX-CABLES] [DAW-TERMS-SCALE] End-to-end Routing canvas journeys:
+// 0-bus collapse, nested bus columns, zero cables passing behind any bus box, inline knobs & meters,
+// multi-cable dB badges with zero modulation-mint audio wires, and 40/64-track fixed-scale scrolling.
+
+import uitest::Semantics
+
+// Every lettering text drawn in `shapes`.
+drawnWords shapes = ui::Lists::flatten (mapList (shapes, \s =>
+    match s
+        ui::Lettering text _ _ _ _ _ _ _ => [text]
+        _ => []))
+
+hasWord (shapes, target) = ui::Lists::any (drawnWords shapes, \w => w == target)
+
+// Whether any cable stroke uses modulation/event mint (banned for audio cables [DESIGN-CRITIQUE-CABLES]).
+hasMintCable shapes = ui::Lists::any (shapes, \s =>
+    match s
+        ui::Path _ (ui::Line _ _ _) (ui::Solid tint) _ _ _ _ =>
+            mint = ui::Scenes::hex (shiftRight (synth::EditorView::ink synth::Events) 8, 1.0)
+            structuralEquals (tint, mint)
+        _ => false)
+
+// Whether a dashed violet control/sidechain cable is drawn.
+hasVioletKeyCable shapes = ui::Lists::any (shapes, \s =>
+    match s
+        ui::Path _ (ui::Line _ [_, ..._] _) (ui::Solid tint) _ _ _ _ =>
+            violet = ui::Scenes::hex (shiftRight (synth::EditorView::ink synth::Control) 8, 1.0)
+            structuralEquals (tint, violet)
+        _ => false)
+
+// Evaluate a 1D cubic Bezier at `t` in [0, 1].
+cubicAt (p0, p1, p2, p3, t) =
+    u = 1.0 - t
+    u * u * u * p0 + 3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t * p3
+
+// Sample points along every segment of a cable path (`MoveTo`, `LineTo`, `CubicTo`).
+pathPoints steps = (foldList (steps, { x = 0.0, y = 0.0, pts = [] }, \(acc, step) =>
+    match step
+        ui::MoveTo tx ty => { x = tx, y = ty, pts = listAppend acc.pts { x = tx, y = ty } }
+        ui::LineTo tx ty =>
+            seg = mapList (toList (range (1, 17)), \i =>
+                t = toFloat i / 16.0
+                { x = acc.x + (tx - acc.x) * t, y = acc.y + (ty - acc.y) * t })
+            { x = tx, y = ty, pts = listConcat acc.pts seg }
+        ui::CubicTo cx1 cy1 cx2 cy2 tx ty =>
+            seg = mapList (toList (range (1, 17)), \i =>
+                t = toFloat i / 16.0
+                { x = cubicAt (acc.x, cx1, cx2, tx, t), y = cubicAt (acc.y, cy1, cy2, ty, t) })
+            { x = tx, y = ty, pts = listConcat acc.pts seg }
+        _ => acc)).pts
+
+// Strictly inside a bus card's interior (1 px inset so endpoint jacks on the card's left/right edges are excluded).
+insideBox (pt, b) = pt.x > b.x + 1.0 && pt.x < b.x + b.w - 1.0 && pt.y > b.y + 1.0 && pt.y < b.y + b.h - 1.0
+
+// True when a shape is a stroked cable path (depth 2..4, matching RoutingCanvas cables).
+isCablePath shape = match shape
+    ui::Path steps (ui::Line _ _ _) _ _ _ _ depth => depth >= 2 && depth <= 4 && length steps >= 2
+    _ => false
+
+// Assert zero sampled points along any cable pass behind any bus card.
+assertNoCableBehindBus (editor, shapes) =
+    m = synth::SongLayout::mix editor
+    layout = synth::RoutingCanvas::busBoxes (editor, m, synth::RoutingCanvas::cablesOf editor.song)
+    cables = filterList (shapes, isCablePath)
+    expect (length cables > 0, true)
+    forEachList (cables, \shape =>
+        match shape
+            ui::Path steps _ _ _ _ _ _ =>
+                forEachList (pathPoints steps, \pt =>
+                    forEachList (layout.boxes, \b => expect (insideBox (pt, b), false)))
+            _ => expect (true, true))
+
+// Load an example song from `src/studio/tracks/<name>` on the MixPage at `(w, h)`.
+routingEditor (file, w, h, check) =
+    path = signalflow::App::fromRepository "src/studio/tracks/${file}"
+    succeeds (readFile path, \source =>
+        decoded (source, \score =>
+            base = synth::EditorState::initial ()
+            ed = base(song = score, page = synth::MixPage, track = 0, songWidth = w, songHeight = h)
+            check ed))
+
+// 1. 0-bus song collapses the BUSES column cleanly (2-column Tracks -> Master) and keeps the inspector populated.
+zeroBusRoutingJourney () = routingEditor ("feral-circuits.json", 1440.0, 940.0, \ed =>
+    shapes = synth::MixView::shapes ed
+    access = synth::MixView::access ed
+    expect (hasWord (shapes, "Routing"), true)
+    expect (hasWord (shapes, "TRACK OUTPUTS"), true)
+    expect (hasWord (shapes, "MASTER"), true)
+    expect (hasWord (shapes, "BUSES"), false)
+    expect (hasWord (shapes, "SELECTED NODE"), false)
+    expect (hasMintCable shapes, false)
+    expect (length (filterList (access, \a => startsWith a.accessLabel "Clear bus ")), 0)
+    expect (hasWord (shapes, "Stereo out"), true)
+    expect (hasWord (shapes, "0.0 dB"), true)
+    tapIs (ed, "Clear Master level", 0.5, synth::ClearMeter(name = "master"))
+    tapIs (ed, "Add bus", 0.5, synth::NewGroup))
+
+// 2. Nested buses (Silt Relay: Pin bed -> Objects -> Master, Undertow -> Master + Pressure kick sidechain)
+// sit left-to-right, draw the violet Key cable, and route every direct track->Master cable clear of all bus boxes.
+nestedBusRoutingJourney () = routingEditor ("silt-relay.json", 1440.0, 940.0, \ed =>
+    shapes = synth::MixView::shapes ed
+    m = synth::SongLayout::mix ed
+    cables = synth::RoutingCanvas::cablesOf ed.song
+    layout = synth::RoutingCanvas::busBoxes (ed, m, cables)
+    master = synth::RoutingCanvas::masterBox m
+    expect (layout.colCount, 2)
+    expect (hasWord (shapes, "BUSES"), true)
+    expect (hasWord (shapes, "Key"), true)
+    expect (hasVioletKeyCable shapes, true)
+    expect (hasMintCable shapes, false)
+    succeeds (ui::Lists::find (layout.boxes, \b => b.bus.name == "Pin bed"), \pin =>
+        succeeds (ui::Lists::find (layout.boxes, \b => b.bus.name == "Objects"), \obj =>
+            expect (pin.col, 0)
+            expect (obj.col, 1)
+            expect (pin.x + pin.w < obj.x, true)
+            expect (obj.x + obj.w < master.x, true)))
+    assertNoCableBehindBus (ed, shapes)
+    // Also verify on a compact 1152x756 window.
+    compact = ed(songWidth = 1152.0, songHeight = 756.0)
+    assertNoCableBehindBus (compact, synth::MixView::shapes compact))
+
+// 3. Multi-cable fan-out with exact dB level badges (0.0 dB, -6.0 dB, +6.0 dB, -inf dB) and zero mint wires.
+multiCableBadgesJourney () =
+    expect (synth::RoutingCanvas::decibels 1.0, "0.0 dB")
+    expect (synth::RoutingCanvas::decibels 0.5, "−6.0 dB")
+    expect (synth::RoutingCanvas::decibels 2.0, "+6.0 dB")
+    expect (synth::RoutingCanvas::decibels 0.0, "−∞ dB")
+    raw0 = bellTrack ()
+    raw1 = keysTrack ()
+    t0 = raw0(name = "Lead", bus = "pads", gain = 0.5)
+    t1 = raw1(name = "Pad", bus = "", gain = 2.0)
+    b0 = padsBus (2.0, "")
+    b1 = b0(name = "space", output = "")
+    base = routedTo (timeline [t0, t1], [b0, b1])
+    succeeds (daw::ChannelCables::connect (base, false, "Lead", "space", 0.5), \fanout =>
+        succeeds (daw::ChannelCables::connect (fanout, false, "Lead", "", 2.0), \threeWay =>
+            blank = synth::EditorState::initial ()
+            ed = blank(song = threeWay, page = synth::MixPage, track = 0, songWidth = 1440.0, songHeight = 940.0)
+            shapes = synth::MixView::shapes ed
+            expect (hasWord (shapes, "0.0 dB"), true)
+            expect (hasWord (shapes, "−6.0 dB"), true)
+            expect (hasWord (shapes, "+6.0 dB"), true)
+            expect (hasMintCable shapes, false)
+            assertNoCableBehindBus (ed, shapes)))
+
+// Build a `trackCount`-track, 8-bus song with two nested bus levels (col 0 -> col 1 -> Master) and direct tracks.
+scaleSong trackCount =
+    baseBus = padsBus (2.0, "")
+    buses = [baseBus(name = "Drums", output = "Glue"), baseBus(name = "Bass", output = "Glue"), baseBus(name = "Synths", output = "Glue"), baseBus(name = "Vox", output = ""), baseBus(name = "Glue", output = ""), baseBus(name = "Room", output = ""), baseBus(name = "Plate", output = ""), baseBus(name = "Delay", output = "")]
+    dests = ["Drums", "Bass", "Synths", "Vox", "Room", "Plate", "Delay", ""]
+    tracks = mapList (toList (range (0, trackCount)), \i =>
+        src = ui::Pick::either (i % 2 == 0, bellTrack (), keysTrack ())
+        src(name = "Ch ${satAdd i 1}", bus = listGet dests (i % 8) ?: ""))
+    routedTo (timeline tracks, buses)
+
+// 4. Scale journey: 40 tracks + 8 buses and 64 tracks + 8 buses stay fixed-scale (30 px cards), scroll cleanly,
+// keep all 8 buses disjoint and clear of every cable across 1152x756, 1440x940 and 1920x1080.
+scaleCanvasJourney () =
+    song40 = scaleSong 40
+    forEachList ([{ w = 1152.0, h = 756.0 }, { w = 1440.0, h = 940.0 }, { w = 1920.0, h = 1080.0 }], \size =>
+        blank = synth::EditorState::initial ()
+        ed = blank(song = song40, page = synth::MixPage, track = 0, songWidth = size.w, songHeight = size.h)
+        shapes = synth::MixView::shapes ed
+        access = synth::MixView::access ed
+        trackCards = filterList (access, \a => startsWith a.accessLabel "Mix track ")
+        expect (length trackCards < 40 && length trackCards >= 10, true)
+        forEachList (trackCards, \c => expect (c.accessHeight, 30.0))
+        expect (length (filterList (access, \a => a.accessLabel == "Scroll tracks down")), 1)
+        expect (length (filterList (access, \a => startsWith a.accessLabel "Clear bus ")), 8)
+        assertNoCableBehindBus (ed, shapes)
+        // Clicking "Scroll tracks down" advances laneTop; then "Scroll tracks up" appears and scrolls back.
+        down = Semantics::point (Semantics::element (access, "Scroll tracks down"), 0.5)
+        succeeds (synth::MixView::rowAt (ed, down.pointX, down.pointY), \action =>
+            match action
+                synth::ScrollLanes nextTop =>
+                    expect (nextTop > 0, true)
+                    scrolled = ed(laneTop = nextTop)
+                    scrolledAccess = synth::MixView::access scrolled
+                    expect (length (filterList (scrolledAccess, \a => a.accessLabel == "Scroll tracks up")), 1)
+                    up = Semantics::point (Semantics::element (scrolledAccess, "Scroll tracks up"), 0.5)
+                    succeeds (synth::MixView::rowAt (scrolled, up.pointX, up.pointY), \back =>
+                        expect (back, synth::ScrollLanes(top = 0)))
+                _ => expect (false, true)))
+    // 64 tracks + 8 buses also renders cleanly with zero cables behind buses.
+    blank64 = synth::EditorState::initial ()
+    ed64 = blank64(song = scaleSong 64, page = synth::MixPage, track = 0, songWidth = 1440.0, songHeight = 940.0)
+    assertNoCableBehindBus (ed64, synth::MixView::shapes ed64)
+
+routingCanvasJourney () =
+    zeroBusRoutingJourney ()
+    nestedBusRoutingJourney ()
+    multiCableBadgesJourney ()
+    scaleCanvasJourney ()
