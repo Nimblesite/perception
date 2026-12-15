@@ -17,13 +17,13 @@ flowchart LR
 
 | Port | Host sees | In the patch |
 | --- | --- | --- |
-| MIDI in | One event input bus: notes, velocity, pitch bend, pressure and controllers, each at its sample offset | The patch's MIDI sources ([DAW-MIDI-PLAY]) |
-| Audio in | One stereo input bus, silent when the host connects nothing | The patch's Audio Input |
-| OSC in | No host bus. A UDP port the user turns on in the plug-in window, off by default and bound to this computer only | Instrument controls at `/instrument/<control>` ([STUDIO-INSTRUMENT-REMOTE]) |
-| Audio Output | One stereo output bus, named **Audio Output**. Never more than one | The patch's Audio Output ([STUDIO-PATCH-OUTPUT]) |
-| MIDI out | One event output bus, only when the patch has a MIDI Output | The patch's MIDI Output ([STUDIO-PATCH-OUTPUT]) |
+| MIDI in | One event input: notes, velocity, pitch bend, pressure and controllers, each at its sample offset | The patch's MIDI sources ([DAW-MIDI-PLAY]) |
+| Audio in | One audio input, stereo or wider, silent when the host connects nothing | The patch's Audio Input |
+| OSC in | Nothing. A UDP port the user turns on in the plug-in window, off by default and bound to this computer only | Instrument controls at `/instrument/<control>` ([STUDIO-INSTRUMENT-REMOTE]) |
+| Audio Output | One audio output, stereo or wider, named **Audio Output**. Never more than one, and none if the patch makes only MIDI | The patch's Audio Output ([STUDIO-PATCH-OUTPUT]) |
+| MIDI out | One event output, only when the patch has a MIDI Output | The patch's MIDI Output ([STUDIO-PATCH-OUTPUT]) |
 
-There are no tracks, timeline, mixer, buses, sends, song file or Master. The plug-in does not know which channel of the host it is on, so no label names one.
+There are no tracks, timeline, mixer, buses, song file or Master. VST3's own documentation calls each of these ports a "bus"; here a bus is only ever a project channel ([DAW-TERMS-BUS]). The plug-in does not know which channel of the host it is on, so no label names one.
 
 ## Behaviour
 

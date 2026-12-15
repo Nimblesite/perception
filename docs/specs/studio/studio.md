@@ -4,14 +4,14 @@
 
 **ABSOLUTE INVARIANT. THE USER CAN SEE EVERYTHING THAT MANIPULATES A SIGNAL, IN THE UI.**
 
-- **Every stage that changes audio is a node or a control the user can see** on the Timeline, the Bus routing page or a Track patch: every module, cable, send, gain, pan, EQ, compressor, limiter, reverb and effect. If it touches the signal, the user can see it, select it, change it and remove it.
+- **Every stage that changes audio is a node or a control the user can see** on the Timeline, the Routing page or a Track patch: every module, cable, gain, pan, EQ, compressor, limiter, reverb and effect. If it touches the signal, the user can see it, select it, change it and remove it.
 - **There is no hidden processing. None.** The engine adds no limiter, no clipper, no soft clip, no tanh, no normalisation, no automatic gain, no ceiling, no dither and no make-up gain of its own, anywhere: not on a track, not on a bus, not on Master, not on Play and not on Render.
 - **Master passes exactly what reaches it.** Master has no processing unless the user puts it there. A user who wants a limiter on Master adds a limiter module to Master, where it is shown like any other module.
 - **What the user hears and what is exported is the graph's own output, untouched.** Code that alters the signal anywhere the UI does not show breaks this invariant. It is a defect. Remove it from the code, and never document it as a feature.
 
 ## 🚨 CRITICAL: PLAYING AND RENDERING BOTH RUN THE ENTIRE AUDIO GRAPH, AND ITS OUTPUT IS MASTER [DAW-GRAPH-OUTPUT] 🚨
 
-- **Playing and rendering both spin up the entire audio graph:** every track, patch, send, bus, the Space and Master, running together block by block ([DAW-RENDER-PLAY]).
+- **Playing and rendering both spin up the entire audio graph:** every track with its patch, every cable, every bus and Master, running together block by block ([DAW-RENDER-PLAY]).
 - **That graph has exactly one output, and it is the Master channel.** Nothing else ever leaves the graph.
 - **Playing** sends Master's output to the speakers. It writes no file ([DAW-TRANSPORT-LIVE]).
 - **Rendering** dumps Master's output to the export file. It plays nothing ([DAW-RENDER-MASTER]).
@@ -21,11 +21,13 @@
 
 These words mean exactly this in the app, the specs, the designs and the code. Never use one for another.
 
-- **Track ([DAW-TERMS-TRACK]).** A row on the Timeline, with notes. Tracks run **top to bottom**, and each track's roll runs **left to right** in time.
-- **Patch ([DAW-TERMS-PATCH]).** What makes a track's sound. **A track and a patch are one to one:** every track has exactly one patch, and every patch in a project belongs to exactly one track. The patch generates the sound on its track and sends the audio out of its output. **A patch never has more than one audio output. It can also have one MIDI output**, which is optional and which most patches leave out ([STUDIO-PATCH-OUTPUT]).
+- **Track ([DAW-TERMS-TRACK]).** A row on the Timeline, holding its notes if it has any. Tracks run **top to bottom**, and each track's roll runs **left to right** in time.
+- **Patch ([DAW-TERMS-PATCH]).** What makes a track's sound. **A track and a patch are one to one:** every track has exactly one patch, and every patch in a project belongs to exactly one track. The patch generates the sound on its track and sends the audio out of its output, the **Audio Output**. **A patch never has more than one audio output. It can also have one MIDI output**, the **MIDI Output**, which is optional and which most patches leave out ([STUDIO-PATCH-OUTPUT]). A patch that makes only MIDI has no audio output, so its track has no channel.
 - **A patch is also a plug-in ([DAW-TERMS-PLUGIN]).** **The same patch works by itself as a self-contained VST3** in another DAW, with no track, bus, song or Studio around it ([STUDIO-VST](vst3-instrument.md)). So nothing in a patch may depend on the project it sits in.
-- **Channel ([DAW-TERMS-CHANNEL]).** **An audio stream.** Inside, one channel holds two signals, left and right, or more: stereo is one channel, not two. A track's output is a channel, a bus is a channel and Master is a channel.
-- **Bus ([DAW-TERMS-BUS]).** **A channel with no track.** It carries signal from one channel to another. It has no row on the Timeline, no notes and no patch. Buses are how signal is split and joined across tracks.
+- **Channel ([DAW-TERMS-CHANNEL]).** **An audio stream.** Inside, one channel holds two **signals**, left and right, or more: stereo is one channel, not two. A track's audio output is a channel, a bus is a channel and Master is a channel. The synth library and audio file formats count the signals and call that number a channel count: a "two-channel" WAV is one stereo channel here ([SYNTH-GRAPH-CHANNELS]).
+- **Bus ([DAW-TERMS-BUS]).** **A channel with no track.** It carries signal from one channel to another. It has no row on the Timeline, no notes and no patch. Buses are how signal is split and joined across tracks. A bus can hold effects, such as an EQ, a compressor or a reverb. They are modules on the bus, not a patch. Never call a bus a group or a return.
+- **Master ([DAW-TERMS-MASTER]).** **The last channel.** Every path ends there, and it is what the user hears and exports ([DAW-GRAPH-OUTPUT]). A project has exactly one. It has no track and no patch, and it can hold effects as a bus can.
+- **Cable ([DAW-TERMS-CABLE]).** **What joins one channel to another**, from an output jack to an input jack, with its own level. A **send** is only a second cable from the same output. It is not a separate kind of thing ([DAW-MIX-CABLES]).
 
 ```mermaid
 flowchart LR
@@ -34,25 +36,35 @@ flowchart LR
         T2["Track 2 = patch 2"]
         T3["Track 3 = patch 3"]
     end
-    T1 -- channel --> B1["Bus: no track"]
-    T2 -- channel --> B1
-    T2 -- channel --> B2["Bus: no track"]
-    B1 --> M["Master"]
-    B2 --> M
-    T3 -- channel --> M
+    T1 -- cable --> B1["Bus: no track"]
+    T2 -- cable --> B1
+    T2 -- cable --> B2["Bus: no track"]
+    B1 -- cable --> M["Master"]
+    B2 -- cable --> M
+    T3 -- cable --> M
 ```
 
 Track 1 and track 2 are joined on the first bus. Track 2 is split between two buses.
 
 | Say | Never say |
 | --- | --- |
-| A song has 19 tracks and 3 buses, so 22 channels and Master | A song has 22 tracks |
-| A bus | A bus track |
+| A song has 19 tracks, 3 buses and Master, so 23 channels | A song has 23 tracks |
+| A bus | A bus track, a group, a return |
+| A second cable to the reverb bus | A send object, a send slot |
 | The left and right of a channel | The two channels of a track |
 | Open the track's patch | Open one of the track's patches |
 | The patch's audio output | One of the patch's audio outputs |
 
 **Songs get big ([DAW-TERMS-SCALE]).** Expect 30 or more channels. Every page that shows tracks, buses or cables must stay readable and quick with 40 tracks and 8 buses, and work at the engine's limit of 64 tracks.
+
+**What the app does not do yet ([DAW-TERMS-GAPS]).** The rest of this document describes the target. Until the [plan's steps](../../plans/studio/studio.md#agreed-designs-design-critique-decisions) land, the app differs in these ways, and nothing new may be built on them:
+
+- A track feeds one bus or Master, stored in its `bus` field, instead of any number of cables. A bus feeds one `output`.
+- **The Space** is a built-in reverb with its own send on every track. It becomes an ordinary bus holding a reverb.
+- A patch's inner outlets can feed buses directly ([DAW-MIX-BUS-TAP]).
+- The Routing page is labelled **Mix** and draws one selected track's path instead of every channel.
+- Some tracks play a built-in instrument that is not a patch.
+- The patch editor offers two Audio Output modules, mono and stereo, and does not refuse a second one. There is no MIDI Output module.
 
 ## 🚨 CRITICAL: FERROUI ONLY, FROM RELEASED OSPREY BINARIES [DAW-HOST-FERROUI] 🚨
 
@@ -72,7 +84,7 @@ Run `make studio` to install **Perception** in Applications. Open it from Spotli
 
 Each screen serves one task: writing a part, hearing it, mixing it or routing it. Each rule below is checked in the app.
 
-- **A screen holds what its task needs.** Timeline is for notes, Bus routing for the mix and where sound goes, Track patch for the sound itself. An element stays only if it does something or tells the user something they act on. Captions that repeat a title, controls that do nothing yet and pointers to another panel are removed.
+- **A screen holds what its task needs.** Timeline is for notes, Routing for the mix and where sound goes, Track patch for the sound itself. An element stays only if it does something or tells the user something they act on. Captions that repeat a title, controls that do nothing yet and pointers to another panel are removed.
 - **A value is changed where it is shown.** A slider, a note or a cable is edited in place. No screen asks the user to go somewhere else to change what it displays ([DAW-INSPECTOR]).
 - **Every command is in the menu bar, with a shortcut** ([DAW-KEYS]). The canvas keeps only what is used all the time: the page tabs and the transport. Nothing can be done with the pointer only.
 - **The user's habits come first.** Shortcuts follow a keymap the user chooses or writes, so hands trained on another studio keep working ([DAW-KEYS]).
@@ -88,47 +100,47 @@ A patch holds any number of modules and cables, a track has exactly one patch ([
 
 - **A module has fixed ports ([DAW-MODULAR-PORTS]).** Each module has a fixed set of inputs (audio, MIDI, control) and a single audio output, plus MIDI or OSC outputs where it makes them. The number of modules and cables is unbounded; a module's ports are not.
 - **An output fans out by itself ([DAW-MODULAR-FANOUT]).** A single output can feed any number of inputs. The user drags cables from the same output to each input they want, and every one receives the same signal. Splitting a signal needs no Split module, no extra step and no loss of level.
-- **Only what reaches the Output sounds ([DAW-PATCH-HEARD]).** A patch can hold any number of modules, but none of them does anything until its audio is cabled, directly or through other modules, to the patch's Output. Unwired modules are silent and cost nothing.
-- **Every channel has the project's layout ([DAW-MODULAR-LAYOUT]).** Every channel ([DAW-TERMS-CHANNEL]: a track's output, a bus, Space or Master) holds as many signals as the project's layout sets: one for mono, two for stereo (the default), and more for 5.1, 7.1 or any other. Changing the layout changes it everywhere. A feature is a module, a command or a store, never a special case in one screen.
+- **Only what reaches the Audio Output sounds ([DAW-PATCH-HEARD]).** A patch can hold any number of modules, but none of them does anything until its audio is cabled, directly or through other modules, to the patch's Audio Output. Unwired modules are silent and cost nothing.
+- **Every channel has the project's layout ([DAW-MODULAR-LAYOUT]).** Every channel ([DAW-TERMS-CHANNEL]: a track's audio output, a bus or Master) holds as many signals as the project's layout sets: two for stereo (the default), and more for 5.1, 7.1 or any other. Changing the layout changes it everywhere. A feature is a module, a command or a store, never a special case in one screen.
 
 ### The project is a graph [DAW-GRAPH]
 
-**The project is one graph of cables. A patch is a subgraph.** Its nodes are tracks, buses, the Space, Master and the modules inside every patch. Its cables carry audio, MIDI and OSC. A patch is a graph of the same kind nested inside a track node: its inputs are the track's inputs, and its one Output is the track's output. There is no fixed mixer strip and no per-track pipeline.
+**The project is one graph of cables. A patch is a subgraph.** Its nodes are tracks, buses, Master, the modules inside every patch and the effects on buses and Master. Its cables carry audio, MIDI and OSC. A patch is a graph of the same kind nested inside a track node: its inputs are the track's inputs, and its Audio Output is the track's output. There is no fixed mixer strip and no per-track pipeline.
 
 ```mermaid
 flowchart LR
     subgraph Keys["Track: Keys (its patch is a subgraph)"]
         direction LR
-        KIn["MIDI input"] --> Osc["Oscillator"] --> Flt["Filter"] --> KOut["Output"]
+        KIn["MIDI input"] --> Osc["Oscillator"] --> Flt["Filter"] --> KOut["Audio Output"]
         Osc --> Flt2["Delay"] --> KOut
     end
     subgraph Kick["Track: Kick (its patch is a subgraph)"]
         direction LR
-        DIn["MIDI input"] --> Hit["Drum"] --> DOut["Output"]
+        DIn["MIDI input"] --> Hit["Drum"] --> DOut["Audio Output"]
     end
     KOut --> Pads["Bus: Pads"]
-    KOut -- send --> Space["Space"]
+    KOut -- "second cable, −6 dB" --> Reverb["Bus: Reverb"]
     DOut --> Master["Master (project layout)"]
     DOut -. sidechain key .-> Pads
     Pads --> Master
-    Space --> Master
+    Reverb --> Master
 ```
 
 - **Tracks are where sound starts.** A track originates audio from its patch. It can also take inputs: MIDI (its own notes, another track's MIDI, a live keyboard or OSC control) and audio (another track's output, a sidechain, a live instrument).
-- **Every track can go anywhere.** Audio and MIDI tracks alike can be cabled to any other node that accepts them: a bus, another track's input, a sidechain, the Space or Master. A track is not tied to a fixed strip.
+- **Every track can go anywhere.** Audio and MIDI tracks alike can be cabled to any other node that accepts them: a bus, another track's input, a sidechain or Master. A track is not tied to a fixed strip.
 - **Master is the graph's one output ([DAW-GRAPH-OUTPUT], [DAW-MIX-MASTER]).** Every route ends there. Master carries the project's channel layout (stereo by default) and processes nothing unless the user adds modules to it ([DAW-TRANSPARENCY]).
 - **A patch is a subgraph ([DAW-GRAPH-SUBGRAPH]).** Its modules run in the same block loop as every bus and Master. A patch is never run on its own and mixed in later.
 
-- **A patch has an Output, not a master.** A patch ends in an **Output** module. There is no "Master" module inside a patch. A track's Output is routed to the project's main channel (Master) by default, and the user can route it to any bus instead ([DAW-MIX-BUS]).
+- **A patch has an Audio Output, not a master.** A patch's sound ends in one **Audio Output** module ([STUDIO-PATCH-OUTPUT]). There is no "Master" module inside a patch. A new track starts with a cable to Master. The user can unplug it and cable the track to any buses instead ([DAW-MIX-CABLES]).
 - **A patch has inputs.** A patch can declare audio inputs and MIDI inputs as modules of its own. What arrives on them (the track's notes, another track's audio, a sidechain, a live instrument) is whatever is routed to them, and the patch decides what to do with it by its cables. A patch that ignores an input simply leaves it unwired.
-- **Routing is cables.** Sound and control go only where a cable or a route sends them. The only implicit connection is a track's Output to Master.
+- **Routing is cables.** Sound and control go only where a cable takes them, and every cable is shown, including a new track's first one to Master.
 
 ## Controls [DAW-CONTROLS]
 
 Every panel uses the same small set of controls, drawn as the design draws them: the toggle, the dial, the slider, the menu and the button. A parameter looks and behaves the same in a module's card, in the inspector and in the Patch Controls panel.
 
 - **Dial ([DAW-CONTROLS-DIAL]).** A number is a round dial with its value beside it. Press on the dial or the number, hold, and move the pointer up to raise the value or down to lower it. The pointer's sideways movement does nothing, so the hand can drift. Holding Shift moves in fine steps. Double-press returns the default. The number can be typed. The arrow keys step it when the dial has focus. The dial shows its value as an arc from the minimum, and its unit beside the number.
-- **Slider.** A number can instead be a horizontal or vertical slider where a length reads better than an angle: a fader in the mixer, a send level, a position in time. It is set by a press or a drag along its length and has the same fine step, default, typing and arrow keys as the dial.
+- **Slider.** A number can instead be a horizontal or vertical slider where a length reads better than an angle: a fader in the mixer, a cable's level, a position in time. It is set by a press or a drag along its length and has the same fine step, default, typing and arrow keys as the dial.
 - **Toggle, menu, button.** An on/off value is a toggle. One choice from a few names is a menu showing the current name. An action is a button named for what it does.
 
 A text box that reformats while the user types, a control that only points at another panel, and a platform-styled widget in place of one of these are defects.
@@ -148,8 +160,8 @@ Every command and every control can be used without a pointer, without sight and
 Everything the daw can do is a **command**: a stable name, a title, its arguments and whether it can run now. One list of commands feeds the menus, the shortcuts ([DAW-KEYS]), the command palette and automation, so a command added once appears in all four.
 
 - **Command palette.** A shortcut opens a box in the middle of the window, as in VS Code. Typing filters the commands by any part of their title, Return runs the highlighted one, and Escape closes it. Each row shows the command's shortcut. A command that needs an argument asks for it in the same box (a track, a bus, a number). A command that cannot run now is listed but not on offer, and running a command closes the box. Built so far: the list (`StudioCommands`, the only one: the menu bar and the Perception Studio keymap are made from it), and the palette under View → Command Palette… (Cmd+Shift+P) with filtering, keys on every row and the first match highlighted. Not yet: arguments asked for in the box, and Return on the highlighted row confirmed in the window.
-- **Stacks.** A stack is a command made of other commands: a name, a title, its own parameters and an ordered list of steps, each a command with its arguments. A step's argument is a fixed value or one of the stack's parameters, so "New bus, send the selected track to it" is one command that asks for a level. A stack may contain stacks; one that would contain itself is refused when it is defined, with the reason. A stack is one step of undo. It stops at the first step that is refused, says which step and why, and leaves the project as it was before the stack began. Stacks are kept in a file the user can edit, checked on loading the way a keymap is, and they appear in the palette, in the menus and to an agent like any other command.
-- **Shortcuts.** A shortcut runs a command, plain or stacked, with or without arguments ([DAW-KEYS]). So one key can run one command, one command with a fixed argument (send level to −6 dB), or a whole stack.
+- **Stacks.** A stack is a command made of other commands: a name, a title, its own parameters and an ordered list of steps, each a command with its arguments. A step's argument is a fixed value or one of the stack's parameters, so "New bus, cable the selected track to it" is one command that asks for a level. A stack may contain stacks; one that would contain itself is refused when it is defined, with the reason. A stack is one step of undo. It stops at the first step that is refused, says which step and why, and leaves the project as it was before the stack began. Stacks are kept in a file the user can edit, checked on loading the way a keymap is, and they appear in the palette, in the menus and to an agent like any other command.
+- **Shortcuts.** A shortcut runs a command, plain or stacked, with or without arguments ([DAW-KEYS]). So one key can run one command, one command with a fixed argument (cable level to −6 dB), or a whole stack.
 - **For an AI agent.** The same commands run from outside the window: by name with their arguments, one line in and one line out saying what happened or why it was refused. The list of commands with their arguments and current availability can be read the same way, so an agent can discover what it may do. A command run this way goes through the same checks and the same undo history as one run by hand.
 
 ## Storage [DAW-STORE]
@@ -170,10 +182,10 @@ A **keymap** assigns the shortcuts. The daw ships three: **Perception**, **Ablet
 
 ## One project file [DAW-PROJECT]
 
-A song is one JSON file, and nothing about a song lives anywhere else. Its root holds exactly these ([DAW-PROJECT-ROOT]): `title`, `tempo`, the time signature (`meterTop`, `meterBottom`), `sampleRate`, the markers (`playhead`, `endBeat`, `loops`, [DAW-TRANSPORT-PLAYHEAD]), `buses` and `tracks`. Nothing else belongs at the root: there is no master drive, no shared reverb, no intro recording and no sustains. Drive and reverb are modules a user puts in a patch or on a bus. Each track stores its notes, gain, pan, destination bus, sends and the complete patch it plays. The JSON file is today's store only; the project reaches it through the persistence abstraction ([DAW-STORE-ABSTRACT]).
+A song is one JSON file, and nothing about a song lives anywhere else. Its root holds exactly these ([DAW-PROJECT-ROOT]): `title`, `tempo`, the time signature (`meterTop`, `meterBottom`), `sampleRate`, the markers (`playhead`, `endBeat`, `loops`, [DAW-TRANSPORT-PLAYHEAD]), `buses` and `tracks`. Nothing else belongs at the root: there is no master drive, no shared reverb, no intro recording and no sustains. Drive and reverb are modules a user puts in a patch or on a bus. Each track stores its notes, gain, pan, the cables from its output and the complete patch it plays. Today those cables are a `bus` name and a `sends` list ([DAW-TERMS-GAPS]). The JSON file is today's store only; the project reaches it through the persistence abstraction ([DAW-STORE-ABSTRACT]).
 
 - **One model ([DAW-PROJECT-MODEL]).** [daw.td](https://perceptionsynth.studio/) declares the project. The Osprey types are generated from it. The JSON keys are the typeDiagram field names. The editor and the file both follow this model; neither keeps a parallel format.
-- **Patches in the project ([DAW-PROJECT-PATCH]).** A built-in instrument opens in Perception as one voice node wired to the output. A routed patch opens as its own graph. A patch edited in Perception is written back into its track in the project file. Opening the file again restores the same graph, its pitch and velocity bindings, and its cables.
+- **Patches in the project ([DAW-PROJECT-PATCH]).** Every track has its own patch ([DAW-TERMS-PATCH]). A track still on a built-in instrument ([DAW-TERMS-GAPS]) opens in Perception as one voice node wired to the output. A routed patch opens as its own graph. A patch edited in Perception is written back into its track in the project file. Opening the file again restores the same graph, its pitch and velocity bindings, and its cables.
 - **Lossless round trip ([DAW-PROJECT-ROUNDTRIP]).** `SongFiles::encode` writes every key that `SongFiles::decode` reads. A decoded project re-encodes to identical text. A JSON encoding failure is an error, never a `"null"` file.
 - **Checked edits ([DAW-PROJECT-EDIT]).** Gain must be 0–4 and pan −1 (left) to 1 (right). A refused edit, or an edit to a track that does not exist, leaves the project unchanged and says why.
 - **Saving ([DAW-PROJECT-SAVE]).** Save reads its own encoded text back before writing. A project that would not reopen is never written over the old file. A path containing a quote is refused. Osprey has no file-rename primitive, so the final write is not atomic.
@@ -190,7 +202,7 @@ A song is one JSON file, and nothing about a song lives anywhere else. Its root 
 6. **Refusals ([DAW-TRANSPORT-REFUSAL]).** A refused project never reaches the device: each refusal names its own cause (already playing, no song open, missing renderer, or failing module by card name) and keeps the project; the engine writes its reason to `<folder>/fault.txt` and the app shows it as "Playback failed: …".
 7. **Live controls ([DAW-TRANSPORT-LIVE-CONTROLS]).** Each accepted dial or fader movement updates its displayed value and publishes the same value to the playing song. The producer reads the latest complete revision between device blocks. A held note keeps its clock, envelope and compatible processor state through a parameter change.
 8. **No hidden level control ([DAW-TRANSPARENCY]).** Play sends Master's output to the device exactly as the graph makes it. Nothing clips, limits or scales it on the way.
-9. **Level never stops Play ([DAW-TRANSPORT-OVERLOAD]).** A track, bus or Master that goes past full scale (0 dBFS, a sample beyond ±1) keeps playing. The output clips it the way any audio interface clips, and the meters show it: every channel strip and Master has a level meter, and a meter that passes 0 dBFS turns red and holds red until it is clicked. A loud mix is the user's to see and fix, never a fault, a refusal or a stopped song. The meters are on the Mix page: one in every track's row, every group bus's at once in a strip above Master (whichever track is selected, even one routed straight to Master; up to six rows 44 units tall; more share the 290 units above Master, each rail, lamp and click area inside its own row), Master's beside its card and the selected track's bus in the bus inspector. Each shows its level since the last reading, with full scale marked four fifths along its rail. The playing renderer measures every track after its fader and pan, every bus after its EQ, compressor and gain, and Master's two sides, block by block (`Meters`, `Playback::step`), and writes them beside its live controls at the first packet boundary after each 20 ms of audio (`controls.levels`: level, blocks past full scale and name per line, then `end`, so a half-written file is never read); Studio reads them each display frame. A meter turns red when its count of blocks past full scale rises, stays red after Stop and into the next Play, and clears on a click on that meter alone.
+9. **Level never stops Play ([DAW-TRANSPORT-OVERLOAD]).** A track, bus or Master that goes past full scale (0 dBFS, a sample beyond ±1) keeps playing. The output clips it the way any audio interface clips, and the meters show it: every track, bus and Master has a level meter, and a meter that passes 0 dBFS turns red and holds red until it is clicked. A loud mix is the user's to see and fix, never a fault, a refusal or a stopped song. The meters are on the Mix page: one in every track's row, every bus's at once in a strip above Master (whichever track is selected, even one routed straight to Master; up to six rows 44 units tall; more share the 290 units above Master, each rail, lamp and click area inside its own row), Master's beside its card and the selected track's bus in the bus inspector. Each shows its level since the last reading, with full scale marked four fifths along its rail. The playing renderer measures every track after its fader and pan, every bus after its EQ, compressor and gain, and Master's two sides, block by block (`Meters`, `Playback::step`), and writes them beside its live controls at the first packet boundary after each 20 ms of audio (`controls.levels`: level, blocks past full scale and name per line, then `end`, so a half-written file is never read); Studio reads them each display frame. A meter turns red when its count of blocks past full scale rises, stays red after Stop and into the next Play, and clears on a click on that meter alone.
 
 **The engine must be faster than real time ([DAW-TRANSPORT-LIVE-SPEED]).** This is not negotiable. Real-time play needs the engine to make every block faster than it plays, with room to spare: at least 1.5× real time on the reference song (17 tracks) on one performance core. Measured on 2026-11-21, the live stream of the codex song makes 0.37 s of audio per second (17.1 s of audio in 45.8 s), with reference counting and allocation taking most of the time, so the device runs empty and the sound breaks up. Until the engine meets the target, live play of a full song is not acceptable and this requirement is not met. It is the largest open defect in the daw.
 
@@ -220,9 +232,9 @@ Not built: the daw has no MIDI port access yet.
 
 Outside the app, `make _daw-render SONG=<project.json>` renders the same Master to `target/daw/<project>/song.wav`.
 
-**Rendering exports Master and nothing else ([DAW-RENDER-MASTER]).** To render is to run the entire project graph and write the output of the Master channel to the export file. Render song and `daw-render` render. Play does not ([DAW-TRANSPORT-LIVE]). A render produces exactly one audio result: Master, in the project's channel layout (stereo by default). **Exporting anything other than Master is banned.** No note, track, bus, send, patch or Space is ever rendered or exported on its own, whether whole, ahead of the playhead, into a cache, as a stem, to memory or to a file. Each one only produces the current block inside the running graph, and that block is summed toward Master. Every file a render writes holds only Master frames. The `part-N.wav`, `piece.wav` and `tail.wav` files beside `song.wav` are consecutive stretches of that one Master, joined into it. There are no stems, there is no stem export, and no option asks for one. Code or a document that renders or exports anything except Master is a defect. The code gets fixed, and this rule is never relaxed.
+**Rendering exports Master and nothing else ([DAW-RENDER-MASTER]).** To render is to run the entire project graph and write the output of the Master channel to the export file. Render song and `daw-render` render. Play does not ([DAW-TRANSPORT-LIVE]). A render produces exactly one audio result: Master, in the project's channel layout (stereo by default). **Exporting anything other than Master is banned.** No note, track, patch, bus or cable is ever rendered or exported on its own, whether whole, ahead of the playhead, into a cache, as a stem, to memory or to a file. Each one only produces the current block inside the running graph, and that block is summed toward Master. Every file a render writes holds only Master frames. The `part-N.wav`, `piece.wav` and `tail.wav` files beside `song.wav` are consecutive stretches of that one Master, joined into it. There are no stems, there is no stem export, and no option asks for one. Code or a document that renders or exports anything except Master is a defect. The code gets fixed, and this rule is never relaxed.
 
-**Playing and rendering run the same graph ([DAW-RENDER-PLAY]).** Playing and rendering are different jobs that run the graph the same way: the whole graph forward in time, one block of frames at a time. Each block, every source produces that block, every cable carries it, every node (group EQ and compressor, sidechain, Space reverb) processes it and keeps its state for the next block, and Master receives the sum. Only Master's output leaves the graph. Playing sends it to the speakers. Rendering writes it to the export file. Nothing runs track by track: no note and no track is made whole on its own or ahead of its block, and nothing is mixed afterwards. Master's output is the same for any block size and any track order. The engine reports progress through the song in time, never per track.
+**Playing and rendering run the same graph ([DAW-RENDER-PLAY]).** Playing and rendering are different jobs that run the graph the same way: the whole graph forward in time, one block of frames at a time. Each block, every source produces that block, every cable carries it, every node (every patch module, and every EQ, compressor, reverb and other effect on a bus or Master) processes it and keeps its state for the next block, and Master receives the sum. Only Master's output leaves the graph. Playing sends it to the speakers. Rendering writes it to the export file. Nothing runs track by track: no note and no track is made whole on its own or ahead of its block, and nothing is mixed afterwards. Master's output is the same for any block size and any track order. The engine reports progress through the song in time, never per track.
 
 ## Timeline transport [DAW-TRANSPORT-TIMELINE]
 
@@ -246,9 +258,9 @@ The Timeline zooms in time, and zooming is one gesture from wherever the hand al
 
 ## Dynamics [DAW-DYNAMICS]
 
-The compressor and the limiter are modules the user adds to a track's patch, a bus or Master, where the UI shows them like any other module. Nothing adds them by default, and Master has neither unless the user puts it there ([DAW-TRANSPARENCY]). Their formulas are [dynamics_math.ospml](../../../src/synth/src/dynamics_math.ospml) ([SYNTH-DYNAMICS]). The components hold only state. A NaN or infinite sample on any channel is a numerical failure, never a gain.
+The compressor and the limiter are modules the user adds to a track's patch, a bus or Master, where the UI shows them like any other module. Nothing adds them by default, and Master has neither unless the user puts it there ([DAW-TRANSPARENCY]). Their formulas are [dynamics_math.ospml](../../../src/synth/src/dynamics_math.ospml) ([SYNTH-DYNAMICS]). The components hold only state. A NaN or infinite sample in any signal of a channel is a numerical failure, never a gain.
 
-- **Compressor ([DAW-DYNAMICS-COMPRESSOR], [SYNTH-DYNAMICS-COMPRESSOR]).** Feed-forward in the log domain (Giannoulis, Massberg and Reiss, JAES 2012). Threshold, ratio and a soft knee with a continuous slope. A detector blended between peak and RMS. Attack and release smooth the gain reduction, not the signal. The release is program-dependent: a fast and a slow detector run together and the deeper wins. A sidechain input with its own high-pass, a make-up gain control and a dry/wet mix. Channels are linked: every channel takes the reduction of the loudest.
+- **Compressor ([DAW-DYNAMICS-COMPRESSOR], [SYNTH-DYNAMICS-COMPRESSOR]).** Feed-forward in the log domain (Giannoulis, Massberg and Reiss, JAES 2012). Threshold, ratio and a soft knee with a continuous slope. A detector blended between peak and RMS. Attack and release smooth the gain reduction, not the signal. The release is program-dependent: a fast and a slow detector run together and the deeper wins. A sidechain input with its own high-pass, a make-up gain control and a dry/wet mix. The signals inside a channel are linked: left, right and any others all take the reduction of the loudest.
 - **Limiter ([DAW-DYNAMICS-LIMITER], [SYNTH-DYNAMICS-LIMITER]).** A true-peak brickwall. The detector oversamples sixteen times with 24 taps per phase, past ITU-R BS.1770-4's four (which reads up to 5% low near 20 kHz), so peaks between samples count: a tone up to 0.42 of the rate leaves within 0.5% of the ceiling by its continuous true peak. Outside a buffer is silence, so a buffer that stops mid-wave counts its overshoot into that silence. The lowest required gain is held across the lookahead and averaged over the same window, so the gain has arrived when the peak leaves the delay: no overshoot and no clipping. The release is program-dependent like the compressor's. The output never exceeds the ceiling (default −1 dBTP).
 - **Multiband dynamics and EQ ([DAW-DYNAMICS-MULTIBAND]).** A multiband compressor and a multiband limiter split the signal with Linkwitz–Riley crossovers (3 to 5 bands, movable crossover points), which sum back flat when every band is left alone. Each band has its own threshold, ratio, knee, attack, release, make-up and solo/bypass. The multiband limiter holds each band under its own ceiling before the full-band true-peak limiter. They are modules the user adds to a patch, a bus or Master. There is no built-in Master chain. The EQ is the daw's parametric EQ ([DAW-EQ]). The synth package owns the native Osprey crossover and gain formulas. Acceptance: the crossovers sum flat within 0.01 dB, each band compresses only its own range, and a band limiter keeps its band under its own ceiling.
 - **Pitch effects ([DAW-PITCH-EFFECTS]).** The FFT pitch shifter ([SYNTH-SPECTRAL-PITCH-EFFECT], semitones ±12 and cents ±100) and autotune ([SYNTH-SPECTRAL-AUTOTUNE]) are effects on a track's audio, in its patch or on a bus. Autotune can follow the key and scale or the timeline's notes. The engine compensates each one's declared latency, so a shifted or corrected track stays in time with the rest of the song.
@@ -257,14 +269,14 @@ The compressor and the limiter are modules the user adds to a track's patch, a b
 
 ## Buses and sidechain [DAW-MIX-BUS]
 
-A bus is a channel with no track ([DAW-TERMS-BUS]). A project declares its buses beside its tracks ([daw.td](https://perceptionsynth.studio/): `Bus`, `Equaliser`, `Compressor`). A track with `bus` set sums into that bus instead of Master; an empty `bus` goes straight to Master. A track may only name a bus the song declares. The Output chooser in Timeline and Mix lists Master and every declared group. Creating a stereo group and assigning the track writes a single project edit. Empty names, Master and case-insensitive duplicates are refused.
+A bus is a channel with no track ([DAW-TERMS-BUS]). A project declares its buses beside its tracks ([daw.td](https://perceptionsynth.studio/): `Bus`, `Equaliser`, `Compressor`). Tracks reach buses by cable ([DAW-MIX-CABLES]). Today ([DAW-TERMS-GAPS]) a track with `bus` set feeds that one bus instead of Master, and an empty `bus` goes straight to Master. The Output chooser in Timeline and Mix lists Master and every declared bus, a track may only name a bus the song declares, and creating a bus and assigning the track writes a single project edit. Empty names, Master and case-insensitive duplicates are refused.
 
-**Every path ends in Master ([DAW-MIX-MASTER]).** A track reaches Master directly, through any chain of groups ([DAW-MIX-BUS-OUTPUT]), through its Space send or through its patch's outlet sends ([DAW-MIX-BUS-TAP]). Master sums them all. No route ends anywhere else.
+**Every path ends in Master ([DAW-MIX-MASTER]).** A track reaches Master by a cable straight to it or through any chain of buses ([DAW-MIX-BUS-OUTPUT]). Master sums them all. No route ends anywhere else.
 
 - **EQ ([DAW-MIX-BUS-EQ]).** Three bands from two one-pole splits at 250 Hz and 4 kHz, each with a gain from −24 to 24 dB. At 0 dB the bands add back up to the input.
 - **Compressor ([DAW-MIX-BUS-COMPRESSOR]).** Threshold, ratio 1–20, knee 0–24 dB, attack and release 0–2 s, using the [dynamics_math.ospml](../../../src/synth/src/dynamics_math.ospml) curve and detector. Both sides take one gain.
 - **Sidechain ([DAW-MIX-BUS-SIDECHAIN]).** `sidechain` names a track. Its signal, at its gain, drives the detector, so a kick ducks a pad bus. Empty means the bus keys itself from its louder side. A sidechain that is not a track in the song is refused.
-- **Group output ([DAW-MIX-BUS-OUTPUT]).** After EQ, compression and gain, a stereo group feeds its named `output` group. An empty or omitted output feeds Master. All upstream groups mix into a destination before its processing runs. The group declaration order does not change the sound. Paths may span any number of declared groups. The editor refuses missing destinations and feedback cycles, including on silent groups, and preserves the previous route. A track’s Space send remains independent of its dry groups.
+- **Bus output ([DAW-MIX-BUS-OUTPUT]).** After its effects and gain, a bus feeds other buses or Master by cable. Everything cabled into a bus is mixed before the bus's own processing runs. The order buses are declared in does not change the sound. A path may pass through any number of buses. The editor refuses missing destinations and loops, including through silent buses, and keeps the previous cables. Today a bus stores one `output`, and an empty one feeds Master ([DAW-TERMS-GAPS]).
 - The codex project routes `glow` and `tablepad` to a `pads` bus keyed by `kick`.
 
 ### Routing between channels is cables [DAW-MIX-CABLES]
@@ -282,11 +294,11 @@ Routing follows the analogy of cables. Delivery: [plan](../../plans/studio/studi
 
 **To be replaced** by [cables between channels](#routing-between-channels-is-cables-daw-mix-cables), because a patch has one output ([DAW-TERMS-PATCH]). This section describes what the app does until then.
 
-A track’s `sends` list connects its patch outlets to named stereo groups. Each send has a track-local `sendId`, a source node identity, a zero-based outlet, a bus name, an independent linear level from 0 to 1 and an enabled flag. Projects without this list open with an empty list.
+A track’s `sends` list connects its patch outlets to named buses. Each send has a track-local `sendId`, a source node identity, a zero-based outlet, a bus name, an independent linear level from 0 to 1 and an enabled flag. Projects without this list open with an empty list.
 
-The engine takes all enabled taps from the same note evaluation as the main output, before the track gain and pan. Stereo outlets preserve their channels. Mono outlets feed the center of the stereo bus at equal power. Split exposes each individual channel of a wider outlet. The note’s attack and release apply to the tapped audio. Multiple sends may share an outlet or feed the same bus. Invalid endpoints, non-audio ports, absent buses, duplicate send identities and levels outside the range fail validation.
+The engine takes all enabled taps from the same note evaluation as the main output, before the track gain and pan. Stereo outlets keep their left and right. Mono outlets feed the center of the stereo bus at equal power. Split exposes each individual signal of a wider outlet. The note’s attack and release apply to the tapped audio. Multiple sends may share an outlet or feed the same bus. Invalid endpoints, non-audio ports, absent buses, duplicate send identities and levels outside the range fail validation.
 
-**Routing → Patch sends…** opens the selected track’s sends beside its patch or mix graph. Each entry identifies the module and outlet, the level and mute state, and the group path to Master. A multi-send graph card opens the same inspector. Paging exposes every send and selecting one edits its stable track-local identity. Inside the send editor, the other routes from its outlet page independently. Changing pages preserves the unsaved level, source and destination.
+**Routing → Patch sends…** opens the selected track’s sends beside its patch or mix graph. Each entry identifies the module and outlet, the level and mute state, and the path through buses to Master. A multi-send graph card opens the same inspector. Paging exposes every send and selecting one edits its stable track-local identity. Inside the send editor, the other routes from its outlet page independently. Changing pages preserves the unsaved level, source and destination.
 
 ## Spectral analysis and mix advice [DAW-ANALYSIS]
 
@@ -317,7 +329,7 @@ A connected MIDI keyboard is a live MIDI input to the selected track. Its notes 
 
 The daw answers Open Sound Control over UDP, so a control surface, a lighting desk or a script can drive it.
 
-- **Addresses ([DAW-OSC-ADDRESS]).** `/transport/start`, `/transport/stop`, `/transport/position <beats>`, `/track/<n>/gain`, `/track/<n>/pan`, `/track/<n>/send/<id>` (that send's level, 0 to 1), `/bus/<name>/gain`, `/track/<n>/patch/<node>/<setting>` and `/track/<n>/note <pitch> <velocity>`. They are generated from the project model, so every stored value has an address.
+- **Addresses ([DAW-OSC-ADDRESS]).** `/transport/start`, `/transport/stop`, `/transport/position <beats>`, `/track/<n>/gain`, `/track/<n>/pan`, `/track/<n>/send/<id>` (the level of that cable, 0 to 1), `/bus/<name>/gain`, `/track/<n>/patch/<node>/<setting>` and `/track/<n>/note <pitch> <velocity>`. They are generated from the project model, so every stored value has an address.
 - **Checked ([DAW-OSC-CHECK]).** A message is an edit like any other: the same ranges apply ([DAW-PROJECT-EDIT]), and a refused one is answered with its reason.
 - **Feedback ([DAW-OSC-FEEDBACK]).** The daw sends the playhead, meters and changed values to subscribed peers.
 - **Bound to the machine ([DAW-OSC-SAFETY]).** The port (UDP 9000 unless the user changes it) listens on localhost unless the user opens it to the network; a packet is parsed with bounds checks and can never run code or name a file.
@@ -373,19 +385,19 @@ Every zoomable surface has zoom and pan controls you can see. The patch canvas, 
 
 **Resizing the window never resizes a control ([DAW-LAYOUT-FIXED-SCALE]).** This is a hard rule. Every control, label, card, cable and key keeps its size at every window size. Resizing only frees up canvas space or reduces it: a larger window shows more canvas, more lanes and more rows, and a smaller one shows fewer and scrolls. The patch canvas has its own zoom and pan ([DAW-LAYOUT-FILL]), set by the user; the window's size never changes them. A list that holds more rows than fit scrolls row by row, by its scrollbar and by the wheel.
 
-One window shows three views of one session ([DAW-PAGES-STRIP]: each tab names its page once, cards carry their own title inside with no duplicate header above them, and outputs carry no parameter section). **Timeline** shows the tracks, the song overview and a two-bar piano roll for the selected track. **Mix** shows each track's gain, pan and destination; dragging a track or group fader updates the mix continuously in memory under one history snapshot and writes the project once on release ([DAW-MIX-DRAG]). **Patch** is Perception showing the selected track's patch ([DAW-TRACK-PATCH]: tapping a track opens its patch graph, and edits round-trip back into the project). Tapping a track selects it. **Open patch** shows that track's patch. Leaving the patch page first saves the patch into the project; if the save fails, the patch stays open with the reason. Selecting a note in the piano roll and changing its velocity changes only that note, and the project is saved.
+One window shows three views of one session ([DAW-PAGES-STRIP]: each tab names its page once, cards carry their own title inside with no duplicate header above them, and outputs carry no parameter section). **Timeline** shows the tracks, the song overview and a two-bar piano roll for the selected track. **Routing** (labelled **Mix** until the cable canvas lands, [DAW-TERMS-GAPS]) shows each channel's gain, pan and cables; dragging a track or bus fader updates the mix continuously in memory under one history snapshot and writes the project once on release ([DAW-MIX-DRAG]). **Patch** is Perception showing the selected track's patch ([DAW-TRACK-PATCH]: tapping a track opens its patch graph, and edits round-trip back into the project). Tapping a track selects it. **Open patch** shows that track's patch. Leaving the patch page first saves the patch into the project; if the save fails, the patch stays open with the reason. Selecting a note in the piano roll and changing its velocity changes only that note, and the project is saved.
 
 **Dragging notes and velocity ([DAW-PIANO-DRAG]).** Press a note and drag horizontally to move its start in sixteenth-note steps relative to its original timing, or vertically to change pitch by semitones. Drag its velocity stem vertically to set the level from 0 to 1. The roll and inspector preview the edit while the pointer is held. Release saves that one note to the project. Escape discards the preview.
 
 | [Timeline](https://perceptionsynth.studio/screens/timeline.png) | [Track patch](https://perceptionsynth.studio/screens/track-patch.png) | [Mix](https://perceptionsynth.studio/screens/mix.png) |
 | --- | --- | --- |
-| Tracks, song overview, piano roll and track inspector | The selected track's patch in Perception | Gain, pan and Space send per track, saved on release |
+| Tracks, song overview, piano roll and track inspector | The selected track's patch in Perception | Today's Mix page ([DAW-TERMS-GAPS]): gain, pan and Space send per track, saved on release |
 
 **Save project** writes the current track patch and its layout alongside the timeline and mix without changing the view. Render a full song with `make _daw-render`.
 
 ### Video journey [DAW-VIDEO]
 
-Not runnable yet: the journey drove FerroUI's Cargo source, which hosts from brew and scoop replace [REPO-SPLIT-DISTRIBUTION]. It returns when osprey-native ships a windowed journey driver ([plan](../../plans/repo-split/released-osprey.md)). The journey: open the codex project in a real window; on the Timeline select glass at bar 19 and drag a note's velocity and the Space send; on the Patch page drag in a Delay, wire it between the smoother and the output; on Mix pull a send and open the Space reverb; then press **Play**. Every step must change the window and Play must reach the audio device; the take is recorded with the Master blocks as its soundtrack.
+Not runnable yet: the journey drove FerroUI's Cargo source, which hosts from brew and scoop replace [REPO-SPLIT-DISTRIBUTION]. It returns when osprey-native ships a windowed journey driver ([plan](../../plans/repo-split/released-osprey.md)). The journey: open the codex project in a real window; on the Timeline select glass at bar 19 and drag a note's velocity; on the Patch page drag in a Delay, wire it between the smoother and the Audio Output; on Routing drag a second cable to the reverb bus, set its level and open the reverb; then press **Play**. Every step must change the window and Play must reach the audio device; the take is recorded with the Master blocks as its soundtrack.
 
 ## Math [DAW-MATH]
 
@@ -395,7 +407,7 @@ Not runnable yet: the journey drove FerroUI's Cargo source, which hosts from bre
 
 The [Timeline designs](../../designs/studio-timeline/README.md) propose more than this application ships. Only the parts with a clear use are in scope:
 
-- The current app includes the timeline and piano roll, one instrument per track (a patch, or a built-in instrument that is not yet a patch, against [DAW-TERMS-PATCH]), main outputs, stereo groups, group sidechains and the independent Space send. Transport and project commands are available from the menu bar.
+- The current app includes the timeline and piano roll, one instrument per track, buses and bus sidechains, with the differences listed in [DAW-TERMS-GAPS]. Transport and project commands are available from the menu bar.
 - Nested racks still require engine and editor support. A detached Timeline requires a second FerroUI window sharing the project session.
-- **Channels ([SYNTH-GRAPH-CHANNELS], [DAW-MODULAR-LAYOUT]):** every channel (a track's output, a bus, Space and Master) holds as many signals as the project's layout sets, stereo by default. Playing and rendering carry all of them from source to Master. Nothing folds a track to mono.
+- **Channels ([SYNTH-GRAPH-CHANNELS], [DAW-MODULAR-LAYOUT]):** every channel (a track's audio output, a bus or Master) holds as many signals as the project's layout sets, stereo by default. Playing and rendering carry all of them from source to Master. Nothing folds a track to mono.
 - **Engine limits:** at most 64 tracks. Its limits are documented in the [daw README](https://perceptionsynth.studio/).

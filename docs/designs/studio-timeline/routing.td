@@ -5,19 +5,20 @@ typeDiagram
 # The project graph owns shared buses. Definition keys and instance keys are
 # stable identities. Captions are presentation only. A socket key is local
 # to its node and direction. Pins in definitions map to boundary nodes.
-union Role { Session {} Voice {} Track {} GroupBus {} ReturnBus {} MasterBus {} Rack {} }
+union Role { Session {} Voice {} Track {} Bus {} Master {} Rack {} }
 union Direction { Inlet {} Outlet {} }
-union PinUse { Signal {} MainOutput {} SendTap {} Sidechain {} }
+union PinUse { Signal {} AudioOutput {} MidiOutput {} Sidechain {} }
 # Project audio follows the named speakers in project order. ModulePort keeps
 # the synth descriptor for an internal audio, control or timestamped note port.
 union SignalType<Port> { ProjectAudio {} MidiStream {} OscStream {} ModulePort { descriptor: Port } }
 type Pin<Port> { key: String direction: Direction use: PinUse signalType: SignalType<Port> }
 type Socket { node: String pin: String }
-type Wire { key: String source: Socket destination: Socket }
+type Wire { key: String source: Socket destination: Socket level: Float }
 union NoteSource { NoteHertz {} NoteVelocity {} }
 type StrikeBinding { path: List<String> parameter: String source: NoteSource scale: Float }
 union UnitNode<SavedNode, Instrument> {
     Module { state: SavedNode }
+    # Replaced once every track has a patch [DAW-TERMS-PATCH].
     BuiltInVoice { instrument: Instrument }
     Instance { definition: String }
     Voices { definition: String attackSeconds: Float releaseSeconds: Float bindings: List<StrikeBinding> }
@@ -25,7 +26,6 @@ union UnitNode<SavedNode, Instrument> {
     Sum { }
     Gain { linear: Float }
     Panorama { pan: Float }
-    Send { linear: Float enabled: Bool }
     DeviceOut { }
 }
 type Vertex<SavedNode, Port, Instrument> { key: String name: String unit: UnitNode<SavedNode, Instrument> pins: List<Pin<Port>> }

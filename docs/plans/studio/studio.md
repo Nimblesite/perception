@@ -44,7 +44,7 @@ The patch palette has an LFO with seven shapes, wired only into Modulated gain a
 
 The project is one graph of cables and a patch is a subgraph of it: tracks, buses, Space and Master are nodes, and Play and render run the whole graph in one block loop into Master. No item may add a per-track render path, a separate mix stage or a second routing model.
 
-- [ ] One block loop runs every track, bus, send, pad and the Space into Master through `daw::Playback`; patch modules stop rendering a whole note when it starts and run in the same block loop [DAW-RENDER-PLAY] [DAW-GRAPH-SUBGRAPH].
+- [ ] One block loop runs every track with its patch, every cable and every bus into Master through `daw::Playback`; patch modules stop rendering a whole note when it starts and run in the same block loop [DAW-RENDER-PLAY] [DAW-GRAPH-SUBGRAPH].
 - [ ] A patch's audio and MIDI inputs take cables from other nodes in the project graph; a patch ends in an Audio Output routed to Master by default [DAW-MODULAR].
 - [x] No module, card or control in a patch is called Master or Scope: the cards are Gain and Audio Output [STUDIO-PATCH-OUTPUT].
 - [ ] An optional MIDI Output module carries the notes and controllers a patch generates to other nodes [STUDIO-PATCH-OUTPUT].
@@ -54,7 +54,7 @@ The project is one graph of cables and a patch is a subgraph of it: tracks, buse
 
 - [ ] **Hear each knob move while the song plays**: during a drag the dial, its value and the playing track follow one accepted parameter Signal; the next block of a held note, later notes, mixer and bus controls, Undo and a looping song all follow; pointer-to-queue time measured on the codex song (today 47.9–49.5 ms) and the acoustic latency measured [DAW-TRANSPORT-LIVE-CONTROLS].
 - [ ] **A commit does not stall the interface**: release-to-repaint under 16 ms on the codex song, with the project encode, its decode check, the file write and the lane-trace rebuild off the interface thread or deferred (today 50.27 ms on release) [DAW-MIX-DRAG].
-- [ ] The same check for the Space send, bus faders, the Space decay and the patch dials [DAW-MIX-DRAG].
+- [ ] The same check for cable levels, bus faders, effect dials on buses and the patch dials [DAW-MIX-DRAG].
 
 ## The FerroUI host [NATIVE-FERROUI-RETARGET]
 
@@ -76,7 +76,7 @@ The project is one graph of cables and a patch is a subgraph of it: tracks, buse
   - the zoom kept per project and per patch.
 
   None of this exists today: the Airlock hatch patch window of 2026-12-08 cuts its modules off at the right edge with no way to reach them. A journey test must zoom, fit and pan each surface with the controls alone and assert that the modules and notes that were off-screen come into view.
-- [ ] **Lists and lanes scroll**: lanes one row at a time with the wheel (the scrollbar already does), and the track list, lanes and routing table scroll with the wheel when they hold more rows than fit.
+- [ ] **Lists and lanes scroll**: lanes one row at a time with the wheel (the scrollbar already does), and the track list, lanes and the Routing page's track column scroll with the wheel when they hold more rows than fit.
 - [ ] **Timeline zoom**: pinch, Cmd-wheel, Zoom to Selection, dragging the song strip's frame, row height with Alt, the piano roll's own zoom, zoom kept per project (Zoom In, Out and Fit with keys in all three keymaps are built) [DAW-TIMELINE-ZOOM].
 - [ ] A journey test at three window shapes (wide, square, tall) asserts each page's body reaches the bottom of its region and a module dragged to the bottom edge lands there.
 - [ ] **Windows docked patch panel**: the toolbar band spans the pane the panel leaves and a docked panel narrows or overlays the canvas instead of hiding its right side in a window narrower than 1536 points; the panel stops following the runner's light theme beside the dark canvas (the Windows goldens of 2026-11-23 record both defects) [DAW-INSPECTOR].
@@ -87,8 +87,8 @@ The project is one graph of cables and a patch is a subgraph of it: tracks, buse
 ## Patch windows and routing interactions [DAW-PAGES-PATCH-WINDOW]
 
 - [ ] **Focused Close and ongoing playback verified in the shipping desktop shell** on an unlocked display (Core Video error -6661 blocked it on the locked Mac): closing a patch window by its close control or the focused Close command leaves the project open and the transport running; reopening shows the saved parameters, cables and node positions.
-- [ ] **The patch node editor draws Bus Routing**: the separately drawn cards, ports, wires and hit areas in `MixView.flow` are replaced by the patch editor bound to the project graph; the reported `glow` route through Stereo pan, pads, Space and Master exercised; each node selected, Space decay and group gain adjusted, a cable dragged, an outlet fanned out, undo, redo and reopen agree with the displayed values, saved routing and audio [DAW-GRAPH-SUBGRAPH].
-- [ ] As many internal routes and sends as the project requires: branching, merging and routing into several buses through the shared node editor, with the full graph and timeline saved and reopened from one project JSON file [DAW-GRAPH-SUBGRAPH].
+- [ ] **The patch node editor draws Routing**: the separately drawn cards, ports, wires and hit areas in `MixView.flow` are replaced by the patch editor's canvas bound to the project graph, with every track, bus and Master on it and the reverb as an effect on a bus; each channel selected, track and bus gain adjusted, a cable dragged, a second cable drawn from one output with its own level, undo, redo and reopen agree with the displayed values, saved cables and audio [DAW-MIX-CABLES] [DAW-GRAPH-SUBGRAPH].
+- [ ] As many cables as the project requires: branching and merging inside a patch, and one track output cabled into several buses on the Routing page, with the full graph and timeline saved and reopened from one project JSON file [DAW-GRAPH-SUBGRAPH].
 
 ## Native review regressions [DAW-PAGES-REGRESSIONS]
 
@@ -253,7 +253,7 @@ Targets: an event that changes nothing under 0.1 ms, a Timeline or Mix event und
 - [ ] Movable node positions with screenshot and windowed verification; node geometry, pointer interaction and accessibility bounds checked in the real window [STUDIO-ROUTING-INTEGRATION] [STUDIO-ROUTING-LAYOUT].
 - [ ] Adaptive canvas resizing restored in the unified editor; the native window matches the original Perception Studio design (fixed-studio tests do not validate the graph editor) [STUDIO-ROUTING-PRESENTATION].
 - [ ] Real mouse dragging and cable deletion verified in the rebuilt window; the windowed regression journey captured [STUDIO-ROUTING-CABLES].
-- [ ] Nested patch racks in track and bus graphs: the design walkthrough with a second send from an occupied source outlet and a refused zero-delay loop [STUDIO-ROUTING-TIMELINE].
+- [ ] Nested racks inside a track's patch, with no cable from inside the patch to a project bus, and a refused zero-delay loop [STUDIO-ROUTING-TIMELINE].
 - [ ] The detached Timeline keeps session, playhead, selected track and undo history across both windows; rendered states compared with the design on FerroUI [STUDIO-ROUTING-TIMELINE].
 
 ## Graph and hosted-playback acceptance [STUDIO-ROUTING-VERIFY] [SYNTH-RENDER-BLOCKS]

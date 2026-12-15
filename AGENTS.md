@@ -1,6 +1,6 @@
 # AGENTS.md 🎛️
 
-**Perception:** the transparent modular DAW in Osprey: Perception Studio (DAW + modular patch editor), song renderer, FerroUI host, Perception Modular (isolated VST3 worker), website. 🌐 <https://perceptionsynth.studio/>
+**Perception:** the transparent modular DAW in Osprey: Perception Studio (DAW + modular patch editor), song renderer, FerroUI host, VST3 worker (temporary, isolated), Perception Modular (one patch as a VST3, planned), website. 🌐 <https://perceptionsynth.studio/>
 
 ## 📐 Formal verification first
 - ✅ **Prove it** in [Osprey's proof kernel](https://www.ospreylang.dev/docs/proofs/formal-verification/) (`make _synth-proofs`, no axioms); compiled code via [IR→Lean](https://www.ospreylang.dev/spec/irtolean/) (`make _ir-lean-proofs`). Tests cover only what proofs can't

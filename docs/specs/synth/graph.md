@@ -18,6 +18,8 @@ A track patch can hold any number of components and cables that fit in memory. B
 
 ### Channels [SYNTH-GRAPH-CHANNELS]
 
+In this library, as in audio file formats, a "channel" is one signal inside an audio stream, such as left or right. In Studio a channel is the whole stream, so a stereo track output is one channel holding two signals ([DAW-TERMS-CHANNEL](../studio/studio.md)). Anything the user reads uses Studio's meaning.
+
 The channel count is unlimited. A layout is an ordered list of named channels; stereo (left, right) is the default, and 5.1, 7.1, 7.1.4 and any wider layout are equally valid. Every instrument and processor renders whatever layout its output port is prepared with: oscillators, samplers, grains, physical models and effects are written per channel over the layout, never as fixed mono or stereo code paths. Mono is the one-channel layout, not a special case.
 
 Four graph components handle channels, and nothing else changes channel count:

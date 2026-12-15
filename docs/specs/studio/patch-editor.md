@@ -5,9 +5,9 @@
 The Track patch page is Perception Studio's modular instrument editor for `@osprey/synth`: node cards, cables, an inspector and meters on one canvas. Its module browser, port controls and parameter fields share one typed graph with the canvas. A new patch starts with an oscillator, filter, gain and output.
 
 - **Modules.** **Add module** opens the [module browser](#module-browser-studio-module-browser), the only way to choose a built-in module or VST3 plug-in. Selecting a module on the canvas edits its parameters, checked against its descriptor. Right-click a module and choose **Delete node** to remove it and its cables.
-- **Validation.** The graph library checks port rates, units, channel counts and feedback cycles. A rejected edit leaves the previous graph unchanged.
+- **Validation.** The graph library checks port rates, units, signal layouts and feedback cycles. A rejected edit leaves the previous graph unchanged.
 - **Undo.** Undo and Redo restore every edit, including a deleted node with its cables ([DAW-HUMAN]).
-- **Ends in Audio Output ([STUDIO-PATCH-OUTPUT]).** A patch's audio leaves through one module called **Audio Output**, mono or stereo. A patch never has more than one, and adding a second is refused with that reason. A patch does not know which channel, bus or device it will be heard on, so no module, card, control or accessible name in a patch says Master or Scope. Master is the project mixer's output and appears only on the Timeline and Mix pages. A level control before the output is called **Gain**. A patch can also have one **MIDI Output** for the notes and controllers it generates. It is optional, most patches leave it out, and it is not built yet.
+- **Ends in Audio Output ([STUDIO-PATCH-OUTPUT]).** A patch's audio leaves through one module called **Audio Output**, in stereo or whatever wider layout the channel has ([DAW-MODULAR-LAYOUT]). A patch never has more than one, and adding a second is refused with that reason. A patch does not know which channel, bus or device it will be heard on, so no module, card, control or accessible name in a patch says Master or Scope. Master is the project's last channel and appears only on the Timeline and Routing pages. A level control before the output is called **Gain**. A patch can also have one **MIDI Output** for the notes and controllers it generates. It is optional, most patches leave it out, and it is not built yet.
 - **Heard only through Master ([DAW-GRAPH-OUTPUT]).** A patch is heard only as part of the project graph, through Master, when the song plays. There is no Play patch, no Audition and no on-screen keyboard that sounds a patch by itself.
 
 ### Module browser [STUDIO-MODULE-BROWSER]
@@ -37,7 +37,7 @@ There are three broad types: **Sound source**, **Audio effect** and **Modulator*
 | Sound source and Audio effect | Waveguide string (Physical); Resonator (Physical); Modal bank (Physical) |
 | Audio effect | Low-pass filter (Filter); Strike position comb, Loss filter, Allpass dispersion (Filter, Physical); Delay, Fractional delay (Delay); FDN reverb (Reverb); Waveshaper (Distortion); Frequency shifter (Pitch Shift); FFT pitch shifter (Pitch Shift, Spectral); Spectral processor (Spectral); Gain, Mixer (Mixing); Panner, Mono to stereo, Modulated stereo gain, Channel split, Channel join, Channel route (Mixing, Stereo) |
 | Modulator | LFO modulator; ADSR envelope; Smoother; MIDI note generator, Formula melody (Notes) |
-| Output | Audio Output; Audio Output (stereo) (Stereo) |
+| Output | Audio Output; MIDI Output (Notes), not built yet. Today there are separate mono and stereo Audio Output modules ([DAW-TERMS-GAPS]) |
 
 Built-in tags use VST3's own words where it has one, so one **Reverb** chip finds both a built-in reverb and a plug-in's.
 
@@ -59,7 +59,7 @@ Drag from an output socket to a compatible input socket to draw a cable, or clic
 
 **Add module → Grain cloud** adds an independent granular instrument whose card shows its real source waveform. It starts with a built-in 1,024-frame harmonic sample. With playback stopped, select the cloud, open **Patch controls** and choose **Load WAV sample**; **Use built-in harmonic sample** restores the original. The import accepts what `WaveImport.decode` accepts ([SYNTH-ADVANCED-GRAINS-PLAYBACK]), takes middle C (MIDI 60) as the root, and averages stereo to mono. A cancelled choice or failed import keeps the current source. Undo and Redo keep samples in patch history.
 
-Connect its stereo output to **Audio Output (stereo)**, or through **Modulated stereo gain** and compatible stereo effects. A patch plays through exactly one output, so the old mono output is removed when replacing the initial patch. **Patch controls** edits source position, playback rate, grain duration, per-grain gain, pan, onset interval and timing jitter. Timing fields are whole 48 kHz frame counts, and jitter must be less than the onset interval. Zero rate holds a position and a negative rate reverses. The default pool allows 16 overlapping grains and reports exhaustion explicitly.
+Connect its stereo output to **Audio Output (stereo)**, or through **Modulated stereo gain** and compatible stereo effects. A patch never has more than one Audio Output, so the old mono output is removed when replacing the initial patch. **Patch controls** edits source position, playback rate, grain duration, per-grain gain, pan, onset interval and timing jitter. Timing fields are whole 48 kHz frame counts, and jitter must be less than the onset interval. Zero rate holds a position and a negative rate reverses. The default pool allows 16 overlapping grains and reports exhaustion explicitly.
 
 ## Instrument builder [STUDIO-INSTRUMENT]
 

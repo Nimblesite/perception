@@ -47,7 +47,7 @@ flowchart LR
     Phone[Phone controllers] <-->|WebSocket gestures| Host[Session host]
     Host -->|"OSC 1.0 over UDP: /orchestra/<player>/..."| Studio[Perception Studio OSC port]
     Studio --> Module["OSC in module, prefix /orchestra/<player>"]
-    Module --> Patch[The player's patch] --> Master[Master]
+    Module --> Patch[The patch on the player's track] --> Master[Master]
 ```
 
 | Event | OSC message |
@@ -59,7 +59,7 @@ flowchart LR
 | Instrument change, disconnect, reconnect, mute | `/orchestra/<player>/silence` |
 | Silence | `/orchestra/<player>/silence` for every player |
 
-- `<player>` is the host-assigned player number, 1 to 8, so one OSC in module per player gives each phone its own patch and a shared prefix `/orchestra` cannot be claimed by a client.
+- `<player>` is the host-assigned player number, 1 to 8, so one track per player, with an OSC in module in its patch, gives each phone its own sound, and a shared prefix `/orchestra` cannot be claimed by a client.
 - Only accepted events are sent, in the host's authoritative order ([ORCHESTRA-NETWORK-PROTOCOL]); a refused or coalesced gesture sends nothing. Every value is already in the module's ranges, so Perception refusing a message is a defect and is logged with its reason.
 - The target is a host and port, `127.0.0.1:9000` by default. With a target set, the host's own voices are off and Perception makes the sound; with none, the host plays as before. The choice is the conductor's and is shown on the stage.
 - Every note the host started is ended before the target changes, the session closes or the host sleeps.

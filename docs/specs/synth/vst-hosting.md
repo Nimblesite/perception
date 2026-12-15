@@ -4,7 +4,7 @@
 
 ### 🚨 TEMPORARY WORKAROUND: THE VST3 WORKER IS NOT THE ARCHITECTURE [SYNTH-HOST-VST-TEMPORARY] 🚨
 
-**Perception Studio cannot yet host VST3 plug-ins directly.** Until it can, every VST3 plug-in runs in an external `osprey-vst-worker` process (Perception Modular, [src/toolchain/hosts/synth_vst](../../../src/toolchain/hosts/synth_vst/README.md)). Studio talks to that process through stdin/stdout text sessions. This is a **stopgap, not the design.**
+**Perception Studio cannot yet host VST3 plug-ins directly.** Until it can, every VST3 plug-in runs in an external `osprey-vst-worker` process (the VST3 worker, [src/toolchain/hosts/synth_vst](../../../src/toolchain/hosts/synth_vst/README.md)). Studio talks to that process through stdin/stdout text sessions. This is a **stopgap, not the design.**
 
 - ❌ Do not build new features on the worker, its hexadecimal transports (`stream-text`, `stream-session`, `OPS1`) or its `audio-device` queue. Fix only what keeps current hosting working until the in-process host replaces it.
 - 🎯 The goal is [SYNTH-HOST-VST-INPROCESS]: Perception Studio loads VST3 modules into its own process and calls them from its own audio engine.
