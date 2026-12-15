@@ -16,6 +16,7 @@ What Perception is, who it is for and how it is described come from the [Percept
 
 - [Perception Studio](studio/studio.md) [DAW]
 - [Patch editor and instrument builder](studio/patch-editor.md) [STUDIO-ROUTING-EDITOR] [STUDIO-INSTRUMENT]
+- [Perception Modular: one patch as a VST3 plug-in](studio/vst3-instrument.md) [STUDIO-VST]
 - [How Studio uses the synth package](studio/package.md) [PERCEPTION-SYNTH]
 - [FerroUI host contract](studio/ferroui-host.md) [DAW-HOST-FERROUI] [DAW-HOST-FERROUI-CONTRACT]
 

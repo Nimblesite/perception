@@ -45,7 +45,9 @@ The patch palette has an LFO with seven shapes, wired only into Modulated gain a
 The project is one graph of cables and a patch is a subgraph of it: tracks, buses, Space and Master are nodes, and Play and render run the whole graph in one block loop into Master. No item may add a per-track render path, a separate mix stage or a second routing model.
 
 - [ ] One block loop runs every track, bus, send, pad and the Space into Master through `daw::Playback`; patch modules stop rendering a whole note when it starts and run in the same block loop [DAW-RENDER-PLAY] [DAW-GRAPH-SUBGRAPH].
-- [ ] A patch's audio and MIDI inputs take cables from other nodes in the project graph; a patch ends in an Output routed to Master by default, the skin's "Master" card is renamed and no module is called master [DAW-MODULAR].
+- [ ] A patch's audio and MIDI inputs take cables from other nodes in the project graph; a patch ends in an Audio Output routed to Master by default [DAW-MODULAR].
+- [ ] No module, card or control in a patch is called Master or Scope: the cards are Gain and Audio Output [STUDIO-PATCH-OUTPUT].
+- [ ] An optional MIDI Output module carries the notes and controllers a patch generates to other nodes [STUDIO-PATCH-OUTPUT].
 
 ## Controls while playing [DAW-MIX-DRAG]
 
@@ -149,7 +151,7 @@ Spec: [DAW-COMMANDS], [DAW-KEYS], [DAW-ACCESS], [DAW-STORE] in [Perception](../.
 
 ## Analysis and mix advice [DAW-ANALYSIS]
 
-- [ ] **Track scope on the main view**: selecting a track on the Timeline shows its waveform and band spectrum in the track panel with no Scope module needed; the panel states the verdict in words (the range its notes ask for, where the energy is, what is wrong, for example "bass: most energy above 2 kHz"); the patch's Output card stops drawing an empty trace [DAW-ANALYSIS-TRACK].
+- [ ] **Track scope on the main view**: selecting a track on the Timeline shows its waveform and band spectrum in the track panel with no Scope module needed; the panel states the verdict in words (the range its notes ask for, where the energy is, what is wrong, for example "bass: most energy above 2 kHz"); the patch's Audio Output card stops drawing an empty trace [DAW-ANALYSIS-TRACK].
 - [ ] Band spectrum per track, bus and Master from the STFT, with peak and RMS, on the Mix page (`synth::Spectra` reads ten octave bands for Master today); pitch fit (measured fundamental and partials against the played notes, detuning in cents); per-instrument expected ranges in daw.td with energy outside them reported; a masking report between tracks in the same band; EQ advice (band, dB, reason) applied as a checked project edit [DAW-ANALYSIS].
 - [ ] Native Osprey formulas, proofs of their production bodies, and tests on synthetic signals with known spectra [DAW-ANALYSIS].
 - [ ] Mix checks per example project run by `make` and red on failure: tonal balance against the genre curve, LUFS and true peak, clipping, masking, mono low end, pitch fit; every project in `tracks/` passes and the mixes that fail are fixed [DAW-ANALYSIS-GATE].
@@ -262,6 +264,9 @@ Macro controls build on the synth package's `Macros`, [DAW-CONTROLS-DIAL], [DAW-
 
 ## Instrument face [STUDIO-INSTRUMENT-FACE]
 
+- [ ] **Patch and Instrument toggle ([STUDIO-INSTRUMENT-MODES]).** The toggle on the Patch page and in detached Patch windows, with **View → Instrument Mode** in all three keymaps; journey: both windows, many sizes, no module or cable drawn in Instrument mode, no value changed by switching.
+- [ ] **Default controls ([STUDIO-INSTRUMENT-DEFAULT]).** The reference panel filled from the patch's own parameters; journey: each control across its range, one undo step a turn, OSC and MIDI controller messages routed and refused.
+
 - [ ] **Model ([STUDIO-INSTRUMENT-MACRO]).** Declare the instrument in `daw.td` (controls with id, label, kind, position, size; macro targets with node, parameter, range, curve; MIDI and OSC bindings), generate the code, store it with the patch in the project file; journey: save, reopen, compare every field; a deleted module removes its targets with a notice; a second macro on one parameter is refused with the reason.
 - [ ] **Views and modes ([STUDIO-INSTRUMENT-MODES]).** Patch view and Instrument view on one track patch; Play and Edit mode commands with keys in all three keymaps; switching renders identical Master PCM.
 - [ ] **Play mode ([STUDIO-INSTRUMENT-PLAY]).** Only controls drawn; a turn moves every target through `Macros` as one undo step; journey: turn each control across its range, assert each target's value and the rendered Master audio change (cutoff from attenuation), undo restores them.
@@ -276,6 +281,16 @@ These need the profile model under [Device profiles and the virtual device](../d
 - [ ] Design screenshots first, in the style of the [Perception Studio timeline designs](../../designs/studio-timeline/README.md): the device face with four assigned knobs and a footswitch, a macro assigned to a three-way switch, the Devices panel with a device playing an unknown patch, a deploy refused for budget [STUDIO-INSTRUMENT-DEVICE].
 - [ ] Device face: choose a profile in Edit mode, assign macros to fixed controls, refuse kind mismatches with the reason, switch faces with identical Master PCM [STUDIO-INSTRUMENT-DEVICE].
 - [ ] Panel overlay: export the SVG overlay; the journey compares it with a golden [STUDIO-INSTRUMENT-DEVICE-LABELS].
+
+## Perception Modular as a VST3 plug-in [STUDIO-VST]
+
+One patch with MIDI, audio and OSC in and one Audio Output, inside another DAW ([spec](../../specs/studio/vst3-instrument.md)).
+
+- [ ] Ask Osprey for what the plug-in needs: a shared library target with VST3's C interface, a FerroUI view in a parent window, a bounded audio path and UDP [STUDIO-VST-NEEDS].
+- [ ] Osprey module for one patch as a block processor: MIDI events, stereo in, stereo out, any block size; journey: many block sizes give the samples Studio renders [STUDIO-VST-PORTS] [STUDIO-VST-SOUND].
+- [ ] Fourteen parameters on fixed slot IDs through the instrument's checked edit, and state as a patch document; journey: automate, save, reload, refuse damaged state [STUDIO-VST-AUTOMATION] [STUDIO-VST-STATE].
+- [ ] Plug-in window with the Patch and Instrument toggle [STUDIO-VST-WINDOW].
+- [ ] Steinberg's validator passes and a DAW plays it on macOS and Windows; hostile hosts get refusals and silence [STUDIO-VST-SAFETY].
 
 ## Arrangements [SYNTH-ARRANGEMENT]
 

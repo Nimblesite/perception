@@ -1,0 +1,41 @@
+# Perception Modular: one patch as a VST3 plug-in [STUDIO-VST]
+
+Status: specified, not built. The [delivery plan](../../plans/studio/studio.md#perception-modular-as-a-vst3-plug-in-studio-vst) tracks the work.
+
+**Perception Modular** plays one Studio patch inside another DAW. It is a VST3 and nothing else: the same patch, the same modules and the same sound as in [Perception Studio](studio.md), with the host DAW doing the recording, arranging and mixing. [VST3 hosting](../synth/vst-hosting.md) is the opposite direction, other plug-ins inside Studio.
+
+```mermaid
+flowchart LR
+    MIDI["MIDI in"] --> Patch
+    Audio["Audio in"] --> Patch
+    OSC["OSC in"] --> Patch
+    Patch["One patch<br/>modules + instrument controls"] --> Out["Audio Output"]
+```
+
+## What it has [STUDIO-VST-PORTS]
+
+| Port | Host sees | In the patch |
+| --- | --- | --- |
+| MIDI in | One event input bus: notes, velocity, pitch bend, pressure and controllers, each at its sample offset | The patch's MIDI sources ([DAW-MIDI-PLAY]) |
+| Audio in | One stereo input bus, silent when the host connects nothing | The patch's Audio Input |
+| OSC in | No host bus. A UDP port the user turns on in the plug-in window, off by default and bound to this computer only | Instrument controls at `/instrument/<control>` ([STUDIO-INSTRUMENT-REMOTE]) |
+| Audio Output | One stereo output bus, named **Audio Output** | The patch's Audio Output ([STUDIO-PATCH-OUTPUT]) |
+
+There are no tracks, timeline, mixer, buses, sends, song file or Master. The plug-in does not know which channel of the host it is on, so no label names one.
+
+## Behaviour
+
+- **Same sound ([STUDIO-VST-SOUND]).** A patch, the same notes and the same control moves give the samples Studio renders for that patch, at any host block size from 1 frame to the host's declared maximum.
+- **Window ([STUDIO-VST-WINDOW]).** The window is the Patch page with its Patch and Instrument toggle ([STUDIO-INSTRUMENT-MODES]) at one fixed scale ([DAW-LAYOUT-FIXED-SCALE]). It opens in Instrument mode.
+- **Automation ([STUDIO-VST-AUTOMATION]).** The fourteen instrument controls are the plug-in's parameters, 0 to 1, with their names, values and step counts. Their parameter IDs are the panel slots, so a host's automation survives a change of patch. A turn on screen is reported to the host as a begin, perform and end edit; the host's automation, MIDI and OSC all go through the same checked edit as that turn.
+- **State ([STUDIO-VST-STATE]).** The host's project stores the whole patch as a patch document ([SYNTH-GRAPH]), samples included. A state that does not parse is refused and leaves the current patch playing.
+- **Safety ([STUDIO-VST-SAFETY]).** The audio callback allocates nothing, waits on nothing and opens no file or socket. A bad block size, sample rate, event or state from the host is a typed refusal and silence, never a crash of the host.
+
+## What Osprey must provide first [STUDIO-VST-NEEDS]
+
+New code here is Osprey only, so the plug-in waits for these from the compiler and its hosts:
+
+1. A shared library target whose exports and callbacks follow VST3's C interface, with no C++ shim.
+2. A FerroUI view that draws into a parent window supplied by the host DAW.
+3. An audio path with a proven bound on allocation and time.
+4. UDP sockets for OSC ([osprey#461](https://github.com/Nimblesite/osprey/issues/461)). The plug-in can ship without OSC before this; it says so in its window.
