@@ -13,6 +13,10 @@ module PolyVoices
 
     stepWhy = "Advance delta time must be 0 to 10 seconds."
 
+    offWhy = "A released note must be 0 to 127."
+
+    slotWhy = "A voice slot must be 0 to maxVoices - 1."
+
     emptySlot id = PolyVoiceSlot(id = id, stage = VoiceIdle, note = -1, velocity = 0.0, currentNote = 60.0, age = 0.0, gateCount = 0)
 
     validConfig (c: PolyConfig) = c.maxVoices >= 1 && c.maxVoices <= 16 && Ranges::allWithin [[c.bendRange, 0.0, 24.0], [c.glideSeconds, 0.0, 5.0]]
@@ -140,22 +144,26 @@ module PolyVoices
                 nextVoices = mapList (pool.voices, \v => releaseVoice (v, note, pool.sustainPedal))
                 pool(voices = nextVoices, heldStack = [])
 
-    (** Release `note` (or hold it as `VoiceSustained` while the CC64 sustain pedal is down; in
-        `MonoLegato`, lifting the top note glides back to the previous held key) [SYNTH-DSP].
+    polyNoteOff (pool: PolyPool, note) =
+        nextVoices = mapList (pool.voices, \v => releaseVoice (v, note, pool.sustainPedal))
+        pool(voices = nextVoices, heldStack = removeNote (pool.heldStack, note))
+
+    (** Release `note` (`0` to `127`; anything else is refused) or hold it as `VoiceSustained` while the CC64
+        sustain pedal is down; in `MonoLegato`, lifting the top note glides back to the previous held key [SYNTH-DSP].
     # Examples
     ```osprey
     cfg = PolyConfig(maxVoices = 4, stealMode = StealOldest, bendRange = 2.0, glideSeconds = 0.0)
-    print "${Outcomes::carried (PolyVoices::prepare cfg, \p => Outcomes::carried (PolyVoices::noteOn (p, 60, 0.8), \p2 => Success(value = (listGet (PolyVoices::noteOff (p2, 60)).voices 0 ?: PolyVoiceSlot(id = 0, stage = VoiceIdle, note = -1, velocity = 0.0, currentNote = 60.0, age = 0.0, gateCount = 0)).stage)))}"
+    print "${Outcomes::carried (PolyVoices::prepare cfg, \p => Outcomes::carried (PolyVoices::noteOn (p, 60, 0.8), \p2 => Outcomes::carried (PolyVoices::noteOff (p2, 60), \p3 => Success(value = (listGet p3.voices 0 ?: PolyVoiceSlot(id = 0, stage = VoiceIdle, note = -1, velocity = 0.0, currentNote = 60.0, age = 0.0, gateCount = 0)).stage))))} ${Outcomes::carried (PolyVoices::prepare cfg, \p => PolyVoices::noteOff (p, 128))}"
     ```
     ```output
-    Success(VoiceReleasing)
+    Success(VoiceReleasing) Error(InvalidConfiguration { detail: "A released note must be 0 to 127." })
     ```
     *)
-    export noteOff (pool: PolyPool, note) = match pool.config.stealMode
-        MonoLegato => monoNoteOff (pool, note)
-        _ =>
-            nextVoices = mapList (pool.voices, \v => releaseVoice (v, note, pool.sustainPedal))
-            pool(voices = nextVoices, heldStack = removeNote (pool.heldStack, note))
+    export noteOff (pool: PolyPool, note) = Ranges::guard (note >= 0 && note <= 127, offWhy, \() =>
+        nextPool = match pool.config.stealMode
+            MonoLegato => monoNoteOff (pool, note)
+            _ => polyNoteOff (pool, note)
+        Success(value = nextPool))
 
     releaseSustained (v: PolyVoiceSlot) = match v.stage
         VoiceSustained => v(stage = VoiceReleasing)
@@ -216,17 +224,19 @@ module PolyVoices
     export advance (pool: PolyPool, dtSeconds) = Ranges::guard (Ranges::within (dtSeconds, 0.0, 10.0), stepWhy, \() =>
         Success(value = pool(voices = mapList (pool.voices, \v => stepSlot (v, dtSeconds, pool.config.glideSeconds)))))
 
-    (** Mark a finished releasing voice slot `id` back to `VoiceIdle` [SYNTH-DSP].
+    (** Mark a finished releasing voice slot `id` (`0` to `maxVoices - 1`) back to `VoiceIdle`; any other `id`
+        is refused, never a silent no-op [SYNTH-DSP].
     # Examples
     ```osprey
     cfg = PolyConfig(maxVoices = 2, stealMode = StealOldest, bendRange = 2.0, glideSeconds = 0.0)
-    print "${Outcomes::carried (PolyVoices::prepare cfg, \p => Success(value = length (PolyVoices::activeVoices (PolyVoices::freeVoice (p, 0)))))}"
+    print "${Outcomes::carried (PolyVoices::prepare cfg, \p => Outcomes::carried (PolyVoices::freeVoice (p, 0), \f => Success(value = length (PolyVoices::activeVoices f))))} ${Outcomes::carried (PolyVoices::prepare cfg, \p => PolyVoices::freeVoice (p, 2))}"
     ```
     ```output
-    Success(0)
+    Success(0) Error(InvalidConfiguration { detail: "A voice slot must be 0 to maxVoices - 1." })
     ```
     *)
-    export freeVoice (pool: PolyPool, id) = pool(voices = replaceAt (pool.voices, id, emptySlot id))
+    export freeVoice (pool: PolyPool, id) = Ranges::guard (id >= 0 && id < length pool.voices, slotWhy, \() =>
+        Success(value = pool(voices = replaceAt (pool.voices, id, emptySlot id))))
 
     releaseAny (v: PolyVoiceSlot) = match v.stage
         VoiceIdle => v
