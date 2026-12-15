@@ -1,5 +1,7 @@
 # Perception Studio Timeline and routing [STUDIO-TIMELINE]
 
+These are proposals. Several have been rejected or are being redrawn: check the [design critique](../critique.md) before building from any of them.
+
 The Timeline is a second window of the combined Perception Studio DAW. Select a track to inspect its notes, open its patch, or trace it all the way to the speakers. The three views share the same track and playhead. The current FerroUI host can present the same workspace in its main window until it supports detaching it.
 
 ## Running FerroUI window

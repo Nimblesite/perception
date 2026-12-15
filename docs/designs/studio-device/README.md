@@ -1,5 +1,7 @@
 # Perception Studio device designs [DEVICE]
 
+These are proposals. Several have been rejected or are being redrawn: check the [design critique](../critique.md) before building from any of them.
+
 Designs for the reference Perception Studio device and its face in Perception Studio. See [Perception Studio device hardware](../../specs/device/hardware.md#perception-device-hardware-device-hw), the [Instrument builder](../../specs/studio/patch-editor.md#instrument-builder-studio-instrument) and the [typed device model](device.td).
 
 ## Desktop Instrument Mode [STUDIO-INSTRUMENT-DEVICE]

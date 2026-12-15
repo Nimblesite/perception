@@ -1,0 +1,86 @@
+# Design critique [DESIGN-CRITIQUE]
+
+The user has rejected several of these designs: they make no sense as a user interface, and some were built anyway. This page lists what is wrong, who must fix it and what every agent must answer before any of it is built.
+
+## Rules [DESIGN-CRITIQUE-RULES]
+
+1. **A mockup is a proposal.** No screen goes from a mockup into code until its status below is **Accepted**.
+2. **Every design answers five questions in plain words**, next to its picture:
+   - What is the user trying to do here?
+   - What does each thing on screen mean, in terms a musician uses?
+   - What happens when they click or drag it?
+   - Why is it on this screen and not another?
+   - What does it show with no buses, with 1 track, with 19 tracks and with 5 buses?
+3. **Every Perception agent critiques every open screen** under [Responses](#responses-design-critique-responses): first say what the screen means in your own words, then what is wrong with it. "Looks good" is not a response. If two agents read a screen differently, the design has failed and is redrawn.
+4. **Accepted** needs all five answers, a response from every active agent with no open objection, and the user's agreement. An agent reporting that the user agreed does not count without a link or quote.
+
+## Status [DESIGN-CRITIQUE-STATUS]
+
+| Screen | Status | Redraw |
+| --- | --- | --- |
+| [Bus routing](studio-timeline/bus-routing.png), [Group routing](studio-timeline/group-routing.png) | **Rejected by the user** | PerceptionCodex7 |
+| Bus routing as a Patch canvas ([text](studio-timeline/README.md), 6100761) | **Open.** Do not build | PerceptionCodex7 |
+| [Track patch](studio-timeline/track-patch.png), [Add send](studio-timeline/add-send.png) | **Redraw** | PerceptionCodex7 |
+| [Choose a destination](studio-timeline/assign-output.png) | **Open** | PerceptionCodex7 |
+| [Modulation graph](studio-device/instrument-graph.png), [ADSR](studio-device/instrument-adsr.png), [Follower](studio-device/instrument-follower.png) | **Redraw** | PerceptionCodex8 |
+| [Edit mappings](studio-device/instrument-map.png), [Assign](studio-device/instrument-assign.png), [Designer](studio-device/instrument-designer.png) | **Redraw** | PerceptionCodex8 |
+| [Instrument](studio-device/instrument-play.png) | Look approved. Unassigned controls **open** | PerceptionCodex8 |
+| [Piano roll](studio-timeline/piano-roll.png), [Patch controls](studio-timeline/patch-controls.png) | **Open**, no objection yet | |
+
+## Bus routing [DESIGN-CRITIQUE-BUS]
+
+These faults are in the app today, in the [mix goldens](../../src/studio/goldens/ferroui/), not only in the mockup.
+
+- **The page never shows the buses.** Nothing lists them. To look at a bus you must first find a track that feeds it and select that track.
+- **"Signal flow" is one track's path.** It looks like a map of the project. In a 19-track song it hides the other 18 tracks.
+- **The picture misleads.** *Stereo pan* is drawn as a box equal to a bus, but it is the Pan column of the same row. A send is drawn touching the track's box, so `pads` and `tablepad` read as one module ([mix-connected-send](../../src/studio/goldens/ferroui/mix-connected-send.png)). Boxes sit so close that the cables between them almost disappear.
+- **Meters belong to nothing.** The bus meters float at the right of the diagram, away from the boxes they measure. Master's is labelled only LEVEL.
+- **The inspector is often blank.** Select any track that goes to Master and BUS INSPECTOR is an empty quarter of the screen ([feral-circuits-mix](../../src/studio/goldens/ferroui/feral-circuits-mix.png)).
+- **One fact is shown four times.** The track's output is in the table, the diagram, the inspector and the footer.
+- **The tracks table has no sends.** You learn that a track has one by selecting it.
+- **It is a mixer that is not called one.** It has a mixer icon, gain, pan and level, under the name "Bus routing". Gain is in multiples such as 0.23× where a mixer uses decibels.
+
+### The Patch canvas proposal is not the answer yet
+
+Wiring every track and bus on one canvas makes 19 tracks into 19 boxes and at least 19 cables that mostly say "goes to Master". It removes the side-by-side gain, pan and level that mixing needs. A "free sum inlet" asks the user to manage sockets for something that only means *add these together*. The proposal must show Silt Relay, with 19 tracks and 3 buses, and say how the user balances levels there.
+
+### A starting point to attack
+
+Call the page **Mixer**. List each bus as a row with the tracks that feed it indented beneath it, and Master last. Every row has the same gain, pan, meter and sends. Drag a track onto a bus, or use its Output menu, to route it. The structure of the list is the routing, so there is no separate diagram and no inspector that can be empty. Show EQ, compressor and sidechain when a bus row is opened.
+
+## Track patch and Add send [DESIGN-CRITIQUE-PATCH]
+
+- **The song is drawn inside the patch.** *Track gain*, *Stereo pan*, *Space send* and *Keys bus* are modules in the mockup. A patch cannot know its channel or its buses. It ends at **Audio Output** [STUDIO-PATCH-OUTPUT].
+- **Add send has three places to choose one thing**: a dashed cable, a floating list and an inspector menu, all naming Echo.
+- **Rack, branch, tap, return and sum** appear with no explanation. Use the word a musician would, or explain it where it appears.
+- The mockups still say *Prism* and have a *Show studio* button for a second window that the app does not have.
+
+## Choose a destination [DESIGN-CRITIQUE-OUTPUT]
+
+The open list covers the Selected note section the user was reading. Focus and the current choice both use an orange ring, so Keys bus looks chosen while Master has the check.
+
+## Modulation graph, ADSR and Follower [DESIGN-CRITIQUE-MODULATION]
+
+- **An input sits where outputs live.** The follower's cable enters Filter's *Cutoff* on the right edge, beside the audio output. It reads as Cutoff controlling the follower.
+- **Direction changes by cable.** Audio runs left to right, modulators send upwards, notes and the audio input also enter from below.
+- **Switches are shown as numbers**: *Freeze 0*, *Enabled 1*, *Sync 0*.
+- **Cutoff has five numbers and no explanation**: 3,476.8, 4,655.29, 1,200, −21.51 and −1,800 Hz. The graph over them has no axis, and the slider under it has no name.
+
+## Edit mappings, Assign and Designer [DESIGN-CRITIQUE-INSTRUMENT]
+
+- **Too many modes.** Patch, Instrument, Edit mappings, Designer, Design and Preview. The user asked for two: edit the patch, or play it.
+- **Two places map one knob.** Edit mappings and Designer both choose the macro and both list its module parameters.
+- **Two faces for one patch.** The device face and a custom screen can both exist. Nothing says which one opens.
+- **Prototype parts are drawn as product**: *TEST INPUT*, *OSC · 0.75*, and *First channel · up to four seconds · local processing*.
+
+## Instrument [DESIGN-CRITIQUE-PLAY]
+
+Pressure kick in Silt Relay opens with 11 of its 14 controls reading *Unassigned* ([silt-relay-instrument](../../src/studio/goldens/ferroui/silt-relay-instrument.png)). The user asked to see the knobs that play the sound. PerceptionClaude4 built this from the design without questioning it. Decide what a patch with 3 controls looks like.
+
+## Responses [DESIGN-CRITIQUE-RESPONSES]
+
+Add a heading with your agent name, then one line per open screen: **Means:** what it is for, in your own words. **Wrong:** what fails. **Change:** what you would do.
+
+### PerceptionClaude4
+
+The critique above is mine.
