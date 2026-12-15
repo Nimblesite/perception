@@ -153,4 +153,166 @@ theorem eqTdf2SteadyState (ops : Ops α) (R : RingLaws ops) (s : Biquad α) (x y
         addSubAssoc R (ops.times s.b0 x),
         ← R.addAssoc (ops.times s.b0 x)]
 
+/-! ### SpectralMath & TableMath: Spectral Morphing, Formant Guard, Parabolic Peak & Wavetable Anti-Aliasing -/
+
+/-- Spectral band-pass zeroes out-of-band frequencies and passes `[low, high]` at exact unity [SYNTH-SPECTRAL]. -/
+theorem spectralBandGain (ops : Ops α) (below mid above low high width : α)
+    (isBelow : ops.less below (ops.minus low width) = true)
+    (isAbove : ops.greater above (ops.plus high width) = true)
+    (midNotLowEdge : ops.less mid (ops.minus low width) = false)
+    (midNotHighEdge : ops.greater mid (ops.plus high width) = false)
+    (midNotBelowLow : ops.less mid low = false)
+    (midNotAboveHigh : ops.greater mid high = false) :
+    SpectralMath.bandGain ops below low high width = ops.literal 0 ∧
+    SpectralMath.bandGain ops above low high width = ops.literal 0 ∧
+    SpectralMath.bandGain ops mid low high width = ops.literal 1 := by
+  unfold SpectralMath.bandGain
+  rw [isBelow, isAbove, midNotLowEdge, midNotHighEdge, midNotBelowLow, midNotAboveHigh]
+  cases ops.less above (ops.minus low width) <;> exact ⟨rfl, rfl, rfl⟩
+
+/-- Spectral formant and cross-synthesis guard: silent envelopes yield exact unity, extreme boosts
+    clamp to `16` (+24 dB), and zero morph amount yields unity [SYNTH-SPECTRAL-MORPH]. -/
+theorem spectralFormantAndEnvelope (ops : Ops α) (wanted silent active amount : α)
+    (isSilent : ops.atMost silent (ops.binary64 0x3e112e0be826d695) = true)
+    (notSilent : ops.atMost active (ops.binary64 0x3e112e0be826d695) = false)
+    (overCap : ops.greater (ops.ieeeDivide wanted active) (ops.binary64 0x4030000000000000) = true)
+    (onePow : ops.pow (ops.literal 1) amount = ops.literal 1)
+    (powZero : ∀ b, ops.pow b (ops.literal 0) = ops.literal 1) :
+    SpectralMath.formantGain ops wanted silent = ops.literal 1 ∧
+    SpectralMath.formantGain ops wanted active = ops.binary64 0x4030000000000000 ∧
+    SpectralMath.envelopeMorph ops wanted silent amount = ops.literal 1 ∧
+    SpectralMath.envelopeMorph ops wanted active (ops.literal 0) = ops.literal 1 := by
+  unfold SpectralMath.envelopeMorph SpectralMath.formantGain
+  rw [isSilent, notSilent, overCap]
+  exact ⟨rfl, rfl, onePow, powZero _⟩
+
+/-- Geometric log-magnitude morphing hits exact endpoints `0 → a`, `1 → b` and preserves equal
+    magnitudes at every morph amount [SYNTH-SPECTRAL-MORPH]. -/
+theorem spectralLogBlendEndpoints (ops : Ops α) (R : RingLaws ops) (a b amount : α)
+    (expLn : ∀ x, ops.exp (ops.ln x) = x) :
+    SpectralMath.logBlend ops a b (ops.literal 0) = a ∧
+    SpectralMath.logBlend ops a b (ops.literal 1) = b ∧
+    SpectralMath.logBlend ops a a amount = a := by
+  unfold SpectralMath.logBlend
+  refine ⟨?_, ?_, ?_⟩
+  · rw [R.subZero, oneMul R, zeroMul R, R.addZero, expLn, R.subAddCancel]
+  · rw [R.subSelf, zeroMul R, zeroAdd R, oneMul R, expLn, R.subAddCancel]
+  · rw [← rightDistrib R, R.addSubCancel, oneMul R, expLn, R.subAddCancel]
+
+/-- Smith–Serra parabolic peak offset returns exact `0` on flat/degenerate triples and on symmetric
+    peaks (`a = c`) [SYNTH-SPECTRAL-MORPH]. -/
+theorem spectralPeakOffsetSymmetry (ops : Ops α) (R : RingLaws ops) (a b c : α)
+    (flat : ops.equal (ops.plus (ops.minus a (ops.times (ops.literal 2) b)) c) (ops.literal 0) = true)
+    (zeroDiv : ∀ d, ops.ieeeDivide (ops.literal 0) d = ops.literal 0) :
+    SpectralMath.peakOffset ops a b c = ops.literal 0 ∧
+    SpectralMath.peakOffset ops a b a = ops.literal 0 := by
+  unfold SpectralMath.peakOffset
+  refine ⟨?_, ?_⟩
+  · rw [flat]
+  · cases ops.equal (ops.plus (ops.minus a (ops.times (ops.literal 2) b)) a) (ops.literal 0)
+    · rw [R.subSelf, R.mulZero, zeroDiv]
+    · rfl
+
+/-- Polar resynthesis lands on `(r, 0)` at phase `0`, `(0, r)` at quarter-turn, and conserves
+    exact power `polarRe² + polarIm² = r²` whenever `cos² θ + sin² θ = 1` [SYNTH-SPECTRAL]. -/
+theorem spectralPolarOrthogonal (ops : Ops α) (R : RingLaws ops) (r q θ : α)
+    (cos0 : ops.cos (ops.literal 0) = ops.literal 1)
+    (sin0 : ops.sin (ops.literal 0) = ops.literal 0)
+    (cosQ : ops.cos q = ops.literal 0)
+    (sinQ : ops.sin q = ops.literal 1)
+    (pyth : ops.plus (ops.times (ops.cos θ) (ops.cos θ)) (ops.times (ops.sin θ) (ops.sin θ)) = ops.literal 1) :
+    SpectralMath.polarRe ops r (ops.literal 0) = r ∧
+    SpectralMath.polarIm ops r (ops.literal 0) = ops.literal 0 ∧
+    SpectralMath.polarRe ops r q = ops.literal 0 ∧
+    SpectralMath.polarIm ops r q = r ∧
+    SpectralMath.power ops (SpectralMath.polarRe ops r θ) (SpectralMath.polarIm ops r θ) = ops.times r r := by
+  unfold SpectralMath.power SpectralMath.polarRe SpectralMath.polarIm
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · rw [cos0, R.mulOne]
+  · rw [sin0, R.mulZero]
+  · rw [cosQ, R.mulZero]
+  · rw [sinQ, R.mulOne]
+  · have sq : ∀ t, ops.times (ops.times r t) (ops.times r t) = ops.times (ops.times r r) (ops.times t t) := fun t => by
+      rw [R.mulAssoc r t, ← R.mulAssoc t r t, R.mulComm t r, R.mulAssoc r t t, ← R.mulAssoc r r]
+    rw [sq (ops.cos θ), sq (ops.sin θ), ← R.leftDistrib, pyth, R.mulOne]
+
+/-- Wavetable Nyquist anti-aliasing fade suppresses partials from `0.45` of rate and keeps passband
+    partials up to `0.4` of rate at unity [SYNTH-ADVANCED-TABLES]. -/
+theorem tableNyquistFadeGuard (ops : Ops α) (hi lo rate : α)
+    (isHigh : ops.atLeast (ops.ieeeDivide (ops.abs hi) rate) (ops.binary64 0x3fdccccccccccccd) = true)
+    (notHighLo : ops.atLeast (ops.ieeeDivide (ops.abs lo) rate) (ops.binary64 0x3fdccccccccccccd) = false)
+    (isPassband : ops.atMost (ops.ieeeDivide (ops.abs lo) rate) (ops.binary64 0x3fd999999999999a) = true) :
+    TableMath.nyquistFade ops hi rate = ops.literal 0 ∧
+    TableMath.nyquistFade ops lo rate = ops.literal 1 := by
+  unfold TableMath.nyquistFade
+  dsimp only
+  rw [isHigh, notHighLo, isPassband]
+  exact ⟨rfl, rfl⟩
+
+/-- Fractional partial count fade returns `1` for included partials, `0` past the count, and linear
+    `count - index` on the fractional boundary partial [SYNTH-ADVANCED-TABLES]. -/
+theorem tableCountGainFade (ops : Ops α) (count lo mid hi : α)
+    (full : ops.atLeast (ops.minus count lo) (ops.literal 1) = true)
+    (notFullMid : ops.atLeast (ops.minus count mid) (ops.literal 1) = false)
+    (notZeroMid : ops.atMost (ops.minus count mid) (ops.literal 0) = false)
+    (notFullHi : ops.atLeast (ops.minus count hi) (ops.literal 1) = false)
+    (isZeroHi : ops.atMost (ops.minus count hi) (ops.literal 0) = true) :
+    TableMath.countGain ops count lo = ops.literal 1 ∧
+    TableMath.countGain ops count mid = ops.minus count mid ∧
+    TableMath.countGain ops count hi = ops.literal 0 := by
+  unfold TableMath.countGain
+  rw [full, notFullMid, notZeroMid, notFullHi, isZeroHi]
+  exact ⟨rfl, rfl, rfl⟩
+
+/-- Fletcher stiff-string ratio reduces to exact harmonic `number` when stiffness is zero and stretch
+    is unity; zero tilt slope gives unity amplitude [SYNTH-ADVANCED-TABLES]. -/
+theorem tableStiffRatioAndTilt (ops : Ops α) (R : RingLaws ops) (n : α)
+    (powOne : ops.pow n (ops.literal 1) = n)
+    (sqrtOne : ops.pow (ops.literal 1) ops.half = ops.literal 1)
+    (powZero : ops.pow n (ops.literal 0) = ops.literal 1) :
+    TableMath.stiffRatio ops n (ops.literal 0) (ops.literal 1) = n ∧
+    TableMath.tilt ops n (ops.literal 0) = ops.literal 1 := by
+  unfold TableMath.stiffRatio TableMath.tilt
+  constructor
+  · rw [powOne, zeroMul R, zeroMul R, R.addZero, sqrtOne, R.mulOne]
+  · rw [R.mulZero, powZero]
+
+/-- Odd/even parity filter is unity at `balance = 0` and zeroes even partials at `balance = 1`;
+    peak-safe normalisation leaves gains `<= 1` unscaled and normalises exact `sum = gains > 1`
+    to `amplitude` [SYNTH-ADVANCED-TABLES]. -/
+theorem tableParityAndPeakSafe (ops : Ops α) (R : RingLaws ops) (n sum lowG highG amp : α)
+    (ge0 : ops.atLeast (ops.literal 0) (ops.literal 0) = true)
+    (ge1 : ops.atLeast (ops.literal 1) (ops.literal 0) = true)
+    (cosEven : ops.cos (ops.times ops.pi n) = ops.literal 1)
+    (twoHalves : ops.plus ops.half ops.half = ops.literal 1)
+    (lowOk : ops.atMost lowG (ops.literal 1) = true)
+    (highOver : ops.atMost highG (ops.literal 1) = false)
+    (divCancel : ops.ieeeDivide (ops.times amp highG) highG = amp) :
+    TableMath.parity ops n (ops.literal 0) = ops.literal 1 ∧
+    TableMath.parity ops n (ops.literal 1) = ops.literal 0 ∧
+    TableMath.normalised ops sum lowG amp = ops.times amp sum ∧
+    TableMath.normalised ops highG highG amp = amp := by
+  unfold TableMath.parity TableMath.normalised
+  dsimp only
+  rw [ge0, ge1, cosEven, R.mulOne, twoHalves, lowOk, highOver]
+  refine ⟨?_, ?_, rfl, divCancel⟩
+  · rw [zeroMul R, R.subZero]
+  · rw [oneMul R, R.subSelf]
+
+/-- Even harmonics of a square wave vanish identically, and exponential octave pitch control is
+    exact unity at center `0.5` or zero range [SYNTH-ADVANCED-TABLES]. -/
+theorem tableSquareEvenZerosAndOctave (ops : Ops α) (R : RingLaws ops) (evenN ctrl octs : α)
+    (cosEven : ops.cos (ops.times ops.pi evenN) = ops.literal 1)
+    (zeroDiv : ops.ieeeDivide (ops.literal 0) evenN = ops.literal 0)
+    (twoHalf : ops.times (ops.literal 2) ops.half = ops.literal 1)
+    (powZero : ops.pow (ops.literal 2) (ops.literal 0) = ops.literal 1) :
+    TableMath.squareAmplitude ops evenN = ops.literal 0 ∧
+    TableMath.octaveScale ops ops.half octs = ops.literal 1 ∧
+    TableMath.octaveScale ops ctrl (ops.literal 0) = ops.literal 1 := by
+  unfold TableMath.squareAmplitude TableMath.octaveScale
+  refine ⟨?_, ?_, ?_⟩
+  · rw [cosEven, R.subSelf, R.mulZero, zeroDiv]
+  · rw [twoHalf, R.subSelf, R.mulZero, powZero]
+  · rw [zeroMul R, powZero]
+
 end ProductionFft
