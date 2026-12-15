@@ -10,4 +10,4 @@ npm run build   # builds static site into _site/
 npm run dev     # local dev server with live reload
 ```
 
-Screenshots are copied from `../screens/` at build time by Eleventy passthrough copy, keeping the website self-contained when Perception moves to its own repository.
+Screenshots are the app's own goldens: the build copies each image named in `src/_data/site.json` from `../goldens/ferroui/` to `/screens/`, so regenerating the goldens updates the website.

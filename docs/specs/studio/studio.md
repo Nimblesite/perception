@@ -389,7 +389,7 @@ One window shows three views of one session ([DAW-PAGES-STRIP]: each tab names i
 
 **Dragging notes and velocity ([DAW-PIANO-DRAG]).** Press a note and drag horizontally to move its start in sixteenth-note steps relative to its original timing, or vertically to change pitch by semitones. Drag its velocity stem vertically to set the level from 0 to 1. The roll and inspector preview the edit while the pointer is held. Release saves that one note to the project. Escape discards the preview.
 
-| [Timeline](https://perceptionsynth.studio/screens/timeline.png) | [Track patch](https://perceptionsynth.studio/screens/track-patch.png) | [Mix](https://perceptionsynth.studio/screens/mix.png) |
+| [Timeline](../../../src/studio/goldens/ferroui/timeline-codex.png) | [Track patch](../../../src/studio/goldens/ferroui/patch-codex.png) | [Mix](../../../src/studio/goldens/ferroui/mix-codex.png) |
 | --- | --- | --- |
 | Tracks, song overview, piano roll and track inspector | The selected track's patch in Perception | Today's Mix page ([DAW-TERMS-GAPS]): gain, pan and Space send per track, saved on release |
 

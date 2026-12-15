@@ -4,6 +4,8 @@ import path from "node:path";
 import { HtmlBasePlugin } from "@11ty/eleventy";
 
 const SITE_ROOT = path.resolve(import.meta.dirname, "src");
+const SITE = JSON.parse(fs.readFileSync(path.join(SITE_ROOT, "_data/site.json"), "utf8"));
+const SHOTS = new Set([SITE.socialImage, ...[...SITE.views, ...SITE.gallery].map((shot) => shot.image)].map((url) => path.basename(url)));
 
 function contentHash(assetPath) {
   const fullPath = path.join(SITE_ROOT, assetPath.replace(/^\/+/, ""));
@@ -19,7 +21,8 @@ export default function (eleventyConfig) {
   // GitHub Pages serves the site under /perception/; the plugin prefixes every root-relative URL.
   eleventyConfig.addPlugin(HtmlBasePlugin);
   eleventyConfig.addPassthroughCopy({ "src/assets": "assets" });
-  eleventyConfig.addPassthroughCopy({ "../screens": "screens" });
+  // Screenshots are the app's own goldens, so they always show the app as it is.
+  for (const shot of SHOTS) eleventyConfig.addPassthroughCopy({ [`../goldens/ferroui/${shot}`]: `screens/${shot}` });
 
   eleventyConfig.addWatchTarget("src/assets/");
 

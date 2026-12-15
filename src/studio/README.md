@@ -20,9 +20,9 @@ make _synth-vst-ui-headless              # native menu against real plug-ins and
 
 | Page | What it does |
 | --- | --- |
-| ![Timeline](screens/timeline.png) | **Timeline.** One lane per track across the song, and a two-bar piano roll of the selected track. Tap a lane to select the track at that bar. Use the rail at the right of the lanes to reach the next seven tracks. Tap a track name or the Patch tab to edit its sound. View → Keyboard opens the playable keys. |
-| ![A track's patch](screens/track-patch.png) | **Patch.** The selected track's patch in Perception Studio: modules, cables and the selected module’s connections. Leaving the page saves the patch into the project file. A built-in instrument opens as one voice module. |
-| ![Mix](screens/mix.png) | **Mix.** The selected track’s dry path passes through its assigned bus or goes directly to Master. The group card shows its inputs and compressor detector. Click its output or use the **Routing** menu to choose Master, assign a project bus or create a named stereo group. |
+| ![Timeline](goldens/ferroui/timeline-codex.png) | **Timeline.** One lane per track across the song, and a two-bar piano roll of the selected track. Tap a lane to select the track at that bar. Use the rail at the right of the lanes to reach the next seven tracks. Tap a track name or the Patch tab to edit its sound. View → Keyboard opens the playable keys. |
+| ![A track's patch](goldens/ferroui/patch-codex.png) | **Patch.** The selected track's patch in Perception Studio: modules, cables and the selected module’s connections. Leaving the page saves the patch into the project file. A built-in instrument opens as one voice module. |
+| ![Mix](goldens/ferroui/mix-codex.png) | **Mix.** The selected track’s dry path passes through its assigned bus or goes directly to Master. The group card shows its inputs and compressor detector. Click its output or use the **Routing** menu to choose Master, assign a project bus or create a named stereo group. |
 
 File → Save writes the open song, its patches and their layouts. Play renders two bars from the playhead. Stop cancels playback. File → Open Song opens another project in the same window.
 
@@ -32,13 +32,13 @@ Every song in [tracks/](tracks/) is composed by hand: each note, pattern, patch 
 
 ## Silt Relay
 
-[Silt Relay](tracks/silt-relay.json) is an original 18-bar arrangement at 138 BPM. The pressure kick ducks the sub. Struck wire answers the bass on the offbeats, and the bowed breakdown gives way to a five-hit hi-hat roll. Open **Throat / metal** for a two-source spectral morph, **Spore wheel** for a seeded granular patch, or **Rivet pulse** to follow a MIDI note through the split, delay, join and channel swap. On **Glass pins**, the FFT pitch shifter mixes a perfect fifth into the metallic strike at 22% wet and keeps the original formants. Glass pins, Glass filament and Porcelain bell share a gentle high lift and compression in Pin bed before they meet the struck wire on Objects. **Rivet pulse** sends 6% of its stereo channel-swap outlet straight to the kick-keyed Undertow bus. Its dry signal still goes through Objects, and its 19% Space send stays audible between hits. [Follow Glass pins through both buses](screens/silt-pin-bed.png) · [Inspect Undertow](screens/silt-relay.png) · [Trace the three Rivet pulse routes](screens/silt-rivet.png)
+[Silt Relay](tracks/silt-relay.json) is an original 18-bar arrangement at 138 BPM. The pressure kick ducks the sub. Struck wire answers the bass on the offbeats, and the bowed breakdown gives way to a five-hit hi-hat roll. Open **Throat / metal** for a two-source spectral morph, **Spore wheel** for a seeded granular patch, or **Rivet pulse** to follow a MIDI note through the split, delay, join and channel swap. On **Glass pins**, the FFT pitch shifter mixes a perfect fifth into the metallic strike at 22% wet and keeps the original formants. Glass pins, Glass filament and Porcelain bell share a gentle high lift and compression in Pin bed before they meet the struck wire on Objects. **Rivet pulse** sends 6% of its stereo channel-swap outlet straight to the kick-keyed Undertow bus. Its dry signal still goes through Objects, and its 19% Space send stays audible between hits. [See every track's bus](goldens/ferroui/silt-relay-mix.png) · [Inspect the Rivet pulse send](goldens/ferroui/silt-relay-patch-sends.png)
 
 ```sh
 make studio SONG=src/studio/tracks/silt-relay.json
 ```
 
-In **Bus routing**, choose **Routing → Bus outputs…** to feed a group into another group. Pick the source and stereo output to see its whole path to Master. A cycle displays the names of the groups involved and keeps the last saved route. [Group outputs](screens/bus-outputs.png)
+In **Bus routing**, choose **Routing → Bus outputs…** to feed a group into another group. Pick the source and stereo output to see its whole path to Master. A cycle displays the names of the groups involved and keeps the last saved route. [Group outputs](goldens/ferroui/dialog-bus-outputs-two-buses.png)
 
 ## The project file
 

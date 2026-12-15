@@ -23,17 +23,7 @@ The Timeline is a second window of the combined Perception Studio DAW. Select a 
 
 Follow Silt Relay through the piano roll, patch studio, keyboard and bus mixer in the [native screen review](native-review/README.md).
 
-The native Timeline shows keysL in bars 9–10 of *Broken Circuitry: Reassembly*, with G♯5 selected at beat 33 and velocity 75%. The Mix capture follows glow’s dry path through the pads bus, keyed by kick, and its separate 60% Space send. The patch capture shows a saved Delay 6 between the waveshaper and Output 5 in a previously edited copy of the same song. [Piano roll](https://perceptionsynth.studio/screens/timeline.png) · [Bus routing](https://perceptionsynth.studio/screens/mix.png) · [Reopened track patch](https://perceptionsynth.studio/screens/track-patch.png)
-
-In the running Timeline, the destination chooser shows Master checked and Keys bus focused while G♯5 stays selected. After routing keysL and keysR to the new group, the Mix inspector lists both tracks as inputs. Each retains its 35% Space send. Selecting the Space card reveals the shared reverb’s 6.50-second decay. [Output chooser](https://perceptionsynth.studio/screens/assign-output.png) · [Keys bus inputs and signal flow](https://perceptionsynth.studio/screens/group-routing.png) · [Space return](https://perceptionsynth.studio/screens/space-return.png)
-
-The native send inspector opens over the canvas at its current zoom. On keysL, the loss filter still feeds the waveshaper while its audio outlet also sends 25% to pads. The inspector shows both destinations. [Add a send in Track patch](https://perceptionsynth.studio/screens/add-send.png) · [Edit the parallel send in Bus routing](https://perceptionsynth.studio/screens/edit-send.png)
-
-Dragging the keysL velocity stem down changed G♯5 to 25%. Moving the note half a beat right and two semitones up kept its 0.30-beat length. The reopened project shows A♯5 at beat 33.50. [Edited piano roll in the native window](https://perceptionsynth.studio/screens/dragged-note.png)
-
-In Bus routing, keysL feeds Keys bus, which feeds pads. Selecting the group’s output opens its full path through both groups to Master. [Group outputs in the running app](https://perceptionsynth.studio/screens/bus-outputs.png)
-
-On keysL, the Patch sends inspector shows four sends from the loss filter. Three are active and the 75% send to Keys bus is muted. Each entry opens its own saved route. The paging controls reach the fourth send while the track graph stays in view. [Patch sends in the native window](https://perceptionsynth.studio/screens/patch-sends.png)
+The app's current goldens show *Broken Circuitry: Reassembly* and *Silt Relay*: [Timeline](../../../src/studio/goldens/ferroui/timeline-codex.png) · [Bus routing](../../../src/studio/goldens/ferroui/mix-codex.png) · [Track patch](../../../src/studio/goldens/ferroui/patch-codex.png) · [Output chooser](../../../src/studio/goldens/ferroui/mix-output-picker.png) · [A new bus and its path to Master](../../../src/studio/goldens/ferroui/mix-created-bus.png) · [Add a send](../../../src/studio/goldens/ferroui/dialog-add-send.png) · [Edit a send](../../../src/studio/goldens/ferroui/silt-relay-edit-send.png) · [Group outputs](../../../src/studio/goldens/ferroui/dialog-bus-outputs-two-buses.png) · [Patch sends](../../../src/studio/goldens/ferroui/silt-relay-patch-sends.png)
 
 **Edit → Undo** and **Redo** follow the open project across all three pages. For example, move a note, open another track’s patch, then undo. The saved note returns to its previous pitch and time. A second Undo can restore its independently edited velocity. A refused save keeps the same edit available to retry.
 
