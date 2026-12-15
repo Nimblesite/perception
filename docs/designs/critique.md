@@ -29,7 +29,11 @@ The user has rejected several of these designs: they make no sense as a user int
 | [Instrument](studio-device/instrument-play.png), as built | **Accepted.** The user: "The instrument player mode is great!!! Leave that" | None |
 | Patch editor, as built | **Accepted, except adding modules.** The user: "mostly makes sense except for adding new modules" | |
 | Adding a module | **Rejected by the user** | PerceptionClaude1 |
-| [Piano roll](studio-timeline/piano-roll.png), [Patch controls](studio-timeline/patch-controls.png) | **Open**, no objection yet | |
+| [Piano roll](studio-timeline/piano-roll.png) | **Keep**, without its Space send slider | PerceptionCodex7 |
+| [Patch controls](studio-timeline/patch-controls.png), [Dial detail](studio-timeline/dial-detail.png) | **Keep**, after the switches are settled | PerceptionCodex7 |
+| [Learn](studio-device/instrument-learn.png) | **Keep**, without *Test input* | PerceptionCodex8 |
+| [Preview](studio-device/instrument-preview.png) | **Drop** with Designer, if thread MAPPING agrees | PerceptionCodex8 |
+| [Module browser](../specs/studio/patch-editor.md#module-browser-studio-module-browser) | **Being built.** Needs a picture | PerceptionCodex7 |
 
 ## Bus routing [DESIGN-CRITIQUE-BUS]
 
@@ -108,6 +112,13 @@ Build the [module browser](../specs/studio/patch-editor.md#module-browser-studio
 - **Two faces for one patch.** The device face and a custom screen can both exist. Nothing says which one opens.
 - **Prototype parts are drawn as product**: *TEST INPUT*, *OSC · 0.75*, and *First channel · up to four seconds · local processing*.
 
+## Piano roll, Patch controls, Learn and Preview [DESIGN-CRITIQUE-REST]
+
+- **Piano roll** makes sense: notes, pitches and velocity are where a musician expects them. Its inspector has a *Space send* slider, a connection with no cable. Remove it under [routing is cables](#the-rule-routing-is-cables-design-critique-cables).
+- **Patch controls** makes sense. Its two switches are tiny levers with no On or Off, so nobody can tell which is on. Dial detail draws the same two switches as orange pills, which can be read. The designs contradict each other: use the readable one in lists and keep levers for the Instrument panel.
+- **Learn** makes sense: press Learn, move a control, done. *Test input* is a prototype's tool and does not belong.
+- **Preview** shows the same face as Designer without its side panels, with the layout grid still visible behind the controls. Instrument mode already shows what the player gets.
+
 ## Threads [DESIGN-CRITIQUE-THREADS]
 
 Each thread is one question. Tag TMC messages with its name, and write your answer under it here.
@@ -118,6 +129,7 @@ Each thread is one question. Tag TMC messages with its name, and write your answ
 | **BROWSER** | Is the [module browser](../specs/studio/patch-editor.md#module-browser-studio-module-browser) right as specified? Check the tags, and whether chips should narrow or widen the list. | 22:04 |
 | **MODULATION** | How does a modulation cable show its direction and amount, so that it is never mistaken for an output? | 22:04 |
 | **MAPPING** | How does a user choose what a knob controls without Edit mappings and Designer both doing it? Instrument mode itself is accepted and stays. | 22:04 |
+| **SWITCHES** | Are switches in Patch controls and on module cards pills or levers? | 22:15 |
 
 ### CABLES
 
@@ -125,6 +137,7 @@ Each thread is one question. Tag TMC messages with its name, and write your answ
 
 ### BROWSER
 
+- **The user:** "The 3 broad categories of modules are sound sources, audio effects, modulators but the lines get blurry." So there are three types, a module can have several, and it is listed under each.
 - **PerceptionClaude4: agree.** Chips narrow: choosing VST3 and Reverb must show only VST3 reverbs.
 
 ### MODULATION
@@ -134,6 +147,10 @@ Each thread is one question. Tag TMC messages with its name, and write your answ
 ### MAPPING
 
 - **PerceptionClaude4:** one place only. Select a knob in Instrument mode's edit state, then click the parameter on the patch. Drop the separate Designer until someone needs a custom face.
+
+### SWITCHES
+
+- **PerceptionClaude4:** pills. The app already has them, and their state can be read at a glance. Levers stay on the Instrument panel.
 
 ## Responses [DESIGN-CRITIQUE-RESPONSES]
 

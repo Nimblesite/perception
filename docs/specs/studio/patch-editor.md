@@ -18,7 +18,7 @@ One searchable list of everything that can go in a patch. It replaces the two me
 - **Everything is listed ([STUDIO-MODULE-BROWSER-ALL]).** All built-in modules and every discovered VST3 plug-in share the list, the filter, the tags, the groups and the sorting. While plug-ins are being scanned the browser says so and is usable. A plug-in that fails to scan is named with its reason.
 - **Name filter ([STUDIO-MODULE-BROWSER-FILTER]).** The filter has focus when the browser opens. Each typed letter narrows the list to entries whose name, maker or tags contain every typed word, in any order and any case.
 - **Tag chips ([STUDIO-MODULE-BROWSER-TAGS]).** Tags are a row of chips above the list. Click chips to turn them on and off. An entry is shown when it has every chosen tag and matches the filter. Each chip shows how many entries it would leave, and a chip that would leave none is disabled. **Clear** removes every chip and the filter text.
-- **Grouping ([STUDIO-MODULE-BROWSER-GROUP]).** Group by **Type** (the default), **Maker** or **None**. Each heading shows its count and can be collapsed. Empty groups are hidden. An entry appears once, under its first type.
+- **Grouping ([STUDIO-MODULE-BROWSER-GROUP]).** Group by **Type** (the default), **Maker** or **None**. Each heading shows its count and can be collapsed. Empty groups are hidden. Grouped by type, an entry with several types is listed under each; otherwise it is listed once.
 - **Sorting ([STUDIO-MODULE-BROWSER-SORT]).** Sort by **Name** (the default) or **Recently used**, inside each group.
 - **Rows.** A row shows the name, its tags and, for a plug-in, its maker and a VST3 mark.
 - **Adding ([STUDIO-MODULE-BROWSER-ADD]).** Click a row, or press Return on it, to add the module in view beside the selected one. It never lands on another module. Drag the row to the canvas to choose the place. The new module is selected, and one Undo removes it.
@@ -28,21 +28,22 @@ One searchable list of everything that can go in a patch. It replaces the two me
 
 #### Tags [STUDIO-MODULE-BROWSER-TAGSET]
 
-Every built-in module has one type, which is also its group, and any extra tags listed here.
+There are three broad types: **Sound source**, **Audio effect** and **Modulator**. The lines between them blur, so a module can have more than one type. It is then listed under each and found by either chip. *Output* and *Plug-in* hold only what is none of the three.
 
 | Type | Modules (extra tags) |
 | --- | --- |
-| Sound source | Sine oscillator; Wavetable oscillator; Additive partials; Phase operator (FM); Sample; Grain cloud (Grains, Stereo); Exciter (Physical); Bowed string (Physical); Waveguide string (Physical) |
-| Notes | MIDI note generator; Formula melody |
-| Filter | Low-pass filter; Loss filter (Physical); Strike position comb (Physical); Resonator (Physical); Modal bank (Physical); Allpass dispersion (Physical) |
-| Effect | Delay (Time); Fractional delay (Time); FDN reverb (Time); Waveshaper (Distortion); Frequency shifter (Pitch); FFT pitch shifter (Pitch, Spectral); Spectral processor (Spectral) |
-| Modulation | LFO modulator; ADSR envelope; Smoother |
-| Mixing | Gain; Modulated stereo gain (Stereo, Modulation); Mixer; Panner (Stereo); Mono to stereo (Stereo); Channel split (Stereo); Channel join (Stereo); Channel route (Stereo) |
+| Sound source | Sine oscillator; Wavetable oscillator; Additive partials; Sample; Grain cloud (Grains, Stereo); Exciter (Physical); Bowed string (Physical) |
+| Sound source and Modulator | Phase operator |
+| Sound source and Audio effect | Waveguide string (Physical); Resonator (Physical); Modal bank (Physical) |
+| Audio effect | Low-pass filter (Filter); Strike position comb, Loss filter, Allpass dispersion (Filter, Physical); Delay, Fractional delay (Delay); FDN reverb (Reverb); Waveshaper (Distortion); Frequency shifter (Pitch Shift); FFT pitch shifter (Pitch Shift, Spectral); Spectral processor (Spectral); Gain, Mixer (Mixing); Panner, Mono to stereo, Modulated stereo gain, Channel split, Channel join, Channel route (Mixing, Stereo) |
+| Modulator | LFO modulator; ADSR envelope; Smoother; MIDI note generator, Formula melody (Notes) |
 | Output | Audio Output; Audio Output (stereo) (Stereo) |
+
+Built-in tags use VST3's own words where it has one, so one **Reverb** chip finds both a built-in reverb and a plug-in's.
 
 #### VST3 plug-ins in the browser [STUDIO-MODULE-BROWSER-VST]
 
-Every plug-in has the **VST3** tag, and every built-in module has **Built-in**. A plug-in's type, extra tags and maker come from the plug-in itself: its VST3 sub-categories, such as `Instrument|Synth` or `Fx|Reverb`, and its vendor. `Instrument` becomes Sound source, `Fx` becomes Effect, and the remaining words become tags. Studio never guesses from the name. A plug-in that declares nothing has the type **Plug-in** and no maker.
+Every plug-in has the **VST3** tag, and every built-in module has **Built-in**. A plug-in's type, extra tags and maker come from the plug-in itself: its VST3 sub-categories, such as `Instrument|Synth` or `Fx|Reverb`, and its vendor. `Instrument` becomes Sound source, `Fx` becomes Audio effect, and the remaining words become tags. Studio never guesses from the name. A plug-in that declares nothing has the type **Plug-in** and the maker **Unknown maker**.
 
 Today the scan keeps only a plug-in's class, name and bundle (`PluginClass` in [daw.td](../../../src/studio/daw.td)), so its maker and sub-categories must be added before plug-ins can be tagged or grouped by maker. That work is Osprey only: the C++ worker does not grow.
 
