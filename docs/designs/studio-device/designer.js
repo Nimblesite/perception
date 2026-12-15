@@ -106,10 +106,7 @@ function geometry(b,o){
 }
 function paint(b,o){
  const v=values[o.macro]||0
- b.style.setProperty('--sweep',2.7*v+'deg')
- b.style.setProperty('--throw',40-v*.8+'%')
- b.style.setProperty('--amount',v+'%')
- b.firstChild.classList.toggle('on',v>0)
+ paintControl(b,v/100)
  b.querySelector('.caption').textContent=o.label
  b.querySelector('.readout').textContent=o.macro<0?'Unassigned':display(o.macro)
 }
