@@ -46,7 +46,6 @@ Verify the change through the native menu and its keyboard shortcuts, including 
 | --- | --- |
 | [Track patch](track-patch.png) | The keysL voice splits into a clean path and a modulated filter rack. A mixer rejoins them. Track gain feeds both a stereo group and a send. |
 | [Add a send from an internal port](add-send.png) | Filter rack already feeds Mixer B. Start a second cable from that outlet, choose Echo, and set its level. **Connect send** publishes the extra branch. Cancel discards the preview. |
-| [Bus routing](bus-routing.png) | All 17 tracks with their output, pan, gain and Space send. Selecting keysL traces its dry signal and reverb return into Master. Selecting Space reveals the shared effect settings. |
 | [Piano roll](piano-roll.png) | The song overview holds the two-bar viewport. The selected G♯5 starts at beat 33 on keysL. The note and its velocity stem share a selection. |
 | [Choose a destination](assign-output.png) | Change keysL’s main output while viewing its notes. Master is checked. Keys bus has focus. New stereo bus creates a group and assigns it in one edit. |
 | [Group routing](group-routing.png) | After assigning both keys tracks, the group lists both inputs. Their independent Space sends still reach the reverb return. |
@@ -77,8 +76,14 @@ The graph document composes the existing synth node and port types with the DAW 
 
 - **Timeline.** Click the note area of a lane to inspect its piano roll. Tap the track header or choose **Track patch** to open that track’s Perception Studio patch. Selecting a different track releases the old note selection. Reopening the window restores its last viewport.
 - **Track patch.** Drag from a socket or select its outlet and choose a compatible inlet in the inspector. Click a cable to reveal both endpoints. **Find** searches node names, port names and bus names across nested instances. Selecting a match reveals the rack path and fits that node. The overview and **Fit** command work across the full graph.
-- **Bus routing.** The table projects the project graph. The send-column picker selects a bus. **+ Send** chooses a source tap, destination and amount. If multiple taps on the same track reach one bus, the cell shows the send count and expands into one row per tap with its own level and source path. **Buses** opens the bus list, including groups and returns, their inputs, and their onward routes.
+- **Bus routing.** Open the same editable wiring canvas as Track Patch at project scope. Track outputs, group buses, send returns, Master and the device output have named sockets. Drag an outlet to an inlet, select a cable to see its endpoints, and use the inspector for the selected node or cable. Use the same pan, zoom, focus, keyboard and cable gestures as Patch. Follow the [Patch Controls visual design](patch-controls.png).
 - **Space to work.** Use a resizable split between arrangement and piano roll, independent track and pitch scrolling, and a collapsible inspector. The piano roll follows the highlighted time range. At narrow widths the routing inspector opens as a drawer. Keyboard selection, visible focus, socket names and line styles carry the same information as color.
+
+### Bus wiring [DAW-MIX-BUS-OUTPUT]
+
+Open Bus Routing and drag the keysL dry output to a free sum inlet on Keys bus. The preview identifies the dry cable it will replace. The existing Space send remains on its own branch with its own level. Wire Keys bus onward to Master and add keysR to another inlet. Select either cable to inspect its endpoints. An invalid drop or a refused cycle leaves the audible routing intact. Undo restores the prior route in one edit.
+
+The project graph owns these connections. Timeline’s output chooser edits the same dry cable as the canvas. Use the shared Patch renderer, hit testing and drag handling. Keep bus-specific endpoint validation and project persistence behind those shared interactions. The earlier split-table [mockup](bus-routing.png) records the previous design and has been superseded.
 
 ## Integration in the combined app [STUDIO-TIMELINE-INTEGRATION]
 
