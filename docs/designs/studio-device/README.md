@@ -8,6 +8,17 @@ Open the [interactive design](instrument.html) in a desktop browser. [Instrument
 
 Choose [Edit mappings](instrument-map.png) and select Brightness. [Learn](instrument-learn.png) waits for the next MIDI controller. Click the MIDI test input to simulate that movement, then send OSC 0.75. At 75% the squared cutoff rises to 4700 Hz while linear damping falls to 30%. Switch to Patch to check both values. The example uses simulated inputs and produces no audio.
 
+## Instrument Designer [STUDIO-INSTRUMENT-EDIT]
+
+Open [Designer](instrument.html#designer) to edit a custom screen for the same patch. The [layout editor](instrument-designer.png) puts control kinds and the selection list on the left, the playable surface in the centre and the selected control’s settings on the right.
+
+- **Place a control.** Click Knob, Slider, Toggle or Pad. Drag the new control onto the 16 px grid and resize it with the lower-right handle. Overlapping moves stop at the last valid position. Undo and Redo cover layout edits.
+- **Assign a macro.** Pick a compatible macro from the list. A disabled entry is already in use. Choosing Unassigned keeps the control visible and silent. Removing a control frees its macro and keeps the MIDI, OSC and parameter mappings intact.
+- **Label the face.** Rename Brightness to Spark. The caption changes while the OSC address and filter and room targets stay the same. Edit mappings opens the selected macro. Back to Designer returns to the draft.
+- **Try the instrument.** In [Preview](instrument-preview.png), Spark has been reassigned to Motion. Drag it to change modulation depth. Save layout opens the custom face in Instrument Mode. Device face returns to the fixed physical layout. Both use the same live amounts.
+
+The prototype saves the layout in browser storage for this example. Cancel discards layout edits. Playing the instrument changes the shared amounts immediately. The product stores faces with the patch under [STUDIO-INSTRUMENT-PATCH](../../specs/studio/patch-editor.md#macros-in-the-patch-studio-instrument-patch).
+
 ## Top panel [DEVICE-HW-CONTROLS]
 
 The front edge faces the player, with the footswitches closest and the knobs above them.

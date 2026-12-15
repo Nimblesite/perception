@@ -23,7 +23,7 @@ const initial=[
  [2,8,32,384,128,112],[2,9,176,384,128,112],[3,12,336,384,128,112],[3,13,480,384,128,112]
 ].map(([type,macro,x,y,w,h])=>({type,macro,x,y,w,h,label:names[macro]}))
 const savedKey='perception.fm-pluck.screen.v1'
-let saved=initial,items,current,preview,back,forward,resume=false
+let custom=false,saved=initial,items,current,preview,back,forward,resume=false
 try{saved=JSON.parse(localStorage.getItem(savedKey))||initial}catch{}
 const note=message=>$('#notice').textContent=message
 const snapshot=()=>structuredClone({items,current})
@@ -38,6 +38,7 @@ function travel(from,to){
  draw()
 }
 function openDesigner(){
+ $('#workbench').append(canvas)
  if(resume){resume=false;studio.showModal();draw();return}
  items=structuredClone(saved)
  current=items.length?0:-1
@@ -47,12 +48,29 @@ function openDesigner(){
  studio.showModal()
  draw()
 }
+function showFace(){
+ const show=custom&&!graph&&!editing&&!resume
+ $('#screen').hidden=editing||saved===initial
+ $('#screen').textContent=custom?'Device face':'Custom screen'
+ $('#panel').hidden=show
+ if(show){
+  $('section').append(canvas)
+  items=structuredClone(saved)
+  preview=true
+  draw()
+ }else if(!studio.open)$('#workbench').append(canvas)
+}
+$('#screen').onclick=()=>{custom=!custom;view()}
+studio.onclose=()=>{if(!studio.open)showFace()}
 function saveScreen(){
  saved=structuredClone(items)
- try{localStorage.setItem(savedKey,JSON.stringify(saved))}
- catch{studio.close();$('#hint').textContent='Screen layout saved for this session only.';return}
+ custom=true
+ editing=false
  studio.close()
- $('#hint').textContent='Screen layout saved. Open Designer → Preview to play it.'
+ view()
+ try{localStorage.setItem(savedKey,JSON.stringify(saved))}
+ catch{$('#hint').textContent='Screen layout saved for this session only.';return}
+ $('#hint').textContent='Screen layout saved. Choose Device face to return to the hardware controls.'
 }
 function compatible(type,i){
  return type<2?i<8:i>=8&&(type===2||step(i)===100)
@@ -225,6 +243,7 @@ $('#designer').onclick=openDesigner
 $('#edit').addEventListener('click',()=>{
  if(resume&&!editing)openDesigner()
 })
+showFace()
 if(location.hash==='#designer')openDesigner()
 $('#layout').onclick=()=>{preview=false;draw()}
 $('#preview').onclick=()=>{preview=true;draw()}
