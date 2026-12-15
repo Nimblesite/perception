@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# [SYNTH-GUARANTEES] Every `// @bound p in lo..hi` promise in src/synth/src holds for every call the checker can
+# [SYNTH-GUARANTEES] [DAW-OSC-SAFETY] Every `// @bound p in lo..hi` promise in src/synth/src and src/osc/src holds for every call the checker can
 # bound: inside a module an unbounded argument is refused, and a call between modules may not leave the range. The
 # judge is ospreylang's `bounded` discipline, whose interval arithmetic is proved in Lean; it is not in the registry
 # yet, so its files alone are fetched at a pinned tag, like the proof kernel. The promises and the proved calls only
@@ -42,7 +42,7 @@ request() {
 }
 
 modules=("$@")
-[ $# -gt 0 ] || modules=("$root"/src/synth/src/*.ospml)
+[ $# -gt 0 ] || modules=("$root"/src/synth/src/*.ospml "$root"/src/osc/src/*.ospml)
 for module in "${modules[@]}"; do request "$module"; done > "$work/modules.jsonl"
 "$checker" < "$work/modules.jsonl" | tee "$work/verdict"
 grep -q '^GUARANTEES .* broken=0$' "$work/verdict" || { echo "guarantees: a promise is broken" >&2; exit 1; }
