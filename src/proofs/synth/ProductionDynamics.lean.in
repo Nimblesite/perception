@@ -1,0 +1,156 @@
+namespace ProductionFft
+
+/- [SYNTH-DSP-PROOFS] [SYNTH-DYNAMICS] [DAW-MIX-BUS-EQ] Reflected production theorems for
+   DynamicsMath (limiter ceiling guard, required gain, moving-average steady state, downward
+   expansion gate, decoupled attack/release smoothing, parallel blend, program-dependent release,
+   instant time-constant guard, oversampling tap layout & MAC) and EqMath (transposed Direct
+   Form II silence equilibrium and recurrence). Zero axioms; every theorem replays in Osprey's
+   kernel across gc, arc and wasm32. -/
+
+/-- Downward expansion gate passes signals at or above `threshold` untouched, is unity at `ratio = 1`,
+    and applies slope `(ratio - 1)` below `threshold` [SYNTH-DYNAMICS]. -/
+theorem dynamicsExpansionGate (ops : Ops α) (R : RingLaws ops) (above below threshold ratio : α)
+    (geAbove : ops.atLeast above threshold = true)
+    (ltBelow : ops.atLeast below threshold = false) :
+    DynamicsMath.expansion ops above threshold ratio = ops.literal 0 ∧
+    DynamicsMath.expansion ops below threshold (ops.literal 1) = ops.literal 0 ∧
+    DynamicsMath.expansion ops below threshold ratio =
+      ops.times (ops.minus below threshold) (ops.minus ratio (ops.literal 1)) := by
+  unfold DynamicsMath.expansion
+  rw [geAbove, ltBelow]
+  refine ⟨rfl, ?_, rfl⟩
+  rw [R.subSelf, R.mulZero]
+
+/-- Decoupled attack/release detector holds equilibrium (`target = previous`), tracks instantly at
+    zero coefficient, and holds its prior state at coefficient `1` [SYNTH-DYNAMICS]. -/
+theorem dynamicsSmoothedDetector (ops : Ops α) (R : RingLaws ops) (prev target atk rel : α)
+    (eqNotLess : ops.less prev prev = false)
+    (attackBranch : ops.less target prev = true)
+    (releaseBranch : ops.less prev target = false) :
+    DynamicsMath.smoothed ops prev prev atk rel = prev ∧
+    DynamicsMath.smoothed ops prev target (ops.literal 0) rel = target ∧
+    DynamicsMath.smoothed ops target prev atk (ops.literal 0) = prev ∧
+    DynamicsMath.smoothed ops prev target (ops.literal 1) rel = prev := by
+  unfold DynamicsMath.smoothed
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · rw [eqNotLess]
+    dsimp only
+    rw [← rightDistrib R, R.addComm rel, R.addSubCancel, oneMul R]
+  · rw [attackBranch, zeroMul R, zeroAdd R, R.subZero, oneMul R]
+  · rw [releaseBranch, zeroMul R, zeroAdd R, R.subZero, oneMul R]
+  · rw [attackBranch, oneMul R, R.subSelf, zeroMul R, R.addZero]
+
+/-- Parallel compression `blended` and peak/RMS `detected` hit exact endpoints at `0` and `1` and
+    preserve equal inputs at every mix [SYNTH-DYNAMICS]. -/
+theorem dynamicsParallelBlend (ops : Ops α) (R : RingLaws ops) (a b m : α) :
+    DynamicsMath.blended ops a b (ops.literal 0) = a ∧
+    DynamicsMath.blended ops a b (ops.literal 1) = b ∧
+    DynamicsMath.blended ops a a m = a ∧
+    DynamicsMath.detected ops a b (ops.literal 0) = a ∧
+    DynamicsMath.detected ops a b (ops.literal 1) = b ∧
+    DynamicsMath.detected ops a a m = a := by
+  unfold DynamicsMath.blended DynamicsMath.detected
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+  · rw [R.mulZero, R.addZero]
+  · rw [R.mulOne, R.addComm, R.addSubCancel]
+  · rw [R.subSelf, zeroMul R, R.addZero]
+  · rw [R.mulZero, R.addZero]
+  · rw [R.mulOne, R.addComm, R.addSubCancel]
+  · rw [R.subSelf, zeroMul R, R.addZero]
+
+/-- Limiter required gain is unity when `peak <= ceiling`, and restores exact `ceiling` above it [SYNTH-DYNAMICS]. -/
+theorem dynamicsLimiterRequired (ops : Ops α) (under over ceiling : α)
+    (isUnder : ops.atMost under ceiling = true)
+    (isOver : ops.atMost over ceiling = false)
+    (mulDivCancel : ops.times over (ops.ieeeDivide ceiling over) = ceiling) :
+    DynamicsMath.required ops under ceiling = ops.literal 1 ∧
+    ops.times over (DynamicsMath.required ops over ceiling) = ceiling := by
+  unfold DynamicsMath.required
+  rw [isUnder, isOver]
+  exact ⟨rfl, mulDivCancel⟩
+
+/-- Limiter moving-average holds steady state when `entering = leaving` and takes one exact
+    window step from zero [SYNTH-DYNAMICS]. -/
+theorem dynamicsMovingAverageSteady (ops : Ops α) (R : RingLaws ops) (prev x window : α)
+    (zeroDiv : ops.ieeeDivide (ops.literal 0) window = ops.literal 0) :
+    DynamicsMath.averaged ops prev x x window = prev ∧
+    DynamicsMath.averaged ops (ops.literal 0) x (ops.literal 0) window = ops.ieeeDivide x window := by
+  unfold DynamicsMath.averaged
+  constructor
+  · rw [R.subSelf, zeroDiv, R.addZero]
+  · rw [R.subZero, zeroAdd R]
+
+/-- Limiter ceiling guard clamps samples above `+ceiling` to `+ceiling`, below `-ceiling` to
+    `-ceiling`, passes interior values untouched, and `limitedSample` at unity gain equals `ceilinged` [SYNTH-DYNAMICS]. -/
+theorem dynamicsLimiterCeilingGuard (ops : Ops α) (R : RingLaws ops) (hi lo mid ceiling : α)
+    (gtHi : ops.greater hi ceiling = true)
+    (notGtLo : ops.greater lo ceiling = false)
+    (ltLo : ops.less lo (ops.times (ops.binary64 0xbff0000000000000) ceiling) = true)
+    (notGtMid : ops.greater mid ceiling = false)
+    (notLtMid : ops.less mid (ops.times (ops.binary64 0xbff0000000000000) ceiling) = false) :
+    DynamicsMath.ceilinged ops hi ceiling = ceiling ∧
+    DynamicsMath.ceilinged ops lo ceiling = ops.times (ops.binary64 0xbff0000000000000) ceiling ∧
+    DynamicsMath.ceilinged ops mid ceiling = mid ∧
+    DynamicsMath.limitedSample ops mid (ops.literal 1) ceiling = mid := by
+  unfold DynamicsMath.limitedSample DynamicsMath.ceilinged
+  rw [R.mulOne, gtHi, notGtLo, ltLo, notGtMid, notLtMid]
+  exact ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Non-positive detector time constant yields exact instant response `0` [SYNTH-DYNAMICS]. -/
+theorem dynamicsInstantCoefficient (ops : Ops α) (seconds rate : α)
+    (nonPos : ops.atMost seconds (ops.literal 0) = true) :
+    DynamicsMath.coefficient ops seconds rate = ops.literal 0 := by
+  unfold DynamicsMath.coefficient
+  rw [nonPos]
+
+/-- Program-dependent release and lookahead hold always pick the deeper (smaller) value and are
+    idempotent on equal inputs [SYNTH-DYNAMICS]. -/
+theorem dynamicsProgrammedAndHeld (ops : Ops α) (a b : α)
+    (ltAB : ops.less a b = true)
+    (notLtBA : ops.less b a = false)
+    (notLtAA : ops.less a a = false) :
+    DynamicsMath.programmed ops a b = a ∧
+    DynamicsMath.programmed ops b a = a ∧
+    DynamicsMath.programmed ops a a = a ∧
+    DynamicsMath.held ops b a = a ∧
+    DynamicsMath.held ops a b = a := by
+  unfold DynamicsMath.programmed DynamicsMath.held DynamicsMath.lower
+  rw [ltAB, notLtBA, notLtAA]
+  exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Polyphase tap position advances by `phases` per tap index, and FIR accumulate is unchanged by
+    a zero tap or zero sample [SYNTH-DYNAMICS]. -/
+theorem dynamicsTapStepAndMac (ops : Ops α) (R : RingLaws ops) (idx phase phases sum tap sample : α) :
+    DynamicsMath.tapPosition ops (ops.plus idx (ops.literal 1)) phase phases =
+      ops.plus (DynamicsMath.tapPosition ops idx phase phases) phases ∧
+    DynamicsMath.accumulated ops sum (ops.literal 0) sample = sum ∧
+    DynamicsMath.accumulated ops sum tap (ops.literal 0) = sum := by
+  unfold DynamicsMath.tapPosition DynamicsMath.accumulated
+  refine ⟨?_, ?_, ?_⟩
+  · rw [rightDistrib R, oneMul R, R.addAssoc, R.addComm phases phase, ← R.addAssoc]
+  · rw [zeroMul R, R.addZero]
+  · rw [R.mulZero, R.addZero]
+
+/-- Transposed Direct Form II biquad preserves exact silence from zero state and satisfies the exact
+    steady-state difference equation `(b0 + b1 + b2) * x - (a1 + a2) * y` [DAW-MIX-BUS-EQ]. -/
+theorem eqTdf2SteadyState (ops : Ops α) (R : RingLaws ops) (s : Biquad α) (x y : α) :
+    EqMath.output ops s (ops.literal 0) (ops.literal 0) = ops.literal 0 ∧
+    EqMath.firstState ops s (ops.literal 0) (ops.literal 0) (ops.literal 0) = ops.literal 0 ∧
+    EqMath.secondState ops s (ops.literal 0) (ops.literal 0) = ops.literal 0 ∧
+    EqMath.output ops s x (EqMath.firstState ops s x y (EqMath.secondState ops s x y)) =
+      ops.minus (ops.times (ops.plus (ops.plus s.b0 s.b1) s.b2) x)
+        (ops.times (ops.plus s.a1 s.a2) y) := by
+  unfold EqMath.output EqMath.firstState EqMath.secondState
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · rw [R.mulZero, R.addZero]
+  · rw [R.mulZero, R.mulZero, R.subSelf, R.addZero]
+  · rw [R.mulZero, R.mulZero, R.subSelf]
+  · rw [rightDistrib R (ops.plus s.b0 s.b1) s.b2 x, rightDistrib R s.b0 s.b1 x,
+        rightDistrib R s.a1 s.a2 y, ← R.subAssoc,
+        addSubAssoc R (ops.minus (ops.times s.b1 x) (ops.times s.a1 y)),
+        R.subPlus,
+        addSubAssoc R (ops.times s.b0 x),
+        addSubAssoc R (ops.times s.b0 x),
+        ← R.addAssoc (ops.times s.b0 x)]
+
+end ProductionFft
