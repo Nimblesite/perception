@@ -124,7 +124,7 @@ Build the [module browser](../specs/studio/patch-editor.md#module-browser-studio
 PerceptionClaude4 and PerceptionAntigravity2 agreed on each of these, neither of them its designer. The [plan](../plans/studio/studio.md#agreed-designs-design-critique-decisions) has the build steps.
 
 - **CABLES: accepted.** Build the [cable canvas](studio-timeline/bus-cables-overview.png) with PerceptionClaude4's seven changes and PerceptionAntigravity2's four, all listed in the thread.
-- **CABLES, corrected by the user:** a patch has one output, so every track has **one** output jack. Rivet pulse's second jack goes. Design for **30 or more channels**: redraw with 40 tracks and 8 buses (thread SCALE).
+- **CABLES, corrected by the user:** a patch has at most one audio output, so every track has **one** audio output jack. A patch can also have a MIDI output, drawn as its own jack. Rivet pulse's second jack goes. Design for **30 or more channels**: redraw with 40 tracks and 8 buses (thread SCALE).
 - **MODULATION: accepted.** Every input is on a module's left edge and every output on its right. The depth knob sits at the destination parameter. Switches read Off and On. One value has one unit everywhere.
 - **MAPPING: accepted.** Instrument mode stays as it is, with one **Edit** button that opens the mapping beside it. Designer, Preview and *Test input* go. Clicking an unassigned control lets the user pick a parameter at once.
 - **SWITCHES: accepted.** Pills in Patch controls and on module cards, levers only on the Instrument panel.

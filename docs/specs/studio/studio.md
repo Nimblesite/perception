@@ -22,7 +22,8 @@
 These words mean exactly this in the app, the specs, the designs and the code. Never use one for another.
 
 - **Track ([DAW-TERMS-TRACK]).** A row on the Timeline, with notes. Tracks run **top to bottom**, and each track's roll runs **left to right** in time.
-- **Patch ([DAW-TERMS-PATCH]).** What makes a track's sound. **A track and a patch are one to one:** every track has exactly one patch, and every patch in a project belongs to exactly one track. The patch generates the sound on its track and sends the audio out of its one output.
+- **Patch ([DAW-TERMS-PATCH]).** What makes a track's sound. **A track and a patch are one to one:** every track has exactly one patch, and every patch in a project belongs to exactly one track. The patch generates the sound on its track and sends the audio out of its output. **A patch never has more than one audio output. It can also have one MIDI output**, which is optional and which most patches leave out ([STUDIO-PATCH-OUTPUT]).
+- **A patch is also a plug-in ([DAW-TERMS-PLUGIN]).** **The same patch works by itself as a self-contained VST3** in another DAW, with no track, bus, song or Studio around it ([STUDIO-VST](vst3-instrument.md)). So nothing in a patch may depend on the project it sits in.
 - **Channel ([DAW-TERMS-CHANNEL]).** **An audio stream.** Inside, one channel holds two signals, left and right, or more: stereo is one channel, not two. A track's output is a channel, a bus is a channel and Master is a channel.
 - **Bus ([DAW-TERMS-BUS]).** **A channel with no track.** It carries signal from one channel to another. It has no row on the Timeline, no notes and no patch. Buses are how signal is split and joined across tracks.
 
@@ -49,6 +50,7 @@ Track 1 and track 2 are joined on the first bus. Track 2 is split between two bu
 | A bus | A bus track |
 | The left and right of a channel | The two channels of a track |
 | Open the track's patch | Open one of the track's patches |
+| The patch's audio output | One of the patch's audio outputs |
 
 **Songs get big ([DAW-TERMS-SCALE]).** Expect 30 or more channels. Every page that shows tracks, buses or cables must stay readable and quick with 40 tracks and 8 buses, and work at the engine's limit of 64 tracks.
 
@@ -269,7 +271,7 @@ A bus is a channel with no track ([DAW-TERMS-BUS]). A project declares its buses
 
 Routing follows the analogy of cables. Delivery: [plan](../../plans/studio/studio.md#agreed-designs-design-critique-decisions). The app does not work this way yet.
 
-- **One jack each way.** A track has one output jack. A bus has one input and one output. Master has one input.
+- **One jack each way.** A track has one audio output jack, and a separate MIDI output jack if its patch has a MIDI output. MIDI cables only join MIDI jacks. A bus has one input and one output. Master has one input.
 - **Plug and unplug.** Drag from an output to an input to connect two channels. Pull the plug out to disconnect them.
 - **Split.** One output can feed any number of inputs, each through its own cable with its own level. A send is nothing more than this second cable: it has no form, list or dialog of its own.
 - **Join.** Cables into one input add together. The user never picks a slot.

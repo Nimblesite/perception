@@ -2,7 +2,7 @@
 
 Status: specified, not built. The [delivery plan](../../plans/studio/studio.md#perception-modular-as-a-vst3-plug-in-studio-vst) tracks the work.
 
-**Perception Modular** plays one Studio patch inside another DAW. It is a VST3 and nothing else: the same patch, the same modules and the same sound as in [Perception Studio](studio.md), with the host DAW doing the recording, arranging and mixing. [VST3 hosting](../synth/vst-hosting.md) is the opposite direction, other plug-ins inside Studio.
+**Perception Modular** plays one Studio patch inside another DAW. It is a **self-contained VST3** and nothing else ([DAW-TERMS-PLUGIN](studio.md#-critical-a-track-is-not-a-channel-daw-terms-)): the same patch, the same modules and the same sound as in [Perception Studio](studio.md), with the host DAW doing the recording, arranging and mixing. [VST3 hosting](../synth/vst-hosting.md) is the opposite direction, other plug-ins inside Studio.
 
 ```mermaid
 flowchart LR
@@ -10,6 +10,7 @@ flowchart LR
     Audio["Audio in"] --> Patch
     OSC["OSC in"] --> Patch
     Patch["One patch<br/>modules + instrument controls"] --> Out["Audio Output"]
+    Patch -. optional .-> MidiOut["MIDI Output"]
 ```
 
 ## What it has [STUDIO-VST-PORTS]
@@ -19,12 +20,14 @@ flowchart LR
 | MIDI in | One event input bus: notes, velocity, pitch bend, pressure and controllers, each at its sample offset | The patch's MIDI sources ([DAW-MIDI-PLAY]) |
 | Audio in | One stereo input bus, silent when the host connects nothing | The patch's Audio Input |
 | OSC in | No host bus. A UDP port the user turns on in the plug-in window, off by default and bound to this computer only | Instrument controls at `/instrument/<control>` ([STUDIO-INSTRUMENT-REMOTE]) |
-| Audio Output | One stereo output bus, named **Audio Output** | The patch's Audio Output ([STUDIO-PATCH-OUTPUT]) |
+| Audio Output | One stereo output bus, named **Audio Output**. Never more than one | The patch's Audio Output ([STUDIO-PATCH-OUTPUT]) |
+| MIDI out | One event output bus, only when the patch has a MIDI Output | The patch's MIDI Output ([STUDIO-PATCH-OUTPUT]) |
 
 There are no tracks, timeline, mixer, buses, sends, song file or Master. The plug-in does not know which channel of the host it is on, so no label names one.
 
 ## Behaviour
 
+- **Self-contained ([STUDIO-VST-SELF]).** The plug-in carries everything the patch needs, samples and controls included. It needs no project, no other file and no installed Studio. If the patch itself uses another VST3, that plug-in must be installed too, and one that is missing is named in the window.
 - **Same sound ([STUDIO-VST-SOUND]).** A patch, the same notes and the same control moves give the samples Studio renders for that patch, at any host block size from 1 frame to the host's declared maximum.
 - **Window ([STUDIO-VST-WINDOW]).** The window is the Patch page with its Patch and Instrument toggle ([STUDIO-INSTRUMENT-MODES]) at one fixed scale ([DAW-LAYOUT-FIXED-SCALE]). It opens in Instrument mode.
 - **Automation ([STUDIO-VST-AUTOMATION]).** The fourteen instrument controls are the plug-in's parameters, 0 to 1, with their names, values and step counts. Their parameter IDs are the panel slots, so a host's automation survives a change of patch. A turn on screen is reported to the host as a begin, perform and end edit; the host's automation, MIDI and OSC all go through the same checked edit as that turn.

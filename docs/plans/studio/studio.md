@@ -48,6 +48,7 @@ The project is one graph of cables and a patch is a subgraph of it: tracks, buse
 - [ ] A patch's audio and MIDI inputs take cables from other nodes in the project graph; a patch ends in an Audio Output routed to Master by default [DAW-MODULAR].
 - [x] No module, card or control in a patch is called Master or Scope: the cards are Gain and Audio Output [STUDIO-PATCH-OUTPUT].
 - [ ] An optional MIDI Output module carries the notes and controllers a patch generates to other nodes [STUDIO-PATCH-OUTPUT].
+- [ ] A patch refuses a second Audio Output, mono or stereo, by cable, by the module browser and on opening a project, and says why [STUDIO-PATCH-OUTPUT].
 
 ## Controls while playing [DAW-MIX-DRAG]
 
