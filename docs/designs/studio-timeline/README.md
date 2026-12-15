@@ -59,8 +59,6 @@ Verify the change through the native menu and its keyboard shortcuts, including 
 
 | Design screenshot | What to inspect |
 | --- | --- |
-| [Track patch](track-patch.png) | The keysL voice splits into a clean path and a modulated filter rack. A mixer rejoins them. Track gain feeds both a stereo group and a send. |
-| [Add a send from an internal port](add-send.png) | Filter rack already feeds Mixer B. Start a second cable from that outlet, choose Echo, and set its level. **Connect send** publishes the extra branch. Cancel discards the preview. |
 | [Piano roll](piano-roll.png) | The song overview holds the two-bar viewport. The selected G♯5 starts at beat 33 on keysL. The note and its velocity stem share a selection. |
 | [Choose a destination](assign-output.png) | Change keysL’s main output while viewing its notes. Master is checked. Keys bus has focus. New stereo bus creates a group and assigns it in one edit. |
 | [Group routing](group-routing.png) | After assigning both keys tracks, the group lists both inputs. Their independent Space sends still reach the reverb return. |
@@ -100,7 +98,7 @@ Open [the cable prototype](bus-cables.html) in a desktop browser. This is a desi
 
 | View | What to try |
 | --- | --- |
-| [Project overview](bus-cables-overview.png) | Select a track or bus to highlight all of its cables. Other connections stay visible. Rivet pulse uses a second output from its patch. The violet cable keys Undertow’s compressor. |
+| [Project overview](bus-cables-overview.png) | Select a track or bus to highlight all of its cables. Other connections stay visible. Rivet pulse’s two audio cables share one output jack. The violet cable keys Undertow’s compressor. |
 | [Connect another cable](bus-cables-connect.png) | Add Reverb and drag an existing track outlet to its input. The earlier connection remains in place. Several cables can share a jack. |
 | [Adjust a cable](bus-cables-level.png) | Select the new cable and change its level. The graph shows the level alongside other cables from that track. |
 | [Pull the plug](bus-cables-unplug.png) | Drag the selected cable’s highlighted input plug into open space to unplug. Drop it on another input to move it. Undo restores the previous connection. |
@@ -109,9 +107,9 @@ Open [the cable prototype](bus-cables.html) in a desktop browser. This is a desi
 
 **Why it belongs here.** This is the same canvas interaction as Patch, at the level of the whole project. A patch exposes Audio Output jacks on its track. The project canvas joins those jacks to other equipment. Master and each bus expose one shared audio input. A compressor key has its own socket because its signal controls the compressor.
 
-**At different sizes.** The prototype’s example selector shows one track directly connected to Master, all 19 tracks and no buses, Silt Relay’s 19 tracks and three buses, and the same graph with five buses. Fit frames the graph. Selection emphasizes a path while keeping the rest visible.
+**At different sizes.** Choose one track directly connected to Master, 19 tracks with no buses, Silt Relay with three or five buses, or the [40-track, eight-bus fixture](bus-cables-scale.png). Scroll over the track column, order by bus or find a track by name. Buses and Master stay in view, and offscreen track cables reach the track list’s edge. Gain and meters appear on each box. The optional purple MIDI output has its own jack.
 
-The project graph owns these connections. Timeline’s output chooser edits the same project as the canvas. Reuse Patch rendering, hit testing and drag handling. Unplugging affects only the held cable. A refused connection leaves the graph and audio intact. The earlier split-table [mockup](bus-routing.png) has been superseded.
+The project graph owns these connections. Timeline’s output chooser edits the same project as the canvas. Reuse Patch rendering, hit testing and drag handling. Unplugging affects only the held cable. A refused connection leaves the graph and audio intact. The earlier [split-table mockup](bus-routing.png), [track patch mockup](track-patch.png) and [send mockup](add-send.png) are superseded. The patch ends at its one Audio Output. Project-level branching joins tracks and buses on the Routing canvas.
 
 ## Integration in the combined app [STUDIO-TIMELINE-INTEGRATION]
 
