@@ -8,6 +8,8 @@ Open the [interactive design](instrument.html) in a desktop browser. [Instrument
 
 Choose [Edit mappings](instrument-map.png) and select Brightness. [Learn](instrument-learn.png) waits for the next MIDI controller. Click the MIDI test input to simulate that movement, then send OSC 0.75. At 75% the squared cutoff rises to 4700 Hz while linear damping falls to 30%. Switch to Patch to check both values. The example uses simulated inputs and produces no audio.
 
+Open the [unassigned example](instrument.html#unassigned). In Edit mappings, select [K4](instrument-assign.png) and assign Motion. The slot gains the macro’s pointer, arc, label and value. Unassigning preserves the macro and its controller bindings. Empty slots retain the full hardware detail, a neutral lever or dark lamp and a muted label. They ignore input in Play.
+
 ## Instrument Designer [STUDIO-INSTRUMENT-EDIT]
 
 Open [Designer](instrument.html#designer) to edit a custom screen for the same patch. The [layout editor](instrument-designer.png) puts control kinds and the selection list on the left, the playable surface in the centre and the selected control’s settings on the right.
