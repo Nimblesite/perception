@@ -37,7 +37,7 @@
     });
   });
 
-  // 1. Studio 3-View Screenshot Tabs
+  // 1. Studio film and screenshots
   const tabButtons = document.querySelectorAll("[data-view-tab]");
   const tabPanels = document.querySelectorAll("[data-view-panel]");
   tabButtons.forEach((btn) => {
@@ -48,6 +48,7 @@
       );
       tabPanels.forEach((p) => {
         p.hidden = p.getAttribute("data-view-panel") !== target;
+        if (p.hidden) p.querySelector("video")?.pause();
       });
     });
   });
