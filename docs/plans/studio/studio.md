@@ -291,8 +291,9 @@ Macro controls build on the synth package's `Macros`, [DAW-CONTROLS-DIAL], [DAW-
 ## Instrument face [STUDIO-INSTRUMENT-FACE]
 
 - [x] **Patch and Instrument toggle ([STUDIO-INSTRUMENT-MODES]).** The toggle on the Patch page and in detached Patch windows, with **View → Instrument Mode** in all three keymaps; journey: both windows, many sizes, no module or cable drawn in Instrument mode, no value changed by switching.
-- [x] **Default controls ([STUDIO-INSTRUMENT-DEFAULT]).** The reference panel filled from the patch's own parameters; journey: each control across its range, one undo step a turn, OSC and MIDI controller messages routed and refused.
+- [x] **Default controls ([STUDIO-INSTRUMENT-DEFAULT]).** A panel made from the patch's own parameters, as many as it has, under the track's name; journey: each control across its range, one undo step a turn, OSC and MIDI controller messages routed and refused.
 
+- [x] **Stored controls ([STUDIO-INSTRUMENT-CONTROLS]).** Each patch's own controls in its `routing`, checked on opening; hand-written for all 96 patches of the eleven songs that ship; journey: every control of every song from end to end.
 - [ ] **Model ([STUDIO-INSTRUMENT-MACRO]).** Declare the instrument in `daw.td` (controls with id, label, kind, position, size; macro targets with node, parameter, range, curve; MIDI and OSC bindings), generate the code, store it with the patch in the project file; journey: save, reopen, compare every field; a deleted module removes its targets with a notice; a second macro on one parameter is refused with the reason.
 - [ ] **Views and modes ([STUDIO-INSTRUMENT-MODES]).** Patch view and Instrument view on one track patch; Play and Edit mode commands with keys in all three keymaps; switching renders identical Master PCM.
 - [ ] **Play mode ([STUDIO-INSTRUMENT-PLAY]).** Only controls drawn; a turn moves every target through `Macros` as one undo step; journey: turn each control across its range, assert each target's value and the rendered Master audio change (cutoff from attenuation), undo restores them.

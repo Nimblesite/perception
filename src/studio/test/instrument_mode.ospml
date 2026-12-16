@@ -14,6 +14,12 @@ amountIn (graph, control) = synth::Macros::amount (graph, control.macro)
 
 close (actual, wanted) = expect (abs (actual - wanted) < 0.000001, true)
 
+// `control` stands at `wanted`, named with what it read when it doesn't.
+standsAt (graph, control, wanted, sent) =
+    actual = amountIn (graph, control)
+    near = abs (actual - wanted) < 0.000001
+    expect (ui::Pick::either (near, "", "${control.macro.name} reads ${actual}, not ${wanted}, after ${sent}"), "")
+
 // The amount a control rests at after being sent `amount`: one with places takes the nearest.
 restingAt (control, amount) = match control.steps < 2
     true => amount
@@ -26,17 +32,17 @@ controlPlayed (graph, control) =
     cc = listGet synth::Instruments::controllers control.slot ?: -1
     others = filterList (controlsOf graph, \c => c.slot != control.slot)
     forEachList (playedAmounts, \amount => succeeds (synth::Instruments::moved (graph, control, amount), \next =>
-        close (amountIn (next, control), restingAt (control, amount))
-        forEachList (others, \other => close (amountIn (next, other), amountIn (graph, other)))
+        standsAt (next, control, restingAt (control, amount), "its own ${amount}")
+        forEachList (others, \other => standsAt (next, other, amountIn (graph, other), "${control.macro.name} went to ${amount}"))
         gives (synth::Instruments::addressed (controlsOf graph, graph, synth::Instruments::slug control.macro.name, amount), next)))
-    forEachList ([0, 1, 64, 127], \value => succeeds (synth::Instruments::controlled (controlsOf graph, graph, cc, value), \next => close (amountIn (next, control), restingAt (control, floatDiv (toFloat value, 127.0)))))
+    // Only the device panel's own slots answer a controller before one is learned.
+    forEachList (ui::Pick::either (control.slot < 14, [0, 1, 64, 127], []), \value => succeeds (synth::Instruments::controlled (controlsOf graph, graph, cc, value), \next => standsAt (next, control, restingAt (control, floatDiv (toFloat value, 127.0)), "MIDI ${value}")))
     forEachList ([-0.000001, 1.000001, 50.0], \amount => failsWith (synth::Instruments::moved (graph, control, amount), "An instrument control is 0 to 1."))
-    forEachList ([-1, 128], \value => failsWith (synth::Instruments::controlled (controlsOf graph, graph, cc, value), "A MIDI controller value is 0 to 127."))
+    forEachList ([-1, 128], \value => failsWith (synth::Instruments::controlled (controlsOf graph, graph, cc, value), ui::Pick::either (control.slot < 14, "A MIDI controller value is 0 to 127.", "No instrument control answers MIDI controller -1.")))
 
 // No two controls share a slot, a name or an OSC address, and each has one target.
 controlsDistinct graph =
     all = controlsOf graph
-    expect (length all <= 14, true)
     forEachList ([\c => "${c.slot}", \c => c.macro.name, \c => synth::Instruments::slug c.macro.name], \field => forEachList (all, \c => countOf (filterList (all, \other => field other == field c), 1)))
     forEachList (all, \c => countOf (c.macro.targets, 1))
 
@@ -49,6 +55,10 @@ graphPlayed graph =
 instrumentShapes d = (sceneSketch (d, synth::Surface)).sketchShapes
 
 wordsDrawn (shapes, words) = topOf (shapes, words) >= 0.0
+
+seatOf (editor, slot) = match ui::Lists::find ((synth::InstrumentFace::panel editor).seats, \seat => seat.control.slot == slot)
+    Error _ => { x = -1.0, y = -1.0 }
+    Success seat => { x = seat.x, y = seat.y }
 
 knobOf graph = ui::Lists::find (controlsOf graph, \c => c.slot == 0)
 
@@ -64,8 +74,9 @@ switchedOver (d) =
     alike (after.graph, before.graph)
     expect ([after.revision, after.selected], [before.revision, before.selected])
     shapes = instrumentShapes shown
-    expect (wordsDrawn (shapes, "S"), true)
-    forEachList (["Audio Output", "Master", "Scope", "Oscillator"], \words => expect (wordsDrawn (shapes, words), false))
+    // [STUDIO-INSTRUMENT-PLAY] The panel is headed by the instrument's own name, and nothing on it is a dummy.
+    expect (wordsDrawn (shapes, "New patch"), true)
+    forEachList (["STUDIO", "S", "Unassigned", "Audio Output", "Master", "Scope", "Oscillator"], \words => expect (wordsDrawn (shapes, words), false))
     forEachList (controlsOf after.graph, \c =>
         offeredIn (shown, c.macro.name, true)
         expect (wordsDrawn (shapes, c.macro.name), true))
@@ -75,7 +86,7 @@ switchedOver (d) =
 // A whole drag of the first knob is one step of undo, moves the module's own parameter, and Shift turns it finely.
 knobTurned (shown) = succeeds (knobOf (Drive::holding shown).graph, \knob =>
     before = amountIn ((Drive::holding shown).graph, knob)
-    at = synth::InstrumentFace::centre (Drive::holding shown, knob.slot)
+    at = seatOf (Drive::holding shown, knob.slot)
     lift = ui::Pick::either (before > 0.5, -40.0, 40.0)
     turned = draggedUp (shown, at.x, at.y, lift)
     after = Drive::holding turned
@@ -119,15 +130,54 @@ toggleKept (editor, w) =
         expect (a.accessTop < 66.0, w >= 806.0)
         expect (w < 806.0 || a.accessLeft > 701.0 && a.accessLeft + a.accessWidth <= ui::Pick::either (w < 943.0, w, 943.0), true))
 
-// At every window size the panel keeps its size, stays clear of the header and is centred.
+// The controls in view are under the name and inside the edges, no two share a place, and those out of view are counted.
+panelKept editor =
+    face = synth::InstrumentFace::panel editor
+    expect (satAdd (satAdd face.above face.under) (length face.seats), length (synth::InstrumentFace::controls editor))
+    expect (length face.seats > 0, true)
+    forEachList (face.seats, \seat =>
+        expect ([seat.x - 44.0 > face.left, seat.x + 44.0 < face.left + face.wide, seat.y - 26.0 > face.top + 60.0, seat.y + 60.0 < face.top + face.tall], [true, true, true, true])
+        countOf (filterList (face.seats, \other => abs (other.x - seat.x) < 88.0 && abs (other.y - seat.y) < 44.0), 1))
+    face
+
+controlsSeen d = mapList ((synth::InstrumentFace::panel (Drive::holding d)).seats, \seat => seat.control.macro.name)
+
+// Pressing `label` until it is no longer there, with the names of the controls that came into view.
+scrolledOut (d, label, seen) =
+    face = panelKept (Drive::holding d)
+    more = ui::Pick::either (label == synth::InstrumentFace::downLabel, face.under, face.above) > 0
+    offeredIn (d, label, more)
+    match more
+        false => { last = d, seen = listConcat seen (controlsSeen d) }
+        true =>
+            next = studioTap (d, label)
+            alike ((Drive::holding next).graph, (Drive::holding d).graph)
+            scrolledOut (next, label, listConcat seen (controlsSeen d))
+
+// [DAW-LAYOUT-FIXED-SCALE] A panel too tall for the window scrolls: every control comes into view, at full size.
+allReached d =
+    all = mapList (synth::InstrumentFace::controls (Drive::holding d), \c => c.macro.name)
+    down = scrolledOut (d, synth::InstrumentFace::downLabel, [])
+    forEachList (all, \name => expect ({ name = name, reached = listContains down.seen name }, { name = name, reached = true }))
+    up = scrolledOut (down.last, synth::InstrumentFace::upLabel, [])
+    forEachList (all, \name => expect ({ name = name, reached = listContains up.seen name }, { name = name, reached = true }))
+    expect ((synth::InstrumentFace::panel (Drive::holding up.last)).first, 0)
+
+// One module of every kind after another: the panel takes on each one's controls.
+panelGrows (d, kinds) = foldList (kinds, d, \(at, kind) =>
+    before = length (synth::InstrumentFace::controls (Drive::holding at))
+    next = component (at, kind)
+    expect ((panelKept (Drive::holding next)).above, 0)
+    expect (length (synth::InstrumentFace::controls (Drive::holding next)) >= before, true)
+    next)
+
+// At every window size the panel stays clear of the header and is centred.
 panelSized (d, w, h) =
     sized = regionViewed (d, synth::Surface, w, h)
     editor = Drive::holding sized
-    one = synth::InstrumentFace::centre (editor, 0)
-    four = synth::InstrumentFace::centre (editor, 3)
-    close (four.x - one.x, floatDiv (101.2 * 812.0, 145.2))
-    expect (one.y > 66.0 + 47.0, true)
-    expect (abs ((one.x + four.x) / 2.0 - w / 2.0) < 1.0, true)
+    face = panelKept editor
+    expect (face.top > 66.0, true)
+    expect (abs (face.left + face.wide / 2.0 - w / 2.0) < 1.0, true)
     expect ((sceneSketch (sized, synth::Surface)).sketchZoom, -1.0)
     toggleKept (editor, w)
     sized
@@ -154,7 +204,7 @@ controlled stored =
 
 // [STUDIO-INSTRUMENT-MACRO] Stored controls come back exactly, and one the panel could not show or turn refuses the project.
 controlsStored () =
-    many = [onGain (0, "Loud", 0), onGain (7, "Stepped", 5), onGain (8, "Mute", 2), onGain (10, "Level", 3), onGain (13, "Kill", 2)]
+    many = [onGain (0, "Loud", 0), onGain (7, "Stepped", 5), onGain (8, "Mute", 2), onGain (10, "Level", 3), onGain (13, "Kill", 2), onGain (14, "More", 0), onGain (15, "Most", 2), onGain (255, "Last", 3)]
     forEachList ([[], [onGain (3, "Loud", 0)], many], \stored => succeeds (reopened (controlled stored), \song =>
         alike (song, controlled stored)
         succeeds (daw::TrackPatches::picked (song, 0), \graph =>
@@ -163,20 +213,57 @@ controlsStored () =
             // With the module they turn gone, the patch suggests its own controls again.
             bare = graph(nodes = filterList (graph.nodes, \n => n.identity != 2))
             alike (synth::Instruments::controls (synth::Instruments::stored (song, 0), bare), controlsOf bare))))
-    needs = "keys: An instrument control needs a slot of 0 to 13, a label and 1 to 32 targets."
-    forEachList ([onGain (-1, "Loud", 0), onGain (14, "Loud", 0), onGain (0, "", 0), aimedAt (0, "Loud", 0, [])], \bad => failsWith (reopened (controlled [bad]), needs))
-    forEachList ([onGain (0, "Odd", 1), onGain (0, "Odd", -2), onGain (0, "Odd", 129), onGain (8, "Odd", 0), onGain (9, "Odd", 3), onGain (10, "Odd", 2), onGain (12, "Odd", 1)], \bad => failsWith (reopened (controlled [bad]), "keys: The instrument control \"Odd\" has the wrong number of steps for its slot."))
+    needs = "keys: An instrument control needs a slot of 0 to 255, a label and 1 to 32 targets."
+    forEachList ([onGain (-1, "Loud", 0), onGain (256, "Loud", 0), onGain (0, "", 0), aimedAt (0, "Loud", 0, [])], \bad => failsWith (reopened (controlled [bad]), needs))
+    forEachList ([onGain (0, "Odd", 1), onGain (0, "Odd", -2), onGain (0, "Odd", 129), onGain (8, "Odd", 0), onGain (9, "Odd", 3), onGain (10, "Odd", 2), onGain (12, "Odd", 1), onGain (14, "Odd", 1), onGain (255, "Odd", 129)], \bad => failsWith (reopened (controlled [bad]), "keys: The instrument control \"Odd\" has the wrong number of steps for its slot."))
     forEachList ([[onGain (0, "Loud", 0), onGain (0, "Soft", 0)], [onGain (0, "Loud", 0), onGain (1, "Loud", 0)]], \twins => failsWith (reopened (controlled twins), "keys: Two instrument controls share a slot or a label."))
     aim = daw::ControlTarget(identity = 2, key = "gain", low = 0.0, high = 1.0, curve = 1.0)
     forEachList ([aim(key = ""), aim(curve = 0.0), aim(curve = 4.1)], \bad => failsWith (reopened (controlled [aimedAt (0, "Loud", 0, [bad])]), "keys: An instrument control's target needs a module, a parameter, a low and a high value and a curve of 0.25 to 4."))
     encoded (controlled [], \text => forEachList (["null", "{}", "3"], \bad => failsWith (daw::SongFiles::decode (replace text "\"controls\":[]" "\"controls\":${bad}" ?: ""), "keys: A patch's instrument controls must be a list.")))
 
+// A stored control turns every target it names, from end to end, and leaves the patch's other controls where they were.
+shippedTurns (graph, all, control, stored) =
+    expect ([length control.macro.targets, control.slot, control.steps], [length stored.targets, stored.slot, stored.steps])
+    expect (control.macro.name, stored.label)
+    others = filterList (all, \c => c.slot != control.slot)
+    forEachList ([0.0, 0.5, 1.0], \amount => succeeds (synth::Instruments::moved (graph, control, amount), \next =>
+        // A parameter counted in whole frames lands on the nearest one.
+        actual = amountIn (next, control)
+        near = abs (actual - restingAt (control, amount)) < 0.02
+        expect (ui::Pick::either (near, "", "${control.macro.name} reads ${actual} after ${amount}"), "")
+        forEachList (others, \other => standsAt (next, other, amountIn (graph, other), "${control.macro.name} went to ${amount}"))))
+
+shippedPanel (song, index) = match listGet song.tracks index
+    Error _ => expect ("no track ${index}", "")
+    Success track => match track.instrument
+        daw::PatchInstrument routing => succeeds (daw::TrackPatches::picked (song, index), \graph =>
+            shown = synth::Instruments::controls (routing.controls, graph)
+            expect ({ patch = track.name, stored = length routing.controls > 0, shown = length shown }, { patch = track.name, stored = true, shown = length routing.controls })
+            forEachList (routing.controls, \stored => succeeds (ui::Lists::find (shown, \c => c.slot == stored.slot), \control => shippedTurns (graph, shown, control, stored))))
+        _ => expect (length (synth::Instruments::stored (song, index)), 0)
+
+panelNames song = filterList (mapList (song.tracks, \track => join (mapList ((daw::TrackPatches::routing track.instrument).controls, \c => c.label)) "|"), \names => names != "")
+
+// [DAW-PROJECT-PATCH] Every patch of every song that ships stores its own controls, no two panels in a song are alike,
+// and each control turns what the project says it turns.
+shippedControls () = forEachList (["airlock-09", "chatmusician/chatmusician-air-reel", "chatmusician/chatmusician-reel", "codex-version", "codex-version2", "elise-motif", "elise-unbound", "feral-circuits", "phosphor-drift", "silt-relay", "violet-static"], \name =>
+    use source <- succeeds (readFile (signalflow::App::fromRepository "src/studio/tracks/${name}.json"))
+    use song <- decoded source
+    names = panelNames song
+    expect (length names > 0, true)
+    forEachList (names, \panel => countOf (filterList (names, \other => other == panel), 1))
+    forEachList (toList (range (0, length song.tracks)), \index => shippedPanel (song, index)))
+
 instrumentModeJourney () =
     controlsStored ()
+    shippedControls ()
     opened = editorLaunched []
     graphPlayed (Drive::holding opened).graph
     forEachList (synth::EditorState::pickerKinds (), \kind => graphPlayed (Drive::holding (component (opened, kind))).graph)
     instrumentOsc ()
+    grown = studioTap (panelGrows (opened, synth::EditorState::pickerKinds ()), instrumentToggle ())
+    expect (length (controlsOf (Drive::holding grown).graph) > 40, true)
+    forEachList ([{ w = 400.0, h = 300.0 }, { w = 826.0, h = 756.0 }, { w = 1152.0, h = 756.0 }, { w = 1440.0, h = 940.0 }, { w = 2560.0, h = 1440.0 }], \at => allReached (regionViewed (grown, synth::Surface, at.w, at.h)))
     shown = switchedOver opened
     knobTurned shown
     large = panelSized (panelSized (panelSized (panelSized (shown, 826.0, 756.0), 1152.0, 756.0), 1440.0, 940.0), 2560.0, 1440.0)

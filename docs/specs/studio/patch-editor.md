@@ -63,20 +63,54 @@ Connect its stereo output to **Audio Output (stereo)**, or through **Modulated s
 
 ## Instrument builder [STUDIO-INSTRUMENT]
 
-Status: Play mode is built on the reference device's panel, with controls chosen by default ([STUDIO-INSTRUMENT-DEFAULT]). Edit mode, stored macros, MIDI learn and other faces are specified, not built. The [instrument builder plan](../../plans/studio/studio.md#instrument-face-studio-instrument-face) tracks delivery. The [desktop designs](../../designs/studio-device/README.md) show Play, Designer, Edit mappings and MIDI learn.
+Status: Play mode is built, with a panel made from the controls each patch stores ([STUDIO-INSTRUMENT-CONTROLS]), or from its own parameters when it stores none ([STUDIO-INSTRUMENT-DEFAULT]). Edit mode, MIDI learn and other faces are specified, not built. The [instrument builder plan](../../plans/studio/studio.md#instrument-face-studio-instrument-face) tracks delivery. The [desktop designs](../../designs/studio-device/README.md) show Play, Designer, Edit mappings and MIDI learn.
 
 This contract belongs to [Perception Studio](studio.md): an instrument is stored in the project file and played through the project graph ([DAW-GRAPH-OUTPUT]).
 
 An instrument is a patch with a performer's face on it. The patch keeps its modules and cables; the instrument hides them and shows only the controls the user chose. A knob, slider, toggle or pad binds to a **macro**. A macro sets the base values of one or more module parameters. For example, Brightness opens a filter and reduces room damping. Changing the control’s label or removing it leaves its macro, MIDI and OSC bindings, and target parameters intact. The instrument is stored with its patch in the project file ([DAW-PROJECT-PATCH]), so reopening the project restores the same face.
 
 - **Two modes ([STUDIO-INSTRUMENT-MODES]).** A patch has a Patch view (the canvas) and an Instrument view. The Instrument view is in Play mode or Edit mode, switched by a command with a shortcut in every keymap ([DAW-KEYS]). Switching views or modes never changes a value or the sound. The **Patch | Instrument** toggle sits above the patch on the Patch page and in every detached Patch window, and **View → Instrument Mode** (Cmd+E) does the same.
-- **Play mode ([STUDIO-INSTRUMENT-PLAY]).** Only the instrument's controls are shown; no module, cable or socket is visible. Turning a control moves its macro as one undoable edit ([DAW-CONTROLS], [DAW-HUMAN]), and the patch is heard through Master as always ([DAW-GRAPH-OUTPUT]). Notes from the MIDI keyboard play the instrument as they play the track ([DAW-MIDI-PLAY]).
-- **Default controls ([STUDIO-INSTRUMENT-DEFAULT]).** A patch with no stored instrument is playable at once. Its own automatable parameters fill the reference panel: up to eight continuous ones on the knobs, what a player reaches for first (cutoff, resonance, drive, decay) ahead of the rest; on/off parameters on the two-way toggles and then the footswitches; three-way choices on the three-way toggles. Each default control binds to a macro with one target over its full range, and a wide positive range such as a cutoff is curved. Pitch, seeds and frame counts stay on their modules. An empty slot is drawn as Unassigned. The position of a default control is read back from its target, so it always agrees with the module's dial and nothing extra is stored.
+- **Play mode ([STUDIO-INSTRUMENT-PLAY]).** The panel is headed by the track's name and holds only the instrument's own controls, however many there are: one knob for a one-knob patch, every one of 40 for a big one. No empty place, module, cable or socket is drawn. Knobs come first, then toggles, then footswitches, in centred rows. The panel is as large as its controls need, and a control is one size at every window size ([DAW-LAYOUT-FIXED-SCALE]). When four across is too tall for the window, the panel takes more columns, then the kinds share rows, and what still doesn't fit scrolls a row at a time by the cues at the top and foot, which count the controls out of view. Turning a control moves its macro as one undoable edit ([DAW-CONTROLS], [DAW-HUMAN]), and the patch is heard through Master as always ([DAW-GRAPH-OUTPUT]). Notes from the MIDI keyboard play the instrument as they play the track ([DAW-MIDI-PLAY]).
+- **Stored controls ([STUDIO-INSTRUMENT-CONTROLS]).** Every patch carries its own control configuration in the project file, described under [Stored controls](#stored-controls-studio-instrument-controls). How many controls there are, what they are called and what they turn is the patch's decision, never the panel's.
+- **Default controls ([STUDIO-INSTRUMENT-DEFAULT]).** A patch with no stored instrument is playable at once. Each of its own automatable parameters gets a control, with no limit on how many: a knob for a continuous one, what a player reaches for first (cutoff, resonance, drive, decay) ahead of the rest; a two-way toggle or a footswitch for an on/off one; a three-way toggle for a three-way choice. Slots 0 to 13 are the reference device's, and more controls carry on from 14. Each default control binds to a macro with one target over its full range, and a wide positive range such as a cutoff is curved. Pitch, seeds and frame counts stay on their modules. The position of a default control is read back from its target, so it always agrees with the module's dial and nothing extra is stored.
 - **Edit mode ([STUDIO-INSTRUMENT-EDIT]).** The user adds a control from the list of control kinds, then moves it by dragging, resizes it by its handles and places it anywhere on the instrument's face, snapping to the Perception spacing grid. They rename its label, choose its kind and delete it. Controls keep their size when the window resizes ([DAW-LAYOUT-FIXED-SCALE]). Each change is one undo step.
 - **Macro mappings ([STUDIO-INSTRUMENT-MACRO]).** Edit mappings lists each target of the selected macro and its range and curve. A reversed range is valid. Each parameter has at most one macro setting its base value. It can also receive multiple control signals. A target whose module is deleted from the patch is removed from the macro with a notice naming it; a macro left without targets is shown as unmapped, never silently dropped. Mappings use the synth package's `Macros` (declared ranges, curves, smoothing), so a macro moves exactly the values a dial on the module would.
 - **Modulator modules ([STUDIO-INSTRUMENT-MODULATION]).** In [Patch](../../designs/studio-device/instrument-graph.png), modules of class Modulator emit control signals. An LFO generates a waveform, an ADSR responds to a note gate and an envelope follower converts audio to a control signal. A user connects the module’s control outlet to a parameter and sets the cable’s signed depth. The parameter inspector shows the base, each contribution and the result. Sum the contributions with the base and clamp once to the parameter’s declared range under [SYNTH-GRAPH-MODULATION](../synth/graph.md#routed-modulation-synth-graph-modulation). Removing a control cable leaves the macro mapping intact.
-- **MIDI and OSC control ([STUDIO-INSTRUMENT-REMOTE]).** Each control can be bound to a MIDI controller by moving it while the control is in learn ([DAW-MIDI-LEARN]), and has an OSC address `/track/<n>/instrument/<control>` ([DAW-OSC-ADDRESS]) so a phone surface such as TouchOSC drives it. Bindings are stored with the instrument. A remote change goes through the same checked edit as a turn on screen ([DAW-OSC-CHECK]), and the control on screen follows it; changed values are sent back to subscribed OSC peers ([DAW-OSC-FEEDBACK]). Both take a control from 0 to 1: OSC as one float, MIDI as a controller value over 127. Until learn is built, the knobs answer controllers 74, 71, 73, 72, 12, 1, 13 and 91, the toggles 20 to 23 and the footswitches 64 and 66. The routing and its refusals are built and tested; no message arrives from outside yet, because Osprey has no UDP sockets ([osprey#461](https://github.com/Nimblesite/osprey/issues/461)) and the host delivers no MIDI input.
+- **MIDI and OSC control ([STUDIO-INSTRUMENT-REMOTE]).** Each control can be bound to a MIDI controller by moving it while the control is in learn ([DAW-MIDI-LEARN]), and has an OSC address `/track/<n>/instrument/<control>` ([DAW-OSC-ADDRESS]) so a phone surface such as TouchOSC drives it. Bindings are stored with the instrument. A remote change goes through the same checked edit as a turn on screen ([DAW-OSC-CHECK]), and the control on screen follows it; changed values are sent back to subscribed OSC peers ([DAW-OSC-FEEDBACK]). Both take a control from 0 to 1: OSC as one float, MIDI as a controller value over 127. Until learn is built, the knobs answer controllers 74, 71, 73, 72, 12, 1, 13 and 91, the toggles 20 to 23 and the footswitches 64 and 66; controls past those wait for learn. The routing and its refusals are built and tested; no message arrives from outside yet, because Osprey has no UDP sockets ([osprey#461](https://github.com/Nimblesite/osprey/issues/461)) and the host delivers no MIDI input.
 - **Accessible ([DAW-ACCESS]).** Every instrument control reports its user-given name, value, range and kind, takes keyboard focus in its layout order and steps by arrow keys.
+
+### Stored controls [STUDIO-INSTRUMENT-CONTROLS]
+
+Each patch has its own JSON configuration: which control drives which macro, and which module parameters that macro moves. It is the `controls` list of the patch's `routing` in the project file ([DAW-PROJECT-PATCH]), declared as `PatchControl` and `ControlTarget` in `src/studio/daw.td`. This is one knob and one toggle of *Subduction* in `feral-circuits.json`:
+
+```json
+"routing": {
+  "nodes": [], "cables": [], "modulations": [],
+  "controls": [
+    {"slot": 1, "label": "Growl", "steps": 0, "targets": [
+      {"identity": 2, "key": "depth", "low": 0.0, "high": 1.0, "curve": 1.4},
+      {"identity": 2, "key": "feedback", "low": 0.05, "high": 0.5, "curve": 1.0}
+    ]},
+    {"slot": 8, "label": "Smooth", "steps": 2, "targets": [
+      {"identity": 3, "key": "antialias", "low": 0.0, "high": 1.0, "curve": 1.0}
+    ]}
+  ]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `slot` | The control's place, 0 to 255, used once in a patch. 0–7 are knobs, 8–9 two-way toggles, 10–11 three-way toggles and 12–13 footswitches, matching the reference device. 14 and up hold any kind |
+| `label` | The macro's name, shown on the panel and used in its OSC address. Used once in a patch |
+| `steps` | 0 for a free turn, or the number of places the control has, 2 to 128 |
+| `targets` | The 1 to 32 parameters the macro moves together |
+| `identity`, `key` | The module in this patch and its parameter |
+| `low`, `high` | The parameter's value with the control fully down and fully up. `low` above `high` reverses it |
+| `curve` | 0.25 to 4. Above 1 gives the low end more of the turn |
+
+- A configuration that breaks these rules refuses the project with the reason.
+- **Every patch in a song that ships stores its own controls**, named for what they do to that sound, and no two patches in a song share a panel. A test loads every song, turns every control from end to end and checks each target.
+- Storing controls never changes the sound. Only turning one does.
 
 ### Macros in the patch [STUDIO-INSTRUMENT-PATCH]
 

@@ -1,5 +1,5 @@
-// [STUDIO-INSTRUMENT-MODES] [STUDIO-INSTRUMENT-PLAY] The patch played as an instrument, drawn as the design draws it
-// (docs/designs/studio-device/instrument.html): the device's panel at 5.592 points a millimetre, and no module or cable.
+// [STUDIO-INSTRUMENT-MODES] [STUDIO-INSTRUMENT-PLAY] The patch played as an instrument: a panel with its name and its own
+// controls, drawn in the design's materials (docs/designs/studio-device/instrument.html), and no module or cable.
 namespace synth
 
 import ui::Scenes
@@ -69,31 +69,101 @@ module InstrumentFace
             Success a => Success(value = a.accessLabel == instrumentMode)
 
     (** [STUDIO-INSTRUMENT-MODES] The editor in the other mode. Only the view changes: no value, cable or sound does. *)
-    export switched (editor, shown) = editor(instrumentShown = shown, dialEntry = "", outputEdit = OutputClosed, message = ui::Pick::either (shown, hint (), ""))
+    export switched (editor, shown) = editor(instrumentShown = shown, panelTop = 0, dialEntry = "", outputEdit = OutputClosed, message = ui::Pick::either (shown, hint (), ""))
 
     hint () = "Drag up or down to turn a knob. Hold Shift for fine control."
 
-    faceTall = 677.78
+    // The footer is left out of a window too short for it and a panel of three rows.
+    footTall editor = ui::Pick::either (height editor >= headTall editor + 726.0, 40.0, 0.0)
 
-    // The footer is left out of a window too short for it and the whole panel: the panel never shrinks.
-    footTall editor = ui::Pick::either (height editor >= headTall editor + faceTall + 48.0, 40.0, 0.0)
+    // How far apart two controls in a row are at full size.
+    pitch = 188.65
 
-    // Where the panel's top left corner is: centred below the header, a little above the middle.
-    corner editor = { x = round ((width editor - 812.0) / 2.0), y = headTall editor + FitMath::clip ((height editor - headTall editor - footTall editor - faceTall) / 2.0 - 4.0, 1.0, 100000.0) }
+    // The rows of one kind of control, `columns` at most in each and as even as they go. `tall` is a row's height and
+    // `middle` how far down it the controls' centres are.
+    rowsOf (found, columns, tall, middle) =
+        count = toFloat (length found)
+        rows = ceil (floatDiv (count, toFloat columns))
+        each = floatToInt (ceil (floatDiv (count, FitMath::clip (rows, 1.0, count + 1.0)))) ?: 1
+        mapList (toList (range (0, floatToInt rows ?: 0)), \row => { held = ui::Lists::slice (found, satMul row each, satMul (satAdd row 1) each), tall = tall, middle = middle })
 
-    // The panel is 145.2 mm of the device drawn 812 points wide.
-    millimetres value = floatDiv (value * 812.0, 145.2)
+    // The knobs, then the toggles, then the footswitches.
+    rowed (all, columns) = ui::Lists::flatten [rowsOf (filterList (all, Instruments::knobbed), columns, 134.2, 67.0), rowsOf (filterList (all, Instruments::levered), columns, 113.0, 56.0), rowsOf (filterList (all, Instruments::footed), columns, 180.0, 100.0)]
 
-    (** The centre of a slot's control on the panel, as docs/designs/studio-device/enclosure.svg places it. *)
-    export centre (editor, slot) =
-        at = corner editor
-        x = match slot >= 12
-            true => ui::Pick::either (slot == 12, 42.0, 103.2)
-            false => listGet [22.0, 55.7, 89.5, 123.2] (slot % 4) ?: 22.0
-        y = listGet [27.2, 51.2, 73.2, 101.2] (intDiv slot 4) ?: 27.2
-        { x = at.x + millimetres x, y = at.y + millimetres y }
+    nameOf editor = match listGet editor.song.tracks (trackOf editor)
+        Error _ => "New patch"
+        Success track => track.name
 
-    slots = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+    larger (a, b) = ui::Pick::either (a > b, a, b)
+
+    tallOf rows = foldList (rows, 117.0, \(sum, row) => sum + row.tall)
+
+    // Every control in the same rows, when a row for each kind is too tall for the window.
+    mixed (all, columns) = match ui::Lists::any (all, Instruments::footed)
+        true => rowsOf (all, columns, 180.0, 100.0)
+        false => rowsOf (all, columns, 134.2, 67.0)
+
+    // How tall a panel the window has room for.
+    roomOf editor = height editor - headTall editor - footTall editor - 6.0
+
+    // [DAW-LAYOUT-FIXED-SCALE] A control is one size in every window. Four across if the panel fits; or more, up to
+    // what the window is wide enough for; or the kinds together. What still doesn't fit scrolls.
+    arranged (editor, all) =
+        most = floatToInt (FitMath::clip (floor (floatDiv (width editor - 67.4, pitch)), 1.0, 8.0)) ?: 4
+        counts = match filterList ([4, 5, 6, 7, 8], \count => count <= most)
+            [] => [most]
+            some => some
+        tried = listConcat (mapList (counts, \count => rowed (all, count))) (mapList (counts, \count => mixed (all, count)))
+        ui::Lists::find (tried, \rows => tallOf rows <= roomOf editor) ?: mixed (all, most)
+
+    // How many rows from the first fit in `room`.
+    fitting (rows, room) = match rows
+        [] => 0
+        [row, ...below] => ui::Pick::either (1.0 * row.tall <= room, satAdd 1 (fitting (below, room - 1.0 * row.tall)), 0)
+
+    atLeastOne count = ui::Pick::either (count < 1, 1, count)
+
+    // Where the `index`th of `count` controls in a row is, across.
+    across (middle, index, count) = middle + (toFloat index - toFloat (satSub count 1) / 2.0) * pitch
+
+    // Each control of a row and where its centre is, then the rows below it.
+    seatedFrom (rows, middle, top) = match rows
+        [] => []
+        [row, ...below] => listConcat (Sequences::mapIndexed (row.held, \(index, control) => { control = control, x = across (middle, index, length row.held), y = top + 1.0 * row.middle })) (seatedFrom (below, middle, top + 1.0 * row.tall))
+
+    heldIn rows = foldList (rows, 0, \(sum, row) => satAdd sum (length row.held))
+
+    (** [STUDIO-INSTRUMENT-PLAY] The panel for the patch on screen: as large as its own controls need, centred below the
+        header, with each control in view and its centre, the first row in view and how many controls are out of view. *)
+    export panel editor =
+        rows = arranged (editor, controls editor)
+        room = roomOf editor - 117.0
+        last = satSub (length rows) (atLeastOne (fitting (listReverse rows, room)))
+        first = ui::Pick::either (editor.panelTop < last, editor.panelTop, ui::Pick::either (last > 0, last, 0))
+        below = ui::Lists::slice (rows, first, length rows)
+        shown = ui::Lists::slice (below, 0, atLeastOne (fitting (below, room)))
+        widest = foldList (rows, 0.0, \(most, row) => larger (most, toFloat (length row.held)))
+        wide = larger (widest * pitch + 57.4, 330.0 + FitMath::clip (Typeset::wide (nameOf editor, 21.1), 120.0, 420.0))
+        tall = tallOf shown
+        left = toFloat (round ((width editor - wide) / 2.0))
+        top = headTall editor + FitMath::clip ((roomOf editor + 6.0 - tall) / 2.0 - 4.0, 1.0, 100000.0)
+        above = heldIn (ui::Lists::slice (rows, 0, first))
+        { left = left, top = top, wide = wide, tall = tall, first = first, above = above, under = satSub (satSub (heldIn rows) above) (heldIn shown), seats = seatedFrom (shown, left + wide / 2.0, top + 85.0) }
+
+    (** The label of the cue that brings the row above into view. *)
+    export upLabel = "Scroll controls up"
+
+    (** The label of the cue that brings the row below into view. *)
+    export downLabel = "Scroll controls down"
+
+    // [DAW-LAYOUT-FIXED-SCALE] The cues under the name and at the foot of a panel with more controls than fit.
+    cues face =
+        cue = \(label, words, y) => { area = EditorView::accessible (label, face.left + face.wide / 2.0 - 100.0, y, 200.0, 20.0, false), words = words }
+        listConcat (ui::Pick::either (face.above > 0, [cue (upLabel, "↑ ${face.above} more above", face.top + 58.0)], [])) (ui::Pick::either (face.under > 0, [cue (downLabel, "↓ ${face.under} more below", face.top + face.tall - 30.0)], []))
+
+    cueArt cue = listConcat [EditorView::rounded (cue.area.accessLeft, cue.area.accessTop, 200.0, 20.0, 6.0, ui::Fill, ink 4273231, 12)] (Typeset::centred (cue.words, cue.area.accessLeft + 100.0, cue.area.accessTop + 2.5, 12.0, TimelineView::ink (), 1, 14))
+
+    scrolled (editor, face, area) = editor(panelTop = ui::Pick::either (area.accessLabel == upLabel, satSub face.first 1, satAdd face.first 1), dial = DialButtonDown)
 
     // The track whose patch is on screen.
     trackOf editor = ui::Pick::either (editor.patchTrack >= 0, editor.patchTrack, editor.track)
@@ -121,30 +191,21 @@ module InstrumentFace
         "${control.macro.name} ${reading (editor, control)}${address}"
 
     // The name in cream and the value in amber on one line, centred together under the control.
-    caption (editor, control, at, drop) =
-        name = control.macro.name
-        value = reading (editor, control)
+    caption (editor, seat) =
+        name = seat.control.macro.name
+        value = reading (editor, seat.control)
+        top = seat.y + ui::Pick::either (Instruments::levered seat.control, 31.5, 47.2)
         nameWide = Typeset::wide (name, 16.92)
-        left = at.x - (nameWide + 6.5 + Typeset::wide (value, 13.4)) / 2.0
-        listAppend (Typeset::bold (name, left, at.y + drop - 0.6, 16.92, TimelineView::ink (), 2, 14)) (Scenes::lettering (value, left + nameWide + 6.5, at.y + drop + 2.6, 13.4, Scenes::rgb (255, 171, 119), 0, 400.0, 14))
+        left = seat.x - (nameWide + 6.5 + Typeset::wide (value, 13.4)) / 2.0
+        listAppend (Typeset::bold (name, left, top - 0.6, 16.92, TimelineView::ink (), 2, 14)) (Scenes::lettering (value, left + nameWide + 6.5, top + 2.6, 13.4, Scenes::rgb (255, 171, 119), 0, 400.0, 14))
 
-    // A slot's art with its control's amount; a slot nothing is on says so and answers nothing.
-    drawn (editor, slot) =
-        at = centre (editor, slot)
-        drop = ui::Pick::either (slot >= 8 && slot < 12, 31.5, 47.2)
-        match held (editor, slot)
-            Error _ => listConcat (art (at, slot, 0.0, false)) (Typeset::centred ("Unassigned", at.x, at.y + drop + 1.4, 14.0, Scenes::rgb (184, 176, 204), 1, 14))
-            Success control => listConcat (art (at, slot, amountOf (editor, control), true)) (caption (editor, control, at, drop))
+    drawn (editor, seat) = listConcat (art (seat, amountOf (editor, seat.control))) (caption (editor, seat))
 
-    art (at, slot, amount, live) = match slot < 8
-        true => DeviceArt::knob (at.x, at.y, 47.87, amount, live, 6)
-        false => match slot < 12
-            true => DeviceArt::lever (at.x, at.y, amount, live, 6)
-            false => DeviceArt::foot (at.x, at.y, live && amount >= 0.5, 6)
-
-    trackName editor = match listGet editor.song.tracks editor.patchTrack
-        Error _ => "Patch"
-        Success track => track.name
+    art (seat, amount) = match Instruments::knobbed seat.control
+        true => DeviceArt::knob (seat.x, seat.y, 47.87, amount, 6)
+        false => match Instruments::levered seat.control
+            true => DeviceArt::lever (seat.x, seat.y, amount, 6)
+            false => DeviceArt::foot (seat.x, seat.y, amount >= 0.5, 6)
 
     bar (top, tall, editor) = TimelineView::box (0.0, top, width editor, tall, Scenes::rgb (24, 21, 40), 18)
 
@@ -156,28 +217,30 @@ module InstrumentFace
         words = \(text, x) => Typeset::bold (text, x, top + 12.4, 13.0, TimelineView::dim (), 1, 20)
         ui::Pick::either (footTall editor > 0.0, ui::Lists::flatten [[bar (top, 40.0, editor), rule (top, editor)], words (editor.message, 24.0), words (whose, width editor - 24.0 - Typeset::wide (whose, 13.0))], [])
 
-    // A window of its own has no workspace header: the design's names the track there.
-    band editor = match EditorView::windowed editor
-        false => []
-        true => listConcat [bar (0.0, 67.0, editor), rule (67.0, editor)] (Typeset::bold (trackName editor, 24.0, 23.0, 17.0, TimelineView::ink (), 3, 20))
+    // A window of its own has no workspace header, so the toggle gets a band to sit in.
+    band editor = ui::Pick::either (EditorView::windowed editor, [bar (0.0, 67.0, editor), rule (67.0, editor)], [])
 
-    area (editor, control) =
-        at = centre (editor, control.slot)
-        reach = ui::Pick::either (control.slot < 8 || control.slot >= 12, 52.0, 30.0)
-        plain = EditorView::accessible (control.macro.name, at.x - reach, at.y - reach, reach * 2.0, reach * 2.0, control.slot >= 8 && amountOf (editor, control) >= 0.5)
-        ui::Pick::either (control.slot < 8, plain(accessValue = amountOf (editor, control), accessMin = 0.0, accessMax = 1.0), plain)
+    area (editor, seat) =
+        control = seat.control
+        turns = Instruments::knobbed control
+        reach = ui::Pick::either (Instruments::levered control, 30.0, 52.0)
+        plain = EditorView::accessible (control.macro.name, seat.x - reach, seat.y - reach, reach * 2.0, reach * 2.0, !turns && amountOf (editor, control) >= 0.5)
+        ui::Pick::either (turns, plain(accessValue = amountOf (editor, control), accessMin = 0.0, accessMax = 1.0), plain)
 
-    (** [DAW-ACCESS] Every control in use by its name, in panel order, with a knob's amount from 0 to 1. *)
-    export areas editor = mapList (controls editor, \control => area (editor, control))
+    (** [DAW-ACCESS] Every control in view by its name, in panel order, with a knob's amount from 0 to 1,
+        then the cues to scroll by. *)
+    export areas editor =
+        face = panel editor
+        listConcat (mapList (face.seats, \seat => area (editor, seat))) (mapList (cues face, \cue => cue.area))
 
     (** The instrument on the patch's own surface, with the page's header over it when the page has one. *)
     export canvas (editor, header, headerAreas) =
         above = \parts => mapList (parts, \part => Header::placedShape (part, 0.0, 0.0, satAdd (StudioArt::chromeLayer editor) 20))
         backdrop = ui::Pick::either (EditorView::windowed editor, [], (CardArts::scenery editor).artShapes)
-        at = corner editor
+        face = panel editor
         room = DeviceArt::room (headTall editor, width editor, height editor - headTall editor, 0)
-        device = listConcat (DeviceArt::shell (at.x, at.y, 1)) (DeviceArt::lamp (at.x + 406.0, at.y + 409.38, length (controls editor) > 0, 1513761, 6))
-        shapes = ui::Lists::flatten [backdrop, above (ui::Lists::flatten [room, device, ui::Lists::flatten (mapList (slots, \slot => drawn (editor, slot))), band editor, footer editor, header, toggle editor])]
+        device = DeviceArt::shell (face.left, face.top, face.wide, face.tall, nameOf editor, 1)
+        shapes = ui::Lists::flatten [backdrop, above (ui::Lists::flatten [room, device, ui::Lists::flatten (mapList (face.seats, \seat => drawn (editor, seat))), ui::Lists::flatten (mapList (cues face, cueArt)), band editor, footer editor, header, toggle editor])]
         ui::Ui::described (SpriteArt::scene (EditorView::pageZoom, width editor, height editor, shapes, ui::Pick::either (EditorView::windowed editor, PatchSurface, Surface)), ui::Lists::flatten [headerAreas, toggleAreas editor, areas editor])
 
     // The dial of `Editor.dial` a held instrument knob is kept under: no module has this identity.
@@ -195,7 +258,7 @@ module InstrumentFace
         [] => -1
         [lead, ..._] => lead.node
 
-    grasped (editor, control, y) = match control.slot < 8
+    grasped (editor, control, y) = match Instruments::knobbed control
         true => editor(dial = DialHeld(identity = heldIdentity, key = "${control.slot}", startY = y, startValue = amountOf (editor, control), moved = false), message = said (editor, control))
         false => set (editor(dial = DialButtonDown), control, stepped (amountOf (editor, control), control.steps))
 
@@ -218,9 +281,11 @@ module InstrumentFace
             true => Success(value = ui::Pick::either (moved || DialMath::moved (startY, y) > 0.5, turnedTo (editor, key, startY, startAmount, y), editor))
         DialIdle => match down
             false => Error(message = "")
-            true => match listGet (controls editor) (EditorView::areaAt (areas editor, x, y))
-                Error _ => Error(message = "")
-                Success control => Success(value = grasped (editor, control, y))
+            true => match listGet (panel editor).seats (EditorView::areaAt (areas editor, x, y))
+                Error _ => match ui::Lists::find (cues (panel editor), \cue => EditorView::covers (cue.area, x, y))
+                    Error _ => Error(message = "")
+                    Success cue => Success(value = scrolled (editor, panel editor, cue.area))
+                Success seat => Success(value = grasped (editor, seat.control, y))
 
     turning editor = match editor.dial
         DialHeld identity _ _ _ _ => identity == heldIdentity
