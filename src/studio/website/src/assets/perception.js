@@ -52,6 +52,26 @@
     });
   });
 
+  // A track's patch and instrument views take turns until you pick one, and wait while you point at them.
+  document.querySelectorAll("[data-view-panel]:has([data-face])").forEach((panel) => {
+    const faces = panel.querySelectorAll(".stage-trigger");
+    const picks = [...panel.querySelectorAll("[data-face]")];
+    const show = (next) => picks.forEach((pick, i) => {
+      faces[i].hidden = i !== next;
+      pick.setAttribute("aria-pressed", String(i === next));
+    });
+    const turn = () => {
+      if (panel.hidden || panel.matches(":hover, :focus-within") || document.querySelector("dialog[open]")) return;
+      show((picks.findIndex((pick) => pick.getAttribute("aria-pressed") === "true") + 1) % picks.length);
+    };
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const timer = still ? 0 : setInterval(turn, 2500);
+    picks.forEach((pick, i) => pick.addEventListener("click", () => {
+      clearInterval(timer);
+      show(i);
+    }));
+  });
+
   // 2. Module Category Filter (/learn/modules/)
   const filterButtons = document.querySelectorAll("[data-filter]");
   const filterItems = document.querySelectorAll("[data-category]");
