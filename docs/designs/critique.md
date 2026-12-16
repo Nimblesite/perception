@@ -41,7 +41,7 @@ These faults are in the app today, in the [mix goldens](../../src/studio/goldens
 
 - **The page never shows the buses.** Nothing lists them. To look at a bus you must first find a track that feeds it and select that track.
 - **"Signal flow" is one track's path.** It looks like a map of the project. In a 19-track song it hides the other 18 tracks.
-- **The picture misleads.** *Stereo pan* is drawn as a box equal to a bus, but it is the Pan column of the same row. A send is drawn touching the track's box, so `pads` and `tablepad` read as one module ([mix-connected-send](../../src/studio/goldens/ferroui/mix-connected-send.png)). Boxes sit so close that the cables between them almost disappear.
+- **The picture misleads.** *Stereo pan* is drawn as a box equal to a bus, but it is the Pan column of the same row. A send was drawn touching the track's box, so `pads` and `tablepad` read as one module (historical `mix-connected-send.png`, now replaced by the Routing cable canvas). Boxes sit so close that the cables between them almost disappear.
 - **Meters belong to nothing.** The bus meters float at the right of the diagram, away from the boxes they measure. Master's is labelled only LEVEL.
 - **The inspector is often blank.** Select any track that goes to Master and BUS INSPECTOR is an empty quarter of the screen ([feral-circuits-mix](../../src/studio/goldens/ferroui/feral-circuits-mix.png)).
 - **One fact is shown four times.** The track's output is in the table, the diagram, the inspector and the footer.

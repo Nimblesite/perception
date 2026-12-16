@@ -122,12 +122,8 @@ try {
     ];
     if (slug === 'silt-relay') {
       steps.push(
-        { invoke: 'Mix track 14' },
-        { invoke: 'Patch sends…' },
-        { shot: 'silt-relay-patch-sends' },
-        { invoke: 'Edit send 1 · Undertow…' },
-        { shot: 'silt-relay-edit-send' },
-        { invoke: 'Cancel' },
+        { invoke: 'Scroll tracks down' },
+        { shot: 'silt-relay-mix-scrolled' },
       );
     }
     const script = join(work, `${slug}.json`);

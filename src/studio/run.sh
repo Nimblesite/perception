@@ -11,6 +11,9 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 host=${FERROUI_HOST:-$here/ferroui.sh}
+# A kit serves one compiler version, and Homebrew may already have a newer osprey: build with the pinned one [REPO-SPLIT-HOSTS].
+compiler=$(bash "$repo/scripts/osprey-compiler.sh")
+export PATH="${compiler%/*}:$PATH"
 machine="$repo/src/osprey/packages/signal_flow/signal_flow.machine.json"
 if [ "${1:-}" = --smoke ]; then
     exec "$host" --smoke --machine "$machine" --journey "$here/smoke.jsonl"
