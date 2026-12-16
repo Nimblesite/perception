@@ -28,6 +28,8 @@ The blog is for sound designers and music producers. It is **not an engineering 
 - use real songs, real control names and real settings, checked against the song file and the app
 - give times in milliseconds or note lengths, not only in samples
 - show the app's own screenshots
+- **be findable.** Put what a producer would search for (granular synthesis, sidechain compression, macro knobs, distortion aliasing) in the title, the description (150 characters or so), the first paragraph, the headings and the picture's alt text, answer the questions people ask, and link to other posts and the Learn pages. Write it as a person would say it: search engines mark down stuffed keywords
+- **stay full length.** Tightening the site's copy never means cutting a post
 - leave out theorem names, code, file formats, compilers, operating systems and CI. Proofs get one plain sentence on what they mean for the sound
 
 ## Five pillars

@@ -1,28 +1,47 @@
 ---
 layout: post.njk
 tags: post
-title: "Play Your Patch, Not Your Mouse"
-description: "Instrument mode puts any patch on knobs. A pedal is designed, not built."
+title: "Macro Knobs: Play a Modular Synth Patch Like an Instrument"
+description: "Turn a modular synth patch into a playable instrument with its own macro knobs. Performance and sound design tips for producers, with patches to try."
 date: "2026-11-11"
-readTime: "1 min read"
+readTime: "3 min read"
 tag: "Performance"
 image: "/screens/silt-relay-instrument.png"
-alt: "Instrument mode showing a front panel of knobs for the Pressure kick patch"
+alt: "Macro knobs for the Pressure kick synth patch in Perception Studio's Instrument mode"
 ---
 
-Cables build a sound. Knobs perform it.
+Cables are great for building a sound and terrible for performing one. Once a **modular synth patch** works, you want a few good **macro knobs**.
 
-## Today: Instrument mode
+## Instrument mode: macro controls for every patch
 
-Open a track's patch and switch from **Patch** to **Instrument**. Perception puts up to eight controls on knobs, with cutoff, resonance, drive and decay first. Each knob turns the real control in the patch, and undo works in both views.
+Open a track's patch and switch from **Patch** to **Instrument**. The cables disappear and you get a front panel. Every patch has its own: an 808 needs two knobs, a morphing pad wants ten and a pair of switches. The controls are named for what they do to that sound, not for the module they sit on.
 
-Try it on:
+One macro can move several parameters at once, each with its own range and curve. *Growl* on the *Subduction* bass raises the depth and the feedback together, so one turn takes it from round to snarling.
 
-- **Pressure kick** in Silt Relay: noise colour and strength go from soft thump to dirty knock.
-- **cello** in Broken Circuitry: Reassembly: play the bow position and pressure.
+A patch you have just built gets a control for each of its parameters, with the ones players reach for first, such as cutoff, resonance, drive and decay, at the front.
 
-## Next: the same patch in a box
+Turn a knob and you are turning the real control in the patch. Switch back to Patch and it has moved there too. Undo works in both.
 
-A pedal or small desktop synth with real knobs and MIDI in, and no laptop on stage.
+## Synth patches to play first
 
-**You can't buy or build one yet.** It's designed, not made.
+Five sounds to try it on:
+
+- **Pressure kick** in Silt Relay. Noise colour and strength take it from a soft thump to a dirty knock.
+- **cello** in Broken Circuitry: Reassembly. Bow position and pressure change the player, not just the tone.
+- **Throat / metal** in Silt Relay. One knob morphs a voice into struck metal, and a Freeze switch holds the reverb.
+- **Ghost reel** in Phosphor Drift. Speed and Place scrub a [granular pad](/blog/grain-clouds/) by hand.
+- **Your own bass.** Build it with a Waveshaper and a Low-pass filter, then ride drive against cutoff.
+
+## Tips for performing with macro knobs
+
+- **Give each hand a job.** Filter cutoff in one, drive or feedback in the other.
+- **Move one knob per section.** A slow eight-bar sweep says more than four knobs at once.
+- **Use the switches for drops.** Freeze, Robot and Storm change the sound at once, right on the beat.
+
+## Next: a hardware synth or pedal for your patch
+
+We want to put a Perception patch in a pedal or a small desktop hardware synth, so you can play it with no laptop on stage. It would have real knobs for the same controls and MIDI in, for use as a sound source or an effect.
+
+**You can't buy or build one yet.** The design is written, and the hardware hasn't been made. When there is something to hear, you'll hear it here first.
+
+Until then, open one of the [example tracks](/learn/tracks/) and play it.
