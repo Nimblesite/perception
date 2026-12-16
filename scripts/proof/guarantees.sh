@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # [SYNTH-GUARANTEES] [DAW-OSC-SAFETY] Every `// @bound p in lo..hi` promise in src/synth/src and src/osc/src holds for every call the checker can
-# bound: inside a module an unbounded argument is refused, and a call between modules may not leave the range. The
+# bound: inside a module an unbounded argument is refused, and a call between modules may not leave the range. A call
+# between modules whose range the checker cannot work out is printed as `open`: it is not proved, and `ceiling` caps them. The
 # judge is ospreylang's `bounded` discipline, whose interval arithmetic is proved in Lean; it is not in the registry
-# yet, so its files alone are fetched at a pinned tag, like the proof kernel. The promises and the proved calls only
-# ever rise: both floors are in src/proofs/guarantees/floor. Planted bad calls must be refused.
+# yet, so its files alone are fetched at a pinned tag, like the proof kernel. The promises, those
+# with a real upper limit and the proved calls only ever rise (src/proofs/guarantees/floor); open calls only ever fall. Planted bad calls must be refused.
 # The judge and its syntax trees need Osprey 0.43, whichever release builds Perception, so it brings its own.
 # Usage: scripts/proof/guarantees.sh [module.ospml ...]. Modules given: judge those, with no floor.
 set -euo pipefail
@@ -56,6 +57,9 @@ figure() { sed -n "s/^GUARANTEES.* $1=\([0-9]*\).*/\1/p" "$work/verdict"; }
 while read -r name floor; do
     [ "$(figure "$name")" -ge "$floor" ] || { echo "guarantees: $name fell below $floor" >&2; exit 1; }
 done < "$root/src/proofs/guarantees/floor"
+while read -r name ceiling; do
+    [ "$(figure "$name")" -le "$ceiling" ] || { echo "guarantees: $name rose above $ceiling" >&2; exit 1; }
+done < "$root/src/proofs/guarantees/ceiling"
 
 # The gate must be able to fail: its verdict on the planted calls is pinned, and undecodable ASTs are refused.
 request "$root/src/proofs/guarantees/planted/planted.ospml" | "$checker" | diff "$root/src/proofs/guarantees/planted/verdict" - || { echo "guarantees: the judge changed its mind on the planted calls" >&2; exit 1; }
