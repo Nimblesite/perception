@@ -57,7 +57,7 @@ Each turn:
 2. **Choose:** next unclaimed item in the scope, claimed per [choose-work-item step 4](../choose-work-item/SKILL.md#4-claim); no scope or scope exhausted → `/choose-work-item <mode>`. Mode exhausted → switch modes.
 3. **Do it.** Bugs through `/fix-bug`. Mid-item, run only the item's own test or repro.
 4. **Check once when done:** the tests that cover the code you touched, plus build, format and lint of the touched crate or package. Fix red, rerun only what failed, commit locally. ❌ weakened, skipped or deleted tests.
-5. **Push:** Push committed work; a branch push never needs `make ci`.
+5. **Hand over:** ONLY the captain pushes. Everyone else commits locally and sends the captain the SHA; the captain pushes in batches. A branch push never needs `make ci`.
 6. **Log:** one line in `target/factory/log.md`: item, SHA, `done` or `parked: <why>`.
 7. **Clean up:** kill the processes this item started and delete its temporary files and folders; check `df -h .` and CPU before the next item.
 
