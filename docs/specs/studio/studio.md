@@ -281,7 +281,7 @@ A bus is a channel with no track ([DAW-TERMS-BUS]). A project declares its buses
 
 ### Routing between channels is cables [DAW-MIX-CABLES]
 
-Routing follows the analogy of cables. Delivery: [plan](../../plans/studio/studio.md#agreed-designs-design-critique-decisions). The app does not work this way yet.
+Routing follows the analogy of cables. Delivery: [plan](../../plans/studio/studio.md#agreed-designs-design-critique-decisions). The app works this way for audio, on the [Routing page](../../../src/studio/goldens/ferroui/mix-cable-selected.png). MIDI jacks are not built yet, and neither is plugging a cable into a compressor's key.
 
 - **One jack each way.** A track has one audio output jack, and a separate MIDI output jack if its patch has a MIDI output. MIDI cables only join MIDI jacks. A bus has one input and one output. Master has one input.
 - **Plug and unplug.** Drag from an output to an input to connect two channels. Pull the plug out to disconnect them.
@@ -298,7 +298,7 @@ A track’s `sends` list connects its patch outlets to named buses. Each send ha
 
 The engine takes all enabled taps from the same note evaluation as the main output, before the track gain and pan. Stereo outlets keep their left and right. Mono outlets feed the center of the stereo bus at equal power. Split exposes each individual signal of a wider outlet. The note’s attack and release apply to the tapped audio. Multiple sends may share an outlet or feed the same bus. Invalid endpoints, non-audio ports, absent buses, duplicate send identities and levels outside the range fail validation.
 
-**Routing → Patch sends…** opens the selected track’s sends beside its patch or mix graph. Each entry identifies the module and outlet, the level and mute state, and the path through buses to Master. A multi-send graph card opens the same inspector. Paging exposes every send and selecting one edits its stable track-local identity. Inside the send editor, the other routes from its outlet page independently. Changing pages preserves the unsaved level, source and destination.
+Sends saved in a project keep sounding, and edits to the song keep them, but Studio has no page that shows or edits them. Use a second cable for a new send.
 
 ## Spectral analysis and mix advice [DAW-ANALYSIS]
 
