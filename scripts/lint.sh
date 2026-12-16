@@ -40,11 +40,11 @@ grep -rhoE 'uses: [^./][^ ]*@[^ ]+' .github | sort -u | while read -r _ ref; do
 done
 
 echo "==> Shell"
-tool shellcheck-py==0.11.0.1 shellcheck "${shell[@]}"
+tool shellcheck-py==0.12.0.1 shellcheck "${shell[@]}"
 
 echo "==> Python"
-tool ruff==0.15.17 ruff check "${python[@]}"
-tool ruff==0.15.17 ruff format --check "${python[@]}"
+tool ruff==0.17.7 ruff check "${python[@]}"
+tool ruff==0.17.7 ruff format --check "${python[@]}"
 
 echo "==> C, C++ and Objective-C++"
 tool clang-format==23.1.5 clang-format --dry-run --Werror "${native[@]}"

@@ -131,7 +131,7 @@ spectral-judge:
 	mkdir -p target/spectral
 	$(BIN) build scripts/proof/spectral -o target/spectral/judge
 	nice target/spectral/judge > target/spectral/renders.txt
-	uv run -q --no-project --with numpy==2.3.5 --with mpmath==1.3.0 python -I scripts/proof/spectral/analyse.py target/spectral/renders.txt
+	uv run -q --no-project --with numpy==2.5.5 --with mpmath==1.4.1 python -I scripts/proof/spectral/analyse.py target/spectral/renders.txt
 
 .PHONY: synth-proofs
 synth-proofs: export SYNTHESIS_THEOREMS := $(SYNTHESIS_THEOREMS)

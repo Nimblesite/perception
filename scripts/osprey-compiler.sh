@@ -30,5 +30,5 @@ if [ ! -x "$bin" ]; then
     rm -rf "${cache:?}/${version:?}"
     mv "$cache/$version.part" "$cache/$version"
 fi
-"$bin" --version | head -1 | grep -qx "osprey $version" || { echo "$bin is not osprey $version" >&2; exit 1; }
+[ "$("$bin" --version | sed -n 1p)" = "osprey $version" ] || { echo "$bin is not osprey $version" >&2; exit 1; }
 echo "$bin"

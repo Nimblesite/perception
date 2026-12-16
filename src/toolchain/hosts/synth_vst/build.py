@@ -1,14 +1,13 @@
-#!/usr/bin/env python3
 """[SYNTH-HOST-VST] Reproducible bounded SDK/worker build; never installs plug-ins."""
 
 import argparse
-import pathlib
-import subprocess
-import struct
-import math
 import json
-import sys
+import math
 import os
+import pathlib
+import struct
+import subprocess
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -74,6 +73,7 @@ def streamed(bundle, identifier, payload, valid=True, mode="stream"):
         [str(BUILD / "osprey-vst-worker"), mode, str(bundle), identifier],
         input=payload,
         capture_output=True,
+        check=False,
         timeout=15,
     )
     if not valid:
@@ -253,6 +253,7 @@ def stream_tests():
                 str(instrument),
                 synth_id,
             ],
+            check=False,
             input=invalid,
             capture_output=True,
             timeout=15,
@@ -733,6 +734,7 @@ def device_tests():
             [str(BUILD / "osprey-vst-worker"), "audio-device"],
             input=payload.hex().encode() + b"\n",
             capture_output=True,
+            check=False,
             timeout=5,
         )
         assert (
