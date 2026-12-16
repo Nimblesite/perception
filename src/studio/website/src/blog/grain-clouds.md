@@ -1,6 +1,6 @@
 ---
 layout: post.njk
-tags: post
+tags: [post, tutorial]
 title: "Turn One Short Recording Into an Evolving Pad"
 description: "Four modules and one WAV file make a pad that keeps shifting. The recipe comes from Ghost reel in Phosphor Drift."
 date: "2026-12-16"

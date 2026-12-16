@@ -1,6 +1,6 @@
 ---
 layout: post.njk
-tags: post
+tags: [post, tutorial]
 title: "Make Your Bass Breathe With the Kick"
 description: "Group the low end on one bus and let the kick push it down. Here is how Silt Relay does it, with every setting."
 date: "2026-11-24"
