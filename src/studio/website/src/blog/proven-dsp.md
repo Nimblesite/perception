@@ -2,41 +2,29 @@
 layout: post.njk
 tags: post
 title: "What You Patch Is What You Hear"
-description: "No hidden limiter, no secret gain, no surprise fizz. What Perception's clean sound means for your mix, and how to use it."
+description: "No hidden limiter, no secret gain, no surprise fizz."
 date: "2026-11-18"
-readTime: "3 min read"
+readTime: "1 min read"
 tag: "Sound"
 image: "/screens/patch-codex.png"
 alt: "The tablepad patch: a wavetable into a filter into a gain, with every cable in view"
 ---
 
-You add a little drive and the top end turns to fizz. You bounce the song and it comes back louder than you mixed it. Something in the chain did that, and nobody told you.
-
-Perception doesn't do things behind your back.
-
-## Nothing is hidden on the way out
-
-There is no safety limiter on Master and no automatic gain. If your mix clips, you hear it clip. If you want a limiter or some glue, you add it where you can see it.
-
-So the mix you hear is the mix you export. It also means loudness is up to you: leave headroom while you build, then bring the level up at the end.
+There is no safety limiter on Master and no automatic gain. If your mix clips, you hear it clip, and the mix you hear is the mix you export.
 
 ## Drive it without the fizz
 
-Distortion adds harmonics. When they go higher than digital audio can hold, they fold back down as notes that don't belong to your chord. That is the harsh, metallic edge you get when you push a bright lead.
+Push distortion hard and harmonics fold back as harsh notes outside your chord. The **Waveshaper** has two controls for that:
 
-The **Waveshaper** holds that back with two controls:
+- **Antiderivative antialiasing** removes most of the fold-back. Leave it on for leads and bells.
+- **2x oversampling** smooths the top end when you drive hard.
 
-- **Antiderivative antialiasing** removes most of the fold-back. Leave it on for leads, bells and anything high.
-- **2x oversampling** runs the distortion at twice the rate for a smoother top end. Use it when you drive hard.
+Turn both off for dirt.
 
-Turn both off when you want the dirt. Cheap digital grit is a sound too.
+## Nylon to steel
 
-## Strings and bells that stay in tune with themselves
+**Allpass dispersion** stiffens a string without making any frequency louder or quieter.
 
-Plucked and bowed strings are tiny echoes going round and round, hundreds of times a second. A small error on every lap turns into a string that blooms, dies early or whistles. **Allpass dispersion**, the module that gives a string its stiff, piano-wire edge, changes when each frequency arrives without making any of them louder or quieter.
+Cable **Exciter → Waveguide string → Allpass dispersion → Audio Output**, then raise the coefficient.
 
-Try it: **Exciter → Waveguide string → Allpass dispersion → Audio Output**. Raise the coefficient and the pluck moves from nylon towards steel.
-
-## How we know
-
-The sound-making maths in Perception is checked by mathematical proof as well as by listening, and it is checked again on every change. You never need to think about it. If you're curious, [there's a page on it](/learn/proofs/).
+[How we know it's clean](/learn/proofs/).

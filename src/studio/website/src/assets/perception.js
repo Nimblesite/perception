@@ -127,7 +127,7 @@
       card.addEventListener("click", () => {
         title.textContent = card.getAttribute("data-mod-name") || "";
         cat.textContent = card.getAttribute("data-mod-cat") || "";
-        details.textContent = card.getAttribute("data-mod-details") || "";
+        details.textContent = card.getAttribute("data-mod-summary") || "";
         ports.textContent = card.getAttribute("data-mod-ports") || "";
         controls.textContent = card.getAttribute("data-mod-controls") || "";
         formula.replaceChildren(card.querySelector("template").content.cloneNode(true));
