@@ -22,11 +22,11 @@
 <table>
   <tr>
     <td width="33%" valign="top"><b>🎛️ Modular patching</b><br>Cable sources, effects, modulators and MIDI generators on one canvas, in a window per track.</td>
-    <td width="33%" valign="top"><b>🎼 Timeline and mix</b><br>Tracks, piano roll, buses, sends, a limiter, compressor, 8-band EQ and multiband dynamics.</td>
+    <td width="33%" valign="top"><b>🎼 Timeline and mix</b><br>Tracks, piano roll, buses, a cable for every connection, a limiter, compressor, 8-band EQ and multiband dynamics.</td>
     <td width="33%" valign="top"><b>✅ Proven DSP</b><br>Lean proofs of the transforms and kernels. Every journey test checks its output against an analytic oracle.</td>
   </tr>
   <tr>
-    <td valign="top"><b>🔌 VST3, isolated</b><br>Perception Modular runs plug-ins in a separate worker, so a crash never takes the song down.</td>
+    <td valign="top"><b>🔌 VST3, isolated</b><br>Your plug-ins run in a separate worker, so a crash never takes the song down.</td>
     <td valign="top"><b>📡 Open Sound Control</b><br>A bounds-checked OSC 1.0 codec. Every track and bus control is an address.</td>
     <td valign="top"><b>🖥️ Native everywhere</b><br>The FerroUI GPU host on macOS, WinUI on Windows, and headless for tests.</td>
   </tr>

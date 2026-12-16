@@ -2,7 +2,7 @@
 
 What Perception is, who it is for and how it is described come from the [Perception messaging](../messaging/perception%20messaging.md); these specifications state the requirements behind it. [All Osprey specification subjects](https://github.com/Nimblesite/osprey/blob/main/docs/specs/README.md).
 
-**Perception Studio** is a modular synth daw (Studio *is* the daw, one app), a VST3 plug-in and host, and a hardware synth factory: a patch is played in Studio, loaded inside another daw as the **Perception Modular** VST3 plug-in, or flashed to a device that runs it with no computer. All of it is built on the synth package `@osprey/synth`; the package never depends on Perception. The synthesis engine must get much faster, most of all on the device: see [DEVICE-PERF](device/device.md).
+**Perception Studio** is a modular synth daw (Studio *is* the daw, one app), and a VST3 host. Two more ways to play a patch are specified but not built: inside another daw as the **Perception Modular** VST3 plug-in, and on a device that runs it with no computer. All of it is built on the synth package `@osprey/synth`; the package never depends on Perception. The synthesis engine must get much faster, most of all on the device: see [DEVICE-PERF](device/device.md).
 
 ## Synth package `@osprey/synth`
 

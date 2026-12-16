@@ -10,4 +10,6 @@ npm run build   # builds static site into _site/
 npm run dev     # local dev server with live reload
 ```
 
-Screenshots are the app's own goldens: the build copies each image named in `src/_data/site.json` from `../goldens/ferroui/` to `/screens/`, so regenerating the goldens updates the website.
+The site is for sound designers and music producers; [the messaging brief](../../../docs/messaging/perception%20messaging.md) governs every word. Each blog post is one Markdown file in `src/blog/`, and its front matter makes its card.
+
+Screenshots are the app's own goldens: the build copies each image named in `src/_data/site.json` or a blog post from `../goldens/ferroui/` to `/screens/`, so regenerating the goldens updates the website.

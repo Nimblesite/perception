@@ -8,28 +8,39 @@ This brief governs every word about **Perception Studio** (**Perception** for sh
 
 ## The answer
 
-> **Perception Studio is a modular synth DAW, VST3 plug-in & host, and hardware synth factory — patch third-party VST3s as modules alongside unlimited routing, granular/spectral engines, and mathematically proven DSP.**
+> **Perception Studio is a DAW where every track opens as a modular patch. Cable anything to anything, host your own VST3 plug-ins, and hear exactly what you patched.**
 
 Second sentence, when there is room:
 
-> **Patch any outlet to any inlet, drop Perception as a VST3 inside your favourite DAW, or flash your custom instrument straight to a hardware box.**
+> **Build the sound from strings, grains and wavetables, then play it from a front panel of knobs.**
 
 ## Audience
 
-**Sound designers, modular patchers, electronic musicians, and hardware builders.**
-Write like an engineer who builds instruments, not a marketing copywriter. Lead with signal flow, synthesis engines, and concrete specs. Cut filler and avoid casual slang; every sentence must earn its place.
+**Sound designers and music producers.** They know synths, buses, compressors and automation. They do not know, or care about, compilers, theorem names, CI or kernels.
+
+Write like a producer showing another producer a trick. Start with what they will hear, then how to do it, then the settings. Cut filler; every sentence must earn its place.
+
+## Blog
+
+The blog is for sound designers and music producers. It is **not an engineering blog**, and nothing on the site calls it one. Every post must:
+
+- teach a sound, a mix move or a way to perform, that the reader can try in Perception today
+- use real songs, real control names and real settings, checked against the song file and the app
+- give times in milliseconds or note lengths, not only in samples
+- show the app's own screenshots
+- leave out theorem names, code, file formats, compilers, operating systems and CI. Proofs get one plain sentence on what they mean for the sound
 
 ## Five pillars
 
-1. **Unlimited routing.** Every track is a typed signal graph. Wire any module outlet to any compatible inlet, tap internal outlets straight into stereo buses, nest stereo groups with cycle protection, modulate parameters with LFOs, and host third-party VST3 instruments and effects in isolated workers.
-2. **DAW and VST3.** Use Perception standalone (Timeline, Track patch, Bus routing) or load it as a **VST3 plug-in** inside Ableton, Reaper, Bitwig, Cubase, FL Studio, or any VST3 host.
-3. **Mathematically proven DSP.** Core synthesis math — weighted overlap-add, traveling-wave waveguides, allpass unit magnitude, radix-2 FFT, antiderivative anti-aliasing, and macro curves — is formally proved in Lean and replayed in CI. Zero hidden limiters, clippers, or auto-gain.
-4. **Hardware synth factory.** Perception is the factory; hardware boxes are profiles. Map a patch to a device profile (a 4-knob pedal, a 16-knob desktop synth, or the Raspberry Pi 5 + Perception HAT enclosure) and run the same engine on real-time Linux hardware without a desktop.
-5. **Granular, physical & spectral.** 16-voice stereo grain clouds with WAV import (8–192 kHz, freeze/reverse rate, jitter), waveguide strings, bowed strings, modal bells and mallets, phase-distortion operators, formant-preserving FFT pitch shifting, phase-locked spectral freeze, and formula melodies (`60 + t * 7 % 12`).
+1. **Unlimited routing.** Every connection is a cable you can see, with its own level. Feed one track to several buses, stack buses into buses, duck a pad from the kick.
+2. **Your own plug-ins.** VST3 instruments and effects sit in a patch beside the built-in modules, and a crash in one does not take the song down. Perception as a plug-in inside another DAW is **not built yet**.
+3. **What you patch is what you hear.** No hidden limiters, clippers or auto-gain. The core sound maths is proven, so the knobs do what they say.
+4. **Play the patch.** Instrument mode turns a patch into a front panel of knobs. The same patch in a pedal or desktop synth is **designed, not built**.
+5. **Granular, physical & spectral.** Grain clouds from your own WAVs, plucked and bowed strings, bells and mallets, phase distortion, and pitch shifting, freezing and morphing.
 
 ## Rules
 
 - **Always say Perception** in user-facing copy.
-- **Keep text tight.** Prefer short punchy lines, concrete specs (`48 kHz`, `16-voice grain pool`, `8–192 kHz WAV`, `< 10 ms hardware latency`), and interactive UI over walls of prose.
-- **No internal implementation trivia.** Do not lead with internal compiler or rendering-pipeline rules (e.g. "Master only" or stem bans); talk about what musicians can *build and hear*.
-- **Honest status.** Clearly distinguish shipped studio features from in-progress hardware/VST3-export milestones without sounding apologetic.
+- **Keep text tight.** Prefer short lines, real settings (`−17 dB`, `2.7:1`, `130 ms`) and screenshots over walls of prose.
+- **No internal implementation trivia.** Talk about what musicians can *build and hear*, never about compilers, rendering rules or proof tools.
+- **Honest status.** Sell only what is in the app. The plug-in version and the hardware are always called "not built yet".

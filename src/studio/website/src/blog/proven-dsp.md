@@ -1,23 +1,42 @@
 ---
 layout: post.njk
-title: "Mathematically Proven DSP: Machine-Checked Waveguides & FFTs"
-description: "From allpass unit magnitude to weighted overlap-add and antiderivative anti-aliasing: every core formula carries a Lean proof that fails if mutated."
+tags: post
+title: "What You Patch Is What You Hear"
+description: "No hidden limiter, no secret gain, no surprise fizz. What Perception's clean sound means for your mix, and how to use it."
 date: "2026-11-18"
-readTime: "5 min read"
-tag: "DSP Proofs"
-image: "/assets/blog-proofs.jpg"
-alt: "Precision dark indigo oscilloscope grid with cyan harmonic spectra and glowing orange traveling wave curves"
+readTime: "3 min read"
+tag: "Sound"
+image: "/screens/patch-codex.png"
+alt: "The tablepad patch: a wavetable into a filter into a gain, with every cable in view"
 ---
 
-Subtle DSP bugs hide for years: a 1-sample window offset in an overlap-add loop, an allpass coefficient that drifts off unit magnitude, or a waveshaper that folds aliases back into the audible band.
+You add a little drive and the top end turns to fizz. You bounce the song and it comes back louder than you mixed it. Something in the chain did that, and nobody told you.
 
-In Perception Studio, core synthesis mathematics is **formally proved in Lean** with zero axioms and replayed against the shipped formulas in CI. Because Perception is built in [Osprey](https://www.ospreylang.dev/), the exact same proved formulas compile ahead of time to native LLVM code with **no garbage collector pauses** — deterministic memory management for real-time audio.
+Perception doesn't do things behind your back.
 
-## What is proved today
+## Nothing is hidden on the way out
 
-- **Physical modeling:** `travelingWavePropagation` verifies waveguide delay behavior; `allpassMagnitude` and `allpassRecurrence` prove unit-magnitude phase dispersion.
-- **Spectral & granular:** `weightedOverlapAdd`, `overlapNormalizationNecessary`, `hannEndpoints`, and `radixTwoSplit` prove exact STFT/FFT reconstruction and window energy.
-- **Anti-aliasing:** `antiderivativeAverage` and `antiderivativeOffset` verify our nonlinear waveshaper's antiderivative anti-aliasing formulas.
-- **Macro curves:** Hardware and UI macro exponents (0.25–4.0) are proved monotone and strictly bounded inside target parameter ranges.
+There is no safety limiter on Master and no automatic gain. If your mix clips, you hear it clip. If you want a limiter or some glue, you add it where you can see it.
 
-If anyone introduces a regression into a DSP formula, the proof kernel rejects it before a single audio sample is ever shipped.
+So the mix you hear is the mix you export. It also means loudness is up to you: leave headroom while you build, then bring the level up at the end.
+
+## Drive it without the fizz
+
+Distortion adds harmonics. When they go higher than digital audio can hold, they fold back down as notes that don't belong to your chord. That is the harsh, metallic edge you get when you push a bright lead.
+
+The **Waveshaper** holds that back with two controls:
+
+- **Antiderivative antialiasing** removes most of the fold-back. Leave it on for leads, bells and anything high.
+- **2x oversampling** runs the distortion at twice the rate for a smoother top end. Use it when you drive hard.
+
+Turn both off when you want the dirt. Cheap digital grit is a sound too.
+
+## Strings and bells that stay in tune with themselves
+
+Plucked and bowed strings are tiny echoes going round and round, hundreds of times a second. A small error on every lap turns into a string that blooms, dies early or whistles. **Allpass dispersion**, the module that gives a string its stiff, piano-wire edge, changes when each frequency arrives without making any of them louder or quieter.
+
+Try it: **Exciter → Waveguide string → Allpass dispersion → Audio Output**. Raise the coefficient and the pluck moves from nylon towards steel.
+
+## How we know
+
+The sound-making maths in Perception is checked by mathematical proof as well as by listening, and it is checked again on every change. You never need to think about it. If you're curious, [there's a page on it](/learn/proofs/).

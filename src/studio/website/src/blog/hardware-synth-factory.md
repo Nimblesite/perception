@@ -1,22 +1,31 @@
 ---
 layout: post.njk
-title: "From Patch to Pedal: Perception as a Hardware Synth Factory"
-description: "Bind your modular patch to a typed hardware profile and run the exact same DSP engine on a dedicated Raspberry Pi 5 pedal or desktop synth."
+tags: post
+title: "Play Your Patch, Not Your Mouse"
+description: "Instrument mode turns any patch into a front panel of knobs today. Next on our list: the same patch in a pedal, with no laptop."
 date: "2026-11-11"
-readTime: "4 min read"
-tag: "Hardware"
-image: "/assets/blog-hardware.svg"
-alt: "Matte dark-indigo desktop synthesizer hardware box with glowing orange rotary encoders and cyan OLED waveform display"
+readTime: "2 min read"
+tag: "Performance"
+image: "/screens/silt-relay-instrument.png"
+alt: "Instrument mode showing a front panel of knobs for the Pressure kick patch"
 ---
 
-Why rebuild a synth from scratch in C++ every time you want a physical instrument on your desk or pedalboard?
+Cables are great for building a sound and terrible for performing one. Once a patch works, you want a few good knobs.
 
-**Perception is the factory.** A hardware box — whether a 4-knob granular pedal or a 16-knob desktop poly synth — is just a typed **device profile** declaring its physical encoders, switches, audio I/O, MIDI ports, and CPU budget.
+## Today: Instrument mode
 
-## One engine, three surfaces
+Open a track's patch and switch from **Patch** to **Instrument**. The cables disappear and you get a front panel. Perception picks up to eight controls for the knobs, with the ones players reach for first, such as cutoff, resonance, drive and decay, at the front.
 
-1. **Patch in Perception** (standalone or as a VST3 in your DAW): wire waveguides, 16-voice grain clouds, spectral pitch shifters, and formula melodies.
-2. **Map to a device face:** pick a hardware profile and bind macros to real physical knobs with proved monotone curves.
-3. **Run untethered on Linux hardware:** the reference Raspberry Pi 5 + Perception HAT runs the exact same engine on an isolated CPU core at `SCHED_FIFO` priority, direct ALSA 64-frame periods (&lt; 10 ms bound), locked memory, and a hardware watchdog with relay bypass.
+Turn a knob and you are turning the real control in the patch. Switch back to Patch and it has moved there too. Undo works in both.
 
-Design an instrument once. Play it in your studio, load it as a VST3, or gig it in an anodized enclosure with no laptop in sight.
+Three sounds to try it on:
+
+- **Pressure kick** in Silt Relay. Noise colour and strength take it from a soft thump to a dirty knock.
+- **cello** in Broken Circuitry: Reassembly. Bow position and pressure change the player, not just the tone.
+- **Your own bass.** Build it with a Waveshaper and a Low-pass filter, then ride drive against cutoff.
+
+## Next: the same patch in a box
+
+We want to put a Perception patch in a pedal or a small desktop synth, so you can play it with no laptop on stage. It would have real knobs for the same controls and MIDI in, for use as a sound source or an effect.
+
+**You can't buy or build one yet.** The design is written, and the hardware hasn't been made. When there is something to hear, you'll hear it here first.
