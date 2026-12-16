@@ -100,6 +100,7 @@
     const title = document.getElementById("mod-modal-title");
     const cat = document.getElementById("mod-modal-cat");
     const details = document.getElementById("mod-modal-details");
+    const formula = document.getElementById("mod-modal-formula");
     const ports = document.getElementById("mod-modal-ports");
     const controls = document.getElementById("mod-modal-controls");
     document.querySelectorAll("[data-module-card]").forEach((card) => {
@@ -109,6 +110,7 @@
         details.textContent = card.getAttribute("data-mod-details") || "";
         ports.textContent = card.getAttribute("data-mod-ports") || "";
         controls.textContent = card.getAttribute("data-mod-controls") || "";
+        formula.replaceChildren(card.querySelector("template").content.cloneNode(true));
         modDialog.showModal();
       });
     });

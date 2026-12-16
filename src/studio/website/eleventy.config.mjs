@@ -2,6 +2,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { HtmlBasePlugin } from "@11ty/eleventy";
+import temml from "temml";
+import FORMULAS from "./src/_data/formulas.js";
 
 const SITE_ROOT = path.resolve(import.meta.dirname, "src");
 const SITE = JSON.parse(fs.readFileSync(path.join(SITE_ROOT, "_data/site.json"), "utf8"));
@@ -31,6 +33,15 @@ export default function (eleventyConfig) {
   eleventyConfig.addFilter("versioned", (assetPath) => {
     const hash = contentHash(assetPath);
     return hash ? `${assetPath}?v=${hash}` : assetPath;
+  });
+
+  // A module's formula as MathML, then what its symbols mean.
+  eleventyConfig.addFilter("formula", (kind) => {
+    if (!FORMULAS[kind]) throw new Error(`No formula for ${kind} in src/_data/formulas.js`);
+    const [lines, where] = FORMULAS[kind];
+    const math = (tex) => temml.renderToString(tex, { displayMode: true, throwOnError: true, strict: true });
+    const maths = lines.map((line) => `<div>${line.split("\\qquad").map(math).join("")}</div>`);
+    return `<div class="formula" tabindex="0">${maths.join("")}</div><p>${where}</p>`;
   });
 
   return {
