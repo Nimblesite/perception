@@ -5,6 +5,7 @@ disable-model-invocation: true
 ---
 # Submit PR 🚀
 
+0. 📝 **Docs first:** run `/update-docs` on the branch's diff and commit its fixes before every push. A behaviour change without its doc is not ready.
 1. 🚦 Run `ci-prep` first; ❌ open a PR with red steps
 2. 🌿 Never PR from `main`; branch first
 3. 📝 `gh pr create`: title = the change; body = what, why, how tested, spec IDs
