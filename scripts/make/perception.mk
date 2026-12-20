@@ -2,6 +2,7 @@
 # scripts/osprey-version [REPO-SPLIT-DISTRIBUTION]: make -f scripts/make/perception.mk BIN=<osprey> <goal>.
 BIN ?= $(shell scripts/osprey-compiler.sh)
 UNAME_S := $(shell uname -s)
+# Plan: macOS moves to arc too unless a measured reason keeps gc (docs/plans/studio/studio.md, Runtime and code generation).
 DAW_MEMORY := $(if $(filter Darwin,$(UNAME_S)),gc,arc)
 DAW_MAKE = $(MAKE) -f scripts/make/perception.mk BIN="$(BIN)"
 

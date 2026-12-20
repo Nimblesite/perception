@@ -236,6 +236,7 @@ Each lands with a regression program in `src/osprey/tests/regressions/` and the 
 - [ ] Literal lambdas at `mapList`, `filterList` and `foldList` sites emitted inline with no heap environment; element reads inline in proved loops or runtime fast paths shipped as bitcode; loop-invariant effect-free calls hoisted out of lambdas.
 - [ ] List literals as one allocation; the list layout passed to the allocation so `osp_mem_set_layout` leaves the allocation path; nested concat, flatten and map fused onto one builder.
 - [ ] A `Result` returned by value when matched at once and never stored.
+- [ ] Build the renderer with `--memory=arc` on every platform. macOS builds it with GC today (`DAW_MEMORY` in `scripts/make/perception.mk`) only because the real-device Play gate was run against GC. The plan is to switch macOS to ARC unless a measured, written-down reason says otherwise: re-run the Play gate and `daw-playback-rate` under ARC first, and record the reason here if GC has to stay.
 
 ### Interface [DAW-PERF-ROUND]
 
