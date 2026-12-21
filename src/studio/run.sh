@@ -16,7 +16,7 @@ host=${FERROUI_HOST:-$here/ferroui.sh}
 kit_tag=""
 [ "$(osprey-native --version 2>/dev/null | awk '{print $2}')" = "0.14.1" ] && kit_tag="v0.46.3"
 compiler=$(OSPREY_TAG="$kit_tag" bash "$repo/scripts/osprey-compiler.sh")
-export PATH="${compiler%/*}:$PATH"
+export OSPREY_BIN="$compiler" PATH="${compiler%/*}:$PATH"
 machine="$repo/src/osprey/packages/signal_flow/signal_flow.machine.json"
 if [ "${1:-}" = --smoke ]; then
     exec "$host" --smoke --machine "$machine" --journey "$here/smoke.jsonl"
