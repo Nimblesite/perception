@@ -2,7 +2,7 @@
 
 Perception checks `// @bound p in lo..hi` across modules with its own checker in `src/proofs/guarantees` (267 lines of Osprey). `scripts/proof/guarantees.sh` clones ospreylang's `bounded` discipline at the pinned tag and patches it with `sed`. That breaks [REPO-SPLIT-DISTRIBUTION] (released Osprey only) [SYNTH-GUARANTEES].
 
-Osprey already owns this work. It follows Osprey's own design, not Perception's checker:
+Osprey already owns this work: OspreyClaude3 builds it and pings Perception with the release tag. It follows Osprey's own design, not Perception's checker:
 
 - Plan: ospreylang `docs/plans/proofs/contracts-and-verified-code.md` [VERIFY], item 1.2, open sub-items, plus CPP.4.
 - Issue: [#603](https://github.com/Nimblesite/osprey/issues/603) (`@bound` not enforced across modules); [#609](https://github.com/Nimblesite/osprey/issues/609) (Lean `min`/`max`).
