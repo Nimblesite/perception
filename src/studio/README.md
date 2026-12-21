@@ -3,7 +3,8 @@
 A digital audio workstation on the FerroUI host: one song project, shown as a timeline, a mix and a
 patch per track. Every track's sound is a patch you edit in Perception Studio, and everything (notes, mix and patches)
 is saved in the one project file. [Specification](../../docs/specs/studio/studio.md) ·
-[Designs](../../docs/designs/studio-timeline/README.md) · [Patch editor](../../docs/specs/studio/patch-editor.md#patch-editor-studio-routing-editor)
+[Designs](../../docs/designs/studio-timeline/README.md) · [Patch editor](../../docs/specs/studio/patch-editor.md#patch-editor-studio-routing-editor) ·
+[Crash hunt](hunt/README.md) · [Proofs](../proofs/README.md)
 
 ```sh
 make studio                              # installs /Applications/Perception Studio.app for Spotlight

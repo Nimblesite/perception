@@ -6,10 +6,10 @@ What Perception is, who it is for and how it is described come from the [Percept
 
 ## Synth package `@osprey/synth`
 
-- [Graph, signals and rendering](synth/graph.md) [SYNTH] [SYNTH-GRAPH] [SYNTH-SIGNALS] [SYNTH-RENDER]
+- [Graph, signals and rendering](synth/graph.md) [SYNTH] [SYNTH-GRAPH] [SYNTH-GRAPH-API] [SYNTH-SIGNALS] [SYNTH-RENDER]
 - [DSP, spectral processing and formula melodies](synth/dsp.md) [SYNTH-DSP] [SYNTH-SPECTRAL] [SYNTH-FORMULA-NOTES]
-- [VST3 hosting and hosted graphs](synth/vst-hosting.md) [SYNTH-HOST-VST] [SYNTH-HOST-STREAM]
-- [Grains and advanced synthesis](synth/advanced.md) [SYNTH-ADVANCED]
+- [VST3 hosting and hosted graphs](synth/vst-hosting.md) [SYNTH-HOST-VST] [SYNTH-HOST-MIDI-OSCILLATOR-RELEASE] [SYNTH-HOST-STREAM]
+- [Grains and advanced synthesis](synth/advanced.md) [SYNTH-ADVANCED] [SYNTH-ADVANCED-GRAINS-PLAYBACK] [SYNTH-ADVANCED-GRAINS-SCHEDULING] [SYNTH-ADVANCED-GRAINS-IMPORT] [SYNTH-ADVANCED-BUILT] [SYNTH-ADVANCED-LEARNED]
 - [Research sources](synth/research.md) [SYNTH-RESEARCH]
 
 ## Perception Studio

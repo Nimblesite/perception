@@ -17,13 +17,13 @@
 
 ## What this is
 
-**A DAW you can see all the way through.** Every sound in Perception is a patch you can open. That includes oscillators, filters, physical models, spectral processors, dynamics, EQ and hosted VST3 plug-ins. You can read the Osprey source behind each module, and the DSP comes with formal proofs. Everything that reads untrusted input (project files, plug-in documents, OSC packets, WAV files) is hunted with KLEE symbolic execution (`make _perception-hunt`).
+**A DAW you can see all the way through.** Every sound in Perception is a patch you can open. That includes oscillators, filters, physical models, spectral processors, dynamics, EQ and hosted VST3 plug-ins. You can read the Osprey source behind each module, and the DSP comes with formal proofs. Everything that reads untrusted input (project files, plug-in documents, OSC packets, WAV files) is hunted with KLEE symbolic execution (`make _perception-hunt`, [src/studio/hunt](src/studio/hunt/README.md)).
 
 <table>
   <tr>
     <td width="33%" valign="top"><b>🎛️ Modular patching</b><br>Cable sources, effects, modulators and MIDI generators on one canvas, in a window per track.</td>
     <td width="33%" valign="top"><b>🎼 Timeline and mix</b><br>Tracks, piano roll, buses, a cable for every connection, a limiter, compressor, 8-band EQ and multiband dynamics.</td>
-    <td width="33%" valign="top"><b>✅ Proven DSP</b><br>Lean proofs of the transforms and kernels. Every journey test checks its output against an analytic oracle.</td>
+    <td width="33%" valign="top"><b>✅ Proven DSP</b><br><a href="src/proofs/README.md">Lean proofs</a> of the transforms and kernels. Every journey test checks its output against an analytic oracle.</td>
   </tr>
   <tr>
     <td valign="top"><b>🔌 VST3, isolated</b><br>Your plug-ins run in a separate worker, so a crash never takes the song down.</td>

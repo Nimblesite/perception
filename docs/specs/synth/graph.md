@@ -16,6 +16,16 @@ Graph preparation validates missing/duplicate identities, endpoint existence, po
 
 A track patch can hold any number of components and cables that fit in memory. Both the editor and project loader validate endpoint identities, port compatibility and exclusive inlet ownership. Among components ready to run, the scheduler chooses the earliest in project declaration order. A delay publishes its previous sample before consuming its input. The offline clip executor checks the sum of retained output channel widths multiplied by block length against its 16,777,216-sample budget before allocating audio buffers. The same patch can therefore admit a short block when a longer block exceeds available clip storage.
 
+### Reference API [SYNTH-GRAPH-API]
+
+`Graphs` validates typed ports and compiles a deterministic schedule, rejecting cycles without explicit delay. `Parameters` checks edits against descriptors and applied revisions; `Observations` reads component values through `Signal<Observation>` without a UI dependency. `Oscillators`, `Envelopes` and `Filters` provide explicit-state scalar reference processing. These record/list-based paths have **not** been verified as allocation-free audio callbacks.
+
+`Components` supplies mono oscillator, filter, gain, mixer, delay and output nodes. `Renderer.start` validates/allocates an offline reference graph, `Renderer.block` carries state across blocks, and `Renderer.automated` applies ordered parameter changes at exact sample positions. `Renderer.observed` produces the next typed meter/parameter snapshot for Signal handlers. The current reference graph supports sine sources and mono routing; other oscillator shapes are available through `Oscillators` directly. For multichannel patches use `GraphClips`.
+
+**Oscillator shapes and performance timbres** are implemented in [waves.ospml](../../../src/synth/src/waves.ospml). The production synthesis formulas live in eleven native Osprey modules. [SYNTH-DSP-PROOFS](dsp.md#mathematical-sources-and-proof-obligations-synth-dsp-proofs) lists the properties checked against production source, their assumptions and their references.
+
+`Performance.wave` provides UI-free scalar Glass, Bass, additive Pulse and FM Orbit timbres, with harmonic tone and metallic ring-modulation controls. Light Orchestra calls it from its producer thread and keeps delay storage and audio devices in its host. Echo and Schroeder-style reverb currently belong to that host adapter. They are pending extraction into reusable graph processors. Oversampling and measured alias rejection remain outstanding.
+
 ### Channels [SYNTH-GRAPH-CHANNELS]
 
 In this library, as in audio file formats, a "channel" is one signal inside an audio stream, such as left or right. In Studio a channel is the whole stream, so a stereo track output is one channel holding two signals ([DAW-TERMS-CHANNEL](../studio/studio.md)). Anything the user reads uses Studio's meaning.
@@ -32,6 +42,8 @@ Four graph components handle channels, and nothing else changes channel count:
 A cable connects ports of identical layout only. Converting stereo to 5.1, downmixing a WAV or upmixing a voice is a visible Route or Mix node in the graph, so no channel is silently dropped. A project track declares its output layout, and Master's layout is the project's. Every node carries the project's layout, stereo by default, from source to Master.
 
 All canonical public data models are declared in typeDiagram and generated into Osprey/host representations. Stored patches include schema and component versions; unsupported versions return an explicit error. No silently substituted component or zero-valued parameter hides a failed load.
+
+In Perception Studio’s Add component picker, choose **Channel split** for a separate mono port per lane, **Channel join** to assemble them, or **Channel route** to reorder lanes. The default route swaps left and right. `Components.routeChannels(id, width, map)` takes one input index per output lane, with −1 for silence. **Mixer** combines two inputs of equal width, with independent linear gains from 0 to 1. **Panner** spreads one mono input across the prepared output order at equal power. Position −1 selects the first lane, +1 the last, and intermediate positions blend adjacent lanes. `Components.mix` and `Components.panner` accept widths from 1 to 64.
 
 ### Reference graph replacement [SYNTH-GRAPH-REPLACE]
 
