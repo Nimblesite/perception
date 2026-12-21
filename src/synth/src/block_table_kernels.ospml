@@ -1,0 +1,163 @@
+// [SYNTH-RENDER-BLOCK] Wavetable oscillator block kernels: pre-selected mipmap + closed-form phase when unmodulated,
+// fixed-frequency modulated fast-path, and 4-inlet per-sample control scan.
+namespace synth
+
+(** Native block kernels for wavetable oscillators (`TableOscillator`). *)
+module BlockTableKernels
+    pickFloat (flag, yes, no) = match flag
+        true => yes
+        false => no
+
+    levelSamples levelOpt = match levelOpt
+        Error _ => []
+        Success chosen => chosen.samples
+
+    readTable (samples, n, ph) = match n == 0
+        true => Success(value = 0.0)
+        false =>
+            pos = ph * toFloat n
+            idx = floatToInt (floor pos) ?: -1
+            match idx >= 0 && idx < n && pos == pos
+                false => Error(message = InvalidConfiguration(detail = "Wavetable phase is outside the table."))
+                true => Success(value = Interpolation::linear (BlockKernels::sampleAt (samples, idx), BlockKernels::sampleAt (samples, (satAdd idx 1) % n), GrainMath::fraction pos))
+
+    // @bound i in 0..9223372036854775807
+    // @bound count in 0..9223372036854775807
+    tableStaticLoop (s0, n0, s1, n1, phase0, step, amp, frac, i, count, acc) = match i < count
+        true =>
+            ph = BlockKernels::advancePhase (phase0, i, step)
+            use a <- Outcomes::carried (readTable (s0, n0, ph))
+            use b <- Outcomes::carried (readTable (s1, n1, ph))
+            tableStaticLoop (s0, n0, s1, n1, phase0, step, amp, frac, satAdd i 1, count, listAppend acc (amp * Interpolation::linear (a, b, frac)))
+        false => Success(value = acc)
+
+    readTableFast (samples, n, ph) = match n == 0
+        true => 0.0
+        false =>
+            pos = ph * toFloat n
+            idx = floatToInt (floor pos) ?: 0
+            Interpolation::linear (listGet samples idx ?: 0.0, listGet samples ((satAdd idx 1) % n) ?: 0.0, GrainMath::fraction pos)
+
+    // @bound i in 0..9223372036854775807
+    // @bound count in 0..9223372036854775807
+    tableFastLoop (s0, n0, s1, n1, phase0, step, amp, frac, i, count, acc) = match i < count
+        true =>
+            ph = BlockKernels::advancePhase (phase0, i, step)
+            tableFastLoop (s0, n0, s1, n1, phase0, step, amp, frac, satAdd i 1, count, listAppend acc (amp * Interpolation::linear (readTableFast (s0, n0, ph), readTableFast (s1, n1, ph), frac)))
+        false => acc
+
+    // @bound count in 0..9223372036854775807
+    tableStatic (table, config, held, count) =
+        use pair <- Outcomes::carried (Wavetables::framePair (table, config.position))
+        limit = TableMath::harmonicLimit (config.frequency, config.sampleRate)
+        s0 = levelSamples (Wavetables::selectLevel (pair.first.levels, limit))
+        s1 = levelSamples (Wavetables::selectLevel (pair.second.levels, limit))
+        step = config.frequency / config.sampleRate
+        n0 = length s0
+        n1 = length s1
+        match held.phase >= 0.0 && held.phase < 1.0 && step >= 0.0
+            true =>
+                samples = tableFastLoop (s0, n0, s1, n1, held.phase, step, config.amplitude, pair.fraction, 0, count, [])
+                Success(value = { held = held(phase = BlockKernels::advancePhase (held.phase, count, step)), samples = samples })
+            false =>
+                use samples <- Outcomes::carried (tableStaticLoop (s0, n0, s1, n1, held.phase, step, config.amplitude, pair.fraction, 0, count, []))
+                Success(value = { held = held(phase = BlockKernels::advancePhase (held.phase, count, step)), samples = samples })
+
+    // [DAW-TRANSPORT-LIVE-SPEED] Fixed-frequency modulated wavetable: mipmap levels are pre-selected once per block
+    // across all frames, and position/amplitude/phase control lanes scan in scalar registers with fast_span reads.
+    // @bound i in 0..9223372036854775807
+    // @bound count in 0..9223372036854775807
+    tableFixedFreqLoop (frameSamples, maxFrame, maxFrameF, step, pos, amp, has0, has1, has3, c0, c1, c3, ph, i, count, acc) = match i < count
+        true =>
+            v0 = listGet c0 i ?: 0.0
+            v1 = listGet c1 i ?: 0.0
+            v3 = listGet c3 i ?: 0.0
+            match (!has0 || Ranges::within (v0, 0.0, 1.0)) && (!has1 || Ranges::within (v1, 0.0, 1.0)) && (!has3 || Ranges::within (v3, 0.0, 1.0))
+                false => Error(message = InvalidConfiguration(detail = "Control inputs must stay between zero and one."))
+                true =>
+                    p = pickFloat (has0, v0, pos)
+                    a = pickFloat (has1, amp * v1, amp)
+                    off = pickFloat (has3, v3, 0.0)
+                    match Ranges::within (p, 0.0, 1.0) && Ranges::within (a, 0.0, 1.0) && Ranges::within (off, 0.0, 1.0)
+                        false => Error(message = InvalidConfiguration(detail = "Invalid wavetable rate, frequency, position or amplitude."))
+                        true =>
+                            place = p * maxFrameF
+                            lower = floatToInt (floor place) ?: 0
+                            frac = GrainMath::fraction place
+                            upper = match frac > 0.0
+                                true => satAdd lower 1
+                                false => lower
+                            match lower >= 0 && upper <= maxFrame
+                                false => Error(message = MissingResource(detail = "Wavetable frame is missing."))
+                                true =>
+                                    s0 = listGet frameSamples lower ?: []
+                                    s1 = listGet frameSamples upper ?: []
+                                    reading = Waves::wrap (ph + off)
+                                    sample = a * Interpolation::linear (readTableFast (s0, length s0, reading), readTableFast (s1, length s1, reading), frac)
+                                    tableFixedFreqLoop (frameSamples, maxFrame, maxFrameF, step, pos, amp, has0, has1, has3, c0, c1, c3, Waves::wrap (ph + step), satAdd i 1, count, listAppend acc sample)
+        false => Success(value = { phase = ph, samples = acc })
+
+    validUnit (has, xs, i) = match has
+        false => true
+        true => Ranges::within (BlockKernels::sampleAt (xs, i), 0.0, 1.0)
+
+    tableCtrlStep (table, rate, freq, pos, amp, has, lanes, ph, i) = match lanes
+        [c0, c1, c2, c3] => match validUnit (has.h0, c0, i) && validUnit (has.h1, c1, i) && validUnit (has.h2, c2, i) && validUnit (has.h3, c3, i)
+            false => Error(message = InvalidConfiguration(detail = "Control inputs must stay between zero and one."))
+            true =>
+                p = pickFloat (has.h0, BlockKernels::sampleAt (c0, i), pos)
+                a = pickFloat (has.h1, amp * BlockKernels::sampleAt (c1, i), amp)
+                f = pickFloat (has.h2, freq * TableMath::octaveScale (BlockKernels::sampleAt (c2, i), 2.0), freq)
+                off = pickFloat (has.h3, BlockKernels::sampleAt (c3, i), 0.0)
+                use cfg <- Outcomes::carried (Wavetables::configure (WavetableConfig(sampleRate = rate, frequency = f, position = p, amplitude = a, phase = off)))
+                Outcomes::carried (Wavetables::next (table, cfg, WavetableState(phase = ph)), \s => Success(value = { next = s.next.phase, sample = s.sample }))
+        _ => BlockKernels::incompleteParam
+
+    optTableInlet (outs, idx) = match idx < 0
+        true => Success(value = [])
+        false => BlockKernels::inletAt (outs, idx)
+
+    optTableInlets (outs, idxs) = Outcomes::every (idxs, \idx => optTableInlet (outs, idx))
+
+    // @bound count in 0..9223372036854775807
+    tableFixedFreq (table, rate, freq, pos, amp, held, has0, has1, has3, c0, c1, c3, count) =
+        match Ranges::audioRate rate && TableMath::magnitude freq < rate * 0.45 && held.phase >= 0.0 && held.phase < 1.0 && length table.frames > 0
+            false => Error(message = InvalidConfiguration(detail = "Invalid wavetable rate, frequency, position or amplitude."))
+            true =>
+                limit = TableMath::harmonicLimit (freq, rate)
+                frameSamples = mapList (table.frames, \f => levelSamples (Wavetables::selectLevel (f.levels, limit)))
+                maxFrame = satSub (length table.frames) 1
+                use ran <- Outcomes::carried (tableFixedFreqLoop (frameSamples, maxFrame, toFloat maxFrame, freq / rate, pos, amp, has0, has1, has3, c0, c1, c3, held.phase, 0, count, []))
+                Success(value = { held = held(phase = ran.phase), samples = ran.samples })
+
+    (** Render one wavetable oscillator block: pre-selected mipmap + closed-form phase when unmodulated, or 4-inlet scan [SYNTH-RENDER-BLOCK].
+    # Examples
+    ```osprey
+    table = Wavetable(size = 4, harmonics = 1, frames = [TableFrame(levels = [TableLevel(harmonics = 1, samples = [0.0, 1.0, 0.0, -1.0])])])
+    n = Components::wavetable (1, table, 440.0)
+    graph = Graph(nodes = [n], cables = [], modulations = [])
+    print (try "${Outcomes::carried (BlockTableKernels::tableBlock (48000.0, Parameters::initial graph, RenderInputs::initialState n, table, -1, -1, -1, -1, [], 4), \r => Success(value = length r.samples))}" ?: "arithmetic fault")
+    ```
+    ```output
+    Success(4)
+    ```
+    *)
+    // @bound count in 0..9223372036854775807
+    export tableBlock (rate, snapshot, held, table, in0, in1, in2, in3, outs, count) =
+        use values <- BlockKernels::withSettings (snapshot, held, ["frequency", "position", "amplitude"])
+        match values
+            [freq, pos, amp] => match in0 < 0 && in1 < 0 && in2 < 0 && in3 < 0
+                true =>
+                    use cfg <- Outcomes::carried (Wavetables::configure (WavetableConfig(sampleRate = rate, frequency = freq, position = pos, amplitude = amp, phase = 0.0)))
+                    tableStatic (table, cfg, held, count)
+                false =>
+                    use lanes <- Outcomes::carried (optTableInlets (outs, [in0, in1, in2, in3]))
+                    match in2 < 0 && held.phase >= 0.0 && held.phase < 1.0 && length table.frames > 0 && Ranges::audioRate rate && TableMath::magnitude freq < rate * 0.45
+                        true => match lanes
+                            [c0, c1, _c2, c3] => tableFixedFreq (table, rate, freq, pos, amp, held, in0 >= 0, in1 >= 0, in3 >= 0, c0, c1, c3, count)
+                            _ => BlockKernels::incompleteParam
+                        false =>
+                            has = { h0 = in0 >= 0, h1 = in1 >= 0, h2 = in2 >= 0, h3 = in3 >= 0 }
+                            use ran <- Outcomes::carried (BlockKernels::scanTry (count, 0, held.phase, [], \(ph, i) => tableCtrlStep (table, rate, freq, pos, amp, has, lanes, ph, i)))
+                            Success(value = { held = held(phase = ran.st), samples = ran.samples })
+            _ => Error(message = MissingResource(detail = "Incomplete wavetable controls."))

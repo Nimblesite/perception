@@ -135,9 +135,7 @@ module NoteRenders
     export voiceStarted (note, noteSpan, rate, instrument, sends) = synth::Outcomes::carried (builtIn (note, noteSpan, rate, instrument), \current =>
         Success(value = ActiveVoice(span = noteSpan, current = current, sends = sends)))
 
-    tapBlend (a, b, hasNext, frac) = match hasNext
-        false => a
-        true => synth::Interpolation::linear (a, b, frac)
+    emptyRun (held, fault) = NoteRun(held = held, samples = [], fault = fault)
 
     // [DAW-TRANSPORT-LIVE-SPEED] Chunked waveguide + inline exciter: pre-dropped read-only line views
     // + fresh append-only `written` and `acc` unlock fast_span flat read/write cursors.
@@ -145,8 +143,8 @@ module NoteRenders
         true =>
             nextSm = synth::PhysicalMath::coloured (bSm, synth::PhysicalMath::bipolar bSeed, colour)
             excite = nextSm * synth::PhysicalMath::burst (vel, bAge, durF)
-            read = tapBlend (listGet rA i ?: 0.0, listGet rB i ?: 0.0, tp.hasNext, tp.frac)
-            y = read - tapBlend (listGet pA i ?: 0.0, listGet pB i ?: 0.0, pickTp.hasNext, pickTp.frac)
+            read = synth::BlockInstrumentKernels::tapBlend (listGet rA i ?: 0.0, listGet rB i ?: 0.0, tp)
+            y = read - synth::BlockInstrumentKernels::tapBlend (listGet pA i ?: 0.0, listGet pB i ?: 0.0, pickTp)
             gain = match toFloat (satAdd baseFrame i) >= gate
                 true => gRel
                 false => gSus
@@ -159,14 +157,16 @@ module NoteRenders
     pluckLoop (first, gate, vel, durF, colour, smooth, gSus, gRel, tp, pickTp, cap, line, lPrev, aIn, aOut, bAge, bSeed, bSm, off, count, acc) = match off < count
         true =>
             n = min (satSub count off) cap
-            step = pluckChunk (satAdd first off, gate, vel, durF, colour, smooth, gSus, gRel, listDrop line tp.older, listDrop line (satAdd tp.older 1), listDrop line pickTp.older, listDrop line (satAdd pickTp.older 1), tp, pickTp, lPrev, aIn, aOut, bAge, bSeed, bSm, 0, n, [], acc)
-            pluckLoop (first, gate, vel, durF, colour, smooth, gSus, gRel, tp, pickTp, cap, listConcat (listDrop line n) step.written, step.lPrev, step.aIn, step.aOut, step.bAge, step.bSeed, step.bSm, satAdd off n, count, step.samples)
+            rv = synth::BlockInstrumentKernels::tapSlice (line, tp)
+            pv = synth::BlockInstrumentKernels::tapSlice (line, pickTp)
+            step = pluckChunk (satAdd first off, gate, vel, durF, colour, smooth, gSus, gRel, rv.a, rv.b, pv.a, pv.b, tp, pickTp, lPrev, aIn, aOut, bAge, bSeed, bSm, 0, n, [], acc)
+            pluckLoop (first, gate, vel, durF, colour, smooth, gSus, gRel, tp, pickTp, cap, synth::BlockInstrumentKernels::shiftChunk (line, n, step.written), step.lPrev, step.aIn, step.aOut, step.bAge, step.bSeed, step.bSm, satAdd off n, count, step.samples)
         false => { line = line, lPrev = lPrev, aIn = aIn, aOut = aOut, bAge = bAge, bSeed = bSeed, bSm = bSm, samples = acc }
 
-    pluckFrames (note, noteSpan, rate, first, stop, guide, burst, capacity, brightness, decay) =
+    pluckFrames (note, noteSpan, rate, first, stop, current, guide, burst, capacity, brightness, decay) =
         count = max 0 (satSub stop first)
         match count == 0
-            true => NoteRun(held = Plucked(guide = guide, burst = burst, capacity = capacity, brightness = brightness, decay = decay), samples = [], fault = "")
+            true => emptyRun (current, "")
             false =>
                 freq = hertz note
                 smooth = synth::PhysicalMath::smoothing brightness
@@ -174,9 +174,9 @@ module NoteRenders
                 pickDelay = tuning * (1.0 - 0.13)
                 len = length guide.line.samples
                 match PatchVoices::told (synth::BlockInstrumentKernels::tapPrep (len, tuning))
-                    Error why => NoteRun(held = Plucked(guide = guide, burst = burst, capacity = capacity, brightness = brightness, decay = decay), samples = [], fault = why)
+                    Error why => emptyRun (current, why)
                     Success tp => match PatchVoices::told (synth::BlockInstrumentKernels::tapPrep (len, pickDelay))
-                        Error why => NoteRun(held = Plucked(guide = guide, burst = burst, capacity = capacity, brightness = brightness, decay = decay), samples = [], fault = why)
+                        Error why => emptyRun (current, why)
                         Success pickTp =>
                             period = rate / freq
                             cap = max 1 (floatToInt (floor (min tuning pickDelay)) ?: 1)
@@ -185,29 +185,19 @@ module NoteRenders
                             nextBurst = synth::ExciterState(age = ran.bAge, seed = ran.bSeed, smoothed = ran.bSm)
                             NoteRun(held = Plucked(guide = nextGuide, burst = nextBurst, capacity = capacity, brightness = brightness, decay = decay), samples = ran.samples, fault = "")
 
-    tapHistory (history, len, lenF, i, delay) =
-        pos = lenF - delay
-        match delay >= 1.0 && delay <= lenF && pos == pos
-            false => Error(message = "Delay read is outside the prepared line.")
-            true => match floatToInt (floor pos)
-                Error _ => Error(message = "Delay read is outside the prepared line.")
-                Success older =>
-                    idx = satAdd i older
-                    a = listGet history idx ?: 0.0
-                    frac = synth::GrainMath::fraction pos
-                    match satAdd older 1 < len && frac != 0.0
-                        false => Success(value = a)
-                        true => Success(value = synth::Interpolation::linear (a, listGet history (satAdd idx 1) ?: 0.0, frac))
+    tapHistory (history, len, i, delay) = match PatchVoices::told (synth::BlockInstrumentKernels::tapPrep (len, delay))
+        Error why => Error(message = why)
+        Success tp => Success(value = synth::BlockInstrumentKernels::tapAt (history, i, tp))
 
     // [DAW-TRANSPORT-LIVE-SPEED] Append-only neck/bridge history for bowed string: O(1) listDrop once per block.
-    bowLoop (first, gate, vel, pitch, rate, depth, smooth, slope, neckLen, neckLenF, bridgeLen, bridgeLenF, neckHist, bridgeHist, lPrev, i, count, acc) = match i < count
+    bowLoop (first, gate, vel, pitch, rate, depth, smooth, slope, neckLen, bridgeLen, neckHist, bridgeHist, lPrev, i, count, acc) = match i < count
         true =>
             age = toFloat (satAdd first i)
             freq = ArrangeMath::vibrato (pitch, age, depth, rate)
             loopD = rate / freq - smooth
-            match tapHistory (neckHist, neckLen, neckLenF, i, (1.0 - 0.12) * loopD)
+            match tapHistory (neckHist, neckLen, i, (1.0 - 0.12) * loopD)
                 Error why => Error(message = why)
-                Success neckEnd => match tapHistory (bridgeHist, bridgeLen, bridgeLenF, i, 0.12 * loopD)
+                Success neckEnd => match tapHistory (bridgeHist, bridgeLen, i, 0.12 * loopD)
                     Error why => Error(message = why)
                     Success bridgeEnd =>
                         lost = synth::PhysicalMath::loss (bridgeEnd, lPrev, synth::PhysicalMath::decayGain (0.6, rate / freq, rate), smooth)
@@ -215,18 +205,18 @@ module NoteRenders
                         nutRef = 0.0 - neckEnd
                         diff = ArrangeMath::bowSpeed (vel, age, gate, rate) - (bridgeRef + nutRef)
                         inj = diff * synth::PhysicalMath::bowTable (diff, slope)
-                        bowLoop (first, gate, vel, pitch, rate, depth, smooth, slope, neckLen, neckLenF, bridgeLen, bridgeLenF, listAppend neckHist (synth::PhysicalMath::flushed (bridgeRef + inj)), listAppend bridgeHist (synth::PhysicalMath::flushed (nutRef + inj)), bridgeEnd, satAdd i 1, count, listAppend acc bridgeEnd)
+                        bowLoop (first, gate, vel, pitch, rate, depth, smooth, slope, neckLen, bridgeLen, listAppend neckHist (synth::PhysicalMath::flushed (bridgeRef + inj)), listAppend bridgeHist (synth::PhysicalMath::flushed (nutRef + inj)), bridgeEnd, satAdd i 1, count, listAppend acc bridgeEnd)
         false => Success(value = { neck = listDrop neckHist count, bridge = listDrop bridgeHist count, lPrev = lPrev, samples = acc })
 
-    bowFrames (note, noteSpan, rate, first, stop, strand, capacity, pressure, brightness, depth) =
+    bowFrames (note, noteSpan, rate, first, stop, current, strand, capacity, pressure, brightness, depth) =
         count = max 0 (satSub stop first)
         match count == 0
-            true => NoteRun(held = Bowed(strand = strand, capacity = capacity, pressure = pressure, brightness = brightness, depth = depth), samples = [], fault = "")
+            true => emptyRun (current, "")
             false =>
                 neckLen = length strand.neck.samples
                 bridgeLen = length strand.bridge.samples
-                match bowLoop (first, noteSpan.gate, note.velocity, hertz note, rate, depth, synth::PhysicalMath::smoothing brightness, synth::PhysicalMath::bowSlope pressure, neckLen, toFloat neckLen, bridgeLen, toFloat bridgeLen, strand.neck.samples, strand.bridge.samples, strand.loss.previous, 0, count, [])
-                    Error why => NoteRun(held = Bowed(strand = strand, capacity = capacity, pressure = pressure, brightness = brightness, depth = depth), samples = [], fault = why)
+                match bowLoop (first, noteSpan.gate, note.velocity, hertz note, rate, depth, synth::PhysicalMath::smoothing brightness, synth::PhysicalMath::bowSlope pressure, neckLen, bridgeLen, strand.neck.samples, strand.bridge.samples, strand.loss.previous, 0, count, [])
+                    Error why => emptyRun (current, why)
                     Success ran =>
                         nextStrand = synth::BowState(neck = synth::DelayLine(samples = ran.neck), bridge = synth::DelayLine(samples = ran.bridge), loss = synth::LossState(previous = ran.lPrev))
                         NoteRun(held = Bowed(strand = nextStrand, capacity = capacity, pressure = pressure, brightness = brightness, depth = depth), samples = ran.samples, fault = "")
@@ -258,7 +248,7 @@ module NoteRenders
                 false => []
             match PatchVoices::told (synth::ModalBanks::block (bank, modes, input, max 0 (satSub stop first)))
                 Success result => NoteRun(held = Rung(bank = bank, modes = result.next), samples = result.samples, fault = "")
-                Error why => NoteRun(held = built.current, samples = [], fault = why)
-        Plucked guide burst capacity brightness decay => pluckFrames (note, built.span, rate, first, stop, guide, burst, capacity, brightness, decay)
-        Bowed strand capacity pressure brightness depth => bowFrames (note, built.span, rate, first, stop, strand, capacity, pressure, brightness, depth)
+                Error why => emptyRun (built.current, why)
+        Plucked guide burst capacity brightness decay => pluckFrames (note, built.span, rate, first, stop, built.current, guide, burst, capacity, brightness, decay)
+        Bowed strand capacity pressure brightness depth => bowFrames (note, built.span, rate, first, stop, built.current, strand, capacity, pressure, brightness, depth)
         Drummed tone burst noise hit => drumFrames (note, rate, first, stop, tone, burst, noise, hit)
