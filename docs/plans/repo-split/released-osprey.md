@@ -49,3 +49,12 @@ Osprey 0.43.0 with `osprey-native` v0.10.13 and `osprey-pkg` v0.12.1, whose kits
 - [x] Apply the source changes from `parked/osprey-0.42-studio`: arithmetic faults are caught with `try`, and `input` returns an `Option`
 - [x] Every project checks clean with `--warnings-as-errors`, and the tests, goldens and proofs pass
 - [ ] Delete the tags `parked/osprey-0.42-studio` and `parked/osprey-0.41-upgrade` once this is on `main` and `osprey-native`'s CI no longer pins 1bab7e0
+
+## Osprey 0.49 upgrade [REPO-SPLIT-OSPREY-049]
+
+Osprey 0.49.0 (flat-list `fast_span` read/write cursors, O(1) `listDrop`, native `writeFileBytes`/`makeDirExclusive`/`renamePath`/`removeTree`) with `osprey-pkg` v0.13.1 and `osprey-native` v0.14.1 (`TAP_COMMIT` in `.github/workflows/ci.yml`). Because `osprey-native` 0.14.1's published FerroUI host kit still pins Osprey 0.46.3 (`Nimblesite/osprey-native#124`), `src/studio/ferroui.sh` and `src/studio/run.sh` resolve SHA-256-verified released Osprey `v0.46.3` solely for `libOspreyApp.dylib` until `osprey-native` cuts a `v0.49.0` kit release, while Perception's synth, tests, proofs, and bundled ARC `daw` renderer all build with `v0.49.0`.
+
+- [x] Bump `scripts/osprey-version` (`v0.49.0`), `scripts/osprey-version.sha256` (`v0.49.0` + `v0.46.3`), `scripts/osprey-pkg-version` (`v0.13.1`), `src/proofs/synth/reflect/Cargo.toml` (`v0.49.0`), and `.github/workflows/ci.yml` `TAP_COMMIT` (`osprey-native` 0.14.1)
+- [x] Switch macOS `daw` renderer to ARC (`DAW_MEMORY := arc`), drop `OSPREY_GC_HEAP_MB=32`, and replace `xxd`/`ffmpeg` subprocesses in `Player` and `NoteCache` with native `writeFileBytes`, `makeDirExclusive`, `renamePath`, and `removeTree`
+- [x] Update IR-to-Lean `every_input` theorems for `v0.49.0` `LlvmSubset` `asSigned 64` semantics; verify `make _guarantees`, `make _ir-lean-proofs`, `make _synth-proofs`, and 93 FerroUI 0.14.1 goldens
+- [ ] Drop the `v0.46.3` FerroUI kit compatibility branch in `src/studio/ferroui.sh` and `src/studio/run.sh` once `osprey-native` ships a `v0.49.0` release kit

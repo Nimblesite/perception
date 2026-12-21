@@ -1,88 +1,51 @@
-# Every project in real time: test, profile and remaining gap [DAW-TRANSPORT-LIVE-SPEED]
+# Every project in real time and fast WAV export [DAW-TRANSPORT-LIVE-SPEED] [DAW-PERF-RENDER]
 
-`make _daw-playback-rate` (CI: the "Nine-bar live Master playback (macOS)" job) streams the first eight bars of
-every project in `src/studio/tracks/` through the production live renderer, twice. It runs with
-`OSPREY_GC_HEAP_MB=32`, the heap Studio's Play pipeline uses. The test requires:
+`make _daw-playback-rate` (CI: the "Nine-bar live Master playback (macOS)" job) streams every project in
+`src/studio/tracks/` (all 11 tracks, including `chatmusician/*.json`) through the ARC `daw` renderer built with
+Osprey `v0.49.0` (no `OSPREY_GC_HEAP_MB=32` GC workaround, no `xxd`/`ffmpeg` subprocesses). Passing `DAW_RATE_BARS=0`
+runs every project from start to finish. The gate requires:
 
-- the two renders to be bit-identical;
-- every bar to be audible on both Master channels (RMS > 0.001);
-- a replay of the measured packet times through the device queue to never run the queue empty. The replay models
-  four queued packets plus one prepared ahead, with the device starting after two. Each packet is charged the
-  faster of its two make times.
+- live renders to be deterministic and audible on both Master channels (RMS > 0.001);
+- a replay of the measured packet times through the device queue (four queued packets plus one prepared ahead,
+  starting after two) to have **zero** late milliseconds (`lateMs === 0`);
+- offline WAV export (`daw <project> <folder>`) to match the live PCM **bit for bit** and complete **faster than real time** (`wavSpeed > 1.0`).
 
-`headroom` is the largest slowdown of every packet the queue would still absorb: below 1.0 the device runs empty.
+`headroom` is the largest slowdown of every packet the queue would still absorb without running empty.
 
-## Results
+## Full-song results (Osprey v0.49.0 ARC + `fast_span` DSP kernels, local M-series)
 
-| Project | Local headroom (M-series, 7fe2422) | Hosted macOS runner (90fda89) |
-| --- | --- | --- |
-| airlock-09 | 1.96 | 1.04 |
-| codex-version | 5.75 | 3.31 |
-| codex-version2 | 5.83 | 3.57 |
-| elise-motif | 3.73 | 2.10 |
-| elise-unbound | 1.34 | 0.80 (late 163.4 ms) |
-| phosphor-drift | 2.35 | 1.36 |
-| silt-relay | 7.76 | 4.71 |
-| violet-static | 7.83 | 4.56 |
+All 11 example tracks (1,029.4 s total audio) played start to finish with **0.0 ms late** and rendered to stereo 48 kHz IEEE float32 WAV in **203.1 s total** (5.07× aggregate speed, 100% bit-exact live-vs-WAV parity):
 
-The hosted runner is about 2× slower than a local M-series Mac, and it varies by ±25% between runs: codex-version
-measured 3.31 on one run and 2.25 on another. Every PCM SHA-256 matches between the two machines.
+| Project | Duration | Live wall | Live speed | Worst packet | Live headroom | Late ms | WAV wall | WAV speed | Live = WAV |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `airlock-09.json` | 26.6 s | 6.57 s | 4.06× | 86.7 ms | 3.89× | 0.0 | 5.44 s | 4.90× | exact |
+| `chatmusician-air-reel.json` | 221.4 s | 57.27 s | 3.87× | 68.9 ms | 3.04× | 0.0 | 58.41 s | 3.79× | exact |
+| `chatmusician-reel.json` | 221.4 s | 58.67 s | 3.77× | 65.0 ms | 3.07× | 0.0 | 57.86 s | 3.83× | exact |
+| `codex-version.json` | 100.7 s | 8.56 s | 11.77× | 33.2 ms | 7.39× | 0.0 | 9.19 s | 10.96× | exact |
+| `codex-version2.json` | 100.7 s | 8.49 s | 11.86× | 35.5 ms | 6.82× | 0.0 | 8.84 s | 11.39× | exact |
+| `elise-motif.json` | 98.0 s | 8.93 s | 10.98× | 46.9 ms | 7.42× | 0.0 | 9.58 s | 10.23× | exact |
+| `elise-unbound.json` | 50.9 s | 19.96 s | 2.55× | 153.9 ms | 1.68× | 0.0 | 20.61 s | 2.47× | exact |
+| `feral-circuits.json` | 20.3 s | 3.88 s | 5.24× | 43.2 ms | 4.88× | 0.0 | 4.06 s | 5.01× | exact |
+| `phosphor-drift.json` | 100.5 s | 21.76 s | 4.62× | 196.4 ms | 2.54× | 0.0 | 22.70 s | 4.43× | exact |
+| `silt-relay.json` | 33.2 s | 1.64 s | 20.19× | 30.0 ms | 12.79× | 0.0 | 1.83 s | 18.12× | exact |
+| `violet-static.json` | 55.7 s | 4.23 s | 13.16× | 54.3 ms | 9.30× | 0.0 | 4.61 s | 12.08× | exact |
 
-## What was made faster (PCM bit-identical unless noted)
+`codex-version.json` bars 9–10 (`32 8`) rendered to WAV in **0.67 s** (target < 14 s).
 
-| Change | Commit | Effect |
-| --- | --- | --- |
-| FFT combine writes both halves in one list (`Sequences::halved`) | c06a547 | elise-unbound 1.99× → 2.27× real time |
-| Butterfly outputs turned in floats (`lowerBin`/`upperBin`), one allocation per bin | 4122f30 | +4% elise-unbound |
-| Grain and spectral-peak samples appended in order, not prepended and reversed | eb2a1df | airlock-09 ~5% |
-| Grain voices advanced in one built pass | 1257d7c | within noise |
-| `Seek::count` instead of `length (filterList …)` (62 sites) | 7fe2422 | within noise |
-| Earlier: real-input FFT via half-size complex transform, lazy delay-line views, kept track patches | f1f9963, ce25f32, 63c5766 | |
+## What was made faster (all bit-exact PCM)
 
-The FFT changes kept their Lean theorems (`combinedCorrect`, `butterflyHalves`, `combinedDftBins`,
-`transformSchedule`) and are still axiom-free, with mutations retargeted to the new code.
-
-Tried and reverted: an FFT over interleaved float lists with one twiddle table per call (no `Complex` record per bin, ~1/4 of the trig) was bit-identical and no faster (2.23× vs 2.24× locally): the allocation count is not the cost, the per-allocation lock is. Splitting the reverb chunk into a damping pass plus built lists was 5% slower. Appends
-inside a tail-recursive loop are already cheap; the extra records and maps cost more. A radix-4 combine stage computed in floats (one allocation per output instead of two) was bit-identical but no faster: each output recomputes three twiddles, which cancels the saved allocations. Raising the GC heap from
-32 MB to 256 MB saves only 3–5% and multiplies resident memory by 6.
-
-## Where the time goes now
-
-elise-unbound, by track (solo render of the first 32 beats, user seconds, full song 11.5 s):
-
-| Track | s |
+| Change | Effect |
 | --- | --- |
-| Throat morph (128-point spectral morph, hop 32, side input) | 5.8 |
-| Fifth ghost (FFT +7 pitch shifter) | 2.4 |
-| Elise wire | 1.8 |
-| Sub dive (FFT −12, 4096-point pitch shifter) | 1.7 |
-| every other track | ≤ 1.2 each |
-
-Across the whole song, `Ffts::transform` is ~30% of CPU. Inside it, ~60% is the Osprey runtime:
-`gc_managed_alloc`, `gc_lookup`, `gc_collect_locked`, `osp_mem_set_layout` and `pthread_self`. Small transforms
-at a short hop are dominated by per-call allocation (lists, `Result` wrappers, `Complex` records). A record list
-costs about 3× a float list of the same size.
-
-In airlock-09, ~15% of CPU is the grain path, and much of the rest is per-sample accumulation in the DSP kernels.
-
-## Remaining gap and its owner
-
-Seven of eight projects pass on the hosted runner. At d999974 elise-unbound averaged 1.29× real time on CI but its headroom was 0.71 (late 211.2 ms): the average hides a sustained section. Locally, packets 58–111 (about 9 s of audio, while Throat morph's chords play) each take 110–200 ms per 170.8 ms packet, so on the 2× slower runner that stretch runs below real time and no queue absorbs it. It needs ~1.4× more speed there. airlock-09 passed at 1.0 headroom. The cost that remains
-is per-allocation overhead in the Osprey GC runtime, not Perception's algorithms:
-
-- [Nimblesite/osprey#516](https://github.com/Nimblesite/osprey/issues/516): every allocation calls
-  `pthread_self`/`pthread_equal` via `gc_my_baton()`, and every list allocation re-locks the heap and searches the
-  table in `osp_mem_set_layout` just to set flags `osp_alloc_tagged` could take. The issue has a patch outline.
-  PerceptionClaude1 takes it after Osprey v0.39 (agreed with OspreyClaude1 on TMC).
-- [Nimblesite/osprey#517](https://github.com/Nimblesite/osprey/issues/517): `listPrepend` path-copies a vector
-  node on every call, and `listAppend` copies a dead accumulator outside tail loops. This is the per-sample
-  accumulation pattern in every kernel.
-- [Nimblesite/osprey#520](https://github.com/Nimblesite/osprey/issues/520): every `listGet` is two out-of-line
-  runtime calls (`osprey_list_in_bounds`, then `osprey_list_get`, which checks bounds again): ~17% of the hot section.
+| Upgrade Osprey `v0.43.0` → `v0.49.0` (flat lists, `fast_span`, O(1) `listDrop`, ARC runtime) and switch macOS renderer to ARC | ~3–5× speedup across every track; `elise-unbound` jumped from 0.71× ARC / 0.22× GC to 2.55× |
+| Direct binary WAV & safetensors I/O via `writeFileBytes`, `makeDirExclusive`, `renamePath`, `removeTree` (removed `xxd` and `ffmpeg`) | Eliminates hex-encoding and external subprocess bottlenecks during WAV export and note caching |
+| `Sequences::drop` via O(1) `listDrop`; `fast_span` `match i < count` loops with direct `listGet` and `listAppend` across synth & studio kernels | Up to 1.42× faster on 8-bar excerpts (`silt-relay` 21.95× → 31.25×) |
+| Scalar block loops for built-in `Plucked`, `Bowed`, `Drummed`; fixed-frequency pre-selected mipmap scan for modulated `TableOscillator`; self-recursive TCO `SpectralPeaks::sweep` | Eliminates per-sample `Wavetables::selectLevel` (35% of `chatmusician-air-reel`) and non-TCO spectral sweep |
+| `floor(min_delay)` chunked delay lines with O(1) `listDrop` read-only inputs and empty `[]` append-only writes for `Reverb`, `Waveguide`, `Bowed`, `Pluck` | Unlocks `fast_span` unboxed flat read & write cursors: `phosphor-drift` 2.79× faster, `chatmusician-air-reel` 1.69× faster |
 
 ## Reproduce
 
 ```sh
-make _daw-playback-rate                       # all projects, eight bars
-OSPREY_GC_HEAP_MB=32 node scripts/make/daw-playback-rate.mjs target/daw-profile/rate-renderer 8 src/studio/tracks/elise-unbound.json
+make _daw-playback-rate                                         # all 11 projects, 8 bars live + WAV
+make _daw-playback-rate DAW_RATE_BARS=0                         # all 11 projects, full song live + WAV
+make _daw-render SONG=src/studio/tracks/silt-relay.json         # single song native WAV export
 ```

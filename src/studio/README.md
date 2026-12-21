@@ -10,9 +10,10 @@ is saved in the one project file. [Specification](../../docs/specs/studio/studio
 make studio                              # installs /Applications/Perception Studio.app for Spotlight
 make _daw-render SONG=src/studio/tracks/codex-version.json  # renders SONG to target/daw/<project>/song.wav
 make _daw-play                           # plays that WAV; never renders
-make _daw-master-test                    # proves >=8 audible bars in real time on every project
-make test                                # synth + Studio host-free journeys, renderer, and 72 Studio goldens
-bash src/studio/run.sh --goldens         # diffs all 72 headless FerroUI journeys against goldens/ferroui
+make _daw-master-test                    # proves 9 audible bars in real time through the macOS audio device
+make _daw-playback-rate                  # proves real-time streaming & faster-than-real-time WAV across all 11 songs
+make test                                # synth + Studio host-free journeys, renderer, and 93 Studio goldens
+bash src/studio/run.sh --goldens         # diffs all 93 headless FerroUI journeys against goldens/ferroui
 bash src/studio/run.sh --update-goldens  # regenerates every golden in goldens/ferroui
 make _synth-vst                          # Perception Modular against real SDK plug-ins, headless
 make _synth-headless                     # standalone Patch editor self-test headless
@@ -98,15 +99,13 @@ For example, `{"sendId":1,"source":3,"outlet":0,"bus":"pads","level":0.25,"enabl
 | `DrumInstrument` | sine `PhaseOperators` body with a pitch drop plus an `Exciters` noise burst | lasts `decay` (at most 1 s) whatever the note length |
 | `PatchInstrument` | `PatchVoices` builds a graph per note. The scheduler uses 8,192-frame blocks. Graphs with MIDI, control signals or multichannel ports run through `GraphClips` in blocks of up to 1,024 frames at 48 kHz | settings can follow note pitch or velocity |
 
-Limits: rendering is not realtime and allocates per sample; a note lasts at most 960,000 frames and a piece 28,800,000. Every track carries the project's channel layout, stereo by default ([DAW-MODULAR-LAYOUT]): a patch's stereo output keeps both channels, and a mono output or built-in voice sits in the centre.
+Limits: a note lasts at most 960,000 frames and a piece 28,800,000. Every track carries the project's channel layout, stereo by default ([DAW-MODULAR-LAYOUT]): a patch's stereo output keeps both channels, and a mono output or built-in voice sits in the centre.
 
-## What the host tools do
+## How WAV files are written
 
-Osprey writes text files, so each rendered part is written as hexadecimal and `xxd` turns it into a WAV.
-`ffmpeg` joins the parts. Every command runs under `timeout`. Nothing else touches the audio: every sound comes from the graph.
-No processing is hidden. There is no built-in limiter or clip, and everything that changes the signal is visible in the UI ([DAW-TRANSPARENCY]).
+`Player` writes stereo 48 kHz IEEE float32 RIFF/WAVE files directly in Osprey through `writeFileBytes` (and stages into an owner-only folder via `makeDirExclusive`, `renamePath` and `removeTree`; songs longer than 10 s concatenate 480,000-frame raw chunks with `cat` under `timeout`). No `xxd` or `ffmpeg` is needed. Nothing else touches the audio: every sound comes from the graph, with no hidden limiter or clip ([DAW-TRANSPARENCY]).
 
-## Limits
+## Performance and limits
 
-- macOS only: playback uses `afplay`. Rendering needs `ffmpeg`, `xxd` and `timeout` on the path.
-- Spectral processing and patch reverb can take minutes to render offline. *Silt Relay* combines them on **Throat / metal** and uses granular synthesis and MIDI routing on two other tracks. The 34.49-second stereo master with the pitch-shifted Glass pins and parallel Rivet pulse send took about fourteen minutes to render on the development Mac.
+- All 11 shipped projects stream start-to-finish in real time (2.55×–20.19× on Apple Silicon ARC, 0 ms late) and render offline WAVs faster than real time (2.47×–18.12×; *Silt Relay* renders its 33.2 s stereo master in ~1.8 s). See [every-project-real-time.md](../../docs/reports/every-project-real-time.md).
+- `make _daw-play` uses `afplay` (macOS only). Multi-chunk WAV assembly (>10 s) uses `cat` under `timeout`.

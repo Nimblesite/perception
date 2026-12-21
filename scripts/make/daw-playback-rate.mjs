@@ -1,7 +1,7 @@
-// [DAW-TRANSPORT-LIVE-SPEED] [DAW-TRANSPORT-LIVE] Every project plays in real time: stream each song's first
-// BARS bars through the production live renderer with an empty note cache (twice, which must agree), require sound on both Master
-// channels in every bar, and replay the measured packet times through the device's queue (four queued
-// packets, one prepared ahead, started by the first two) so a single slow packet fails like it would on Play.
+// [DAW-TRANSPORT-LIVE-SPEED] [DAW-TRANSPORT-LIVE] [DAW-PERF-RENDER] Every project plays in real time and renders
+// WAV faster than real time: stream each song's first BARS bars (or the whole song when BARS is 0) through the
+// production live renderer with an empty note cache (twice for excerpts, once for whole songs), require sound on
+// both Master channels and zero device-queue underruns, and verify offline WAV export matches PCM bit-for-bit at > 1x.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -12,11 +12,10 @@ import assert from 'node:assert/strict';
 
 const Rate = 48_000, Queued = 4, Ahead = 1, Primed = 2, Audible = 0.001;
 const [renderer, bars = '8', ...songs] = process.argv.slice(2);
-assert(renderer && songs.length, 'Pass the renderer, the bar count and at least one project.');
+assert(renderer && songs.length, 'Pass the renderer, the bar count (0 = whole song) and at least one project.');
 
-// The PCM of one hex WAV line, after checking it is the renderer's stereo 48 kHz float32 block.
-function pcm(line) {
-  const wav = Buffer.from(line, 'hex');
+// The PCM of a stereo 48 kHz float32 WAV buffer.
+function wavPcm(wav) {
   assert(wav.toString('ascii', 0, 4) === 'RIFF' && wav.toString('ascii', 8, 12) === 'WAVE', 'Not a WAV block.');
   assert(wav.readUInt16LE(20) === 3 && wav.readUInt16LE(22) === 2 && wav.readUInt32LE(24) === Rate && wav.readUInt16LE(34) === 32, 'Not stereo 48 kHz float32.');
   const data = wav.indexOf('data', 36);
@@ -34,13 +33,32 @@ async function streamed(song, beats) {
     let last = performance.now();
     for await (const line of createInterface({ input: player.stdout })) {
       const now = performance.now();
-      packets.push({ pcm: pcm(line), makeMs: now - last });
+      packets.push({ pcm: wavPcm(Buffer.from(line, 'hex')), makeMs: now - last });
       last = now;
     }
     const result = await exited;
     const fault = await readFile(join(folder, 'fault.txt'), 'utf8').catch(() => '');
     assert(result === 0 && packets.length, `${song}: renderer stopped after ${packets.length} packets (${result}) ${fault}`);
     return packets;
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+}
+
+// Render the same span to a WAV file and return its PCM and elapsed milliseconds.
+async function renderedWav(song, beats) {
+  const folder = await mkdtemp(join(tmpdir(), 'daw-render-rate-'));
+  try {
+    const args = beats > 0 ? [song, folder, '0', String(beats)] : [song, folder];
+    const start = performance.now();
+    const child = spawn(renderer, args, { stdio: ['ignore', 'ignore', 'pipe'], timeout: 600_000 });
+    let err = '';
+    child.stderr.on('data', (chunk) => { err += chunk; });
+    const result = await new Promise((resolve) => { child.once('error', (e) => resolve(e.message)); child.once('close', (c, s) => resolve(s ?? c)); });
+    const ms = performance.now() - start;
+    assert(result === 0, `${song}: offline WAV render failed (${result}) ${err}`);
+    const wav = await readFile(join(folder, beats > 0 ? 'piece.wav' : 'song.wav'));
+    return { pcm: wavPcm(wav), ms };
   } finally {
     await rm(folder, { recursive: true, force: true });
   }
@@ -90,23 +108,33 @@ function barLevels(audio, barFrames, count) {
 async function judged(song) {
   const project = JSON.parse(await readFile(song, 'utf8'));
   const barBeats = (project.meterTop ?? 4) * 4 / (project.meterBottom ?? 4);
-  const beats = Number(bars) * barBeats;
-  const packets = settled(await streamed(song, beats), await streamed(song, beats));
+  const whole = Number(bars) === 0;
+  const beats = whole ? 0 : Number(bars) * barBeats;
+  const packets = whole ? await streamed(song, 0) : settled(await streamed(song, beats), await streamed(song, beats));
   const audio = Buffer.concat(packets.map((p) => p.pcm));
+  const wav = await renderedWav(song, beats);
+  const frames = audio.length / 8;
+  const durationMs = frames / Rate * 1000;
   const barFrames = barBeats * Rate * 60 / project.tempo;
-  const levels = barLevels(audio, barFrames, Number(bars));
+  const checkBars = whole ? Math.max(1, Math.floor((frames - 2 * Rate) / barFrames)) : Number(bars);
+  const levels = barLevels(audio, barFrames, checkBars);
   const madeMs = packets.reduce((sum, p) => sum + p.makeMs, 0);
+  const wavSpeed = +(durationMs / wav.ms).toFixed(2);
   const report = {
-    song, bars: Number(bars), frames: audio.length / 8, speed: +(audio.length / 8 / Rate * 1000 / madeMs).toFixed(2),
+    song, bars: whole ? checkBars : Number(bars), whole, frames,
+    speed: +(durationMs / madeMs).toFixed(2), wavSpeed,
     worstPacketMs: +Math.max(...packets.map((p) => p.makeMs)).toFixed(1), headroom: headroom(packets),
     lateMs: +lateness(packets, 1).toFixed(1), quietestBarRMS: +Math.min(...levels).toPrecision(3),
     pcmSHA256: createHash('sha256').update(audio).digest('hex'),
   };
   console.log(JSON.stringify(report));
   return [
-    ...(audio.length / 8 >= Math.ceil(Number(bars) * barFrames) ? [] : [`${song}: only ${audio.length / 8} frames`]),
-    ...levels.flatMap((rms, bar) => (rms > Audible ? [] : [`${song}: bar ${bar + 1} is silent on a Master channel (RMS ${rms})`])),
+    ...(!whole && frames < Math.ceil(Number(bars) * barFrames) ? [`${song}: only ${frames} frames`] : []),
+    ...(whole ? (Math.max(...levels) > Audible ? [] : [`${song}: Master is silent`])
+      : levels.flatMap((rms, bar) => (rms > Audible ? [] : [`${song}: bar ${bar + 1} is silent on a Master channel (RMS ${rms})`]))),
     ...(report.lateMs === 0 ? [] : [`${song}: the device would run empty for ${report.lateMs} ms`]),
+    ...(wav.pcm.equals(audio) ? [] : [`${song}: offline WAV PCM differs from live stream`]),
+    ...(wavSpeed > 1 ? [] : [`${song}: offline WAV render is slower than real time (${wavSpeed}x)`]),
   ];
 }
 

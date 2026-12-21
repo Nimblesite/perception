@@ -173,9 +173,8 @@ studio: studio-bundle
 	open "/Applications/Perception Studio.app"$(if $(SONG), --args --song "$(abspath $(SONG))")
 
 
-## daw-render: Render a song project with the daw (a JSON piano roll, its intro recording named inside) with
-##               @osprey/synth to target/daw/<project>/song.wav. SONG picks the project. Needs ffmpeg
-##               and xxd; rendering is offline and slow. [SYNTH-ARRANGEMENT-PLAYER]
+## daw-render: Render a song project with the daw to target/daw/<project>/song.wav via native binary WAV
+##               output (faster than real time; no ffmpeg or xxd). SONG picks the project. [SYNTH-ARRANGEMENT-PLAYER]
 SONG ?= src/studio/tracks/phosphor-drift.json
 SONG_DIR = target/daw/$(basename $(notdir $(SONG)))
 SONG_WAV = $(SONG_DIR)/song.wav
@@ -198,10 +197,11 @@ daw-play:
 daw-master-test: studio-bundle
 	FERROUI_HOST="$(CURDIR)/$(STUDIO_APP)/Contents/MacOS/ferroui-osprey-native" node src/toolchain/hosts/synth_vst/spectrum.mjs . song
 
-## daw-playback-rate: [DAW-TRANSPORT-LIVE-SPEED] Stream the first DAW_RATE_BARS bars of every project live: sound on both
-##                    Master channels in every bar and no packet late enough to empty the device queue.
+## daw-playback-rate: [DAW-TRANSPORT-LIVE-SPEED] [DAW-PERF-RENDER] Stream the first DAW_RATE_BARS bars (0 = whole
+##                    song) of every project live and render to WAV: sound on both Master channels, zero late
+##                    packets, bit-exact live-vs-WAV parity, and offline WAV export faster than real time.
 DAW_RATE_RENDERER ?= target/daw-profile/rate-renderer
-DAW_RATE_SONGS ?= $(sort $(wildcard src/studio/tracks/*.json))
+DAW_RATE_SONGS ?= $(sort $(wildcard src/studio/tracks/*.json) $(wildcard src/studio/tracks/chatmusician/*.json))
 DAW_RATE_BARS ?= 8
 .PHONY: daw-playback-rate
 daw-playback-rate:
