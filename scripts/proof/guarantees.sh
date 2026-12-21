@@ -5,12 +5,12 @@
 # judge is ospreylang's `bounded` discipline, whose interval arithmetic is proved in Lean; it is not in the registry
 # yet, so its files alone are fetched at a pinned tag, like the proof kernel. The promises, those
 # with a real upper limit and the proved calls only ever rise (src/proofs/guarantees/floor); open calls only ever fall. Planted bad calls must be refused.
-# The judge and its syntax trees need Osprey 0.43, whichever release builds Perception, so it brings its own.
+# The judge and its syntax trees track the pinned Osprey release in scripts/osprey-version.
 # Usage: scripts/proof/guarantees.sh [module.ospml ...]. Modules given: judge those, with no floor.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-tag=v0.43.0
-OSPREY_BIN=$(OSPREY_TAG=$tag "$root/scripts/osprey-compiler.sh")
+tag=$(tr -d '[:space:]' < "$root/scripts/osprey-version")
+OSPREY_BIN=$("$root/scripts/osprey-compiler.sh")
 kit="$HOME/.cache/perception/bounded/$tag"
 out="$root/target/proof/guarantees"
 if [ ! -f "$kit/.fetched" ]; then
@@ -21,6 +21,9 @@ if [ ! -f "$kit/.fetched" ]; then
     GIT_LFS_SKIP_SMUDGE=1 git -C "$kit" -c advice.detachedHead=false checkout --quiet --force FETCH_HEAD
     touch "$kit/.fetched"
 fi
+stock="$kit/src/osprey/examples/disciplines/bounded/src"
+# [SYNTH-GUARANTEES-UPSTREAM] Tripwire: the release that ships #603 moves `bounded` into the registry. This fork must die with it.
+[ -f "$stock/intervals.ospml" ] || { echo "guarantees: Osprey $tag ships @osprey/bounded (#603). DELETE src/proofs/guarantees, this script, make _guarantees and its CI step; mark src/synth and src/osc modules types=bounded (docs/plans/synth/guarantees-upstream.md)" >&2; exit 1; }
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 checker="$out/checker"
@@ -28,7 +31,6 @@ digest=$(cat "$root"/src/proofs/guarantees/*.ospml "$kit"/src/osprey/examples/di
 # The checker's modules are laid where src/proofs/guarantees/osprey.toml finds them, so an editor resolves them too.
 # Its entry is ours, and its interval judge, which knows literals, bounded names and + - *, learns the saturating builtins.
 if [ ! -d "$out/bounded" ] || [ "$(cat "$checker.digest" 2>/dev/null)" != "$digest" ]; then
-    stock="$kit/src/osprey/examples/disciplines/bounded/src"
     mkdir -p "$out/bounded"
     for module in "$stock"/*.ospml; do
         [ "${module##*/}" = main.ospml ] || cp "$module" "$out/bounded/"

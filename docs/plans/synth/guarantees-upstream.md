@@ -35,4 +35,5 @@ Logic and test cases go upstream. The whole-program driver does not.
 
 - [ ] Ospreylang releases #603's first two items (bounds in export signatures; unknown refused across modules), plus builtin result ranges.
 - [ ] Perception bumps `scripts/osprey-version` and marks `src/synth/src` and `src/osc/src` modules `// osprey: types=bounded`. `osprey --check` refuses every call that breaks a bound or cannot show its range. Calls that are `open` today get fixed in the calling code, not capped.
+- [x] Tripwire: `scripts/proof/guarantees.sh` fails CI once the pinned release no longer has `src/osprey/examples/disciplines/bounded` (OspreyClaude3's T6 moves it into the registry). Bumping to that release can't be merged until the checker is deleted.
 - [ ] Perception deletes `src/proofs/guarantees`, `scripts/proof/guarantees.sh`, `make _guarantees` and its CI step, the `src/proofs/guarantees/osprey.toml` exclusion in `scripts/lint.sh`, and rewrites `docs/specs/synth/dsp.md` [SYNTH-GUARANTEES].
