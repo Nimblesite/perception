@@ -26,8 +26,9 @@ theorem extremes : answer 9223372036854775807 9223372036854775806 (-922337203685
     some (.int 9223372036854775806) := by kernel_rfl
 theorem emptyWindow : answer 10 10 10 = some (.int 10) := by kernel_rfl
 
-/-- For every input: `frame` strictly between `position` and `soonest`, else `soonest`. -/
+/-- For every 64-bit signed input: `frame` strictly between `position` and `soonest`, else `soonest`. -/
 theorem every (soonest frame position : Int) : answer soonest frame position =
-    some (.int (if intLt position frame && intLt frame soonest then frame else soonest)) := by every_input
+    some (.int (if intLt (asSigned 64 position) (asSigned 64 frame) &&
+        intLt (asSigned 64 frame) (asSigned 64 soonest) then frame else soonest)) := by every_input
 
 end EmittedSooner

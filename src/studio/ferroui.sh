@@ -5,7 +5,10 @@
 set -euo pipefail
 command -v osprey-native >/dev/null || { echo "osprey-native is missing: brew trust --formula nimblesite/tap/osprey nimblesite/tap/osprey-pkg nimblesite/tap/osprey-native && brew install nimblesite/tap/osprey-native (Windows: scoop install osprey-native) [DAW-HOST-FERROUI]" >&2; exit 1; }
 cd "$(dirname "$0")"
-# A kit serves one compiler version, and Homebrew may already have a newer osprey: build with the pinned one [REPO-SPLIT-HOSTS].
-compiler=$(bash ../../scripts/osprey-compiler.sh)
+# A kit serves one compiler version [REPO-SPLIT-HOSTS]: osprey-native 0.14.1's FerroUI kit targets
+# osprey 0.46.3 (Nimblesite/osprey-native#124), while the rest of Perception builds with scripts/osprey-version.
+kit_tag=""
+[ "$(osprey-native --version | awk '{print $2}')" = "0.14.1" ] && kit_tag="v0.46.3"
+compiler=$(OSPREY_TAG="$kit_tag" bash ../../scripts/osprey-compiler.sh)
 export PATH="${compiler%/*}:$PATH"
 exec osprey-native run --host ferroui -- "$@"

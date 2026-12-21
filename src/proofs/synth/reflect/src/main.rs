@@ -88,8 +88,9 @@ fn pattern(p: &Pattern, module: &str) -> Result<String, String> {
             name,
             fields,
             sub_patterns,
-        } if sub_patterns.is_empty() => {
+        } => {
             if fields.is_empty()
+                && sub_patterns.is_empty()
                 && matches!(
                     name.as_str(),
                     "TanhCurve" | "HardCurve" | "CubicCurve" | "FoldCurve"
@@ -100,12 +101,15 @@ fn pattern(p: &Pattern, module: &str) -> Result<String, String> {
             let ctor = match name.as_str() {
                 "Error" => "Except.error",
                 "Success" => "Except.ok",
-                _ => return Err(format!("unsupported pattern {name}")),
+                _ => return Err(format!("unsupported pattern {p:?}")),
             };
-            let [n] = fields.as_slice() else {
-                return Err("expected unary constructor pattern".into());
+            let arg = match (fields.as_slice(), sub_patterns.as_slice()) {
+                ([n], []) => binder(n, module)?,
+                (_, [Pattern::Wildcard]) => "_".into(),
+                (_, [Pattern::Binding(n)]) => binder(n, module)?,
+                _ => return Err(format!("expected unary constructor pattern: {p:?}")),
             };
-            Ok(format!("{ctor} {}", binder(n, module)?))
+            Ok(format!("{ctor} {arg}"))
         }
         _ => Err(format!("unsupported pattern {p:?}")),
     }

@@ -18,7 +18,8 @@ flowchart LR
 
 ```lean
 theorem every (soonest frame position : Int) : answer soonest frame position =
-    some (.int (if intLt position frame && intLt frame soonest then frame else soonest)) := by every_input
+    some (.int (if intLt (asSigned 64 position) (asSigned 64 frame) &&
+        intLt (asSigned 64 frame) (asSigned 64 soonest) then frame else soonest)) := by every_input
 ```
 
 | File | Role |

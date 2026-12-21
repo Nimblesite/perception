@@ -1,49 +1,60 @@
 // [SYNTH-ARRANGEMENT-PLAYER] [DAW-RENDER-MASTER] [DAW-RENDER-PLAY] Play a song project's graph into Master and write Master to one WAV.
 namespace daw
 
-(** The engine plays the project's graph once into Master; `ffmpeg` only joins the rendered parts. *)
+(** The engine plays the project's graph once into Master and writes IEEE float32 WAV bytes directly via `writeFileBytes` (no `xxd` or `ffmpeg`). *)
 module Player
-    // Frames per WAV part: 960,000 interleaved samples, half the encoder's limit.
+    // Frames per raw PCM chunk: 3.84 MB (within Osprey's 4M-element flat pre-reserve ceiling).
     chunk = 480000
 
     piecePath request = "${request.folder}/piece.wav"
 
     songPath request = "${request.folder}/song.wav"
 
-    stored (held, name, stem, hex) = match writeFile "${stem}.hex" hex
-        Error why => held(fault = why)
-        Success _ => match Shell::ran (120, "xxd -r -p ${Shell::quoted "${stem}.hex"} ${Shell::quoted "${stem}.wav"} && rm ${Shell::quoted "${stem}.hex"}")
-            Error why => held(fault = why)
-            Success _ => held(parts = listAppend held.parts "${name}.wav")
+    validWav (rate, mix) = rate >= 8000 && rate <= 384000 && length mix.left == length mix.right && BinaryPcm::allFinite mix.left && BinaryPcm::allFinite mix.right
 
-    written (request, arrangement, mix, held, index) = match held.fault == ""
+    writePart (stage, mix, held, index) = match held.fault == ""
         false => held
-        true => match PatchVoices::told (synth::WaveFiles::interleaved (arrangement.sampleRate, 2, Arrangements::interleaved (mix, satMul index chunk, min (satMul (satAdd index 1) chunk) (length mix.left))))
-            Error why => held(fault = why)
-            Success hex => stored (held, "part-${index}", "${request.folder}/part-${index}", hex)
+        true =>
+            start = satMul index chunk
+            stop = min (satMul (satAdd index 1) chunk) (length mix.left)
+            name = "part-${index}.raw"
+            match writeFileBytes "${stage.folder}/${name}" (BinaryPcm::pushStereo ([], mix.left, mix.right, start, stop))
+                Error why => held(fault = why)
+                Success _ => held(parts = listAppend held.parts name)
 
-    parts (request, arrangement, mix) =
-        held = foldList (toList (range (0, intDiv (satAdd (length mix.left) (satSub chunk 1)) chunk)), Written(parts = [], fault = ""), \(held, index) => written (request, arrangement, mix, held, index))
-        match held.fault == ""
-            true => Success(value = held.parts)
-            false => Error(message = held.fault)
+    joined (stage, files, destination) =
+        wav = piecePath stage
+        quoted = join (mapList (files, \name => Shell::quoted "${stage.folder}/${name}")) " "
+        synth::Outcomes::carried (Shell::ran (300, "cat ${quoted} > ${Shell::quoted wav}"), \_ =>
+            synth::Outcomes::carried (renamePath wav destination, \_ => Success(value = destination)))
 
-    // The concat list names parts relative to itself.
-    assembled (stage, files, destination) = match writeFile "${stage.folder}/parts.txt" (join (mapList (files, \path => "file ${Shell::quoted path}")) "\n")
-        Error why => Error(message = why)
-        Success _ =>
-            wav = Shell::quoted (piecePath stage)
-            command = "ffmpeg -v error -y -f concat -safe 0 -i ${Shell::quoted "${stage.folder}/parts.txt"} -c copy ${wav} && mv -f ${wav} ${Shell::quoted destination}"
-            synth::Outcomes::carried (Shell::ran (300, command), \_ => Success(value = destination))
+    chunked (stage, rate, mix, destination) =
+        frames = length mix.left
+        match writeFileBytes "${stage.folder}/header.raw" (BinaryPcm::wavHeader (rate, frames))
+            Error why => Error(message = why)
+            Success _ =>
+                count = intDiv (satAdd frames (satSub chunk 1)) chunk
+                held = foldList (toList (range (0, count)), Written(parts = ["header.raw"], fault = ""), \(acc, index) => writePart (stage, mix, acc, index))
+                match held.fault == ""
+                    false => Error(message = held.fault)
+                    true => joined (stage, held.parts, destination)
 
-    // Parts and the unfinished join are private to this render. Only a successful join replaces the last WAV.
-    // A umask, not `mkdir -m`: MSYS2 mounts NTFS `noacl`, so its mkdir cannot set a mode and fails after creating.
+    written (stage, rate, mix, destination) = match validWav (rate, mix)
+        false => Error(message = "Invalid WAV rate, channel alignment or non-finite/excessive sample.")
+        true => match length mix.left <= chunk
+            true =>
+                bytes = BinaryPcm::pushStereo (BinaryPcm::wavHeader (rate, length mix.left), mix.left, mix.right, 0, length mix.left)
+                BinaryPcm::writeAtomic (piecePath stage, destination, bytes)
+            false => chunked (stage, rate, mix, destination)
+
+    // Parts and the unfinished WAV live in a private owner-only staging folder; only a finished file replaces the target.
     staged (request, arrangement, mix) =
         destination = ui::Pick::either (request.beats > 0.0, piecePath request, songPath request)
-        stage = request(folder = "${request.folder}/.render-${random ()}")
-        synth::Outcomes::carried (Shell::ran (10, "sh -c 'umask 077 && mkdir \"$1\"' sh ${Shell::quoted stage.folder}"), \_ =>
-            result = synth::Outcomes::carried (parts (stage, arrangement, mix), \files => assembled (stage, files, destination))
-            synth::Outcomes::carried (Shell::ran (10, "rm -rf ${Shell::quoted stage.folder}"), \_ => result))
+        stage = request(folder = "${request.folder}/.render-${random () ?: 0}")
+        synth::Outcomes::carried (makeDirExclusive stage.folder, \_ =>
+            result = written (stage, arrangement.sampleRate, mix, destination)
+            _cleaned = removeTree stage.folder
+            result)
 
     // [DAW-ANALYSIS-SPECTRUM] Master's octave bands in whole dB, where a full-scale sine reads 0.
     decibel level = toString (floatToInt (synth::SpectralMath::nearest level) ?: -120)
@@ -52,8 +63,12 @@ module Player
         true => "${toString (floatToInt (synth::SpectralMath::nearest centre) ?: 0)} Hz"
         false => "${toString (floatToInt (synth::SpectralMath::nearest (centre / 1000.0)) ?: 0)} kHz"
 
+    middleLoop (left, right, i, count, acc) = match i < count
+        true => middleLoop (left, right, satAdd i 1, count, listAppend acc (ArrangeMath::bused (ArrangeMath::scaled (listGet left i ?: 0.0, 0.5), 0.5, listGet right i ?: 0.0)))
+        false => acc
+
     // The mid channel: the average of both sides.
-    middle mix = synth::Sequences::mapIndexed (mix.left, \(index, left) => ArrangeMath::bused (ArrangeMath::scaled (left, 0.5), 0.5, listGet mix.right index ?: 0.0))
+    middle mix = middleLoop (mix.left, mix.right, 0, length mix.left, [])
 
     analysed (arrangement, mix) = match PatchVoices::told (synth::Spectra::bands (middle mix, toFloat arrangement.sampleRate, 4096, 4096))
         Error why => print "  Master spectrum: ${why}"
@@ -79,8 +94,8 @@ module Player
 
     // [DAW-TRANSPARENCY] Master exactly as the graph made it: measured, never scaled or limited.
     mastered (take: Take) =
-        left = ui::Lists::flatten (listReverse take.lefts)
-        right = ui::Lists::flatten (listReverse take.rights)
+        left = synth::Sequences::flattened (listReverse take.lefts)
+        right = synth::Sequences::flattened (listReverse take.rights)
         Mixdown(left = left, right = right, peak = foldList (right, foldList (left, 0.0, loudest), loudest))
 
     mixed (request, arrangement, take) =

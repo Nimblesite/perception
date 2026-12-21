@@ -3,6 +3,67 @@ namespace daw
 
 import synth::Outcomes
 
+(** Direct little-endian binary encoding for WAV export and safetensors note cache: zero hex or `xxd` subprocesses. *)
+module BinaryPcm
+    (** Append low 16 bits of `value` in little-endian order. *)
+    export pushLe16 (acc, value) = listAppend (listAppend acc (bitAnd value 255)) (bitAnd (shiftRight value 8) 255)
+
+    (** Append low 32 bits of `value` in little-endian order. *)
+    export pushLe32 (acc, value) = pushLe16 (pushLe16 (acc, value), shiftRight value 16)
+
+    (** Append an IEEE 754 float32 sample in little-endian order. *)
+    export pushFloat32 (acc, value) = pushLe32 (acc, toInt (float32Bits (toFloat32 value)))
+
+    stringLoop (text, i, count, acc) = match i < count
+        true => stringLoop (text, satAdd i 1, count, listAppend acc (byteAt text i ?: 32))
+        false => acc
+
+    (** Append every UTF-8 byte of `text`. *)
+    export pushString (acc, text) = stringLoop (text, 0, byteLength text, acc)
+
+    floatLoop (samples, i, count, acc) = match i < count
+        true => floatLoop (samples, satAdd i 1, count, pushFloat32 (acc, listGet samples i ?: 0.0))
+        false => acc
+
+    (** Append a lane of float32 samples in little-endian order. *)
+    export pushFloats (acc, samples) = floatLoop (samples, 0, length samples, acc)
+
+    stereoLoop (left, right, i, stop, acc) = match i < stop
+        true => stereoLoop (left, right, satAdd i 1, stop, pushFloat32 (pushFloat32 (acc, listGet left i ?: 0.0), listGet right i ?: 0.0))
+        false => acc
+
+    (** Append stereo float32 PCM frames `[start..stop)` in little-endian interleaved order. *)
+    export pushStereo (acc, left, right, start, stop) = stereoLoop (left, right, start, stop, acc)
+
+    (** Canonical 58-byte stereo IEEE float32 RIFF/WAVE header with WAVEFORMATEX and `fact` chunk. *)
+    export wavHeader (rate, frames) =
+        dataBytes = satMul frames 8
+        h0 = pushLe32 (pushString ([], "RIFF"), satAdd 50 dataBytes)
+        h1 = pushLe16 (pushLe16 (pushLe32 (pushString (h0, "WAVEfmt "), 18), 3), 2)
+        h2 = pushLe16 (pushLe16 (pushLe16 (pushLe32 (pushLe32 (h1, rate), satMul rate 8), 8), 32), 0)
+        h3 = pushLe32 (pushLe32 (pushString (h2, "fact"), 4), frames)
+        pushLe32 (pushString (h3, "data"), dataBytes)
+
+    finiteLoop (xs, i, count) = match i < count
+        true => match synth::Ranges::finite (listGet xs i ?: 0.0)
+            true => finiteLoop (xs, satAdd i 1, count)
+            false => false
+        false => true
+
+    (** Whether every sample in `xs` is finite and within the audio bound. *)
+    export allFinite xs = finiteLoop (xs, 0, length xs)
+
+    (** Write `bytes` to `staged` and atomically rename onto `target`, cleaning up on failure. *)
+    export writeAtomic (staged, target, bytes) = match writeFileBytes staged bytes
+        Error why =>
+            _removed = removeFile staged
+            Error(message = why)
+        Success _ => match renamePath staged target
+            Error why =>
+                _removed = removeFile staged
+                Error(message = why)
+            Success _ => Success(value = target)
+
 (** A note's sound depends on its track's instrument and sends, the tempo, the rate and the note's pitch,
     length and velocity, never on where it starts. Each such sound is made once and kept as one safetensors
     file of float32 lanes under `<folder>/notes/<track key>/`. Live play reads a kept note in place of making
@@ -161,22 +222,13 @@ module NoteCache
 
     header lanes = "{${join (mapList (ArrangeMath::indices lanes, \index => entry (lanes, index))) ","}}"
 
-    body lanes = join (mapList (lanes, \samples => join (mapList (samples, synth::PcmWords::float32)) "")) ""
-
-    // A safetensors file in hex: the header's length, the header, then each lane's float32 samples.
-    packed lanes =
+    // A safetensors binary: 8-byte little-endian header length, UTF-8 header JSON, then float32 lanes.
+    packedBytes lanes =
         top = header lanes
-        "${synth::PcmWords::le32 (length top)}00000000${Shell::hex top}${body lanes}"
+        head = BinaryPcm::pushString (BinaryPcm::pushLe32 (BinaryPcm::pushLe32 ([], byteLength top), 0), top)
+        foldList (lanes, head, \(acc, samples) => BinaryPcm::pushFloats (acc, samples))
 
-    // Each maker owns its hex input and publishes a complete binary by atomic rename.
-    publish = "staged=$(mktemp \"$2.XXXXXX\") || exit 1; if xxd -r -p \"$1\" \"$staged\" && [ \"$(wc -c < \"$staged\")\" -eq \"$3\" ] && mv -f \"$staged\" \"$2\"; then rm -f \"$1\"; else rm -f \"$staged\"; exit 1; fi"
-
-    kept (file, tag, lanes) =
-        source = "${file}.${tag}.hex"
-        data = packed lanes
-        match writeFile source data
-            Error why => Error(message = why)
-            Success _ => Shell::ran (60, "sh -c ${Shell::quoted publish} sh ${Shell::quoted source} ${Shell::quoted file} ${intDiv (byteLength data) 2}")
+    kept (file, tag, lanes) = Outcomes::carried (BinaryPcm::writeAtomic ("${file}.${tag}.tmp", file, packedBytes lanes), \_ => ok 0)
 
     // Readers use the same tensor decoder: a partial file must be rebuilt even when its path exists.
     ensure (song, voice, dir, tag, job, sends, clock) =
@@ -220,12 +272,18 @@ module NoteCache
 
     stale (dirs, entry) = endsWith entry "/" && length (filterList (dirs, \dir => "${dir}/" == entry)) == 0
 
+    removeDirs (dirs, index, count) = match index < count
+        false => ok count
+        true => match removeTree (listGet dirs index ?: "")
+            Error why => Error(message = why)
+            Success _ => removeDirs (dirs, satAdd index 1, count)
+
     // Folders of keys no track has any more: an edited instrument's old notes.
     swept (folder, dirs) = match listDir "${folder}/notes"
         Error why => Error(message = why)
-        Success entries => match filterList (entries, \entry => stale (dirs, entry) && SongFiles::safe entry)
-            [] => ok 0
-            old => Outcomes::carried (Shell::ran (60, "rm -r ${join (mapList (old, Shell::quoted)) " "}"), \_ => ok (length old))
+        Success entries =>
+            old = filterList (entries, \entry => stale (dirs, entry) && SongFiles::safe entry)
+            removeDirs (old, 0, length old)
 
     label (dirs, keys, index) = match listGet dirs index
         Error _ => Error(message = "A cache label has no folder.")
@@ -235,16 +293,32 @@ module NoteCache
                 Error why => Error(message = "Cannot write ${dir}/key.txt: ${why}")
                 Success _ => ok 1
 
-    // Ordinary cache setup stays on the maker thread. The CLI also accepts a missing parent path.
-    cacheRoot folder = match makeDir "${folder}/notes"
-        Success made => ok made
-        Error _ => Shell::ran (20, "mkdir -p ${Shell::quoted folder}/notes")
+    makeDirs (dirs, index, count) = match index < count
+        false => ok 0
+        true => match makeDir (listGet dirs index ?: "")
+            Error why => Error(message = why)
+            Success _ => makeDirs (dirs, satAdd index 1, count)
 
-    prepared (keys, folder, dirs, worker) = match Outcomes::carried (cacheRoot folder, \_ => SendRenders::collect (dirs, \dir => makeDir dir))
+    labelAll (dirs, keys, index, count) = match index < count
+        false => ok 0
+        true => match label (dirs, keys, index)
+            Error why => Error(message = why)
+            Success _ => labelAll (dirs, keys, satAdd index 1, count)
+
+    // Ordinary cache setup stays on the maker thread; ensure parent folder exists too.
+    cacheRoot folder = match makeDir folder
         Error why => Error(message = why)
-        Success _ => match worker == 0
-            false => ok 0
-            true => Outcomes::carried (SendRenders::collect (ArrangeMath::indices dirs, \index => label (dirs, keys, index)), \_ => swept (folder, dirs))
+        Success _ => makeDir "${folder}/notes"
+
+    prepared (keys, folder, dirs, worker) = match cacheRoot folder
+        Error why => Error(message = why)
+        Success _ => match makeDirs (dirs, 0, length dirs)
+            Error why => Error(message = why)
+            Success _ => match worker == 0
+                false => ok 0
+                true => match labelAll (dirs, keys, 0, length dirs)
+                    Error why => Error(message = why)
+                    Success _ => swept (folder, dirs)
 
     (** Maker `worker` of `workers`: makes and keeps its share of the song's distinct notes that are not kept
         yet, in song order. Maker 0 first removes the note folders no track uses. Yields how many it made. *)
@@ -254,4 +328,4 @@ module NoteCache
             dirs = folders (keys, folder)
             Outcomes::carried (prepared (keys, folder, dirs, worker), \_ =>
                 all = jobs song
-                worked (song, dirs, "w${worker}-${random ()}", all, share (all, worker, workers), clock)))
+                worked (song, dirs, "w${worker}-${random () ?: 0}", all, share (all, worker, workers), clock)))

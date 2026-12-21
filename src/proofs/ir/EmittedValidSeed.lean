@@ -22,8 +22,8 @@ theorem modulusRejected : answer 2147483647 = some (.int 0) := by kernel_rfl
 theorem minInt64SeedRejected : answer (-9223372036854775808) = some (.int 0) := by kernel_rfl
 theorem maxInt64SeedRejected : answer 9223372036854775807 = some (.int 0) := by kernel_rfl
 
-/-- For every input: one to 2147483646 and nothing else. -/
+/-- For every 64-bit signed input: one to 2147483646 and nothing else. -/
 theorem every (seed : Int) : answer seed =
-    some (.int (if intLe 1 seed && intLe seed 2147483646 then 1 else 0)) := by every_input
+    some (.int (if intLe 1 (asSigned 64 seed) && intLe (asSigned 64 seed) 2147483646 then 1 else 0)) := by every_input
 
 end EmittedValidSeed

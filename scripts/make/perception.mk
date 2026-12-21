@@ -2,8 +2,8 @@
 # scripts/osprey-version [REPO-SPLIT-DISTRIBUTION]: make -f scripts/make/perception.mk BIN=<osprey> <goal>.
 BIN ?= $(shell scripts/osprey-compiler.sh)
 UNAME_S := $(shell uname -s)
-# Plan: macOS moves to arc too unless a measured reason keeps gc (docs/plans/studio/studio.md, Runtime and code generation).
-DAW_MEMORY := $(if $(filter Darwin,$(UNAME_S)),gc,arc)
+# Every platform builds the renderer under ARC [DAW-PERF].
+DAW_MEMORY := arc
 DAW_MAKE = $(MAKE) -f scripts/make/perception.mk BIN="$(BIN)"
 
 .PHONY: synth-proofs perception-ci perception-lint perception-hunt canary perception-test synth synth-headless synth-vst daw-models studio daw-render daw-play \
@@ -207,7 +207,7 @@ DAW_RATE_BARS ?= 8
 daw-playback-rate:
 	mkdir -p target/daw-profile
 	nice -n 10 $(BIN) build src/studio/render --memory=$(DAW_MEMORY) -o "$(DAW_RATE_RENDERER)"
-	OSPREY_GC_HEAP_MB=32 node scripts/make/daw-playback-rate.mjs "$(DAW_RATE_RENDERER)" "$(DAW_RATE_BARS)" $(DAW_RATE_SONGS)
+	node scripts/make/daw-playback-rate.mjs "$(DAW_RATE_RENDERER)" "$(DAW_RATE_BARS)" $(DAW_RATE_SONGS)
 
 .PHONY: synth-vst-ui synth-vst-ui-headless
 ## synth-vst-ui: Perception Modular's real discovery, parameter and routing journey in a native window.

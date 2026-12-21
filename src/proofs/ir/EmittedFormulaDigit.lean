@@ -22,8 +22,8 @@ theorem rejectedBytes :
     [some (.int 0), some (.int 0), some (.int 0), some (.int 0),
      some (.int 0), some (.int 0)] := by kernel_rfl
 
-/-- For every input: 48 to 57 and nothing else. -/
+/-- For every 64-bit signed input: 48 to 57 and nothing else. -/
 theorem every (byte : Int) : answer byte =
-    some (.int (if intLe 48 byte && intLe byte 57 then 1 else 0)) := by every_input
+    some (.int (if intLe 48 (asSigned 64 byte) && intLe (asSigned 64 byte) 57 then 1 else 0)) := by every_input
 
 end EmittedFormulaDigit
