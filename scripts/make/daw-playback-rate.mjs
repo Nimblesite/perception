@@ -51,12 +51,13 @@ async function renderedWav(song, beats) {
   try {
     const args = beats > 0 ? [song, folder, '0', String(beats)] : [song, folder];
     const start = performance.now();
-    const child = spawn(renderer, args, { stdio: ['ignore', 'ignore', 'pipe'], timeout: 600_000 });
-    let err = '';
+    const child = spawn(renderer, args, { stdio: ['ignore', 'pipe', 'pipe'], timeout: 600_000 });
+    let out = '', err = '';
+    child.stdout.on('data', (chunk) => { out += chunk; });
     child.stderr.on('data', (chunk) => { err += chunk; });
     const result = await new Promise((resolve) => { child.once('error', (e) => resolve(e.message)); child.once('close', (c, s) => resolve(s ?? c)); });
     const ms = performance.now() - start;
-    assert(result === 0, `${song}: offline WAV render failed (${result}) ${err}`);
+    assert(result === 0, `${song}: offline WAV render failed (${result}) ${err || out}`);
     const wav = await readFile(join(folder, beats > 0 ? 'piece.wav' : 'song.wav'));
     return { pcm: wavPcm(wav), ms };
   } finally {
