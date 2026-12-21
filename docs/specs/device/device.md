@@ -2,7 +2,7 @@
 
 ## 🚨 DIRECTIVE: PERFORMANCE OPTIMISATION NECESSARY, ESPECIALLY ON EMBEDDED DEVICES 🚨 [DEVICE-PERF]
 
-**Performance optimisation is not optional and never finished.** The engine that runs in Perception is the engine that runs on the device, and the device has a slower CPU and a hard 1.33 ms deadline per 64-frame block. Today the engine renders 0.37 s of audio per second on a Mac, mostly in reference counting and allocation ([DAW-TRANSPORT-LIVE-SPEED]). That must improve many times over, and it is worked on **in parallel with everything else**, not as a gate that holds other work back.
+**Performance optimisation is not optional and never finished.** The engine that runs in Perception is the engine that runs on the device, and the device has a slower CPU and a hard 1.33 ms deadline per 64-frame block. On Osprey v0.49.0 with ARC (`fast_span` flat list cursors and chunked delay lines), all 11 studio tracks now run at 2.55×–20.19× real time on a Mac (`codex-version.json` at 11.77×, [DAW-TRANSPORT-LIVE-SPEED]); keeping embedded headroom on slower ARM cores remains an ongoing target worked on **in parallel with everything else**, not as a gate that holds other work back.
 
 - Every change to the engine, the synth package or the code the compiler generates for them is measured for speed, and a change that makes the device slower is a defect.
 - The render callback allocates, frees and blocks nothing ([TARGET-EMBEDDED-REALTIME]).
