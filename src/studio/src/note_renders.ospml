@@ -135,21 +135,33 @@ module NoteRenders
     export voiceStarted (note, noteSpan, rate, instrument, sends) = synth::Outcomes::carried (builtIn (note, noteSpan, rate, instrument), \current =>
         Success(value = ActiveVoice(span = noteSpan, current = current, sends = sends)))
 
-    // [DAW-TRANSPORT-LIVE-SPEED] Chunked waveguide + inline exciter: O(1) listDrop once per block, zero per-sample copies.
-    pluckLoop (first, gate, vel, durF, colour, smooth, gSus, gRel, tp, pickTp, history, lPrev, aIn, aOut, bAge, bSeed, bSm, i, count, acc) = match i < count
+    tapBlend (a, b, hasNext, frac) = match hasNext
+        false => a
+        true => synth::Interpolation::linear (a, b, frac)
+
+    // [DAW-TRANSPORT-LIVE-SPEED] Chunked waveguide + inline exciter: pre-dropped read-only line views
+    // + fresh append-only `written` and `acc` unlock fast_span flat read/write cursors.
+    pluckChunk (baseFrame, gate, vel, durF, colour, smooth, gSus, gRel, rA, rB, pA, pB, tp, pickTp, lPrev, aIn, aOut, bAge, bSeed, bSm, i, n, written, acc) = match i < n
         true =>
             nextSm = synth::PhysicalMath::coloured (bSm, synth::PhysicalMath::bipolar bSeed, colour)
             excite = nextSm * synth::PhysicalMath::burst (vel, bAge, durF)
-            read = synth::BlockInstrumentKernels::tapAt (history, i, tp)
-            y = read - synth::BlockInstrumentKernels::tapAt (history, i, pickTp)
-            gain = match toFloat (satAdd first i) >= gate
+            read = tapBlend (listGet rA i ?: 0.0, listGet rB i ?: 0.0, tp.hasNext, tp.frac)
+            y = read - tapBlend (listGet pA i ?: 0.0, listGet pB i ?: 0.0, pickTp.hasNext, pickTp.frac)
+            gain = match toFloat (satAdd baseFrame i) >= gate
                 true => gRel
                 false => gSus
             lost = synth::PhysicalMath::loss (read, lPrev, gain, smooth)
             dOut = 0.0 * lost + aIn - 0.0 * aOut
             write = synth::PhysicalMath::flushed (excite + dOut)
-            pluckLoop (first, gate, vel, durF, colour, smooth, gSus, gRel, tp, pickTp, listAppend history write, read, lost, dOut, min (bAge + 1.0) durF, synth::GrainMath::nextSeed bSeed, nextSm, satAdd i 1, count, listAppend acc y)
-        false => { line = listDrop history count, lPrev = lPrev, aIn = aIn, aOut = aOut, bAge = bAge, bSeed = bSeed, bSm = bSm, samples = acc }
+            pluckChunk (baseFrame, gate, vel, durF, colour, smooth, gSus, gRel, rA, rB, pA, pB, tp, pickTp, read, lost, dOut, min (bAge + 1.0) durF, synth::GrainMath::nextSeed bSeed, nextSm, satAdd i 1, n, listAppend written write, listAppend acc y)
+        false => { written = written, lPrev = lPrev, aIn = aIn, aOut = aOut, bAge = bAge, bSeed = bSeed, bSm = bSm, samples = acc }
+
+    pluckLoop (first, gate, vel, durF, colour, smooth, gSus, gRel, tp, pickTp, cap, line, lPrev, aIn, aOut, bAge, bSeed, bSm, off, count, acc) = match off < count
+        true =>
+            n = min (satSub count off) cap
+            step = pluckChunk (satAdd first off, gate, vel, durF, colour, smooth, gSus, gRel, listDrop line tp.older, listDrop line (satAdd tp.older 1), listDrop line pickTp.older, listDrop line (satAdd pickTp.older 1), tp, pickTp, lPrev, aIn, aOut, bAge, bSeed, bSm, 0, n, [], acc)
+            pluckLoop (first, gate, vel, durF, colour, smooth, gSus, gRel, tp, pickTp, cap, listConcat (listDrop line n) step.written, step.lPrev, step.aIn, step.aOut, step.bAge, step.bSeed, step.bSm, satAdd off n, count, step.samples)
+        false => { line = line, lPrev = lPrev, aIn = aIn, aOut = aOut, bAge = bAge, bSeed = bSeed, bSm = bSm, samples = acc }
 
     pluckFrames (note, noteSpan, rate, first, stop, guide, burst, capacity, brightness, decay) =
         count = max 0 (satSub stop first)
@@ -159,14 +171,16 @@ module NoteRenders
                 freq = hertz note
                 smooth = synth::PhysicalMath::smoothing brightness
                 tuning = synth::PhysicalMath::loopDelay (freq, rate, smooth, 0.0)
+                pickDelay = tuning * (1.0 - 0.13)
                 len = length guide.line.samples
                 match PatchVoices::told (synth::BlockInstrumentKernels::tapPrep (len, tuning))
                     Error why => NoteRun(held = Plucked(guide = guide, burst = burst, capacity = capacity, brightness = brightness, decay = decay), samples = [], fault = why)
-                    Success tp => match PatchVoices::told (synth::BlockInstrumentKernels::tapPrep (len, tuning * (1.0 - 0.13)))
+                    Success tp => match PatchVoices::told (synth::BlockInstrumentKernels::tapPrep (len, pickDelay))
                         Error why => NoteRun(held = Plucked(guide = guide, burst = burst, capacity = capacity, brightness = brightness, decay = decay), samples = [], fault = why)
                         Success pickTp =>
                             period = rate / freq
-                            ran = pluckLoop (first, noteSpan.gate, note.velocity, toFloat capacity, ArrangeMath::pickColour note.velocity, smooth, synth::PhysicalMath::decayGain (decay, period, rate), synth::PhysicalMath::decayGain (0.12, period, rate), tp, pickTp, guide.line.samples, guide.loss.previous, guide.dispersion.input, guide.dispersion.output, burst.age, burst.seed, burst.smoothed, 0, count, [])
+                            cap = max 1 (floatToInt (floor (min tuning pickDelay)) ?: 1)
+                            ran = pluckLoop (first, noteSpan.gate, note.velocity, toFloat capacity, ArrangeMath::pickColour note.velocity, smooth, synth::PhysicalMath::decayGain (decay, period, rate), synth::PhysicalMath::decayGain (0.12, period, rate), tp, pickTp, cap, guide.line.samples, guide.loss.previous, guide.dispersion.input, guide.dispersion.output, burst.age, burst.seed, burst.smoothed, 0, count, [])
                             nextGuide = synth::WaveguideState(line = synth::DelayLine(samples = ran.line), loss = synth::LossState(previous = ran.lPrev), dispersion = synth::AllpassState(input = ran.aIn, output = ran.aOut))
                             nextBurst = synth::ExciterState(age = ran.bAge, seed = ran.bSeed, smoothed = ran.bSm)
                             NoteRun(held = Plucked(guide = nextGuide, burst = nextBurst, capacity = capacity, brightness = brightness, decay = decay), samples = ran.samples, fault = "")
