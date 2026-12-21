@@ -37,9 +37,9 @@ module SpectralPeaks
     export envelopeRadius config = floatToInt (SpectralMath::envelopeRadius (toFloat config.size, config.sampleRate)) ?: 1
 
     // The largest float in `mags[k..end)`, compared in bin order without allocating a range or Complex records.
-    loudestFloat (mags, k, end, most) = match k >= end
-        true => most
-        false => loudestFloat (mags, satAdd k 1, end, TableMath::larger (most, listGet mags k ?: 0.0))
+    loudestFloat (mags, k, end, most) = match k < end
+        true => loudestFloat (mags, satAdd k 1, end, TableMath::larger (most, listGet mags k ?: 0.0))
+        false => most
 
     (** Loudest magnitude in `mags` within `radius` bins of `index` (length `count`), without building an envelope list.
     # Examples
@@ -52,6 +52,12 @@ module SpectralPeaks
     *)
     export loudestIn (mags, index, radius, count) = loudestFloat (mags, atLeastZero (satSub index radius), atMost (satAdd index (satAdd radius 1), count), 0.0)
 
+    // @bound i in 0..9223372036854775807
+    // @bound count in 0..9223372036854775807
+    envelopeLoop (mags, radius, i, count, acc) = match i < count
+        true => envelopeLoop (mags, radius, satAdd i 1, count, listAppend acc (loudestIn (mags, i, radius, count)))
+        false => acc
+
     (** The spectral envelope [SYNTH-ADVANCED-SPECTRAL-FORMANT] over flat float magnitudes.
     # Examples
     ```osprey
@@ -62,10 +68,7 @@ module SpectralPeaks
     [] [1.0, 1.0, 0.5]
     ```
     *)
-    export envelopeFloats (config, mags) =
-        radius = envelopeRadius config
-        count = length mags
-        toList (map (range (0, count), \index => loudestIn (mags, index, radius, count)))
+    export envelopeFloats (config, mags) = envelopeLoop (mags, envelopeRadius config, 0, length mags, [])
 
     (** The envelope [SYNTH-ADVANCED-SPECTRAL-FORMANT]: the loudest magnitude (each bin's real part) within
         about 150 Hz, which runs through a harmonic sound's partial peaks rather than the gaps between them.
@@ -82,14 +85,14 @@ module SpectralPeaks
 
     // One forward scan finds every spectral peak in ascending bin order with a single lookup per bin.
     // @bound k in 0..9223372036854775807
-    findPeaks (mags, k, count, prev, curr, found) = match k >= count
-        true => found
-        false =>
+    findPeaks (mags, k, count, prev, curr, found) = match k < count
+        true =>
             next = listGet mags (satAdd k 1) ?: 0.0
             more = match curr > 0.000000001 && curr > prev && curr >= next
                 true => listAppend found k
                 false => found
             findPeaks (mags, satAdd k 1, count, curr, next, more)
+        false => found
 
     // @bound m in 0..9223372036854775807
     peakLo (peaks, m, p) = match m == 0
@@ -122,13 +125,13 @@ module SpectralPeaks
 
     // @bound peakCount in 0..9223372036854775807
     // @bound m in 0..9223372036854775807
-    collectRegions (ctx, peaks, peakCount, m, acc) = match m >= peakCount
-        true => acc
-        false =>
+    collectRegions (ctx, peaks, peakCount, m, acc) = match m < peakCount
+        true =>
             next = match peakRegion (ctx, peaks, peakCount, m)
                 [reg] => listAppend acc reg
                 _ => acc
             collectRegions (ctx, peaks, peakCount, satAdd m 1, next)
+        false => acc
 
     regionOrder (a, b) = match a.outLo < b.outLo
         true => -1
@@ -153,9 +156,9 @@ module SpectralPeaks
     // @bound j in 0..9223372036854775807
     // @bound idx in 0..9223372036854775807
     // @bound count in 0..9223372036854775807
-    anyExpired (active, j, idx, count) = match idx >= count
-        true => false
-        false => match listGet active idx
+    anyExpired (active, j, idx, count) = match idx < count
+        false => false
+        true => match listGet active idx
             Error _ => false
             Success reg => match reg.outHi < j
                 true => true
@@ -173,11 +176,11 @@ module SpectralPeaks
 
     // @bound idx in 0..9223372036854775807
     // @bound count in 0..9223372036854775807
-    insertOrderedLoop (active, reg, idx, count, inserted, acc) = match idx >= count
-        true => match inserted
+    insertOrderedLoop (active, reg, idx, count, inserted, acc) = match idx < count
+        false => match inserted
             true => acc
             false => listAppend acc reg
-        false => match listGet active idx
+        true => match listGet active idx
             Error _ => acc
             Success cur => match !inserted && reg.order < cur.order
                 true => insertOrderedLoop (active, reg, satAdd idx 1, count, true, listAppend (listAppend acc reg) cur)
@@ -191,13 +194,32 @@ module SpectralPeaks
         _ => insertOrderedLoop (active, reg, 0, length active, false, [])
 
     // @bound j in 0..9223372036854775807
-    // @bound nextIdx in 0..9223372036854775807
-    emitSilent (ctx, j, nextIdx, active, outBins, outMotion) =
-        sweep (ctx, satAdd j 1, nextIdx, active, listAppend outBins ctx.zero, listAppend outMotion (Complex(re = resting (ctx, j), im = 0.0)))
+    enterActive (regions, regCount, j, nextIdx, active) = match nextIdx < regCount
+        false => { nextIdx = nextIdx, active = active }
+        true => match listGet regions nextIdx
+            Error _ => { nextIdx = nextIdx, active = active }
+            Success reg => match reg.outLo <= j
+                true => enterActive (regions, regCount, j, satAdd nextIdx 1, insertOrdered (active, reg))
+                false => { nextIdx = nextIdx, active = active }
 
     // @bound j in 0..9223372036854775807
-    // @bound nextIdx in 0..9223372036854775807
-    emitSum (ctx, j, nextIdx, active, sumRe, sumIm, outBins, outMotion) =
+    // @bound idx in 0..9223372036854775807
+    // @bound activeLen in 0..9223372036854775807
+    sumRegions (ctx, j, active, idx, activeLen, sumRe, sumIm) = match idx < activeLen
+        false => { re = sumRe, im = sumIm }
+        true => match listGet active idx
+            Error _ => { re = sumRe, im = sumIm }
+            Success reg =>
+                k = satSub j reg.moved
+                level = listGet ctx.mags k ?: 0.0
+                match level == 0.0
+                    true => sumRegions (ctx, j, active, satAdd idx 1, activeLen, sumRe, sumIm)
+                    false =>
+                        phase = SpectralMath::lockedPhase (reg.pPhase, listGet ctx.phases k ?: 0.0, reg.pAnal)
+                        sumRegions (ctx, j, active, satAdd idx 1, activeLen, sumRe + SpectralMath::polarRe (level, phase), sumIm + SpectralMath::polarIm (level, phase))
+
+    // @bound j in 0..9223372036854775807
+    finishBin (ctx, j, sumRe, sumIm) =
         outBin = match ctx.flatFormant
             true => Complex(re = sumRe, im = sumIm)
             false =>
@@ -206,58 +228,45 @@ module SpectralPeaks
         outPhase = match SpectralMath::power (sumRe, sumIm) > 0.0
             true => SpectralMath::angle (sumRe, sumIm)
             false => resting (ctx, j)
-        sweep (ctx, satAdd j 1, nextIdx, active, listAppend outBins outBin, listAppend outMotion (Complex(re = outPhase, im = 0.0)))
+        { bin = outBin, motion = Complex(re = outPhase, im = 0.0) }
 
     // @bound j in 0..9223372036854775807
-    // @bound nextIdx in 0..9223372036854775807
-    // @bound idx in 0..9223372036854775807
-    // @bound activeLen in 0..9223372036854775807
-    sumRegions (ctx, j, nextIdx, active, idx, activeLen, sumRe, sumIm, outBins, outMotion) = match idx >= activeLen
-        true => emitSum (ctx, j, nextIdx, active, sumRe, sumIm, outBins, outMotion)
-        false => match listGet active idx
-            Error _ => emitSum (ctx, j, nextIdx, active, sumRe, sumIm, outBins, outMotion)
-            Success reg =>
-                k = satSub j reg.moved
-                level = listGet ctx.mags k ?: 0.0
-                match level == 0.0
-                    true => sumRegions (ctx, j, nextIdx, active, satAdd idx 1, activeLen, sumRe, sumIm, outBins, outMotion)
-                    false =>
-                        phase = SpectralMath::lockedPhase (reg.pPhase, listGet ctx.phases k ?: 0.0, reg.pAnal)
-                        sumRegions (ctx, j, nextIdx, active, satAdd idx 1, activeLen, sumRe + SpectralMath::polarRe (level, phase), sumIm + SpectralMath::polarIm (level, phase), outBins, outMotion)
-
-    // @bound j in 0..9223372036854775807
-    // @bound nextIdx in 0..9223372036854775807
-    dispatchActive (ctx, j, nextIdx, active, outBins, outMotion) = match active
-        [] => emitSilent (ctx, j, nextIdx, active, outBins, outMotion)
+    stepBin (ctx, j, active) = match active
+        [] => { bin = ctx.zero, motion = Complex(re = resting (ctx, j), im = 0.0) }
         [reg] =>
             k = satSub j reg.moved
             level = listGet ctx.mags k ?: 0.0
             match level == 0.0
-                true => emitSilent (ctx, j, nextIdx, active, outBins, outMotion)
+                true => { bin = ctx.zero, motion = Complex(re = resting (ctx, j), im = 0.0) }
                 false =>
                     phase = SpectralMath::lockedPhase (reg.pPhase, listGet ctx.phases k ?: 0.0, reg.pAnal)
-                    emitSum (ctx, j, nextIdx, active, 0.0 + SpectralMath::polarRe (level, phase), 0.0 + SpectralMath::polarIm (level, phase), outBins, outMotion)
-        _ => sumRegions (ctx, j, nextIdx, active, 0, length active, 0.0, 0.0, outBins, outMotion)
+                    finishBin (ctx, j, 0.0 + SpectralMath::polarRe (level, phase), 0.0 + SpectralMath::polarIm (level, phase))
+        _ =>
+            summed = sumRegions (ctx, j, active, 0, length active, 0.0, 0.0)
+            finishBin (ctx, j, summed.re, summed.im)
+
+    // [DAW-TRANSPORT-LIVE-SPEED] Single self-recursive sweep loop: enables TCO and flat pre-reserved output lists.
+    // @bound j in 0..9223372036854775807
+    sweep (ctx, j, count, nextIdx, active, outBins, outMotion) = match j < count
+        true =>
+            entered = enterActive (ctx.regions, ctx.regCount, j, nextIdx, pruneActive (active, j))
+            emitted = stepBin (ctx, j, entered.active)
+            sweep (ctx, satAdd j 1, count, entered.nextIdx, entered.active, listAppend outBins emitted.bin, listAppend outMotion emitted.motion)
+        false => { at = 0, bins = outBins, motion = outMotion }
 
     // @bound j in 0..9223372036854775807
-    // @bound nextIdx in 0..9223372036854775807
-    enterAndEmit (ctx, j, nextIdx, active, outBins, outMotion) = match nextIdx < ctx.regCount
-        false => dispatchActive (ctx, j, nextIdx, active, outBins, outMotion)
-        true => match listGet ctx.regions nextIdx
-            Error _ => dispatchActive (ctx, j, nextIdx, active, outBins, outMotion)
-            Success reg => match reg.outLo <= j
-                true => enterAndEmit (ctx, j, satAdd nextIdx 1, insertOrdered (active, reg), outBins, outMotion)
-                false => dispatchActive (ctx, j, nextIdx, active, outBins, outMotion)
+    silentMotion (ctx, j, count, motion) = match j < count
+        true => silentMotion (ctx, satAdd j 1, count, listAppend motion (Complex(re = resting (ctx, j), im = 0.0)))
+        false => motion
 
     // @bound j in 0..9223372036854775807
-    // @bound nextIdx in 0..9223372036854775807
-    sweep (ctx, j, nextIdx, active, outBins, outMotion) = match j >= ctx.count
-        true => { at = 0, bins = outBins, motion = outMotion }
-        false => enterAndEmit (ctx, j, nextIdx, pruneActive (active, j), outBins, outMotion)
+    silentBins (zero, j, count, bins) = match j < count
+        true => silentBins (zero, satAdd j 1, count, listAppend bins zero)
+        false => bins
 
     silentFrame (ctx, count) =
-        bins = toList (map (range (0, count), \_ => ctx.zero))
-        motion = toList (map (range (0, count), \j => Complex(re = resting (ctx, j), im = 0.0)))
+        bins = silentBins (ctx.zero, 0, count, [])
+        motion = silentMotion (ctx, 0, count, [])
         { at = 0, bins = bins, motion = motion }
 
     (** One frame shifted by `ratio` with its formants moved by `formant`, directly over flat magnitude,
@@ -287,7 +296,7 @@ module SpectralPeaks
                 levels = match base.flatFormant
                     true => []
                     false => envelopeFloats (config, mags)
-                sweep (base(levels = levels, regions = regions, regCount = length regions), 0, 0, [], [], [])
+                sweep (base(levels = levels, regions = regions, regCount = length regions), 0, count, 0, [], [], [])
 
     (** One frame shifted by `ratio` with its formants moved by `formant`, from its (magnitude, true bin)
         `sources`, analysed `phases` and the last frame's output phases `motion`.

@@ -3,12 +3,18 @@ namespace synth
 
 (** Pure helpers that never fail: short inputs give short results, which callers check by length. *)
 module Sequences
+    // @bound i in 0..9223372036854775807
+    takeLoop<T> : (List<T>, int, int, T, List<T>) -> List<T>
+    takeLoop (items, i, count, fallback, acc) = match i < count
+        true => takeLoop (items, satAdd i 1, count, fallback, listAppend acc (listGet items i ?: fallback))
+        false => acc
+
     slice<T> : (List<T>, int, int) -> List<T>
     slice (items, start, stop) = match start >= stop
         true => []
-        false => match listGet items 0
-            Error _ => []
-            Success fallback => toList (map (range (start, stop), \i => listGet items i ?: fallback))
+        false => match start <= 0
+            true => take (items, stop)
+            false => take (listDrop items start, satSub stop start)
 
     (** The first `count` items, or the whole list when it is shorter.
     # Examples
@@ -25,26 +31,9 @@ module Sequences
         true => []
         false => match count >= length items
             true => items
-            false => slice (items, 0, count)
-
-    drop1<T> : List<T> -> List<T>
-    drop1 xs = match xs
-        [_, ...rest] => rest
-        _ => []
-
-    drop16<T> : List<T> -> List<T>
-    drop16 xs = match xs
-        [_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, ...rest] => rest
-        _ => []
-
-    dropLoop<T> : (List<T>, int) -> List<T>
-    dropLoop (xs, n) = match n >= 64
-        true => dropLoop (drop16 (drop16 (drop16 (drop16 xs))), satSub n 64)
-        false => match n >= 16
-            true => dropLoop (drop16 xs, satSub n 16)
-            false => match n > 0
-                true => dropLoop (drop1 xs, satSub n 1)
-                false => xs
+            false => match listGet items 0
+                Error _ => []
+                Success fallback => takeLoop (items, 0, count, fallback, [])
 
     (** Everything after the first `count` items.
     # Examples
@@ -56,11 +45,7 @@ module Sequences
     ```
     *)
     export drop<T> : (List<T>, int) -> List<T>
-    drop (items, count) = match count <= 0
-        true => items
-        false => match count >= length items
-            true => []
-            false => dropLoop (items, count)
+    drop (items, count) = listDrop items count
 
     (** Map `apply` over the zero-based integers below `count`.
     # Examples
@@ -99,6 +84,12 @@ module Sequences
     // @bound count in 0..9223372036854775807
     export indices count = toList (range (0, count))
 
+    // @bound i in 0..9223372036854775807
+    // @bound count in 0..9223372036854775807
+    sumLoop (values, i, count, total) = match i < count
+        true => sumLoop (values, satAdd i 1, count, total + (listGet values i ?: 0.0))
+        false => total
+
     (** Sum floating-point `values` from left to right, with zero for an empty list.
     # Examples
     ```osprey
@@ -108,7 +99,14 @@ module Sequences
     3.0
     ```
     *)
-    export sum values = foldList (values, 0.0, \(total, value) => total + value)
+    export sum values = sumLoop (values, 0, length values, 0.0)
+
+    // @bound i in 0..9223372036854775807
+    // @bound count in 0..9223372036854775807
+    mapIndexedLoop<T, U> : (List<T>, (int, T) -> U, int, int, T, List<U>) -> List<U>
+    mapIndexedLoop (items, apply, i, count, fallback, acc) = match i < count
+        true => mapIndexedLoop (items, apply, satAdd i 1, count, fallback, listAppend acc (apply (i, listGet items i ?: fallback)))
+        false => acc
 
     (** Map with each item's zero-based position.
     # Examples
@@ -122,7 +120,14 @@ module Sequences
     export mapIndexed<T, U> : (List<T>, (int, T) -> U) -> List<U>
     mapIndexed (items, apply) = match listGet items 0
         Error _ => []
-        Success fallback => toList (map (range (0, length items), \i => apply (i, listGet items i ?: fallback)))
+        Success fallback => mapIndexedLoop (items, apply, 0, length items, fallback, [])
+
+    // @bound i in 0..9223372036854775807
+    // @bound count in 0..9223372036854775807
+    combinedLoop<A, B, C> : (List<A>, List<B>, (A, B) -> C, int, int, A, B, List<C>) -> List<C>
+    combinedLoop (one, other, apply, i, count, a0, b0, acc) = match i < count
+        true => combinedLoop (one, other, apply, satAdd i 1, count, a0, b0, listAppend acc (apply (listGet one i ?: a0, listGet other i ?: b0)))
+        false => acc
 
     (** Pairwise combination; the result has the shorter length, which callers check.
     # Examples
@@ -141,7 +146,13 @@ module Sequences
         Error _ => []
         Success a0 => match listGet other 0
             Error _ => []
-            Success b0 => toList (map (range (0, min (length one) (length other)), \i => apply (listGet one i ?: a0, listGet other i ?: b0)))
+            Success b0 => combinedLoop (one, other, apply, 0, min (length one) (length other), a0, b0, [])
+
+    // @bound i in 0..9223372036854775807
+    halvedLoop<A, B, C> : (List<A>, List<B>, (int, A, B) -> C, int, int, A, B, List<C>) -> List<C>
+    halvedLoop (one, other, apply, i, half, a0, b0, acc) = match i < half
+        true => halvedLoop (one, other, apply, satAdd i 1, half, a0, b0, listAppend acc (apply (i, listGet one i ?: a0, listGet other i ?: b0)))
+        false => acc
 
     (** Both halves of a radix-2 join in one list: `lower` over each position and pair, then `upper` over the
         same, up to the shorter list [DAW-TRANSPORT-LIVE-SPEED].
@@ -163,13 +174,8 @@ module Sequences
             Error _ => []
             Success b0 =>
                 half = min (length one) (length other)
-                toList (map (range (0, satMul half 2), \i => pairAt (sideOf (i < half, lower, upper), one, other, i % half, a0, b0)))
-
-    sideOf (isLower, lower, upper) = match isLower
-        true => lower
-        false => upper
-
-    pairAt (apply, one, other, k, a0, b0) = apply (k, listGet one k ?: a0, listGet other k ?: b0)
+                first = halvedLoop (one, other, lower, 0, half, a0, b0, [])
+                halvedLoop (one, other, upper, 0, half, a0, b0, first)
 
     (** Discard the oldest value and append the newest, keeping the length.
     # Examples
@@ -184,6 +190,12 @@ module Sequences
         [] => [value]
         [_head, ...rest] => listAppend rest value
 
+    // @bound i in 0..9223372036854775807
+    // @bound count in 0..9223372036854775807
+    zerosLoop (i, count, acc) = match i < count
+        true => zerosLoop (satAdd i 1, count, listAppend acc 0.0)
+        false => acc
+
     (** `count` silent samples: zero storage for a buffer of exactly `count` floats.
     # Examples
     ```osprey
@@ -194,7 +206,7 @@ module Sequences
     ```
     *)
     // @bound count in 0..9223372036854775807
-    export zeros count = toList (map (range (0, count), \_ => 0.0))
+    export zeros count = zerosLoop (0, count, [])
 
     // @bound sIndex in 0..9223372036854775807
     // @bound total in 0..9223372036854775807
@@ -217,6 +229,13 @@ module Sequences
     export chunks<T> : (List<T>, List<int>) -> List<List<T>>
     chunks (items, sizes) = chunksLoop (items, sizes, 0, 0, length items, [])
 
+    // @bound i in 0..9223372036854775807
+    // @bound count in 0..9223372036854775807
+    joinedLoop<T> : (List<T>, int, int, T, List<T>) -> List<T>
+    joinedLoop (right, i, count, fallback, acc) = match i < count
+        true => joinedLoop (right, satAdd i 1, count, fallback, listAppend acc (listGet right i ?: fallback))
+        false => acc
+
     (** `left` then `right`, appending `right` element by element: linear in `right`, where `listConcat` copies
         `left` too and turns block-by-block accumulation quadratic.
     # Examples
@@ -227,7 +246,12 @@ module Sequences
     [1, 2, 3]
     ```
     *)
-    export joined (left, right) = foldList (right, left, \(all, value) => listAppend all value)
+    export joined<T> : (List<T>, List<T>) -> List<T>
+    joined (left, right) = match length left == 0
+        true => right
+        false => match listGet right 0
+            Error _ => left
+            Success fallback => joinedLoop (right, 0, length right, fallback, left)
 
     (** Join chunks back into one flat list. The lambda is load-bearing: passing `joined` by name instantiates it
         at an int-defaulted signature and puns float chunks (docs/regressions.md).

@@ -78,38 +78,43 @@ module Shifters
     // Four cascaded allpass sections. Carry scalar history between frames and materialise the sections once.
     // @bound i in 0..9223372036854775807
     // @bound count in 0..9223372036854775807
-    hilbertScan (xs, i, count, c0, c1, c2, c3, x0, xx0, y0, yy0, x1, xx1, y1, yy1, x2, xx2, y2, yy2, x3, xx3, y3, yy3, samples) = match i >= count
-        true => { sections = [section (x0, xx0, y0, yy0), section (x1, xx1, y1, yy1), section (x2, xx2, y2, yy2), section (x3, xx3, y3, yy3)], samples = samples, last = y3 }
-        false =>
-            x = BlockKernels::sampleAt (xs, i)
+    hilbertScan (xs, i, count, c0, c1, c2, c3, x0, xx0, y0, yy0, x1, xx1, y1, yy1, x2, xx2, y2, yy2, x3, xx3, y3, yy3, samples) = match i < count
+        true =>
+            x = listGet xs i ?: 0.0
             a = NonlinearMath::hilbert (c0, x, xx0, yy0)
             b = NonlinearMath::hilbert (c1, a, xx1, yy1)
             c = NonlinearMath::hilbert (c2, b, xx2, yy2)
             d = NonlinearMath::hilbert (c3, c, xx3, yy3)
             hilbertScan (xs, satAdd i 1, count, c0, c1, c2, c3, x, x0, a, y0, a, x1, b, y1, b, x2, c, y2, c, x3, d, y3, listAppend samples d)
+        false => { sections = [section (x0, xx0, y0, yy0), section (x1, xx1, y1, yy1), section (x2, xx2, y2, yy2), section (x3, xx3, y3, yy3)], samples = samples, last = y3 }
 
     section (x, xx, y, yy) = HilbertSection(input = x, older = xx, output = y, oldest = yy)
 
     // @bound count in 0..9223372036854775807
     hilbertBlock (xs, count, c0, c1, c2, c3, a, b, c, d) = hilbertScan (xs, 0, count, c0, c1, c2, c3, a.input, a.older, a.output, a.oldest, b.input, b.older, b.output, b.oldest, c.input, c.older, c.output, c.oldest, d.input, d.older, d.output, d.oldest, [])
 
-    shifterMix (config, xs, i, phase, first, second, delayed) =
-        x = BlockKernels::sampleAt (xs, i)
-        wet = match config.ring
-            true => x * Waves::sine phase
-            false =>
-                aligned = match i == 0
-                    true => delayed
-                    false => BlockKernels::sampleAt (first, satSub i 1)
-                NonlinearMath::shifted (aligned, BlockKernels::sampleAt (second, i), phase)
-        Interpolation::linear (x, wet, config.mix)
+    // @bound i in 0..9223372036854775807
+    // @bound count in 0..9223372036854775807
+    shifterMixLoop (ring, mix, phase0, step, xs, first, second, delayed, i, count, acc) = match i < count
+        true =>
+            x = listGet xs i ?: 0.0
+            phase = BlockKernels::advancePhase (phase0, i, step)
+            wet = match ring
+                true => x * Waves::sine phase
+                false =>
+                    aligned = match i == 0
+                        true => delayed
+                        false => listGet first (satSub i 1) ?: 0.0
+                    NonlinearMath::shifted (aligned, listGet second i ?: 0.0, phase)
+            shifterMixLoop (ring, mix, phase0, step, xs, first, second, delayed, satAdd i 1, count, listAppend acc (Interpolation::linear (x, wet, mix)))
+        false => acc
 
     // @bound count in 0..9223372036854775807
     shifterBuffers (config, xs, count, sh, f0, f1, f2, f3, g0, g1, g2, g3) =
         first = hilbertBlock (xs, count, 0.6923878, 0.9360654322959, 0.9882295226860, 0.9987488452737, f0, f1, f2, f3)
         second = hilbertBlock (xs, count, 0.4021921162426, 0.8561710882420, 0.9722909545651, 0.9952884791278, g0, g1, g2, g3)
         step = config.shift / config.sampleRate
-        samples = toList (map (range (0, count), \i => shifterMix (config, xs, i, BlockKernels::advancePhase (sh.phase, i, step), first.samples, second.samples, sh.delayed)))
+        samples = shifterMixLoop (config.ring, config.mix, sh.phase, step, xs, first.samples, second.samples, sh.delayed, 0, count, [])
         last = match count > 0
             true => first.last
             false => sh.delayed

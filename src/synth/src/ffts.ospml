@@ -86,6 +86,18 @@ module Ffts
                     Error why => Error(message = why)
                     Success odds => Success(value = combined (evens, odds, size, sign))
 
+    // @bound k in 0..9223372036854775807
+    packLoop (samples, k, half, acc) = match k < half
+        true =>
+            i = satMul k 2
+            packLoop (samples, satAdd k 1, half, listAppend acc (Complex(re = listGet samples i ?: 0.0, im = listGet samples (satAdd i 1) ?: 0.0)))
+        false => acc
+
+    // @bound k in 0..9223372036854775807
+    splitLoop (mixed, k, limit, half, acc) = match k < limit
+        true => splitLoop (mixed, satAdd k 1, limit, half, listAppend acc (split (mixed, k, half)))
+        false => acc
+
     (** Real frame to bins 0..size/2.
     # Examples
     ```osprey
@@ -99,12 +111,10 @@ module Ffts
         false => Error(message = InvalidConfiguration(detail = "FFT size must be a power of two from 64 to 4096."))
         true =>
             half = intDiv (length samples) 2
-            packed = toList (map (range (0, half), \k => Complex(re = sampleAt (samples, satMul k 2), im = sampleAt (samples, satAdd (satMul k 2) 1))))
-            Outcomes::carried (transform (packed, 0, 1, half, -1.0), \mixed => Success(value = toList (map (range (0, satAdd half 1), \k => split (mixed, k, half)))))
+            packed = packLoop (samples, 0, half, [])
+            Outcomes::carried (transform (packed, 0, 1, half, -1.0), \mixed => Success(value = splitLoop (mixed, 0, satAdd half 1, half, [])))
 
     conjugate value = Complex(re = value.re, im = 0.0 - value.im)
-
-    sampleAt (samples, index) = listGet samples index ?: 0.0
 
     binAt (bins, index) = listGet bins index ?: Complex(re = 0.0, im = 0.0)
 
@@ -113,8 +123,14 @@ module Ffts
     // the mixed bins k and half - k by conjugate symmetry: half the transform work for the same bins. The
     // halving, adding and rotating are written out on the conjugated partner, so a bin allocates twice.
     split (mixed, k, half) =
-        a = binAt (mixed, k % half)
-        b = conjugate (binAt (mixed, (satSub half k) % half))
+        evenIdx = match k == half
+            true => 0
+            false => k
+        oddIdx = match k == 0 || k == half
+            true => 0
+            false => satSub half k
+        a = binAt (mixed, evenIdx)
+        b = conjugate (binAt (mixed, oddIdx))
         angle = SpectralMath::twiddle (-1.0, toFloat k, toFloat (satMul half 2))
         oddRe = 0.5 * (a.im - b.im)
         oddIm = 0.0 - 0.5 * (a.re - b.re)
@@ -133,12 +149,17 @@ module Ffts
         s = sin angle
         Complex(re = 0.5 * (a.re + b.re) - SpectralMath::productIm (dRe, dIm, c, s), im = 0.5 * (a.im + b.im) + SpectralMath::productRe (dRe, dIm, c, s))
 
-    unpacked (mixed, index, half) =
-        value = binAt (mixed, intDiv index 2)
-        part = match index % 2 == 0
-            true => value.re
-            false => value.im
-        part / toFloat half
+    // @bound k in 0..9223372036854775807
+    joinLoop (bins, k, half, acc) = match k < half
+        true => joinLoop (bins, satAdd k 1, half, listAppend acc (joined (bins, k, half)))
+        false => acc
+
+    // @bound k in 0..9223372036854775807
+    unpackLoop (values, k, half, halfF, zero, acc) = match k < half
+        true =>
+            value = listGet values k ?: zero
+            unpackLoop (values, satAdd k 1, half, halfF, zero, listAppend (listAppend acc (floatDiv (value.re, halfF))) (floatDiv (value.im, halfF)))
+        false => acc
 
     (** Bins 0..size/2 back to a real frame through a half-size inverse transform.
     # Examples
@@ -154,5 +175,5 @@ module Ffts
         false => Error(message = InvalidConfiguration(detail = "Inverse FFT needs size/2 + 1 bins of a supported size."))
         true =>
             half = intDiv size 2
-            mixed = toList (map (range (0, half), \k => joined (bins, k, half)))
-            Outcomes::carried (transform (mixed, 0, 1, half, 1.0), \values => Success(value = toList (map (range (0, size), \index => unpacked (values, index, half)))))
+            mixed = joinLoop (bins, 0, half, [])
+            Outcomes::carried (transform (mixed, 0, 1, half, 1.0), \values => Success(value = unpackLoop (values, 0, half, toFloat half, Complex(re = 0.0, im = 0.0), [])))

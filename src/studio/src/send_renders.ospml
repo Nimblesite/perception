@@ -31,12 +31,16 @@ module SendRenders
         [sink] => Outcomes::carried (dry sink, \own => Outcomes::carried (collect (sends, \routeSend => lanes (graph, routeSend)), \pairs => ok (foldList (pairs, own, listConcat))))
         _ => Error(message = "The patch needs one main audio output.")
 
+    channelLoop (samples, channels, channel, i, frames, acc) = match i < frames
+        true => channelLoop (samples, channels, channel, satAdd i 1, frames, listAppend acc (listGet samples (satAdd (satMul i channels) channel) ?: 0.0))
+        false => acc
+
     // One channel of the output's interleaved clip.
     channelOf (clip, channel) = match clip.clipChannels > channel && channel >= 0
         false => Error(message = synth::IncompatibleLayout(detail = "The output has no such channel."))
         true => match clip.clipChannels == 1
             true => Success(value = clip.clipSamples)
-            false => Success(value = toList (map (range (0, intDiv (length clip.clipSamples) clip.clipChannels), \frame => listGet clip.clipSamples (satAdd (satMul frame clip.clipChannels) channel) ?: 0.0)))
+            false => Success(value = channelLoop (clip.clipSamples, clip.clipChannels, channel, 0, intDiv (length clip.clipSamples) clip.clipChannels, []))
 
     fromClip (graph, clips, port) = match port.tapOutlet < 0
         true => PatchVoices::told (Outcomes::carried (synth::ClipInputs::completed (clips, port.tapNode), \clip => channelOf (clip, port.tapChannel)))
@@ -56,8 +60,14 @@ module SendRenders
                 synth::BlockWaiting _ _ => Error(message = "An external plug-in needs its audio worker.")
                 synth::BlockReady held clips => Outcomes::carried (collect (ArrangeMath::indices ports, \i => extend (plan.graph, clips, ports, progress.captureLanes, i)), \buffers => ok (Capture(captureState = held, captureLanes = buffers))))
 
+    scaleLoop (samples, gain, i, count, acc) = match i < count
+        true => scaleLoop (samples, gain, satAdd i 1, count, listAppend acc (ArrangeMath::scaled (listGet samples i ?: 0.0, gain)))
+        false => acc
+
     // [DAW-MODULAR-LAYOUT] A one-channel voice sits in the centre of both channels at equal power, and so do its sends.
-    centred (samples, level) = [mapList (samples, \v => ArrangeMath::scaled (v, ArrangeMath::scaled (level, ArrangeMath::panLeft 0.0))), mapList (samples, \v => ArrangeMath::scaled (v, ArrangeMath::scaled (level, ArrangeMath::panRight 0.0)))]
+    centred (samples, level) =
+        count = length samples
+        [scaleLoop (samples, ArrangeMath::scaled (level, ArrangeMath::panLeft 0.0), 0, count, []), scaleLoop (samples, ArrangeMath::scaled (level, ArrangeMath::panRight 0.0), 0, count, [])]
 
     builtIn (samples, sends) = foldList (sends, centred (samples, 1.0), \(lanes, routeSend) => listConcat lanes (centred (samples, routeSend.level)))
 
@@ -162,6 +172,10 @@ module SendRenders
                         Error _ => Error(message = "The rendered note lost an output lane.")
                         Success block => ok (joinedLane (samples, block))), \lanes => ok (next(captureLanes = lanes))))
 
+    gatedLoop (samples, offset, gate, attackFrames, releaseFrames, gain, i, count, acc) = match i < count
+        true => gatedLoop (samples, offset, gate, attackFrames, releaseFrames, gain, satAdd i 1, count, listAppend acc (ArrangeMath::scaled ((listGet samples i ?: 0.0) * ArrangeMath::gated (toFloat (satAdd offset i), gate, attackFrames, releaseFrames), gain)))
+        false => acc
+
     shapedSamples (patch, samples, offset, rate, gain) =
         count = length samples
         attackFrames = patch.attack * rate
@@ -170,8 +184,8 @@ module SendRenders
         match sustain
             true => match gain == 1.0
                 true => samples
-                false => toList (map (range (0, count), \i => ArrangeMath::scaled (listGet samples i ?: 0.0, gain)))
-            false => toList (map (range (0, count), \i => ArrangeMath::scaled ((listGet samples i ?: 0.0) * ArrangeMath::gated (toFloat (satAdd offset i), patch.span.gate, attackFrames, releaseFrames), gain)))
+                false => scaleLoop (samples, gain, 0, count, [])
+            false => gatedLoop (samples, offset, patch.span.gate, attackFrames, releaseFrames, gain, 0, count, [])
 
     shapedLane (patch, lanes, offset, rate, index) = Outcomes::carried (Projects::required (patch.ports, index, "The sounding note lost an output port."), \port =>
         Outcomes::carried (Projects::required (lanes, index, "The sounding note lost its audio lane."), \samples =>

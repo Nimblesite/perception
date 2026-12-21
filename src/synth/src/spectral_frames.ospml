@@ -86,24 +86,32 @@ module SpectralFrames
         phase = SpectralMath::arcPhase (SpectralMath::angle (main.re, main.im), SpectralMath::angle (side.re, side.im), weight)
         Complex(re = level * cos phase, im = level * sin phase)
 
+    // @bound i in 0..9223372036854775807
+    // @bound ownCount in 0..9223372036854775807
+    envelopedLoop (bins, ownMags, sideMags, radius, ownCount, sideCount, amount, zero, i, acc) = match i < ownCount
+        true =>
+            own = SpectralPeaks::loudestIn (ownMags, i, radius, ownCount)
+            wanted = match i < sideCount
+                true => SpectralPeaks::loudestIn (sideMags, i, radius, sideCount)
+                false => 0.0
+            envelopedLoop (bins, ownMags, sideMags, radius, ownCount, sideCount, amount, zero, satAdd i 1, listAppend acc (scaled (listGet bins i ?: zero, SpectralMath::envelopeMorph (wanted, own, amount))))
+        false => acc
+
     // [DAW-TRANSPORT-LIVE-SPEED] Envelope (cross-synthesis) over flat float magnitudes without
     // allocating Complex level wrappers or intermediate envelope lists.
     enveloped (config, bins, sides, amount) =
         ownMags = mapList (bins, \value => magnitude value)
         sideMags = mapList (sides, \value => magnitude value)
-        radius = SpectralPeaks::envelopeRadius config
-        ownCount = length ownMags
-        sideCount = length sideMags
-        zero = Complex(re = 0.0, im = 0.0)
-        toList (map (range (0, ownCount), \index =>
-            own = SpectralPeaks::loudestIn (ownMags, index, radius, ownCount)
-            wanted = match index < sideCount
-                true => SpectralPeaks::loudestIn (sideMags, index, radius, sideCount)
-                false => 0.0
-            scaled (listGet bins index ?: zero, SpectralMath::envelopeMorph (wanted, own, amount))))
+        envelopedLoop (bins, ownMags, sideMags, SpectralPeaks::envelopeRadius config, length ownMags, length sideMags, amount, Complex(re = 0.0, im = 0.0), 0, [])
+
+    // @bound i in 0..9223372036854775807
+    // @bound count in 0..9223372036854775807
+    blendLoop (bins, sides, amount, zero, i, count, acc) = match i < count
+        true => blendLoop (bins, sides, amount, zero, satAdd i 1, count, listAppend acc (morphBin (listGet bins i ?: zero, listGet sides i ?: zero, amount)))
+        false => acc
 
     morph (config, bins, sides, amount, mode) = match mode
-        Blend => Sequences::combined (bins, sides, \(main, side) => morphBin (main, side, amount))
+        Blend => blendLoop (bins, sides, amount, Complex(re = 0.0, im = 0.0), 0, min (length bins) (length sides), [])
         Envelope => enveloped (config, bins, sides, amount)
         // Unreachable: `compatible` refuses stateful steps, so a series never holds a Partial morph.
         Partial => bins
@@ -117,20 +125,22 @@ module SpectralFrames
         Partial => false
         _ => true
 
-    // [DAW-TRANSPORT-LIVE-SPEED] Phase-vocoder pitch shift over flat float lists: magnitudes, analysed phases
-    // and true bins are built once without Complex wrappers or list_drop recursion.
+    // @bound k in 0..9223372036854775807
+    pitchPrepLoop (bins, memory, hopF, sizeF, zero, k, count, mags, phases, trueBins, nextMem) = match k < count
+        true =>
+            v = listGet bins k ?: zero
+            p = SpectralMath::angle (v.re, v.im)
+            tb = SpectralMath::trueBin (toFloat k, p, (listGet memory k ?: zero).re, hopF, sizeF)
+            pitchPrepLoop (bins, memory, hopF, sizeF, zero, satAdd k 1, count, listAppend mags (magnitude v), listAppend phases p, listAppend trueBins tb, listAppend nextMem (Complex(re = p, im = 0.0)))
+        false => { mags = mags, phases = phases, trueBins = trueBins, memory = nextMem }
+
+    // [DAW-TRANSPORT-LIVE-SPEED] Phase-vocoder pitch shift over flat float lists: single-pass prep loop
+    // builds magnitudes, analysed phases, true bins, and memory without range/map iterators.
     pitch (config, bins, held, ratio, formant) =
         count = min (length bins) (length held.memory)
-        zero = Complex(re = 0.0, im = 0.0)
-        hopF = toFloat config.hop
-        sizeF = toFloat config.size
-        mags = toList (map (range (0, count), \k => magnitude (listGet bins k ?: zero)))
-        phases = toList (map (range (0, count), \k =>
-            v = listGet bins k ?: zero
-            SpectralMath::angle (v.re, v.im)))
-        trueBins = toList (map (range (0, count), \k => SpectralMath::trueBin (toFloat k, listGet phases k ?: 0.0, (listGet held.memory k ?: zero).re, hopF, sizeF)))
-        moved = SpectralPeaks::shiftedFlat (config, mags, phases, trueBins, held.motion, ratio, formant)
-        Success(value = SpectralFrame(bins = moved.bins, memory = mapList (phases, \p => Complex(re = p, im = 0.0)), motion = moved.motion, captured = false))
+        prepped = pitchPrepLoop (bins, held.memory, toFloat config.hop, toFloat config.size, Complex(re = 0.0, im = 0.0), 0, count, [], [], [], [])
+        moved = SpectralPeaks::shiftedFlat (config, prepped.mags, prepped.phases, prepped.trueBins, held.motion, ratio, formant)
+        Success(value = SpectralFrame(bins = moved.bins, memory = prepped.memory, motion = moved.motion, captured = false))
 
     // Shared analysis: stateless steps (band, shift, morph) run in order on one analysed frame.
     stateless step = match step

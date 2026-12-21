@@ -107,9 +107,9 @@ module BlockKernels
     *)
     // @bound count in 0..9223372036854775807
     // @bound i in 0..9223372036854775807
-    export scanTry (count, i, st, acc, step) = match i >= count
-        true => Success(value = { st = st, samples = acc })
-        false => Outcomes::carried (step (st, i), \out => scanTry (count, satAdd i 1, out.next, listAppend acc out.sample, step))
+    export scanTry (count, i, st, acc, step) = match i < count
+        true => Outcomes::carried (step (st, i), \out => scanTry (count, satAdd i 1, out.next, listAppend acc out.sample, step))
+        false => Success(value = { st = st, samples = acc })
 
     (** Package a block's updated `KernelMemory` and rendered `samples` [SYNTH-RENDER-BLOCK].
     # Examples
@@ -156,13 +156,14 @@ module BlockKernels
             Success(value = { held = held(delay = Sequences::drop (combined, count)), samples = Sequences::take (combined, count) })
 
     // @bound i in 0..9223372036854775807
-    tapLoop (xs, combined, tp, subtract, i, count, acc) = match i >= count
-        true => acc
-        false =>
+    // @bound count in 0..9223372036854775807
+    tapLoop (xs, combined, tp, subtract, i, count, acc) = match i < count
+        true =>
             s = match subtract
-                true => sampleAt (xs, i) - BlockInstrumentKernels::tapAt (combined, satAdd i 1, tp)
+                true => (listGet xs i ?: 0.0) - BlockInstrumentKernels::tapAt (combined, satAdd i 1, tp)
                 false => BlockInstrumentKernels::tapAt (combined, i, tp)
             tapLoop (xs, combined, tp, subtract, satAdd i 1, count, listAppend acc s)
+        false => acc
 
     // @bound count in 0..9223372036854775807
     delayedTap (held, xs, delay, subtract, count) =
@@ -180,12 +181,12 @@ module BlockKernels
 
     // @bound i in 0..9223372036854775807
     // @bound count in 0..9223372036854775807
-    allpassLoop (c, xs, i, count, prevIn, prevOut, acc) = match i >= count
-        true => { a = prevIn, b = prevOut, samples = acc }
-        false =>
+    allpassLoop (c, xs, i, count, prevIn, prevOut, acc) = match i < count
+        true =>
             x = listGet xs i ?: 0.0
             y = c * x + prevIn - c * prevOut
             allpassLoop (c, xs, satAdd i 1, count, x, y, listAppend acc y)
+        false => { a = prevIn, b = prevOut, samples = acc }
 
     // @bound count in 0..9223372036854775807
     allpassBlock (snapshot, held, xs, count) =
@@ -197,11 +198,11 @@ module BlockKernels
     // [DAW-TRANSPORT-LIVE-SPEED] Scalar-register block loops eliminate per-sample state/sample/Result/closure allocations.
     // @bound i in 0..9223372036854775807
     // @bound count in 0..9223372036854775807
-    lossLoop (xs, gain, smooth, i, count, prev, acc) = match i >= count
-        true => { st = prev, samples = acc }
-        false =>
-            x = sampleAt (xs, i)
+    lossLoop (xs, gain, smooth, i, count, prev, acc) = match i < count
+        true =>
+            x = listGet xs i ?: 0.0
             lossLoop (xs, gain, smooth, satAdd i 1, count, x, listAppend acc (PhysicalMath::loss (x, prev, gain, smooth)))
+        false => { st = prev, samples = acc }
 
     // @bound count in 0..9223372036854775807
     lossBlock (snapshot, held, xs, count) = pairSetting (snapshot, held, "gain", "brightness", \(gain, brightness) =>
@@ -211,14 +212,14 @@ module BlockKernels
 
     // @bound i in 0..9223372036854775807
     // @bound count in 0..9223372036854775807
-    smoothLoop (xs, linear, time, rate, coeff, i, count, val, acc) = match i >= count
-        true => { st = val, samples = acc }
-        false =>
-            x = sampleAt (xs, i)
+    smoothLoop (xs, linear, time, rate, coeff, i, count, val, acc) = match i < count
+        true =>
+            x = listGet xs i ?: 0.0
             next = match linear
                 true => PhysicalMath::slewed (val, x, time, rate)
                 false => val + coeff * (x - val)
             smoothLoop (xs, linear, time, rate, coeff, satAdd i 1, count, next, listAppend acc next)
+        false => { st = val, samples = acc }
 
     // @bound count in 0..9223372036854775807
     smootherBlock (rate, snapshot, held, xs, count) = pairSetting (snapshot, held, "time", "linear", \(time, mode) =>
@@ -228,12 +229,12 @@ module BlockKernels
 
     // @bound i in 0..9223372036854775807
     // @bound count in 0..9223372036854775807
-    resLoop (xs, c, i, count, re, im, acc) = match i >= count
-        true => { re = re, im = im, samples = acc }
-        false =>
+    resLoop (xs, c, i, count, re, im, acc) = match i < count
+        true =>
             nextIm = PhysicalMath::flushed (PhysicalMath::coupledImag (re, im, c.cosine, c.sine))
-            nextRe = PhysicalMath::flushed (PhysicalMath::coupledReal (re, im, c.cosine, c.sine, c.input * sampleAt (xs, i)))
+            nextRe = PhysicalMath::flushed (PhysicalMath::coupledReal (re, im, c.cosine, c.sine, c.input * (listGet xs i ?: 0.0)))
             resLoop (xs, c, satAdd i 1, count, nextRe, nextIm, listAppend acc nextIm)
+        false => { re = re, im = im, samples = acc }
 
     // @bound count in 0..9223372036854775807
     resonatorBlock (rate, snapshot, held, xs, count) =
@@ -344,21 +345,17 @@ module BlockKernels
 
     invalidCfg detail = Error(message = InvalidConfiguration(detail = detail))
 
-    // @bound i in 0..9223372036854775807
-    ctrlAt (hasIn1, cs, i) = match hasIn1
-        true => sampleAt (cs, i)
-        false => 0.0
-
     controlledCut (hasIn1, base, ctrl) = match hasIn1
         true => Waves::controlledCutoff (base, ctrl)
         false => base
 
     // @bound i in 0..9223372036854775807
     // @bound count in 0..9223372036854775807
-    modFilterLoop (rate, maxCut, validRate, cutSpec, resSpec, xs, hasIn1, cs, i, count, s1, s2, acc) = match i >= count
-        true => Success(value = { s1 = s1, s2 = s2, samples = acc })
-        false =>
-            ctrl = ctrlAt (hasIn1, cs, i)
+    modFilterLoop (rate, maxCut, validRate, cutSpec, resSpec, xs, hasIn1, cs, i, count, s1, s2, acc) = match i < count
+        true =>
+            ctrl = match hasIn1
+                true => listGet cs i ?: 0.0
+                false => 0.0
             match hasIn1 && !(ctrl >= 0.0 && ctrl <= 1.0)
                 true => invalidCfg "Cutoff modulation must stay between zero and one."
                 false =>
@@ -369,10 +366,11 @@ module BlockKernels
                         true =>
                             g = VoiceMath::warped (cut, rate)
                             k = VoiceMath::damping res
-                            v = sampleAt (xs, i)
+                            v = listGet xs i ?: 0.0
                             band = VoiceMath::bandpass (VoiceMath::gainOne (g, k), VoiceMath::gainTwo (g, k), s1, s2, v)
                             low = VoiceMath::lowpass (VoiceMath::gainTwo (g, k), VoiceMath::gainThree (g, k), s1, s2, v)
                             modFilterLoop (rate, maxCut, validRate, cutSpec, resSpec, xs, hasIn1, cs, satAdd i 1, count, VoiceMath::integrated (band, s1), VoiceMath::integrated (low, s2), listAppend acc low)
+        false => Success(value = { s1 = s1, s2 = s2, samples = acc })
 
     // @bound count in 0..9223372036854775807
     runModFilter (rate, cutSpec, resSpec, held, xs, hasIn1, cs, count) = Outcomes::carried (modFilterLoop (rate, rate * 0.49, Ranges::audioRate rate, cutSpec, resSpec, xs, hasIn1, cs, 0, count, held.integratorOne, held.integratorTwo, []), \ran => withPairState (held, ran.s1, ran.s2, ran.samples))
@@ -411,13 +409,13 @@ module BlockKernels
 
     // @bound i in 0..9223372036854775807
     // @bound count in 0..9223372036854775807
-    modAmpLoop (gainSpec, xs, i, count, acc) = match i >= count
-        true => Success(value = acc)
-        false =>
+    modAmpLoop (gainSpec, xs, i, count, acc) = match i < count
+        true =>
             g = modAt (gainSpec, i)
             match Ranges::within (g, 0.0, 8.0)
                 false => invalidCfg "Invalid gain."
-                true => modAmpLoop (gainSpec, xs, satAdd i 1, count, listAppend acc (sampleAt (xs, i) * g))
+                true => modAmpLoop (gainSpec, xs, satAdd i 1, count, listAppend acc ((listGet xs i ?: 0.0) * g))
+        false => Success(value = acc)
 
     // @bound count in 0..9223372036854775807
     modAmpBlock (ctx, held, in0, count) =

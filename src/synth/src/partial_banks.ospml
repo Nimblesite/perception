@@ -175,20 +175,37 @@ module PartialBanks
         { phases = mapList (kept, \i => listGet phases i ?: 0.0), incs = mapList (kept, \i => incAt (prepared, i)), weights = mapList (kept, \i => weightAt (prepared, i)), damps = mapList (kept, \i => 1.0 + damping * (toFloat (satAdd i 1) - 1.0)), active = length kept }
 
     // @bound index in 0..9223372036854775807
-    sumFlat (ps, incs, ws, stepFloat, baseDecay, amp, index, active, sample, gain) = match index >= active
-        true => TableMath::normalised (sample, gain, amp)
-        false =>
+    sumFlat (ps, incs, ws, stepFloat, baseDecay, amp, index, active, sample, gain) = match index < active
+        true =>
             phase = Waves::wrap ((listGet ps index ?: 0.0) + stepFloat * (listGet incs index ?: 0.0))
             level = (listGet ws index ?: 0.0) * baseDecay
             sumFlat (ps, incs, ws, stepFloat, baseDecay, amp, satAdd index 1, active, sample + level * TableMath::sinePhase phase, gain + TableMath::magnitude level)
+        false => TableMath::normalised (sample, gain, amp)
 
     // @bound index in 0..9223372036854775807
-    sumDamped (ps, incs, ws, damps, stepFloat, neg3Age, denom, amp, index, active, sample, gain) = match index >= active
-        true => TableMath::normalised (sample, gain, amp)
-        false =>
+    sumDamped (ps, incs, ws, damps, stepFloat, neg3Age, denom, amp, index, active, sample, gain) = match index < active
+        true =>
             phase = Waves::wrap ((listGet ps index ?: 0.0) + stepFloat * (listGet incs index ?: 0.0))
             level = (listGet ws index ?: 0.0) * pow (10.0, floatDiv (neg3Age * (listGet damps index ?: 1.0), denom))
             sumDamped (ps, incs, ws, damps, stepFloat, neg3Age, denom, amp, satAdd index 1, active, sample + level * TableMath::sinePhase phase, gain + TableMath::magnitude level)
+        false => TableMath::normalised (sample, gain, amp)
+
+    // @bound s in 0..9223372036854775807
+    // @bound count in 0..9223372036854775807
+    flatBlockLoop (ps, incs, ws, active, age, denom, amp, s, count, acc) = match s < count
+        true =>
+            stepFloat = toFloat s
+            baseDecay = pow (10.0, floatDiv ((-3.0) * (age + stepFloat) * 1.0, denom))
+            flatBlockLoop (ps, incs, ws, active, age, denom, amp, satAdd s 1, count, listAppend acc (sumFlat (ps, incs, ws, stepFloat, baseDecay, amp, 0, active, 0.0, 0.0)))
+        false => acc
+
+    // @bound s in 0..9223372036854775807
+    // @bound count in 0..9223372036854775807
+    dampedBlockLoop (ps, incs, ws, damps, active, age, denom, amp, s, count, acc) = match s < count
+        true =>
+            stepFloat = toFloat s
+            dampedBlockLoop (ps, incs, ws, damps, active, age, denom, amp, satAdd s 1, count, listAppend acc (sumDamped (ps, incs, ws, damps, stepFloat, (-3.0) * (age + stepFloat), denom, amp, 0, active, 0.0, 0.0)))
+        false => acc
 
     // @bound count in 0..9223372036854775807
     blockSamples (config, held, packed, count) = match packed.active == 0
@@ -196,13 +213,8 @@ module PartialBanks
         false =>
             denom = config.decay * config.sampleRate
             match config.damping == 0.0
-                true => toList (map (range (0, count), \s =>
-                    stepFloat = toFloat s
-                    baseDecay = pow (10.0, floatDiv ((-3.0) * (held.age + stepFloat) * 1.0, denom))
-                    sumFlat (packed.phases, packed.incs, packed.weights, stepFloat, baseDecay, config.amplitude, 0, packed.active, 0.0, 0.0)))
-                false => toList (map (range (0, count), \s =>
-                    stepFloat = toFloat s
-                    sumDamped (packed.phases, packed.incs, packed.weights, packed.damps, stepFloat, (-3.0) * (held.age + stepFloat), denom, config.amplitude, 0, packed.active, 0.0, 0.0)))
+                true => flatBlockLoop (packed.phases, packed.incs, packed.weights, packed.active, held.age, denom, config.amplitude, 0, count, [])
+                false => dampedBlockLoop (packed.phases, packed.incs, packed.weights, packed.damps, packed.active, held.age, denom, config.amplitude, 0, count, [])
 
     (** Advance `count` samples with fixed coefficients, updating the 64-partial phase list once per block.
     # Examples

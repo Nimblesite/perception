@@ -84,7 +84,13 @@ module SpectralStreams
     *)
     export initial config = SpectralState(input = Sequences::zeros config.size, side = Sequences::zeros config.size, output = Sequences::zeros config.size, memory = silent config, motion = silent config, countdown = config.hop, frames = 0, captured = false)
 
-    windowed (samples, size) = Sequences::mapIndexed (samples, \(index, value) => value * SpectralMath::hann (toFloat index, toFloat size))
+    // @bound i in 0..9223372036854775807
+    // @bound count in 0..9223372036854775807
+    windowedLoop (samples, sizeF, i, count, acc) = match i < count
+        true => windowedLoop (samples, sizeF, satAdd i 1, count, listAppend acc ((listGet samples i ?: 0.0) * SpectralMath::hann (toFloat i, sizeF)))
+        false => acc
+
+    windowed (samples, size) = windowedLoop (samples, toFloat size, 0, length samples, [])
 
     // Only morphing analyses the side input; other transformations ignore it.
     sides (config, side) = match config.transform
@@ -102,11 +108,19 @@ module SpectralStreams
 
     overlapped (sum, value, scale) = sum + value * scale
 
+    // @bound i in 0..9223372036854775807
+    // @bound count in 0..9223372036854775807
+    overlapLoop (output, samples, sizeF, scale, i, count, acc) = match i < count
+        true =>
+            w = (listGet samples i ?: 0.0) * SpectralMath::hann (toFloat i, sizeF)
+            overlapLoop (output, samples, sizeF, scale, satAdd i 1, count, listAppend acc (overlapped (listGet output i ?: 0.0, w, scale)))
+        false => acc
+
     synthesised (config, held, frame) = match Ffts::inverse (frame.bins, config.size)
         Error why => Error(message = why)
         Success samples =>
             scale = overlapScale (toFloat config.size, toFloat config.hop)
-            added = Sequences::combined (held.output, windowed (samples, config.size), \(sum, value) => overlapped (sum, value, scale))
+            added = overlapLoop (held.output, samples, toFloat config.size, scale, 0, min (length held.output) (length samples), [])
             Success(value = held(output = added, memory = frame.memory, motion = frame.motion, captured = frame.captured, frames = satAdd held.frames 1, countdown = config.hop))
 
     processed (config, held) = match Ffts::forward (windowed (held.input, config.size))
@@ -142,22 +156,35 @@ module SpectralStreams
         false => Error(message = IncompatibleLayout(detail = "Spectral state does not match its configuration."))
         true => Outcomes::carried (framed (config, held(input = Sequences::shifted (held.input, input), side = Sequences::shifted (held.side, side), countdown = satSub held.countdown 1)), \advanced => emitted (config, advanced))
 
-    shiftIn (prior, incoming, offset, keep, step, i) = match i < keep
-        true => listGet prior (satAdd i step) ?: 0.0
-        false => listGet incoming (satAdd offset (satSub i keep)) ?: 0.0
+    // @bound i in 0..9223372036854775807
+    mixSpanLoop (input, output, mix, i, step, acc) = match i < step
+        true => mixSpanLoop (input, output, mix, satAdd i 1, step, listAppend acc (Interpolation::linear (listGet input (satAdd i 1) ?: 0.0, listGet output i ?: 0.0, mix)))
+        false => acc
 
-    shiftOut (prior, keep, step, i) = match i < keep
-        true => listGet prior (satAdd i step) ?: 0.0
-        false => 0.0
+    // @bound i in 0..9223372036854775807
+    shiftInLoop (prior, incoming, offset, keep, step, i, size, acc) = match i < size
+        true =>
+            v = match i < keep
+                true => listGet prior (satAdd i step) ?: 0.0
+                false => listGet incoming (satAdd offset (satSub i keep)) ?: 0.0
+            shiftInLoop (prior, incoming, offset, keep, step, satAdd i 1, size, listAppend acc v)
+        false => acc
 
-    shiftedInput (size, prior, incoming, offset, keep, step) = toList (map (range (0, size), \i => shiftIn (prior, incoming, offset, keep, step, i)))
+    // @bound i in 0..9223372036854775807
+    shiftOutLoop (prior, keep, step, i, size, acc) = match i < size
+        true =>
+            v = match i < keep
+                true => listGet prior (satAdd i step) ?: 0.0
+                false => 0.0
+            shiftOutLoop (prior, keep, step, satAdd i 1, size, listAppend acc v)
+        false => acc
 
     fastSpan (config, held, inputs, sides, offset, step) =
         keep = satSub config.size step
-        samples = toList (map (range (0, step), \i => Interpolation::linear (listGet held.input (satAdd i 1) ?: 0.0, listGet held.output i ?: 0.0, config.mix)))
-        nextInput = shiftedInput (config.size, held.input, inputs, offset, keep, step)
-        nextSide = shiftedInput (config.size, held.side, sides, offset, keep, step)
-        nextOutput = toList (map (range (0, config.size), \i => shiftOut (held.output, keep, step, i)))
+        samples = mixSpanLoop (held.input, held.output, config.mix, 0, step, [])
+        nextInput = shiftInLoop (held.input, inputs, offset, keep, step, 0, config.size, [])
+        nextSide = shiftInLoop (held.side, sides, offset, keep, step, 0, config.size, [])
+        nextOutput = shiftOutLoop (held.output, keep, step, 0, config.size, [])
         { samples = samples, next = held(input = nextInput, side = nextSide, output = nextOutput, countdown = satSub held.countdown step) }
 
     finishChunks (held, chunks) = match chunks

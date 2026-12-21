@@ -50,6 +50,11 @@ module BlockRenderer
 
     missingParam = Error(message = MissingResource(detail = "Required render parameter is missing."))
 
+    // @bound i in 0..9223372036854775807
+    oscLoop (config, r, step, i, count, acc) = match i < count
+        true => oscLoop (config, r, step, satAdd i 1, count, listAppend acc (oscSample (config, Waves::wrap (rampAt (r, step, i)), step)))
+        false => acc
+
     (** Render one oscillator channel for `count` samples using closed-form phase `wrap(p0 + i * step)` [SYNTH-RENDER-BLOCK].
     # Examples
     ```osprey
@@ -66,7 +71,7 @@ module BlockRenderer
         use config <- Outcomes::carried (Oscillators::configure (OscillatorConfig(sampleRate = rate, frequency = freq, pulseWidth = 0.5, waveform = wave)))
         step = config.frequency / config.sampleRate
         r = ramp (held, step, Waves::wrap, false)
-        samples = toList (map (range (0, count), \i => oscSample (config, Waves::wrap (rampAt (r, step, i)), step)))
+        samples = oscLoop (config, r, step, 0, count, [])
         Success(value = { held = held(phase = Waves::wrap (rampAt (r, step, count)), memory = ramped (r, step, count)), samples = samples })
 
     oscBlock (rate, snapshot, scheduled, held, count) = oscChannel (rate, snapshot, scheduled.selectableWave, held, count)
@@ -76,33 +81,45 @@ module BlockRenderer
         moved = Waves::wrap raw + offset
         LfoShapes::shaped (shape, width, r.cycles + floor raw + floor moved, Waves::wrap moved)
 
+    // @bound i in 0..9223372036854775807
+    songLfoLoop (rate, c, base, i, count, acc) = match i < count
+        true =>
+            k = base + toFloat i
+            songLfoLoop (rate, c, base, satAdd i 1, count, listAppend acc (LfoShapes::output (rate, c.set, k, songLfo (rate, c, k))))
+        false => acc
+
+    // @bound i in 0..9223372036854775807
+    rampLfoLoop (rate, c, base, r, step, i, count, acc) = match i < count
+        true => rampLfoLoop (rate, c, base, r, step, satAdd i 1, count, listAppend acc (LfoShapes::output (rate, c.set, base + toFloat i, lfoAt (c.shape, c.set.width, c.set.offset, r, step, i))))
+        false => acc
+
     // [SYNTH-RENDER-BLOCK] [DAW-MODULATORS] An LFO's block, sample for sample as LfoShapes::step: synced or
     // continuing the song, whole cycles of its sample count; free, the anchored ramp; depth, fade and polarity on each.
     lfoBlock (rate, snapshot, held, count) = Outcomes::carried (LfoShapes::configured (rate, snapshot, held.identity), \c =>
-        at = \i => held.integratorTwo + toFloat i
-        counted = held(integratorTwo = at count)
+        base = held.integratorTwo
+        counted = held(integratorTwo = base + toFloat count)
         match LfoShapes::continuing c.set
-            true => Success(value = { held = counted, samples = toList (map (range (0, count), \i => LfoShapes::output (rate, c.set, at i, songLfo (rate, c, at i)))) })
-            false => Success(value = rampLfo (rate, c, counted, at, count)))
+            true => Success(value = { held = counted, samples = songLfoLoop (rate, c, base, 0, count, []) })
+            false => Success(value = rampLfo (rate, c, counted, base, count)))
 
     songLfo (rate, c, k) =
         moved = LfoShapes::cycles (rate, c.set, k) + c.set.offset
         LfoShapes::shaped (c.shape, c.set.width, floor moved, Waves::wrap moved)
 
-    rampLfo (rate, c, held, at, count) =
+    rampLfo (rate, c, held, base, count) =
         step = c.set.frequency / rate
         r = ramp (held, step, Waves::wrap, true)
         endRaw = rampAt (r, step, count)
-        { held = held(phase = Waves::wrap endRaw, integratorOne = r.cycles + floor endRaw, memory = ramped (r, step, count)), samples = toList (map (range (0, count), \i => LfoShapes::output (rate, c.set, at i, lfoAt (c.shape, c.set.width, c.set.offset, r, step, i)))) }
+        { held = held(phase = Waves::wrap endRaw, integratorOne = r.cycles + floor endRaw, memory = ramped (r, step, count)), samples = rampLfoLoop (rate, c, base, r, step, 0, count, []) }
 
     // @bound i in 0..9223372036854775807
-    filterLoop (c, input, i, count, s1, s2, acc) = match i >= count
-        true => { s1 = s1, s2 = s2, samples = listReverse acc }
-        false =>
-            v = at (input, i)
+    filterLoop (c, input, i, count, s1, s2, acc) = match i < count
+        true =>
+            v = listGet input i ?: 0.0
             band = VoiceMath::bandpass (c.a1, c.a2, s1, s2, v)
             low = VoiceMath::lowpass (c.a2, c.a3, s1, s2, v)
-            filterLoop (c, input, satAdd i 1, count, VoiceMath::integrated (band, s1), VoiceMath::integrated (low, s2), listPrepend acc low)
+            filterLoop (c, input, satAdd i 1, count, VoiceMath::integrated (band, s1), VoiceMath::integrated (low, s2), listAppend acc low)
+        false => { s1 = s1, s2 = s2, samples = acc }
 
     filterBlock (c, held, input, count) =
         done = filterLoop (c, input, 0, count, held.integratorOne, held.integratorTwo, [])
@@ -162,13 +179,18 @@ module BlockRenderer
                     right = SampleResources::monoAt (resource, satAdd idx 1) ?: 0.0
                     GrainMath::placed (Interpolation::linear (left, right, GrainMath::fraction pos), gain)
 
+    // @bound i in 0..9223372036854775807
+    samplePlayerLoop (resource, r, step, gain, i, count, acc) = match i < count
+        true => samplePlayerLoop (resource, r, step, gain, satAdd i 1, count, listAppend acc (sampleAt (resource, r, step, gain, i)))
+        false => acc
+
     samplePlayerBlock (resource, rate, snapshot, held, count) =
         use values <- Outcomes::carried (RenderInputs::settings (snapshot, held.identity, ["rate", "gain"]))
         match values
             [speed, gain] =>
                 step = WaveMath::playbackRate (toFloat resource.sampleRate, rate, speed, 1.0)
                 r = ramp (held, step, \position => position, false)
-                samples = toList (map (range (0, count), \i => sampleAt (resource, r, step, gain, i)))
+                samples = samplePlayerLoop (resource, r, step, gain, 0, count, [])
                 Success(value = { held = held(phase = rampAt (r, step, count), memory = ramped (r, step, count)), samples = samples })
             _ => missingParam
 
@@ -190,10 +212,16 @@ module BlockRenderer
             Outcomes::carried (native (plan, rate, snap, live, held, window, scheduled.in0, scheduled.in1, scheduled.entries, span), \part =>
                 controlled (plan, rate, snapshot, scheduled, part.held, outs, satAdd pos span, count, listPrepend parts part.samples))
 
+    // @bound i in 0..9223372036854775807
+    // @bound count in 0..9223372036854775807
+    onesLoop (i, count, acc) = match i < count
+        true => onesLoop (satAdd i 1, count, listAppend acc 1.0)
+        false => acc
+
     // @bound count in 0..9223372036854775807
     bypassBlock (n, outs, in0, count) = match n.processor
         Filter => requireInlet (outs, in0)
-        Lfo => Success(value = toList (map (range (0, count), \_ => 1.0)))
+        Lfo => Success(value = onesLoop (0, count, []))
         _ => Success(value = Sequences::zeros count)
 
     routedBlock (entries, outs, in0, count) = match listGet entries 0
@@ -202,15 +230,21 @@ module BlockRenderer
             -1 => Success(value = Sequences::zeros count)
             _ => requireInlet (outs, in0)
 
+    // @bound i in 0..9223372036854775807
+    // @bound count in 0..9223372036854775807
+    gainLoop (xs, amount, i, count, acc) = match i < count
+        true => gainLoop (xs, amount, satAdd i 1, count, listAppend acc ((listGet xs i ?: 0.0) * amount))
+        false => acc
+
     gainBlock (snapshot, held, outs, in0) =
         use amount <- read (snapshot, held, "gain")
         Ranges::guard (Ranges::within (amount, 0.0, 8.0), "Invalid gain.", \() =>
-            withInlet (outs, in0, \xs => Success(value = { held = held, samples = mapList (xs, \v => v * amount) })))
+            withInlet (outs, in0, \xs => Success(value = { held = held, samples = gainLoop (xs, amount, 0, length xs, []) })))
 
     // @bound i in 0..9223372036854775807
-    mixLoop (xs, ys, a, b, i, count, acc) = match i >= count
-        true => acc
-        false => mixLoop (xs, ys, a, b, satAdd i 1, count, listAppend acc (WaveMath::mixed (at (xs, i), a, at (ys, i), b)))
+    mixLoop (xs, ys, a, b, i, count, acc) = match i < count
+        true => mixLoop (xs, ys, a, b, satAdd i 1, count, listAppend acc (WaveMath::mixed (listGet xs i ?: 0.0, a, listGet ys i ?: 0.0, b)))
+        false => acc
 
     mixerBlock (snapshot, held, outs, in0, in1, count) =
         use values <- Outcomes::carried (RenderInputs::settings (snapshot, held.identity, ["firstGain", "secondGain"]))
@@ -220,13 +254,13 @@ module BlockRenderer
             _ => missingParam
 
     // @bound i in 0..9223372036854775807
-    modGainLoop (xs, cs, amount, i, count, acc) = match i >= count
-        true => Success(value = acc)
-        false =>
-            c = at (cs, i)
+    modGainLoop (xs, cs, amount, i, count, acc) = match i < count
+        true =>
+            c = listGet cs i ?: 0.0
             match c >= 0.0 && c <= 1.0
                 false => Error(message = InvalidConfiguration(detail = "Gain modulation must stay between zero and one."))
-                true => modGainLoop (xs, cs, amount, satAdd i 1, count, listAppend acc (Waves::controlledGain (at (xs, i), amount, c)))
+                true => modGainLoop (xs, cs, amount, satAdd i 1, count, listAppend acc (Waves::controlledGain (listGet xs i ?: 0.0, amount, c)))
+        false => Success(value = acc)
 
     modGainBlock (snapshot, held, outs, in0, in1, count) =
         use amount <- read (snapshot, held, "gain")

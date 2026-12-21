@@ -41,15 +41,28 @@ module Arrangements
             Error _ => Error(message = "The arrangement length is not finite.")
             Success count => Projects::limited (count, 1, 28800000, "An arrangement must last 1 to 28800000 frames.")
 
-    busedAt (existing, samples, offset, gain, i) =
-        ArrangeMath::bused (listGet existing i ?: 0.0, gain, heard (samples, offset, i))
+    busedAligned (existing, samples, gain, i, count, acc) = match i < count
+        true => busedAligned (existing, samples, gain, satAdd i 1, count, listAppend acc (ArrangeMath::bused (listGet existing i ?: 0.0, gain, listGet samples i ?: 0.0)))
+        false => acc
+
+    busedFresh (samples, gain, i, count, acc) = match i < count
+        true => busedFresh (samples, gain, satAdd i 1, count, listAppend acc (ArrangeMath::bused (0.0, gain, listGet samples i ?: 0.0)))
+        false => acc
+
+    busedGeneral (existing, samples, offset, gain, i, count, acc) = match i < count
+        true => busedGeneral (existing, samples, offset, gain, satAdd i 1, count, listAppend acc (ArrangeMath::bused (listGet existing i ?: 0.0, gain, heard (samples, offset, i))))
+        false => acc
 
     (** `samples` enter `offset` frames into the bus, scaled by `gain`; the bus grows to hold them. *)
     export bused (existing, samples, offset, gain) =
         total = longer (length existing, satAdd offset (length samples))
         match (length samples == 0 || gain == 0.0) && total == length existing
             true => existing
-            false => toList (map (range (0, total), \i => busedAt (existing, samples, offset, gain, i)))
+            false => match offset == 0 && length samples == total
+                true => match length existing == 0
+                    true => busedFresh (samples, gain, 0, total, [])
+                    false => busedAligned (existing, samples, gain, 0, total, [])
+                false => busedGeneral (existing, samples, offset, gain, 0, total, [])
 
     (** Silent buses. *)
     export empty = Buses(left = [], right = [], groups = [], keys = [])
@@ -65,9 +78,13 @@ module Arrangements
         Error _ => Error(message = "A start beat is not finite.")
         Success start => Success(value = start)
 
+    keyedLoop (left, right, scale, i, count, acc) = match i < count
+        true => keyedLoop (left, right, scale, satAdd i 1, count, listAppend acc (ArrangeMath::scaled ((listGet left i ?: 0.0) + (listGet right i ?: 0.0), scale)))
+        false => acc
+
     // A track that keys a bus compressor is kept, at its gain, for the bus stage ([DAW-MIX-BUS]): both channels
     // summed at equal power, so a centred mono voice keys at its own level.
-    keyed (voice, left, right) = synth::Sequences::mapIndexed (left, \(index, value) => ArrangeMath::scaled (value + (listGet right index ?: 0.0), ArrangeMath::scaled (voice.gain, ArrangeMath::panLeft 0.0)))
+    keyed (voice, left, right) = keyedLoop (left, right, ArrangeMath::scaled (voice.gain, ArrangeMath::panLeft 0.0), 0, length left, [])
 
     kept (arrangement, buses, voice, left, right) = match BusMix::keys (arrangement, voice.name)
         true => buses(keys = listAppend buses.keys (Keyed(name = voice.name, samples = keyed (voice, left, right))))
@@ -194,7 +211,17 @@ module Arrangements
         true => listGet samples (satSub at start) ?: 0.0
         false => 0.0
 
-    overlaid (sum, samples, start, from) = toList (map (range (0, length sum), \i => (listGet sum i ?: 0.0) + heard (samples, start, satAdd from i)))
+    overlaidAligned (sum, samples, i, count, acc) = match i < count
+        true => overlaidAligned (sum, samples, satAdd i 1, count, listAppend acc ((listGet sum i ?: 0.0) + (listGet samples i ?: 0.0)))
+        false => acc
+
+    overlaidLoop (sum, samples, start, from, i, count, acc) = match i < count
+        true => overlaidLoop (sum, samples, start, from, satAdd i 1, count, listAppend acc ((listGet sum i ?: 0.0) + heard (samples, start, satAdd from i)))
+        false => acc
+
+    overlaid (sum, samples, start, from) = match start == from
+        true => overlaidAligned (sum, samples, 0, length sum, [])
+        false => overlaidLoop (sum, samples, start, from, 0, length sum, [])
 
     layer (sum, voice, lane, from) = match listGet voice.lanes lane
         Error _ => sum
@@ -252,7 +279,9 @@ module Arrangements
     // [DAW-TRANSPORT-OVERLOAD] The track's level after its fader and pan: the louder side's peak in this window.
     level (voice, lanes) = synth::TableMath::larger (Meters::peak (listGet lanes 0 ?: []) * ArrangeMath::scaled (voice.gain, ArrangeMath::balanceLeft voice.pan), Meters::peak (listGet lanes 1 ?: []) * ArrangeMath::scaled (voice.gain, ArrangeMath::balanceRight voice.pan))
 
-    interleave (mix, done, index) = listAppend (listAppend done (listGet mix.left index ?: 0.0)) (listGet mix.right index ?: 0.0)
+    interleavedLoop (left, right, i, stop, acc) = match i < stop
+        true => interleavedLoop (left, right, satAdd i 1, stop, listAppend (listAppend acc (listGet left i ?: 0.0)) (listGet right i ?: 0.0))
+        false => acc
 
     (** Interleaved left/right samples for frames `from` up to `until`, for chunked file writing. *)
-    export interleaved (mix, from, until) = foldList (toList (range (from, longer (from, until))), [], \(done, index) => interleave (mix, done, index))
+    export interleaved (mix, from, until) = interleavedLoop (mix.left, mix.right, from, longer (from, until), [])
