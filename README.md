@@ -47,6 +47,8 @@
 
 ## Build and test
 
+Work on it from any device: [the dev container](.devcontainer/README.md) is the Linux machine CI runs on, and [CLOUD-SETUP.md](CLOUD-SETUP.md) sets the repository up in Claude's cloud.
+
 Everything builds from this checkout with released Osprey only: the compiler at `scripts/osprey-version` (`scripts/osprey-compiler.sh`), the locked packages fetched by the released `osprey-pkg` into the gitignored `src/osprey/packages` (`make packages`), and the FerroUI host from brew or scoop. Until ospreylang ships a released proof kit, `make _synth-proofs` and `make _ir-lean-proofs` alone fetch the pinned proof kernel, `osprey-syntax` and IR to Lean.
 
 | Command | What it does |
