@@ -87,7 +87,8 @@ rust() {
   command -v rustup >/dev/null || session_path "${CARGO_HOME:-$HOME/.cargo}/bin"
   grep -q "^$version-" <<<"$(rustup toolchain list)" ||
     rustup toolchain install "$version" --profile minimal --component clippy,rustfmt --no-self-update
-  cargo --version >/dev/null 2>&1 || rustup default "$version"
+  # The cloud machine's own default is older.
+  rustup default "$version"
 }
 
 # The WASI sysroot the wasm32 proof kernel links, at the version .github/workflows/ci.yml pins.
@@ -106,6 +107,9 @@ lean() { grep -qF "$(cut -d: -f2 src/proofs/synth/lean-toolchain)" <<<"$(elan to
 website() { [ src/studio/website/node_modules/.package-lock.json -nt src/studio/website/package-lock.json ] || npm ci --prefix src/studio/website --ignore-scripts --no-audit --no-fund; }
 # The compiler and the locked registry packages, then Perception Studio's own.
 osprey() { scripts/osprey-compiler.sh && make packages && (cd src/studio && "$(bash ../../scripts/osprey-pkg.sh)" fetch); }
+
+# A cloud machine's edited configuration files stay as they are: a package that would ask about one stops the setup.
+printf 'force-confdef\nforce-confold\n' | as_root tee /etc/dpkg/dpkg.cfg.d/keep-configuration >/dev/null
 
 apt_packages clang llvm libssl-dev libsqlite3-dev pkg-config git-lfs zstd lld jq libasound2-dev
 command -v elan >/dev/null || apt_packages elan
