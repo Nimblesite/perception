@@ -144,7 +144,8 @@ lean() {
     "$scratch/elan-init" -y --no-modify-path --default-toolchain none
     rm -rf "$scratch"
   fi
-  grep -qF "${pin#*:}" <<< "$("$home/bin/elan" toolchain list)" || "$home/bin/elan" toolchain install "$pin"
+  "$home/bin/elan" default "$pin"
+  "$home/bin/lean" "+$pin" --version
 }
 website() { [ src/studio/website/node_modules/.package-lock.json -nt src/studio/website/package-lock.json ] || npm ci --prefix src/studio/website --ignore-scripts --no-audit --no-fund; }
 # The compiler and the locked registry packages, then Perception Studio's own.
