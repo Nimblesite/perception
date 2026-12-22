@@ -132,7 +132,21 @@ wasi_sysroot() {
   rm -f "$scratch"
 }
 
-lean() { grep -qF "$(cut -d: -f2 src/proofs/synth/lean-toolchain)" <<<"$(elan toolchain list)" || elan toolchain install "$(cat src/proofs/synth/lean-toolchain)"; }
+# Ubuntu's own elan looks a release up on a github.com page Claude's cloud refuses; the current one asks Lean's server.
+lean() {
+  local pin scratch home=${ELAN_HOME:-$HOME/.elan}
+  pin=$(cat src/proofs/synth/lean-toolchain)
+  if [ ! -x "$home/bin/elan" ]; then
+    scratch=$(mktemp -d)
+    fetch -o "$scratch/elan.tar.gz" https://github.com/leanprover/elan/releases/download/v4.5.0/elan-x86_64-unknown-linux-gnu.tar.gz
+    echo "797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4  $scratch/elan.tar.gz" | sha256sum --check --quiet
+    tar -xzf "$scratch/elan.tar.gz" -C "$scratch"
+    "$scratch/elan-init" -y --no-modify-path --default-toolchain none
+    rm -rf "$scratch"
+  fi
+  "$home/bin/elan" default "$pin"
+  "$home/bin/lean" "+$pin" --version
+}
 website() { [ src/studio/website/node_modules/.package-lock.json -nt src/studio/website/package-lock.json ] || npm ci --prefix src/studio/website --ignore-scripts --no-audit --no-fund; }
 # The compiler and the locked registry packages, then Perception Studio's own.
 osprey() { scripts/osprey-compiler.sh && make packages && (cd src/studio && "$(bash ../../scripts/osprey-pkg.sh)" fetch); }
@@ -141,7 +155,6 @@ osprey() { scripts/osprey-compiler.sh && make packages && (cd src/studio && "$(b
 printf 'force-confdef\nforce-confold\n' | as_root tee /etc/dpkg/dpkg.cfg.d/keep-configuration >/dev/null
 
 apt_packages clang llvm libssl-dev libsqlite3-dev pkg-config git-lfs zstd lld jq libasound2-dev
-command -v elan >/dev/null || apt_packages elan
 node_24
 rust
 session_env OSPREY_WASI_SYSROOT /opt/wasi-sdk/share/wasi-sysroot
