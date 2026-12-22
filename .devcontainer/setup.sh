@@ -132,7 +132,14 @@ wasi_sysroot() {
   rm -f "$scratch"
 }
 
-lean() { grep -qF "$(cut -d: -f2 src/proofs/synth/lean-toolchain)" <<<"$(elan toolchain list)" || elan toolchain install "$(cat src/proofs/synth/lean-toolchain)"; }
+# Ubuntu's own elan looks a release up on a github.com page Claude's cloud refuses; the current one asks Lean's server.
+lean() {
+  local pin home=${ELAN_HOME:-$HOME/.elan}
+  pin=$(cat src/proofs/synth/lean-toolchain)
+  [ -x "$home/bin/elan" ] ||
+    fetch https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --no-modify-path --default-toolchain none
+  grep -qF "${pin#*:}" <<< "$("$home/bin/elan" toolchain list)" || "$home/bin/elan" toolchain install "$pin"
+}
 website() { [ src/studio/website/node_modules/.package-lock.json -nt src/studio/website/package-lock.json ] || npm ci --prefix src/studio/website --ignore-scripts --no-audit --no-fund; }
 # The compiler and the locked registry packages, then Perception Studio's own.
 osprey() { scripts/osprey-compiler.sh && make packages && (cd src/studio && "$(bash ../../scripts/osprey-pkg.sh)" fetch); }
@@ -141,7 +148,6 @@ osprey() { scripts/osprey-compiler.sh && make packages && (cd src/studio && "$(b
 printf 'force-confdef\nforce-confold\n' | as_root tee /etc/dpkg/dpkg.cfg.d/keep-configuration >/dev/null
 
 apt_packages clang llvm libssl-dev libsqlite3-dev pkg-config git-lfs zstd lld jq libasound2-dev
-command -v elan >/dev/null || apt_packages elan
 node_24
 rust
 session_env OSPREY_WASI_SYSROOT /opt/wasi-sdk/share/wasi-sysroot
