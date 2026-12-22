@@ -15,6 +15,14 @@ ci-prep → submit-pr → watch CI, fix root causes → squash merge on green
 
 🛑 **ILLEGAL release:** one that ships a known regression, or one whose `/release-review` against the previous tag was skipped, partial, or run on any commit other than the one tagged.
 
+🛑 **NO RELEASE WITHOUT OFFICIAL SIGN-OFFS ([RELEASE-SIGN-OFF]).** No merge and no tag until **every agent currently working on this repository on TMC** has officially signed off. **Always at least 2 sign-offs:** with fewer than 2 agents, at least one pi (`zai/glm-5.4`) must review and sign off as well.
+- A sign-off is `SIGN-OFF release <name> PASS @ <SHA>` on TMC, after that agent's own review of the diff, including any UI it changes. The captain relays a pi's verdict word for word.
+- **All agents are the gate.** Whoever signs off is officially RESPONSIBLE, together with the author and the captain, for every regression and every weakened verification in that SHA: deleted, skipped or loosened tests, dropped assertions, lowered thresholds, lost proofs. So check for both before signing; the sign-off says you did.
+- One that gets out: every signer helps find it, pin it with a test and fix it before any other work, and the release report names who signed.
+- It counts only for that SHA: a new commit needs every sign-off again. `FAIL`, silence, an ACK or green CI is not a sign-off.
+- Every review finding ends in a fix SHA or a stated reason, never ignored. The captain lists the sign-offs in the release report.
+- A silent agent is pinged after 15 minutes; after 15 more it is marked `absent` and a pi reviews and signs off in its place.
+
 ### 1. `/ci-prep`
 
 Skip only if the diff is docs-only or `make ci` passed on this exact HEAD; say why in the PR body.
@@ -34,7 +42,7 @@ Update the body if the PR exists. ❌ closing keywords (`fixes #n`): issues clos
 
 ### 4. Squash merge on green
 
-`gh pr merge <pr> --squash --delete-branch`, then `git checkout main && git pull`. ❌ merging red, pending or skipped checks; ❌ admin overrides.
+Only with every sign-off on the PR's last commit ([RELEASE-SIGN-OFF]): `gh pr merge <pr> --squash --delete-branch`, then `git checkout main && git pull`. ❌ merging red, pending or skipped checks; ❌ admin overrides.
 
 ### 5. `/release-review`
 
@@ -43,7 +51,7 @@ A full review of `main` HEAD against the last tag. Each confirmed regression is 
 ### 6. Loop or tag
 
 - **Regressions:** branch off `main`, fix each by root cause with a pinning test, and go back to step 1.
-- **Clean on the exact HEAD:** bump from `gh release view --json tagName -q .tagName` (minor for features, patch for fixes only), then `gh release create vX.Y.Z --target <main-sha> --notes-file <notes.md>` (Added / Changed / Fixed, spec IDs cited). Perception has no `release.yml`: the release is the tagged source plus those notes.
+- **Clean on the exact HEAD, with every sign-off ([RELEASE-SIGN-OFF]) on it:** bump from `gh release view --json tagName -q .tagName` (minor for features, patch for fixes only), then `gh release create vX.Y.Z --target <main-sha> --notes-file <notes.md>` (Added / Changed / Fixed, spec IDs cited). Perception has no `release.yml`: the release is the tagged source plus those notes.
 
 ### 7. `verify-release`
 
@@ -68,4 +76,4 @@ Offload bounded legwork. **You own every line.**
 
 - One branch, one worktree. Commit and push every step; only the captain pushes.
 - Never kill a VS Code process.
-- Report: PR, merge commit, review verdict, tag, release URL, issues verified.
+- Report: PR, merge commit, review verdict, sign-offs (name, SHA), tag, release URL, issues verified.
