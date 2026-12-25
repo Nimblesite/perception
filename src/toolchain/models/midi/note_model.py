@@ -3,6 +3,7 @@
 A model turns the track's context and a prompt into notes, one window of transport time after another. It answers each
 `render` with `note` and `control` events on absolute 48 kHz frames inside that window, then one `done`.
 """
+
 import json
 import sys
 import time
@@ -10,7 +11,20 @@ from dataclasses import dataclass, field
 
 RATE = 48000
 SCALES = {"major": (0, 2, 4, 5, 7, 9, 11), "minor": (0, 2, 3, 5, 7, 8, 10)}
-NAMES = ("C", "C sharp", "D", "E flat", "E", "F", "F sharp", "G", "A flat", "A", "B flat", "B")
+NAMES = (
+    "C",
+    "C sharp",
+    "D",
+    "E flat",
+    "E",
+    "F",
+    "F sharp",
+    "G",
+    "A flat",
+    "A",
+    "B flat",
+    "B",
+)
 
 
 @dataclass
@@ -39,8 +53,16 @@ class Context:
     @staticmethod
     def read(doc, controls=()):
         key = doc.get("key") or {}
-        return Context(float(doc["tempo"]), int(doc["meterTop"]), int(doc["meterBottom"]), int(key.get("tonic", 0)) % 12,
-                       key.get("mode", "major"), bool(key) and float(key.get("confidence", 1.0)) > 0.0, doc.get("notes", []), list(controls))
+        return Context(
+            float(doc["tempo"]),
+            int(doc["meterTop"]),
+            int(doc["meterBottom"]),
+            int(key.get("tonic", 0)) % 12,
+            key.get("mode", "major"),
+            bool(key) and float(key.get("confidence", 1.0)) > 0.0,
+            doc.get("notes", []),
+            list(controls),
+        )
 
     @property
     def beat(self):
@@ -98,9 +120,27 @@ def first_step(frame, context, steps):
 def emit(notes, context, shape):
     for note in notes:
         start = frame_of(note.step, context, shape.steps)
-        stop = max(start + 1, frame_of(note.step + note.length, context, shape.steps) - 1)
-        say({"event": "note", "pitch": note.pitch, "velocity": round(note.velocity, 3), "on": True, "frame": start})
-        say({"event": "note", "pitch": note.pitch, "velocity": 0.0, "on": False, "frame": stop})
+        stop = max(
+            start + 1, frame_of(note.step + note.length, context, shape.steps) - 1
+        )
+        say(
+            {
+                "event": "note",
+                "pitch": note.pitch,
+                "velocity": round(note.velocity, 3),
+                "on": True,
+                "frame": start,
+            }
+        )
+        say(
+            {
+                "event": "note",
+                "pitch": note.pitch,
+                "velocity": 0.0,
+                "on": False,
+                "frame": stop,
+            }
+        )
 
 
 def serve(manifest, load):
@@ -116,7 +156,12 @@ def serve(manifest, load):
         if kind == "context":
             context = Context.read(event, context.controls)
         elif kind == "shape":
-            shape = Shape(int(event["steps"]), int(event["low"]), int(event["high"]), int(event["voices"]))
+            shape = Shape(
+                int(event["steps"]),
+                int(event["low"]),
+                int(event["high"]),
+                int(event["voices"]),
+            )
             context.controls = list(event.get("controls", []))
         elif kind == "prompt":
             model.steer(event["text"], int(event.get("seed", 0)))
