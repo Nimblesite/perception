@@ -1,6 +1,7 @@
 """One recorded sound turned into an instrument: find its steadiest note, hold it for as long as a key is down, and play
 it at any pitch from the exact frame a note starts on [SYNTH-ADVANCED-NEURAL-INSTRUMENT].
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -25,14 +26,19 @@ class Sound:
 def pitch(sound: np.ndarray) -> tuple[float, float]:
     """The MIDI pitch of a mono window by autocorrelation, and how surely it is one low note, 0 to 1."""
     size, taper = 4 * len(sound), np.hanning(len(sound))
-    curve, bias = (np.fft.irfft(np.abs(np.fft.rfft(x, size)) ** 2) for x in ((sound - sound.mean()) * taper, taper))
+    curve, bias = (
+        np.fft.irfft(np.abs(np.fft.rfft(x, size)) ** 2)
+        for x in ((sound - sound.mean()) * taper, taper)
+    )
     first, last = int(RATE / HIGHEST), int(RATE / LOWEST)
     match = curve[first:last] / (curve[0] + 1e-12) / (bias[first:last] / bias[0])
     peaks = np.flatnonzero((match[1:-1] >= match[:-2]) & (match[1:-1] >= match[2:])) + 1
     strong = peaks[match[peaks] > 0.9 * match.max()] if len(peaks) else peaks
     lag = int(strong[0]) if len(strong) else int(match.argmax())
     tone = RATE / (first + lag)
-    return 69 + 12 * float(np.log2(tone / 440)), float(match[lag]) * grounded(sound * taper, tone)
+    return 69 + 12 * float(np.log2(tone / 440)), float(match[lag]) * grounded(
+        sound * taper, tone
+    )
 
 
 def grounded(sound: np.ndarray, tone: float) -> float:
@@ -40,7 +46,11 @@ def grounded(sound: np.ndarray, tone: float) -> float:
     power = np.abs(np.fft.rfft(sound)) ** 2
     hertz = np.arange(len(power)) * RATE / len(sound)
     partial = np.round(hertz / tone)
-    near = (partial >= 1) & (partial <= 4) & (np.abs(hertz - partial * tone) < 0.03 * partial * tone + 10)
+    near = (
+        (partial >= 1)
+        & (partial <= 4)
+        & (np.abs(hertz - partial * tone) < 0.03 * partial * tone + 10)
+    )
     return float(power[near].sum() / (power[hertz > 30].sum() + 1e-12))
 
 
@@ -48,7 +58,9 @@ def steadiest(mono: np.ndarray) -> tuple[int, int, float, float]:
     """The first and last frames and the pitch of the longest, clearest held note, and how clear it is, 0 to 1."""
     windows = [mono[at : at + WINDOW] for at in range(0, len(mono) - WINDOW, HOP)]
     levels = np.array([np.sqrt(np.mean(w**2)) for w in windows])
-    heard = [(*pitch(w), level > QUIET * levels.max()) for w, level in zip(windows, levels)]
+    heard = [
+        (*pitch(w), level > QUIET * levels.max()) for w, level in zip(windows, levels)
+    ]
     best, start = (0.0, 0, 1), 0
     for at in range(1, len(heard) + 1):
         run = heard[start:at]
@@ -67,7 +79,9 @@ def looped(part: np.ndarray) -> np.ndarray:
     ramp = np.sin(np.linspace(0, np.pi / 2, join, dtype=np.float32))[:, None]
     body = part[join:].copy()
     body[-join:] = body[-join:] * ramp[::-1] + part[:join] * ramp
-    return np.concatenate([part[:join], np.tile(body, (HELD // len(body) + 1, 1))])[:HELD]
+    return np.concatenate([part[:join], np.tile(body, (HELD // len(body) + 1, 1))])[
+        :HELD
+    ]
 
 
 def level(sound: np.ndarray) -> np.ndarray:
@@ -101,5 +115,8 @@ def read(sound: Sound, key: int, first: int, frames: int) -> np.ndarray:
     low, high = max(int(at[0]), 0), min(int(at[-1]) + 2, len(whole))
     if low >= high:
         return np.zeros((frames, 2), dtype=np.float32)
-    sides = [np.interp(at, whole[low:high], sound.samples[low:high, side], left=0, right=0) for side in (0, 1)]
+    sides = [
+        np.interp(at, whole[low:high], sound.samples[low:high, side], left=0, right=0)
+        for side in (0, 1)
+    ]
     return np.stack(sides, axis=1).astype(np.float32)
