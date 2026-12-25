@@ -1,0 +1,106 @@
+// [PROMPT-TOOLS] The project's checked edits, offered to the agent as MCP tools and read back from its calls. Every argument is
+// checked here: a missing or mistyped one is refused in words, never read as zero.
+namespace synth
+
+import ui::Doc
+
+(** The tools a prompt's agent may call, and the edit each call asks for. *)
+module PromptTools
+    schema (given, about) = JsonObject [Doc::str ("type", given), Doc::str ("description", about)]
+
+    text (key, about) = { key = key, shape = schema ("string", about) }
+
+    number (key, about) = { key = key, shape = schema ("number", about) }
+
+    whole (key, about) = { key = key, shape = schema ("integer", about) }
+
+    track () = text ("track", "The track's name, exactly as the song lists it.")
+
+    moduleId about = whole ("module", about)
+
+    tool (name, about, fields) =
+        shape = JsonObject [Doc::str ("type", "object"), JsonMember "properties" (JsonObject (mapList (fields, \f => JsonMember f.key f.shape))), JsonMember "required" (Doc::strings (mapList (fields, \f => f.key))), Doc::bit ("additionalProperties", false)]
+        JsonObject [Doc::str ("name", name), Doc::str ("description", about), JsonMember "inputSchema" shape]
+
+    mixing () = [tool ("set_tempo", "Set the song's tempo.", [number ("bpm", "20 to 400")]), tool ("set_meter", "Set the song's meter.", [whole ("beats", "Beats in a bar"), whole ("unit", "The note that is one beat: 4 or 8")]), tool ("mix_track", "Set a track's gain and pan.", [track (), number ("gain", "0 to 4, 1 is unity"), number ("pan", "-1 left to 1 right")]), tool ("route_track", "Send a track to a bus or Master instead of where it goes now.", [track (), text ("bus", "A bus's name, or Master")]), tool ("mix_bus", "Set a bus's gain.", [text ("bus", "The bus's name"), number ("gain", "0 to 4, 1 is unity")])]
+
+    patching () = [tool ("set_dial", "Turn one dial of one module in a track's patch.", [track (), moduleId "The module's id in the patch", text ("dial", "The dial's key"), number ("value", "Within the dial's range")]), tool ("add_effect", "Put an effect into a track's patch, right after a module.", [track (), text ("effect", "One of: ${join daw::ProjectEdits::effects ", "}"), moduleId "The id of the module it follows"]), tool ("remove_module", "Take a module out of a track's patch and join what it connected.", [track (), moduleId "The module's id"])]
+
+    prompting () = [tool ("prompt_instrument", "Hand a sound description to a track's AI instrument, which plays it in time with the song.", [track (), text ("description", "The sound, in words")])]
+
+    (** Every tool, as MCP lists them. *)
+    export all () = JsonArray (ui::Lists::flatten [mixing (), patching (), prompting ()])
+
+    member (args, key) = match Doc::kind (Doc::field (args, key))
+        "null" => Error(message = "It needs \"${key}\".")
+        _ => Success(value = Doc::field (args, key))
+
+    wordsOf (key, value) = match value
+        JsonString said => Success(value = said)
+        _ => Error(message = "\"${key}\" must be text.")
+
+    countOf (key, value) = match value
+        JsonInt n => Success(value = n)
+        _ => Error(message = "\"${key}\" must be a whole number.")
+
+    realOf (key, value) = match Doc::kind value
+        "number" => Success(value = Doc::real value)
+        _ => Error(message = "\"${key}\" must be a number.")
+
+    (** The text argument `key`, or why there is none. *)
+    export words (args, key) = Outcomes::carried (member (args, key), \value => wordsOf (key, value))
+
+    real (args, key) = Outcomes::carried (member (args, key), \value => realOf (key, value))
+
+    count (args, key) = Outcomes::carried (member (args, key), \value => countOf (key, value))
+
+    mixTrack args =
+        use name <- Outcomes::carried (words (args, "track"))
+        use gain <- Outcomes::carried (real (args, "gain"))
+        use pan <- Outcomes::carried (real (args, "pan"))
+        Success(value = daw::MixTrack(editTrack = name, editGain = gain, editPan = pan))
+
+    routeTrack args =
+        use name <- Outcomes::carried (words (args, "track"))
+        use bus <- Outcomes::carried (words (args, "bus"))
+        Success(value = daw::RouteTrack(editTrack = name, editBus = bus))
+
+    mixBus args =
+        use bus <- Outcomes::carried (words (args, "bus"))
+        use gain <- Outcomes::carried (real (args, "gain"))
+        Success(value = daw::MixBus(editBus = bus, editGain = gain))
+
+    setMeter args =
+        use beats <- Outcomes::carried (count (args, "beats"))
+        use unit <- Outcomes::carried (count (args, "unit"))
+        Success(value = daw::SetMeter(editTop = beats, editBottom = unit))
+
+    setDial args =
+        use name <- Outcomes::carried (words (args, "track"))
+        use id <- Outcomes::carried (count (args, "module"))
+        use dial <- Outcomes::carried (words (args, "dial"))
+        use value <- Outcomes::carried (real (args, "value"))
+        Success(value = daw::SetParameter(editTrack = name, editModule = id, editKey = dial, editValue = value))
+
+    addEffect args =
+        use name <- Outcomes::carried (words (args, "track"))
+        use wanted <- Outcomes::carried (words (args, "effect"))
+        use id <- Outcomes::carried (count (args, "module"))
+        Success(value = daw::AddModule(editTrack = name, editComponent = wanted, editAfter = id))
+
+    removeModule args =
+        use name <- Outcomes::carried (words (args, "track"))
+        use id <- Outcomes::carried (count (args, "module"))
+        Success(value = daw::RemoveModule(editTrack = name, editModule = id))
+
+    (** The edit a call to `name` asks for, or why it asks for none. *)
+    export edit (name, args) = match name
+        "set_tempo" => Outcomes::carried (real (args, "bpm"), \bpm => Success(value = daw::SetTempo(editTempo = bpm)))
+        "set_meter" => setMeter args
+        "mix_track" => mixTrack args
+        "route_track" => routeTrack args
+        "mix_bus" => mixBus args
+        "set_dial" => setDial args
+        "add_effect" => addEffect args
+        "remove_module" => removeModule args
+        _ => Error(message = "Perception Studio has no tool called \"${name}\".")
