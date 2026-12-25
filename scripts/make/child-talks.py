@@ -163,6 +163,10 @@ def servers(room):
     third = server(door)
     say(door / asked(door, third, '{"id":9}'), 1, "four\n")
     assert told(third) == "four\n"
+    # A server deletes each message just after passing it on; `rm` fails on a file that goes while it looks.
+    until(
+        lambda: not list(door.glob("*/[0-9]*")), "the servers clear what they passed on"
+    )
     subprocess.run(["rm", "-r", str(door)], check=True)
     for bridge in (second, third):
         bridge.wait(PATIENCE)
