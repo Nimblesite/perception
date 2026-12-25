@@ -338,6 +338,8 @@ class Bridge(unittest.TestCase):
         self.assertEqual(osc_bridge.opened(nested(gain, 5)), [])
         time.sleep(0.3)
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+            # A Mac sends no more than 9,216 bytes at once unless it is asked to.
+            sender.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65535)
             for packet in (nested(gain, 1200), nested(gain, 3000), nested(pan, 2)):
                 sender.sendto(packet, ("127.0.0.1", self.port))
         time.sleep(0.3)
