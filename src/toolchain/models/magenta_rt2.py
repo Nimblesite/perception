@@ -52,15 +52,20 @@ def roll(notes: list[events.Note], first: int, lead: int) -> list[int]:
     return keys
 
 
+def struck(notes: list[events.Note], first: int, lead: int) -> int:
+    """1 when a drum is hit in the step heard from `first`, the model's one drum input."""
+    return int(any(0 <= n.start - (first + lead if n.ahead else first) < FRAME for n in notes))
+
+
 def level(notes: list[events.Note], first: int, lead: int) -> float:
     """The loudest velocity heard from `first`; the model has no velocity input."""
     heard = ((n.velocity, first if n.ahead else first - lead, n) for n in notes)
     return max((velocity for velocity, at, n in heard if n.sounds(at, at + FRAME)), default=0.0)
 
 
-def system(size: str, follow: float):
+def system(size: str, follow: float, drums: bool):
     """The model on MLX when it is installed, else on JAX."""
-    scales = {"musiccoca": 3.0, "notes": follow, "drums": 1.0}
+    scales = {"musiccoca": 3.0, "notes": follow, "drums": 1.0 if not drums else 4.0}
     if importlib.util.find_spec("mlx"):
         from magenta_rt import MagentaRTStdMlxfn
 
@@ -78,8 +83,9 @@ class Instrument:
     """One streaming voice. `lead` frames of notes are sent ahead, to cancel the model's own attack delay."""
 
     def __init__(self, options: argparse.Namespace) -> None:
-        self.model, self.state = system(options.size, options.follow), None
+        self.model, self.state = system(options.size, options.follow, options.drums), None
         self.lead, self.off, self.styled, self.style = options.lead * FRAME, set(options.without), None, None
+        self.drums = options.drums
         self.gain, self.spent, self.made = 0.0, 0.0, 0
         self.ready = np.zeros((0, 2), dtype=np.float32)  # made but not asked for yet
 
@@ -91,6 +97,9 @@ class Instrument:
 
     def conditions(self, session: events.Session, first: int) -> dict:
         given = {"mulan_tokens_25hz": self.style, "drum_pianoroll_tokens": [0]}
+        if self.drums:
+            hit = struck(session.notes(), first, self.lead)
+            return given | {"pianoroll_with_onsets_tokens": [OFF] * 128, "drum_pianoroll_tokens": [hit]}
         if "notes" not in self.off:
             given["pianoroll_with_onsets_tokens"] = roll(session.notes(), first, self.lead)
         return given
@@ -133,6 +142,7 @@ def options() -> argparse.Namespace:
     parser.add_argument("--size", default="mrt2_small")
     parser.add_argument("--follow", type=float, default=5.0, help="how strongly the notes steer the model, -1 to 7")
     parser.add_argument("--lead", type=int, default=2, help="40 ms steps the notes are sent ahead")
+    parser.add_argument("--drums", action="store_true", help="play a drum: every note is a hit, whatever its pitch")
     parser.add_argument("--without", nargs="*", default=[], choices=["notes", "words", "velocity"])
     return parser.parse_args()
 
