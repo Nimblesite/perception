@@ -13,7 +13,7 @@ type PatchModulation { source: Int outlet: Int destination: Int key: String dept
 type ControlTarget { identity: Int key: String low: Float high: Float curve: Float }
 type PatchControl { slot: Int label: String steps: Int targets: List<ControlTarget> }
 type Routing { nodes: List<PatchNode> cables: List<PatchCable> modulations: List<PatchModulation> controls: List<PatchControl> attack: Float release: Float }
-union Instrument { PatchInstrument { routing: Routing } PluckInstrument { brightness: Float decay: Float } BowInstrument { pressure: Float brightness: Float vibrato: Float } BellInstrument { decay: Float brightness: Float } MalletInstrument { decay: Float brightness: Float } OperatorInstrument { tone: Tone } DrumInstrument { hit: Hit } }
+union Instrument { PatchInstrument { routing: Routing } PluckInstrument { brightness: Float decay: Float } BowInstrument { pressure: Float brightness: Float vibrato: Float } BellInstrument { decay: Float brightness: Float } MalletInstrument { decay: Float brightness: Float } OperatorInstrument { tone: Tone } DrumInstrument { hit: Hit } PromptInstrument { maker: String prompt: String seed: Int strength: Float drums: Bool } }
 type Note { pitch: Int start: Float length: Float velocity: Float }
 type NodePosition { layoutNode: Int layoutX: Float layoutY: Float }
 type AudioSend { sendId: Int source: Int outlet: Int bus: String level: Float enabled: Bool }
@@ -49,11 +49,13 @@ type Heard { plays: List<TrackPlay> buses: Buses peaks: List<Float> }
 type BusState { name: String leftBand: BandState rightBand: BandState level: Float }
 type Mastering { buses: Buses states: List<BusState> levels: List<Level> }
 type Playing { score: Arrangement cursor: Int tracks: List<TrackPlay> states: List<BusState> }
-type LiveStream { playing: Playing controlVersion: Int controlScore: Arrangement noteFolders: List<String> meters: List<Meter> metered: Int looping: Bool pass: Int }
+type LiveStream { playing: Playing controlVersion: Int controlScore: Arrangement noteFolders: List<String> meters: List<Meter> metered: Int looping: Bool pass: Int models: List<ModelTake> }
 type Played { playing: Playing left: List<Float> right: List<Float> levels: List<Level> }
 # [DAW-TRANSPORT-OVERLOAD] A block's peak on one track, bus or Master, and the meter that shows it: its loudest block since it was last written, the blocks past full scale so far, and whether it is held red.
 type Level { name: String peak: Float }
 type Meter { name: String level: Float over: Int red: Bool }
+# [DAW-RENDER-CLOCK] A prompt-driven track and the folder its model's sound is kept in.
+type ModelTake { track: Int take: String }
 type Take { playing: Playing lefts: List<List<Float>> rights: List<List<Float>> }
 type Stereo { name: String left: List<Float> right: List<Float> }
 type Keyed { name: String samples: List<Float> }

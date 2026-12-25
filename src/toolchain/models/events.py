@@ -23,10 +23,17 @@ class Note:
     velocity: float
     start: int  # transport frame
     end: float  # transport frame; math.inf while a live key is held
-    ahead: bool = True  # known early enough to be sent to the model ahead of its time
 
     def sounds(self, first: int, last: int) -> bool:
         return self.start < last and self.end > first
+
+
+def frame(context: dict, beat: float) -> int:
+    """The transport frame of a beat, through every tempo the song has had by then."""
+    seconds, spans = 0.0, context.get("timing") or [{"beat": 0.0, "tempo": context["tempo"]}]
+    for span, following in zip(spans, [*spans[1:], {"beat": math.inf}]):
+        seconds += max(min(beat, following["beat"]) - span["beat"], 0) * 60 / span["tempo"]
+    return round(seconds * RATE)
 
 
 @dataclass
@@ -35,11 +42,13 @@ class Session:
 
     prompt: str = ""
     seed: int = 0
+    strength: float = 5.0  # how closely the model is held to the notes
+    drums: bool = False  # every note is a hit
     context: dict = field(default_factory=dict)
     clip: list[Note] = field(default_factory=list)
     live: list[Note] = field(default_factory=list)
-    position: int = 0
-    lead: int = 0  # frames between giving the model a note and hearing it
+    position: int = 0  # the next transport frame heard
+    given: int = 0  # the next transport frame the model hears, at or past `position`
     late: int = 0
 
     def notes(self) -> list[Note]:
@@ -50,13 +59,13 @@ class Session:
         kind = event["event"]
         if kind == "context":
             self.context = event
-            frames = 60 / event["tempo"] * RATE
             self.clip = [
-                Note(n["pitch"], n["velocity"], round(n["start"] * frames), round((n["start"] + n["length"]) * frames))
+                Note(n["pitch"], n["velocity"], frame(event, n["start"]), frame(event, n["start"] + n["length"]))
                 for n in event["notes"]
             ]
         elif kind == "prompt":
             self.prompt, self.seed = event["text"], int(event.get("seed", 0))
+            self.strength, self.drums = event.get("strength", self.strength), event.get("drums", self.drums)
         elif kind == "note":
             self.play(event)
         elif kind not in UNHEARD:
@@ -72,7 +81,7 @@ class Session:
             if at < self.position:
                 self.late += 1
             else:
-                self.live.append(Note(pitch, float(event["velocity"]), at, math.inf, at >= self.position + self.lead))
+                self.live.append(Note(pitch, float(event["velocity"]), max(at, self.given), math.inf))
             return
         self.live = [
             replace(n, end=max(at, n.start + 1)) if n.pitch == pitch and n.end == math.inf else n
