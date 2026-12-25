@@ -26,7 +26,8 @@ flowchart LR
 - **The sound never waits.** The model runs in its own process. The renderer only reads the newest whole plan between blocks ([LIVE-NOTES-RENDER]); a torn or older plan is ignored.
 - **Bars land on bar lines.** Each phrase is placed by frame from the project's own tempo and meter, across loop passes and a play that begins inside a bar.
 - **Two bars ahead.** The conductor keeps two bars written beyond the one sounding. Before the first phrase arrives the track's own clip plays; from then on it rests.
-- **Late.** A bar that misses its line goes into the next open one, and the gap repeats the last phrase, shown hollow and counted as late. Nothing is ever filled in by a rule and shown as the model's.
+- **Late.** A bar that misses its line goes into the next open one, and the gap repeats the last phrase, shown hollow and counted as late. Nothing is ever filled in by a rule and shown as the model's. Only two slow bars running make the conductor aim further ahead.
+- **Failed.** A model that stops says why on the card, and is started again at the next change or Play.
 - **Steering.** A new prompt, range or density takes effect at the first bar the model can still reach; the bars before it play as planned.
 
 ## Models [LIVE-NOTES-MODELS]
@@ -38,9 +39,9 @@ A model is one adapter in `src/toolchain/models/midi`, talking lines of JSON; St
 | `midi-llm` | MIDI-LLM 1B | on this computer | Llama 3.2 Community License |
 | `chat` | any chat model behind an OpenAI-style address, Ollama's when none is given | on this computer or hosted | the model's own |
 
-`make note-models` installs MIDI-LLM. A hosted model's key comes from the environment, never from a project or a log.
+`make _note-models` installs MIDI-LLM. A hosted model's key comes from the environment, never from a project or a log.
 
-**Held to the song.** The model chooses among the notes that fit: the project's key as its notes spell it, the module's range, its shortest note and how many may sound at once. The choice among them is the model's own.
+**Held to the song.** The model chooses among the notes that fit: the project's key as its notes spell it, the module's range, its shortest note and how many may sound at once. MIDI-LLM may rest a whole bar, but not two running. The choice among them is the model's own.
 
 ## Control moves
 

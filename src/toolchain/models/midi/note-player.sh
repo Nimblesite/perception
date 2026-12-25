@@ -66,10 +66,13 @@ while [ "$still" -lt 40 ]; do
   left=" "
   for one in $running; do kill -0 "${one#*:}" 2>/dev/null && left="$left$one "; done
   if [ "$revision" != "$told" ] || [ "$left" != "$running" ]; then
+    [ "$revision" = "$told" ] && changed=no || changed=yes
     running=$left wanted=$("$daw" "$project" "$folder" "$from" "$beats" modules "$controls") && told=$revision
     while read -r track id; do
       case "$running" in *" $track:"*) continue ;; esac
       [ -n "$id" ] || continue
+      # One that failed is tried again once something was changed, not over and over.
+      [ "$changed" = no ] && grep -q '"state":"fault"' "$controls.notes.$track.state" 2>/dev/null && continue
       conduct "$track" "$id" &
       running="$running$track:$! "
     done <<EOF

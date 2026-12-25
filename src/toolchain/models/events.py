@@ -10,10 +10,11 @@ import json
 import math
 import sys
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Iterator, TextIO
 
 RATE = 48000
-UNHEARD = ("control", "lyrics", "voice")  # valid events an instrument has no use for; its manifest says so
+UNHEARD = ("lyrics", "voice")  # valid events an instrument has no use for; its manifest says so
 STEPS = "C C# D Eb E F F# G Ab A Bb B".split()
 
 
@@ -26,6 +27,11 @@ class Note:
 
     def sounds(self, first: int, last: int) -> bool:
         return self.start < last and self.end > first
+
+
+def manifest(maker: str) -> dict:
+    """What a model says about itself, from the file beside its adapter that Studio reads too."""
+    return json.loads((Path(__file__).parent / f"{maker}.json").read_text(encoding="utf-8"))
 
 
 def frame(context: dict, beat: float) -> int:
@@ -42,9 +48,10 @@ class Session:
 
     prompt: str = ""
     seed: int = 0
-    strength: float = 5.0  # how closely the model is held to the notes
+    settings: list[dict] = field(default_factory=list)  # the manifest's, each with its range and first value
+    turns: list[tuple[int, str, float]] = field(default_factory=list)  # each change to a setting, and its frame
     drums: bool = False  # every note is a hit
-    live: bool = False  # notes are known only as they are played, so the model cannot run ahead of them
+    played: bool = False  # notes are known only as they are played, so the model cannot run ahead of them
     context: dict = field(default_factory=dict)
     clip: list[Note] = field(default_factory=list)
     live: list[Note] = field(default_factory=list)
@@ -66,12 +73,29 @@ class Session:
             ]
         elif kind == "prompt":
             self.prompt, self.seed = event["text"], int(event.get("seed", 0))
-            self.strength, self.drums = event.get("strength", self.strength), event.get("drums", self.drums)
-            self.live = event.get("live", self.live)
+            self.drums, self.played = event.get("drums", self.drums), event.get("live", self.played)
+            for key, value in event.get("settings", {}).items():
+                self.turn(key, value, 0)
         elif kind == "note":
             self.play(event)
+        elif kind == "control":
+            self.turn(event["address"], event["value"], self.position if event["frame"] < 0 else int(event["frame"]))
         elif kind not in UNHEARD:
             raise ValueError(f"unknown event {kind!r}")
+
+    def turn(self, key: str, value: float, at: int) -> None:
+        """A setting changes at a frame. One the model does not have, or a value past its range, is refused."""
+        known = next((s for s in self.settings if s["key"] == key), None)
+        if known is None:
+            raise ValueError(f"this model has no setting {key!r}")
+        if not known["minimum"] <= value <= known["maximum"]:
+            raise ValueError(f"{known['label']} goes from {known['minimum']} to {known['maximum']}, not {value}")
+        self.turns.append((at, key, float(value)))
+
+    def value(self, key: str, at: int) -> float:
+        """What a setting is at a frame: its latest change by then, or where the model starts it."""
+        turned = [(when, order, value) for order, (when, name, value) in enumerate(self.turns) if name == key and when <= at]
+        return max(turned)[2] if turned else next(s["initial"] for s in self.settings if s["key"] == key)
 
     def play(self, event: dict) -> None:
         """A live key. Frame -1 is now; a note-on already past is dropped and counted, never played late."""

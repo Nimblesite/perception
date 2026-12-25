@@ -9,7 +9,7 @@ import os
 
 import numpy as np
 
-from note_model import Note, first_step, frame_of, serve
+from note_model import Note, first_step, frame_of, reach, serve
 
 TEXT, BOS = 128256, 55026
 ONSET, LENGTH, PITCH = 0, 10000, 11000
@@ -36,11 +36,13 @@ class MidiLlm:
         path = os.environ.get("MIDI_LLM_GGUF", "")
         if not path:
             raise SystemExit("MIDI_LLM_GGUF does not name the MIDI-LLM weights file.")
-        self.llm = llama_cpp.Llama(path, n_ctx=ROOM, n_batch=512, n_threads=int(os.environ.get("NOTE_THREADS") or THREADS),
+        threads = int(os.environ.get("NOTE_THREADS") or THREADS)
+        self.llm = llama_cpp.Llama(path, n_ctx=ROOM, n_batch=512, n_threads=threads, n_threads_batch=threads,
                                    n_gpu_layers=-1, verbose=False)
         self.size = self.llm.n_vocab()
         self.prompt, self.rng, self.fresh = "", np.random.default_rng(0), True
         self.program, self.base, self.told, self.played = -1, 0, 0, []
+        self.rested = True
 
     def steer(self, prompt, seed):
         """A new prompt keeps the notes already played as its past, so the music turns instead of restarting."""
@@ -103,8 +105,8 @@ class MidiLlm:
         if self.fresh or self.tick(end) + 400 > SPAN or self.llm.n_tokens > ROOM - 400:
             self.begin(context, at)
         notes, step, last = [], first_step(at, context, shape.steps), first_step(end, context, shape.steps)
-        ahead = last + round(context.bar * shape.steps)
         while step < last:
+            ahead = reach(last, round(context.bar * shape.steps), self.rested and not notes)
             places = np.array([self.tick(frame_of(s, context, shape.steps)) for s in range(step, ahead)])
             chosen = step + int(np.searchsorted(places, self.pick(ONSET, places)))
             self.others(context, frame_of(min(chosen, last), context, shape.steps))
@@ -116,6 +118,7 @@ class MidiLlm:
                 break
             notes.append(self.note(context, shape, chosen, options))
             step = chosen + (1 if len(taken) + 1 >= shape.voices else 0)
+        self.rested = not notes
         return (single(notes) if shape.voices == 1 else notes), []
 
     def note(self, context, shape, step, options):

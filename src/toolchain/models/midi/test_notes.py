@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import osc_bridge
-from note_model import Context, first_step, frame_of
+from note_model import Context, first_step, frame_of, reach
 
 HERE = Path(__file__).parent
 BAR = {"line1": ["C4", "-", "G4", ".", "C5", "-", "-", "-"], "loud": [9, 3, 6, 6], "moves": {"cutoff": [0, 50, 100, 20]}}
@@ -51,6 +51,10 @@ class Grid(unittest.TestCase):
         flat_major = Context(tonic=8, mode="major", keyed=True)
         self.assertEqual([p % 12 for p in range(60, 72) if flat_major.allows(p)], [0, 1, 3, 5, 7, 8, 10])
         self.assertTrue(all(Context().allows(p) for p in range(128)))
+
+    def test_a_model_may_rest_one_bar_but_not_two(self):
+        self.assertEqual(reach(16, 8, False), 24)
+        self.assertEqual(reach(16, 8, True), 16)
 
 
 class ChatModel(unittest.TestCase):
