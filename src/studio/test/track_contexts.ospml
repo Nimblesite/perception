@@ -26,7 +26,7 @@ noKeyJourney () =
 etude (path, checked) = succeeds (readFile (signalflow::App::fromRepository path), \source => decoded (source, checked))
 
 // The shipped etudes, in two keys and two meters: each context names its own, and carries its own track's notes.
-rustChoirJourney () = etude ("src/studio/tracks/rust-choir.json", \song => succeeds (contextOf (song, 0), \context =>
+rustChoirJourney () = etude (choir (), \song => succeeds (contextOf (song, 0), \context =>
     expect ("${context.key.tonic} ${context.key.mode}", "2 minor")
     expect ("${context.tempo} ${context.meterTop}/${context.meterBottom}", "96.0 4/4")
     alike (chordNames context, ["2 minor", "7 minor", "5 major", "2 minor", "10 major", "7 minor", "9 major", "2 minor"])
@@ -45,8 +45,69 @@ sevenRivetsJourney () = etude ("src/studio/tracks/seven-rivets.json", \song => s
     failsWith (contextOf (song, -1), "There is no track 0.")))
 
 // The event an adapter reads is one line of JSON.
-contextEventJourney () = etude ("src/studio/tracks/rust-choir.json", \song => succeeds (contextOf (song, 0), \context => succeeds (daw::TrackContexts::event context, \line =>
+contextEventJourney () = etude (choir (), \song => succeeds (contextOf (song, 0), \context => succeeds (daw::TrackContexts::event context, \line =>
     expect (startsWith line "{\"event\":\"context\",\"title\":\"Rust Choir\",\"tempo\":96.0,\"meterTop\":4,\"meterBottom\":4", true)
     expect (contains line "\n", false)
     expect (contains line "\"key\":{\"tonic\":2,\"mode\":\"minor\"", true)
     expect (contains line "{\"pitch\":62,\"velocity\":0.8,\"start\":0.0,\"length\":1.0}", true))))
+
+dialled (key, value) = daw::ModelValue(key = key, value = value)
+
+aiInstrument (maker, prompt, drums, settings, moves) = daw::PromptInstrument(maker = maker, prompt = prompt, seed = 0, drums = drums, settings = settings, moves = moves)
+
+// Magenta RealTime 2 as its manifest starts it, with the first dial at `temperature`.
+magenta (prompt, drums, temperature) = aiInstrument ("magenta_rt2", prompt, drums, [dialled ("temperature", temperature), dialled ("top_k", 40.0), dialled ("words", 3.0), dialled ("notes", 6.0), dialled ("hits", 4.0)], [])
+
+choir () = "src/studio/tracks/rust-choir.json"
+
+// [SYNTH-ADVANCED-NEURAL-INSTRUMENT] Words give a track an AI instrument on its own notes; new words keep its settings.
+soundedJourney () = etude (choir (), \song =>
+    succeeds (daw::ProjectEdits::sounded (song, "prompt LEAD", "  rusty metal "), \once =>
+        succeeds (daw::ProjectEdits::sounded (once, "Kick", "a dying robot"), \both =>
+            reads (listGet both.tracks 0, \lead =>
+                alike (lead.instrument, magenta ("rusty metal", false, 1.1))
+                expect (length lead.notes, 23))
+            reads (listGet both.tracks 2, \kick => alike (kick.instrument, magenta ("a dying robot", true, 1.1)))
+            savesBack (Success(value = both))))
+    kept = synth::Outcomes::carried (daw::Projects::required (song.tracks, 1, "No bass."), \bass => daw::Projects::replaced (song, 1, bass(instrument = aiInstrument ("tone", "a", false, [dialled ("level", 0.5)], []))))
+    succeeds (synth::Outcomes::carried (kept, \held => daw::ProjectEdits::sounded (held, "Pluck bass", "glass")), \changed =>
+        reads (listGet changed.tracks 1, \bass => alike (bass.instrument, aiInstrument ("tone", "glass", false, [dialled ("level", 0.5)], []))))
+    failsWith (daw::ProjectEdits::sounded (song, "Kick", "  "), "Say how the instrument should sound.")
+    failsWith (daw::ProjectEdits::sounded (song, "Nobody", "x"), "There is no track called \"Nobody\"."))
+
+leadDial (key, value) = daw::SetParameter(editTrack = "Prompt lead", editModule = 1, editKey = key, editValue = value)
+
+leadOf (song, check) = reads (listGet song.tracks 0, \voice => check voice.instrument)
+
+leadTurned (song, key, value, check) = succeeds (daw::ProjectEdits::apply (song, leadDial (key, value)), \next => check next)
+
+// Another model: Magenta's own dials at their own starts, on the same words. Its prompt guidance has no twin in the tone.
+magentaChosen song = leadTurned (song, "model", 0.0, \chosen =>
+    leadOf (chosen, \instrument => alike (instrument, magenta ("a sine", false, 1.1)))
+    leadTurned (chosen, "temperature", 1.6, \warm =>
+        leadOf (warm, \instrument => alike (instrument, magenta ("a sine", false, 1.6)))
+        savesBack (Success(value = warm))
+        leadTurned (warm, "model", 1.0, \back => leadOf (back, \instrument => alike (instrument, aiInstrument ("tone", "a sine", false, [dialled ("level", 0.2)], [])))))
+    failsWith (daw::ProjectEdits::apply (chosen, leadDial ("temperature", 5.0)), "Temperature goes from 0.1 to 2.")
+    failsWith (daw::ProjectEdits::apply (chosen, daw::AddModule(editTrack = "Prompt lead", editComponent = "reverb", editAfter = 1)), "An AI instrument's patch holds its model and the output. Put effects on the bus it plays into."))
+
+// [SYNTH-ADVANCED-NEURAL-SETTINGS] The model is the patch's first dial and its settings are the rest: turned within the
+// model's own ranges, saved with the project, and exchanged for another model's when the model is changed.
+settingsJourney () = etude ("src/studio/test/render-clock.json", \song =>
+    louder = [daw::ModelMove(beat = 2.0, key = "level", value = 0.05)]
+    leadOf (song, \instrument => alike (instrument, aiInstrument ("tone", "a sine", false, [dialled ("level", 0.2)], louder)))
+    leadTurned (song, "level", 0.6, \next => leadOf (next, \instrument => alike (instrument, aiInstrument ("tone", "a sine", false, [dialled ("level", 0.6)], louder))))
+    magentaChosen song)
+
+modelNode (maker, check) = succeeds (daw::SoundModels::node (1, maker), check)
+
+// A model that is not listed is refused by name, and a module left on its own model is left alone.
+modelsJourney () =
+    failsWith (daw::SoundModels::manifest "../../etc", "There is no sound model called \"../../etc\"; choose magenta_rt2, tone.")
+    forEachList (daw::SoundModels::makers, \maker => modelNode (maker, \n =>
+        expect (daw::SoundModels::makerOf n, maker)
+        succeeds (daw::SoundModels::switched n, \same => alike (same, n))
+        reads (listGet n.parameters 0, \p => expect (length (synth::ParameterModes::describe p).options, length daw::SoundModels::makers))))
+    succeeds (daw::SoundModels::fitted ("magenta_rt2", [dialled ("temperature", 9.0), dialled ("level", 0.4)]), \values =>
+        expect (length values, 5)
+        reads (listGet values 0, \v => expect (v.value, 2.0)))

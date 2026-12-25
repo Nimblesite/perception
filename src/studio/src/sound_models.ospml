@@ -1,0 +1,117 @@
+// [SYNTH-ADVANCED-NEURAL-SETTINGS] Which model plays an AI instrument, and the settings that model declares, as dials.
+namespace daw
+
+import synth::Outcomes
+import ui::Doc
+
+(** A sound model is one module in its track's patch. Its first dial picks the model; the rest are the numbers that model
+    says it takes, read from the manifest beside its adapter, so a new model brings its own dials and changes no code
+    here but its name in `makers`. *)
+module SoundModels
+    (** The models a track can be given, by the name of their adapter in `src/toolchain/models`. *)
+    export makers = ["magenta_rt2", "tone"]
+
+    (** What a project calls the module in a routing; the module's asset is the maker. *)
+    export component = "soundModel"
+
+    prefix = "model:"
+
+    // The dial that picks the model. No manifest may use its key.
+    export choice = "model"
+
+    setting doc = ModelSetting(key = Doc::text (doc, "key"), label = Doc::text (doc, "label"), minimum = Doc::decimal (doc, "minimum"), maximum = Doc::decimal (doc, "maximum"), initial = Doc::decimal (doc, "initial"), change = Doc::text (doc, "change"))
+
+    sensible s = s.key != "" && s.key != choice && s.label != "" && s.minimum < s.maximum && s.initial >= s.minimum && s.initial <= s.maximum && (s.change == "playing" || s.change == "start")
+
+    read (maker, doc) =
+        settings = mapList (Doc::fieldItems (doc, "settings"), setting)
+        match Doc::text (doc, "id") == maker && Doc::text (doc, "name") != "" && ui::Lists::all (settings, sensible)
+            false => Error(message = "The manifest of \"${maker}\" is not one Perception can use.")
+            true => Success(value = { name = Doc::text (doc, "name"), provider = Doc::text (doc, "provider"), settings = settings })
+
+    listed maker = match ui::Lists::any (makers, \known => known == maker)
+        false => Error(message = "There is no sound model called \"${maker}\"; choose ${join makers ", "}.")
+        true => Success(value = maker)
+
+    (** What the model says about itself: its name, its provider and its settings. *)
+    export manifest maker =
+        use known <- Outcomes::carried (listed maker)
+        use source <- Outcomes::carried (readFile (signalflow::Repository::path "src/toolchain/models/${known}.json"))
+        use doc <- Outcomes::carried (jsonDecode source)
+        read (known, doc)
+
+    valueOf : (List<ModelValue>, ModelSetting) -> ModelValue
+    valueOf (values, s) = match ui::Lists::find (values, \v => v.key == s.key)
+        Success given => ModelValue(key = s.key, value = min s.maximum (max s.minimum given.value))
+        Error _ => ModelValue(key = s.key, value = s.initial)
+
+    (** Every setting of `maker`: the ones in `values` it also has, inside its own range, and its own start for the rest. *)
+    export fitted (maker, values) = Outcomes::carried (manifest maker, \about => Success(value = mapList (about.settings, \s => valueOf (values, s))))
+
+    dial s = synth::Parameter(key = s.key, label = s.label, unit = synth::Ratio, minimum = s.minimum, maximum = s.maximum, initial = s.initial, automatable = true)
+
+    called maker = Outcomes::carried (manifest maker, \about => Success(value = "${about.provider} ${about.name}"))
+
+    // Numbered names become a list to pick from ([DAW-CONTROLS]).
+    picker (maker, names) = synth::Parameter(key = choice, label = "Model (${join (synth::Sequences::mapIndexed (names, \(i, name) => "${i} ${name}")) ", "})", unit = synth::Ratio, minimum = 0.0, maximum = toFloat (satSub (length makers) 1), initial = toFloat (ui::Lists::position (makers, \known => known == maker)), automatable = true)
+
+    (** The module `maker` is in a patch: stereo sound, the choice of model and that model's dials. *)
+    export node (identity, maker) =
+        use about <- Outcomes::carried (manifest maker)
+        use names <- Outcomes::carried (Outcomes::every (makers, called))
+        Success(value = synth::Node(identity = identity, processor = synth::External(identifier = "${prefix}${maker}", latency = 0), inputs = [], outputs = [synth::Port(name = "audio", rate = synth::Audio, channels = 2, unit = synth::Amplitude)], parameters = listConcat [picker (maker, names)] (mapList (about.settings, dial))))
+
+    (** The maker behind an external module, or "" for a plug-in. *)
+    export makerOf (n: synth::Node) = match n.processor
+        synth::External identifier _ => match startsWith identifier prefix
+            true => drop identifier (length prefix)
+            false => ""
+        _ => ""
+
+    picked parameters = match ui::Lists::find (parameters, \p => p.key == choice)
+        Error _ => ""
+        Success p => listGet makers (floatToInt p.initial ?: 0) ?: ""
+
+    held (parameters, p: synth::Parameter) = match ui::Lists::find (parameters, \had => had.key == p.key && p.key != choice)
+        Error _ => p
+        Success had => p(initial = min p.maximum (max p.minimum had.initial))
+
+    (** The module once its dials have been turned. Another model brings its own dials; the ones both have keep their value. *)
+    export switched n = match makerOf n == "" || makerOf n == picked n.parameters
+        true => Success(value = n)
+        false => Outcomes::carried (node (n.identity, picked n.parameters), \fresh => Success(value = fresh(parameters = mapList (fresh.parameters, \p => held (n.parameters, p)))))
+
+    constant v = Setting(key = v.key, value = v.value, follow = Constant)
+
+    (** The patch of an AI instrument: its model into the stereo output. *)
+    export routing (maker, settings) =
+        item = PatchNode(identity = 1, component = component, size = 0, seed = 0, asset = maker, settings = mapList (settings, constant))
+        out = PatchNode(identity = 2, component = "stereoOutput", size = 0, seed = 0, asset = "", settings = [])
+        Routing(controls = [], nodes = [item, out], cables = [PatchCable(source = 1, outlet = 0, destination = 2, inlet = 0)], modulations = [], attack = 0.005, release = 0.2)
+
+    chosen : PatchNode -> string
+    chosen item = match ui::Lists::find (item.settings, \s => s.key == choice)
+        Error _ => item.asset
+        Success s => listGet makers (floatToInt s.value ?: -1) ?: item.asset
+
+    valued : List<Setting> -> List<ModelValue>
+    valued settings = mapList (filterList (settings, \s => s.key != choice), \s => ModelValue(key = s.key, value = s.value))
+
+    // Moves of a setting the new model does not have would be refused by it, so they go with the old model.
+    remade (item, prompt, seed, drums, moves) =
+        maker = chosen item
+        Outcomes::carried (fitted (maker, valued item.settings), \settings =>
+            Success(value = PromptInstrument(maker = maker, prompt = prompt, seed = seed, drums = drums, settings = settings, moves = filterList (moves, \m => ui::Lists::any (settings, \v => v.key == m.key)))))
+
+    alone = "An AI instrument's patch holds its model and the output. Put effects on the bus it plays into."
+
+    sole routing = match routing.nodes
+        [item, out] => match item.component == component && out.component == "stereoOutput" && length routing.cables == 1 && length routing.modulations == 0
+            true => Success(value = item)
+            false => Error(message = alone)
+        _ => Error(message = alone)
+
+    (** The instrument whose patch was `before`, once that patch is `after`. *)
+    export recorded (before, after) = match before
+        PromptInstrument _ prompt seed drums _ moves => Outcomes::carried (sole after, \item => remade (item, prompt, seed, drums, moves))
+        _ => Success(value = PatchInstrument(routing = after))

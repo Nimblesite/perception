@@ -170,14 +170,14 @@ Text generation takes prompt, seed, duration, model revision and model-specific 
 
 A `PromptInstrument` track plays its MIDI with a sound described in words. The model is the instrument: it streams audio and hears each note as it comes. No model is built in or preferred.
 
-**One process a model.** An adapter `src/toolchain/models/<maker>.py` wraps a ready-made model behind one line protocol, so adding a model changes no Osprey code. `--describe` prints its manifest (`ModelManifest` in `src/studio/models.td`). It then reads one JSON event a line:
+**One process a model.** An adapter `src/toolchain/models/<maker>.py` wraps a ready-made model behind one line protocol, so adding a model changes no Osprey code. Its manifest (`ModelManifest` in `src/studio/models.td`) is `<maker>.json` beside it, read by Studio and the adapter alike. It then reads one JSON event a line:
 
 | Event | Fields |
 |---|---|
 | `context` | the whole `TrackContext`: title, tempo, meter, timing spans, sample rate, key with its confidence, a chord a bar, the track's notes |
-| `prompt` | `text`, `seed`, `strength` (how closely the model is held to the notes), `drums` (every note is a hit) |
+| `prompt` | `text`, `seed`, `settings` (the value each setting starts on), `drums` (every note is a hit), `live` (notes come as they are played) |
 | `note` | `pitch`, `velocity`, `on`, `frame` |
-| `control` | `address`, `value`, `frame` |
+| `control` | `address` (a setting's key), `value`, `frame` |
 | `lyrics` | `text`, `words` of `text`, `start`, `end` |
 | `voice` | `id`, or `recording`, a path |
 | `render` | `frames` |
@@ -190,6 +190,17 @@ A `PromptInstrument` track plays its MIDI with a sound described in words. The m
 **On the MIDI clock.** Notes are placed on transport frames, never by a timer. A model answers a note late and hears it on a coarse step, so the adapter runs it ahead of the transport, finds where each attack came out and reads the sound from the offset that puts the attack on its frame. Keys played live cannot be heard ahead, so they keep the model's own delay.
 
 **No pretending.** The manifest's `uses` says how each part reaches the model: `input` (a real model input), `words` (added to the prompt), `applied` (done to the audio afterwards) or `ignored`. Studio shows that beside the model's name, licence and needs, with the speed measured on this computer.
+
+### The model and its settings are patch parameters [SYNTH-ADVANCED-NEURAL-SETTINGS]
+
+An AI instrument's patch is one module wired to the output. Its first dial picks the provider and model. The others are the numbers that model says it takes: Magenta RealTime 2 has temperature, top-k and how strongly it is held to the prompt, the notes and the drum hits. They are turned like any dial, by hand or by a prompt, and are saved with the project.
+
+- A manifest's `settings` gives each one a key, label, range, starting value and when a change is heard: `playing` (from the frame it changes on) or `start` (from the next Play).
+- Changing the model keeps the prompt and every setting both models have, held to the new model's range. The rest start where the new model starts them. A new model is heard from the next Play.
+- `moves` change a setting at a beat, so a render and a play hear the same automation.
+- A value past the range, a setting the model does not have or a model that is not listed is refused.
+- A track made ahead of the play keeps the sound it has; a dial turned meanwhile is heard on the next Play.
+- Effects go on the bus the instrument plays into, not in its patch.
 
 ### The render clock waits [DAW-RENDER-CLOCK]
 
