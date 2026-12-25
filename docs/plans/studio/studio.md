@@ -19,6 +19,16 @@ The patch palette has an LFO with seven shapes, wired only into Modulated gain a
 - [x] **More modulators**: an envelope follower (`synth::EnvelopeFollowers`), a step sequencer (`synth::StepSequencers`: 1–64 steps, exponential glide, all 18 tempo-synced note values, zero drift), a multi-segment envelope with loop points (`synth::MultiEnvelopes`: 1–32 curved segments, forward sustain loop, click-free mid-loop release, legato retrigger), and macro knobs as smoothed modulation sources (`synth::Macros::stream` and `Macros::curved`), each with its own E2E journey in `src/synth/tests/modulator_journeys.ospml` [DAW-MODULATORS].
 - [x] **Polyphonic modulation**: each note of a patch track builds its own voice, so it runs its own envelope and LFO phase. Journey: `src/studio/test/polyphonic_modulation.ospml`, four overlapping pairs (other pitches and the same pitch, the second note starting in the first's attack, decay or sustain) with a retriggered and a free-running LFO, each pair sample for sample the sum of its notes alone [DAW-MODULATORS].
 
+## Singing [SINGING-DESK]
+
+Requirements: [Singing](../../specs/studio/singing.md).
+
+- [x] **The prompt box sings**: words typed or spoken, melody from a track or made up over the chords, two models and four synthetic stock voices beside the speaker's own, landing on a Vocal track as one Undo. Journeys: `src/studio/test/singing.ospml`; the adapter's word-to-note rules: `src/toolchain/models/singing/test_score.py`, run by `scripts/lint.sh`.
+- [ ] **Speak into the microphone and hear your own voice sing it** on a Mac: the take, its timings and My voice are tested with a recording and a written `said` line, never with a real microphone.
+- [ ] Measure both models on an Apple-silicon Mac and on a graphics card.
+- [ ] Hear a new vocal in a song that is already playing, without pressing Play again.
+- [ ] Prove the made-up melody stays in the key and that syllables never overlap (`make _synth-proofs`).
+
 ## Real-time play [DAW-TRANSPORT-LIVE]
 
 - [x] **Keep Elise Unbound supplied through the first 16 beats**: `make _daw-playback-rate DAW_RATE_SONGS=src/studio/tracks/elise-unbound.json DAW_RATE_BARS=4` reports zero deadline misses and 2.55× real time (1.68× headroom full song, 2.47× offline WAV export) on ARC with Osprey v0.49.0 [DAW-TRANSPORT-LIVE-SPEED].
