@@ -1,0 +1,87 @@
+// [LIVE-NOTES] A note model's bars land on bar lines, a late one is covered by the phrase before it, and a torn plan is never played.
+
+liveSong (tempo, top, bottom) = daw::Arrangement(title = "Live", tempo = tempo, meterTop = top, meterBottom = bottom, sampleRate = 48000, playhead = 0.0, endBeat = 0.0, loops = false, buses = [], tracks = [], cables = [])
+
+liveClock (tempo, top, bottom, from, beats) = daw::LiveNotes::clock (liveSong (tempo, top, bottom), from, beats)
+
+placeText place = "${place.line} ${place.opens} ${place.closes} ${place.songBar}"
+
+placesOf (clock, count) = mapList (toList (range (0, count)), \index => daw::LiveNotes::slot (clock, index))
+
+written (due, frames, pitch) = daw::PlannedNote(due = due, frames = frames, pitch = pitch, velocity = 0.8, held = false)
+
+heardText plan = join (mapList (plan.notes, \n => "${n.due}+${n.frames}:${n.pitch}${ui::Pick::either (n.held, "r", "")}")) " "
+
+// At 120 bpm a 4/4 bar is 96,000 frames. A loop counts on through its passes; a range that starts or ends inside a
+// bar keeps only the part of the bar it plays.
+slotJourney () =
+    expect (mapList (placesOf (liveClock (120.0, 4, 4, 0.0, 8.0), 4), placeText), ["0 0 96000 0", "96000 96000 192000 1", "192000 192000 288000 0", "288000 288000 384000 1"])
+    expect (mapList (placesOf (liveClock (120.0, 4, 4, 2.0, 5.0), 4), placeText), ["-48000 0 48000 0", "48000 48000 120000 1", "72000 120000 168000 0", "168000 168000 240000 1"])
+    expect (mapList (placesOf (liveClock (120.0, 7, 8, 7.0, 7.0), 3), placeText), ["0 0 84000 2", "84000 84000 168000 3", "168000 168000 252000 2"])
+
+// Whatever the tempo, meter and range, the slots tile the play with no gap or overlap, and the open slot is the first
+// that has not begun.
+tiled (clock, index) = expect ((daw::LiveNotes::slot (clock, index)).closes, (daw::LiveNotes::slot (clock, satAdd index 1)).opens)
+
+firstOpen (clock, frame) =
+    index = daw::LiveNotes::open (clock, frame)
+    expect ((daw::LiveNotes::slot (clock, index)).opens >= frame, true)
+    expect (index == 0 || (daw::LiveNotes::slot (clock, satSub index 1)).opens < frame, true)
+
+tilingJourney () = forEachList ([liveClock (110.0, 4, 4, 0.0, 16.0), liveClock (133.7, 3, 4, 3.0, 9.0), liveClock (96.0, 7, 8, 1.25, 12.5), liveClock (61.0, 5, 4, 0.0, 2.0), liveClock (174.0, 12, 8, 6.0, 30.0)], \clock =>
+    forEachList (toList (range (0, 24)), \index => tiled (clock, index))
+    forEachList ([0, 1, 47999, 96000, 250001, 777777, 1900000], \frame => firstOpen (clock, frame)))
+
+barA () = [written (0, 24000, 60), written (90000, 24000, 64)]
+
+barB () = [written (48000, 24000, 67)]
+
+// One phrase on time, then nothing: the next bars repeat it and say so, and the last note stops at its bar's end.
+heldJourney () =
+    clock = liveClock (120.0, 4, 4, 0.0, 64.0)
+    once = daw::LiveNotes::placed (clock, daw::LiveNotes::fresh, 0, 0, 40000, barA (), [])
+    plan = daw::LiveNotes::plan (clock, once, 0, 3)
+    expect (plan.version, 3)
+    expect (length plan.notes, 2 * daw::LiveNotes::ahead)
+    expect (heardText (plan(notes = synth::Sequences::take (plan.notes, 4))), "0+24000:60 90000+6000:64 96000+24000:60r 186000+6000:64r")
+    expect ("${once.next} ${once.made} ${once.late}", "1 1 0")
+    // The second phrase took three bars, so it starts at the first bar line still ahead and is counted late.
+    late = daw::LiveNotes::placed (clock, once, 1, 300000, 288000, barB (), [])
+    expect ("${late.next} ${late.made} ${late.late}", "5 2 1")
+    expect (heardText (daw::LiveNotes::plan (clock, late, 300000, 4)) |> take 49, "288000+24000:60r 378000+6000:64r 432000+24000:67 ")
+    // The next is asked for where a model that slow can still be on time.
+    expect (daw::LiveNotes::wanted (clock, late, 300000), 7)
+
+steerJourney () =
+    clock = liveClock (120.0, 4, 4, 0.0, 64.0)
+    ready = foldList ([0, 1, 2, 3], daw::LiveNotes::fresh, \(held, index) => daw::LiveNotes::placed (clock, held, index, 0, 48000, [written (0, 1000, 60 + index)], []))
+    expect (ready.next, 4)
+    turned = daw::LiveNotes::steered (clock, ready, 100000)
+    expect (turned.next, 2)
+    next = daw::LiveNotes::placed (clock, turned, 2, 100000, 48000, [written (0, 1000, 72)], [])
+    expect (heardText (daw::LiveNotes::plan (clock, next, 100000, 1)) |> take 45, "96000+1000:61 192000+1000:72 288000+1000:72r ")
+
+// A phrase in a range that cuts its bar loses only what the range does not play.
+cutJourney () =
+    clock = liveClock (120.0, 4, 4, 2.0, 5.0)
+    held = daw::LiveNotes::placed (clock, daw::LiveNotes::fresh, 1, 0, 1, [written (0, 1000, 60), written (60000, 48000, 62), written (72000, 1000, 64)], [daw::PlannedMove(due = 0, address = "cutoff", value = 0.5), daw::PlannedMove(due = 72000, address = "cutoff", value = 0.9)])
+    plan = daw::LiveNotes::plan (clock, held, 48000, 1)
+    expect (heardText (plan(notes = daw::LiveNotes::due (plan.notes, 0, 168000))), "48000+1000:60 108000+12000:62 132000+36000:62r 144000+1000:64r")
+    expect (mapList (daw::LiveNotes::due (plan.moves, 0, 168000), \move => "${move.due} ${move.address} ${move.value}"), ["48000 cutoff 0.5", "144000 cutoff 0.9"])
+
+planTextJourney () =
+    plan = daw::NotePlan(version = 7, notes = [written (96000, 24000, 60), written (120000, 1, 127)], moves = [daw::PlannedMove(due = 96000, address = "cutoff", value = 0.25)])
+    text = daw::NotePlans::text plan
+    expect (daw::NotePlans::text (daw::NotePlans::read text), text)
+    expect ("${daw::NotePlans::newer (text, 6)} ${daw::NotePlans::newer (text, 7)}", "true false")
+    // Cut anywhere, a plan is torn and is not read; a note outside MIDI is left out.
+    forEachList (toList (range (0, length text)), \size => expect (daw::NotePlans::newer (take text size, 0), false))
+    expect (length (daw::NotePlans::read "1\nn 0 10 128 0.5 0\nn 0 10 60 0.0 0\nn 0 0 60 0.5 0\nn -5 10 60 0.5 0\nn 0 10 60 0.5 0\n.").notes, 1)
+
+liveNotesJourney () =
+    slotJourney ()
+    tilingJourney ()
+    heldJourney ()
+    steerJourney ()
+    cutJourney ()
+    planTextJourney ()

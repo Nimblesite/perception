@@ -1,0 +1,159 @@
+// [LIVE-NOTES] Notes a model writes while the song plays: which bar each phrase goes in, and what plays when it is late.
+namespace daw
+
+(** A model writes one bar at a time, and no model promises to be on time. Every bar Play sounds is a slot, counted
+    across every pass of a loop. A phrase that is ready goes in the first slot still open, so it starts exactly on a
+    bar line and never late; a slot with no phrase of its own repeats the one before it. *)
+module LiveNotes
+    (** Live play is 48 kHz. *)
+    export rate = 48000
+
+    (** Bars planned past the playhead, so a slow model leaves a repeated phrase and never silence. *)
+    export ahead = 8
+
+    // A beat read from a project can sit a hair off its bar line.
+    hair = 0.000001
+
+    frames (clock, beats) = floatToInt (ArrangeMath::beatFrames (beats, clock.tempo, toFloat rate)) ?: 0
+
+    whole value = floatToInt value ?: 0
+
+    (** The clock of a play from beat `from` for `beats` beats of `song`. *)
+    export clock (song, from, beats) = NoteClock(from = from, beats = beats, bar = floatDiv (4.0 * toFloat song.meterTop, toFloat song.meterBottom), tempo = song.tempo)
+
+    firstBar clock = whole (floor (floatDiv (clock.from, clock.bar) + hair))
+
+    // Bars one pass touches, a bar cut by either end included.
+    bars clock = max 1 (satSub (whole (ceil (floatDiv (clock.from + clock.beats, clock.bar) - hair))) (firstBar clock))
+
+    (** Frames in one pass. *)
+    export span clock = max 1 (frames (clock, clock.beats))
+
+    (** Where slot `index` falls: its bar line, and the frames of it that sound. *)
+    export slot (clock, index) =
+        pass = intDiv index (bars clock)
+        songBar = satAdd (firstBar clock) (satSub index (satMul pass (bars clock)))
+        start = satMul pass (span clock)
+        line = satAdd start (frames (clock, toFloat songBar * clock.bar - clock.from))
+        next = satAdd start (frames (clock, toFloat (satAdd songBar 1) * clock.bar - clock.from))
+        NoteSlot(line = line, opens = max start line, closes = min next (satAdd start (span clock)), songBar = songBar)
+
+    (** The first slot that has not begun by `frame`. *)
+    export open (clock, frame) =
+        pass = intDiv (max 0 frame) (span clock)
+        guess = satAdd (satMul pass (bars clock)) (whole (floatDiv (toFloat (satSub (max 0 frame) (satMul pass (span clock))), toFloat (max 1 (frames (clock, clock.bar))))))
+        opening (clock, frame, guess)
+
+    opening (clock, frame, index) = match (slot (clock, index)).opens >= frame
+        true => index
+        false => opening (clock, frame, satAdd index 1)
+
+    (** The transport frame of a song bar's line, as a model counts it: from the song's first bar. *)
+    export songFrame (clock, songBar) = frames (clock, toFloat songBar * clock.bar)
+
+    (** No phrase yet. *)
+    export fresh = Conducted(phrases = [], next = 0, made = 0, late = 0, took = 0)
+
+    (** The slot to write next: the first one with no phrase that the model can still reach, going by its last bar. *)
+    export wanted (clock, held, now) = max held.next (open (clock, satAdd now held.took))
+
+    // Two phrases never share a slot, and none before the playhead is needed again except the last.
+    kept (phrases, before) =
+        earlier = filterList (phrases, \p => p.slot < before)
+        match listGet earlier (satSub (length earlier) 1)
+            Success last => listConcat [last] (filterList (phrases, \p => p.slot >= before))
+            Error _ => phrases
+
+    (** A phrase written for slot `aim`, placed no earlier than the first slot still open at `now`. *)
+    export placed (clock, held, aim, now, took, notes, moves) =
+        index = max (max aim held.next) (open (clock, now))
+        lateBars = satSub index aim
+        Conducted(phrases = listAppend (kept (held.phrases, open (clock, now))) (Phrase(slot = index, notes = notes, moves = moves)), next = satAdd index 1, made = satAdd held.made 1, late = satAdd held.late (min 1 lateBars), took = took)
+
+    (** Steered: phrases in slots the model can still rewrite are forgotten, the ones before them play. *)
+    export steered (clock, held, now) =
+        from = open (clock, satAdd now held.took)
+        held(phrases = filterList (held.phrases, \p => p.slot < from), next = min held.next from)
+
+    nearest (phrases, index) = foldList (phrases, [], \(best, p) => ui::Pick::either (p.slot <= index, [p], best))
+
+    // A note sounds only inside its own bar's part of the pass, so nothing crosses a loop's end.
+    sounded (place, repeated, note) =
+        due = satAdd place.line note.due
+        note(due = due, frames = min note.frames (satSub place.closes due), held = repeated)
+
+    audible (place, note) = note.due >= place.opens && note.due < place.closes && note.frames > 0
+
+    notesIn (clock, phrases, index) = match nearest (phrases, index)
+        [phrase] =>
+            place = slot (clock, index)
+            filterList (mapList (phrase.notes, \note => sounded (place, phrase.slot != index, note)), \note => audible (place, note))
+        _ => []
+
+    movesIn (clock, phrases, index) = match nearest (phrases, index)
+        [phrase] =>
+            place = slot (clock, index)
+            filterList (mapList (phrase.moves, \move => move(due = satAdd place.line move.due)), \move => move.due >= place.opens && move.due < place.closes)
+        _ => []
+
+    // The bar now sounding and the ones after it.
+    sounding (clock, now) =
+        next = open (clock, now)
+        toList (range (max 0 (satSub next 1), satAdd next ahead))
+
+    (** Everything to play from the bar at `now` on. *)
+    export plan (clock, held, now, version) =
+        slots = sounding (clock, now)
+        NotePlan(version = version, notes = ui::Lists::flatten (mapList (slots, \index => notesIn (clock, held.phrases, index))), moves = ui::Lists::flatten (mapList (slots, \index => movesIn (clock, held.phrases, index))))
+
+    (** The planned notes that start from `from` up to `until`. *)
+    export due (planned, from, until) = filterList (planned, \item => item.due >= from && item.due < until)
+
+    (** A planned note as the project's own note, `start` beats from Play's first beat within its pass. *)
+    export noted (tempo, passStart, note) =
+        beat = floatDiv (toFloat rate * 60.0, tempo)
+        Note(pitch = note.pitch, start = floatDiv (toFloat (satSub note.due passStart), beat), length = floatDiv (toFloat note.frames, beat), velocity = note.velocity)
+
+(** The plan as text: its version on the first line, then a line for each note and move. Studio's conductor writes it
+    beside the live controls and the renderer reads it between blocks. *)
+module NotePlans
+    (** The files a play shares with the conductor of track `index`. *)
+    export file (controls, index) = "${controls}.notes.${index}"
+
+    (** Where the renderer says how far it has played, counted across every pass. *)
+    export clockFile controls = "${controls}.at"
+
+    (** The notes the renderer really played for track `index`. *)
+    export heardFile (controls, index) = "${file (controls, index)}.heard"
+
+    (** What the conductor of track `index` is doing, for the module's card. *)
+    export stateFile (controls, index) = "${file (controls, index)}.state"
+
+    noteLine note = "n ${note.due} ${note.frames} ${note.pitch} ${note.velocity} ${ui::Pick::either (note.held, 1, 0)}"
+
+    moveLine move = "c ${move.due} ${move.address} ${move.value}"
+
+    (** Every line ends, so a torn write is seen: the last line is `.`. *)
+    export text plan = join (ui::Lists::flatten [["${plan.version}"], mapList (plan.notes, noteLine), mapList (plan.moves, moveLine), ["."]]) "\n"
+
+    number words at = parseInt (listGet words at ?: "") ?: 0
+
+    real words at = parseFloat (listGet words at ?: "") ?: 0.0
+
+    noteOf words = PlannedNote(due = number words 1, frames = number words 2, pitch = number words 3, velocity = real words 4, held = number words 5 == 1)
+
+    moveOf words = PlannedMove(due = number words 1, address = listGet words 2 ?: "", value = real words 3)
+
+    valid note = note.due >= 0 && note.frames > 0 && note.pitch >= 0 && note.pitch <= 127 && note.velocity > 0.0 && note.velocity <= 1.0
+
+    ofKind (rows, kind, count) = filterList (rows, \words => length words == count && (listGet words 0 ?: "") == kind)
+
+    (** Whether `body` is a whole plan newer than `version`; reading the rest is only worth it then. *)
+    export newer (body, version) = match endsWith body "\n."
+        false => false
+        true => (parseInt (take body (indexOf body "\n" ?: 0)) ?: -1) > version
+
+    (** The plan `body` holds; a note outside MIDI's ranges is left out. *)
+    export read body =
+        rows = mapList (split body "\n" ?: [], \line => split line " " ?: [])
+        NotePlan(version = number (listGet rows 0 ?: []) 0, notes = filterList (mapList (ofKind (rows, "n", 6), noteOf), valid), moves = mapList (ofKind (rows, "c", 4), moveOf))

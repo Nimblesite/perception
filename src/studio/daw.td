@@ -19,7 +19,9 @@ type NodePosition { layoutNode: Int layoutX: Float layoutY: Float }
 type AudioSend { sendId: Int source: Int outlet: Int bus: String level: Float enabled: Bool }
 type TapLane { tapNode: Int tapOutlet: Int tapChannel: Int tapGain: Float }
 type Capture<K> { captureState: K captureLanes: List<List<Float>> }
-type Track { name: String instrument: Instrument gain: Float pan: Float bus: String sends: List<AudioSend> positions: List<NodePosition> notes: List<Note> }
+# [LIVE-NOTES-MODULE] A module that writes this track's notes while the song plays: which model, its prompt and seed, and the player's limits. `steps` is places a beat, `target` the patch module it is snapped to, `controls` the instrument controls it may turn.
+type NotePlayer { model: String prompt: String seed: Int steps: Int low: Int high: Int voices: Int controls: List<String> enabled: Bool target: Int }
+type Track { name: String instrument: Instrument gain: Float pan: Float bus: String sends: List<AudioSend> positions: List<NodePosition> notes: List<Note> players: List<NotePlayer> }
 type Equaliser { low: Float mid: Float high: Float }
 type Compressor { threshold: Float ratio: Float knee: Float attack: Float release: Float sidechain: String }
 type Bus { name: String output: String gain: Float equaliser: Equaliser compressor: Compressor }
@@ -49,7 +51,18 @@ type Heard { plays: List<TrackPlay> buses: Buses peaks: List<Float> }
 type BusState { name: String leftBand: BandState rightBand: BandState level: Float }
 type Mastering { buses: Buses states: List<BusState> levels: List<Level> }
 type Playing { score: Arrangement cursor: Int tracks: List<TrackPlay> states: List<BusState> }
-type LiveStream { playing: Playing controlVersion: Int controlScore: Arrangement noteFolders: List<String> meters: List<Meter> metered: Int looping: Bool pass: Int }
+# [LIVE-NOTES-PLAN] What a note module has written ahead of the playhead. Frames count from Play across every pass of a loop. A held note repeats the last phrase because the model is late.
+type PlannedNote { due: Int frames: Int pitch: Int velocity: Float held: Bool }
+type PlannedMove { due: Int address: String value: Float }
+type NotePlan { version: Int notes: List<PlannedNote> moves: List<PlannedMove> }
+type PlanReader { track: Int plan: NotePlan heard: List<PlannedNote> }
+# [LIVE-NOTES-SLOT] The bars Play sounds, counted across every pass. A phrase's frames count from its own bar line.
+type NoteClock { from: Float beats: Float bar: Float tempo: Float }
+type NoteSlot { line: Int opens: Int closes: Int songBar: Int }
+type Phrase { slot: Int notes: List<PlannedNote> moves: List<PlannedMove> }
+# [LIVE-NOTES-CONDUCTOR] What a conductor has placed so far: the next open slot, bars made and late, and how long the last one took in frames.
+type Conducted { phrases: List<Phrase> next: Int made: Int late: Int took: Int }
+type LiveStream { playing: Playing controlVersion: Int controlScore: Arrangement noteFolders: List<String> meters: List<Meter> metered: Int looping: Bool pass: Int readers: List<PlanReader> }
 type Played { playing: Playing left: List<Float> right: List<Float> levels: List<Level> }
 # [DAW-TRANSPORT-OVERLOAD] A block's peak on one track, bus or Master, and the meter that shows it: its loudest block since it was last written, the blocks past full scale so far, and whether it is held red.
 type Level { name: String peak: Float }
@@ -81,7 +94,7 @@ type CardMarks { cardRole: String cardMarks: List<Stamp> }
 # Drawn module artwork and controls, reusable while its appearance key matches.
 type CardArt { artNode: Int artKey: String artShapes: List<Primitive> artControls: List<Accessible> }
 union Page { PatchPage {} TimelinePage {} MixPage {} }
-union OutputEdit { SongTiming { bpm: String meter: String } PluginSettings { folder: String } NodeMenu { nodeId: Int left: Float top: Float } OutputClosed {} ChoosingOutput { focus: Int } NamingGroup { proposed: String } CommandPalette { query: String } }
+union OutputEdit { SongTiming { bpm: String meter: String } OpenFailed { path: String why: String } PluginSettings { folder: String } NodeMenu { nodeId: Int left: Float top: Float } OutputClosed {} ChoosingOutput { focus: Int } NamingGroup { proposed: String } CommandPalette { query: String } }
 type RollMotion { anchorX: Float anchorY: Float rowSize: Float stem: Bool original: Note preview: Note }
 union RollDrag { RollIdle {} RollHeld { motion: RollMotion } }
 type Shortcut { command: String keys: String }

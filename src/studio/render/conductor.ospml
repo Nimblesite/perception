@@ -1,0 +1,186 @@
+// [LIVE-NOTES-CONDUCTOR] daw <project.json> <folder> <from-beat> <beats> notes <track> <controls>: one track's note model, kept ahead of the playhead.
+namespace daw
+
+(** The conductor sits between a note model and a play. It reads the model's events on standard input, writes the
+    model's instructions on standard output, and publishes what to play as whole files the renderer reads between
+    blocks. It is its own process: a slow, silent or broken model costs the listener new notes, never sound. *)
+module Conductor
+    // Bars kept written past the one now playing.
+    lead = 2
+
+    // The renderer makes at most this many frames before it reads a plan again, so a plan never changes them.
+    guard = 16384
+
+    // How long to rest when there is nothing to write.
+    restMilliseconds = 60
+
+    member (name, value) = JsonMember name value
+
+    word (name, value) = JsonMember name (JsonString value)
+
+    count (name, value) = JsonMember name (JsonInt value)
+
+    say members = print (jsonEncode (JsonObject members) ?: "{}")
+
+    shaped player = say [word ("event", "shape"), count ("steps", player.steps), count ("low", player.low), count ("high", player.high), count ("voices", player.voices), member ("controls", JsonArray (mapList (player.controls, \name => JsonString name)))]
+
+    prompted player = say [word ("event", "prompt"), word ("text", player.prompt), count ("seed", player.seed)]
+
+    // The model's next event; its end of output is an event of its own.
+    heard () = match input ()
+        Some line => ui::Doc::parse line
+        None => JsonObject [word ("event", "closed")]
+
+    kind doc = ui::Doc::text (doc, "event")
+
+    // Where the play has reached, counted across every pass; before the first block it is at the start.
+    reached path = max 0 (parseInt (trim (readFile (NotePlans::clockFile path) ?: "0")) ?: 0)
+
+    replaced (path, text) = synth::Outcomes::carried (writeFile "${path}.new" text, \_ => renamePath "${path}.new" path)
+
+    phase (stage, now) = match stage.fault != ""
+        true => "fault"
+        false => match stage.player.enabled
+            false => "off"
+            true => match stage.held.made
+                0 => "warming"
+                _ => ui::Pick::either (stage.held.next <= LiveNotes::open (stage.clock, now), "holding", "playing")
+
+    // [LIVE-NOTES-STATE] What the module's card shows.
+    told (stage, now) =
+        bar = frames (stage, 0)
+        jsonEncode (JsonObject [word ("state", phase (stage, now)), word ("model", stage.player.model), word ("fault", stage.fault), count ("ahead", max 0 (satSub stage.held.next (LiveNotes::open (stage.clock, now)))), count ("made", stage.held.made), count ("late", stage.held.late), member ("speed", JsonFloat (floatDiv (toFloat bar, toFloat (max 1 stage.held.took))))]) ?: "{}"
+
+    frames (stage, songBar) = satSub (LiveNotes::songFrame (stage.clock, satAdd songBar 1)) (LiveNotes::songFrame (stage.clock, songBar))
+
+    // Until the first phrase is ready the plan before it stands: a model that was swapped plays on until the new one can.
+    publish stage =
+        now = reached stage.path
+        file = NotePlans::file (stage.path, stage.track)
+        _told = replaced (NotePlans::stateFile (stage.path, stage.track), told (stage, now))
+        match stage.held.made == 0 && stage.player.enabled
+            true => stage
+            false =>
+                version = satAdd stage.version 1
+                _plan = replaced (file, NotePlans::text (LiveNotes::plan (stage.clock, stage.held, now, version)))
+                stage(version = version)
+
+    note (doc, line, frame) = PlannedNote(due = satSub frame line, frames = 0, pitch = ui::Doc::number (doc, "pitch"), velocity = ui::Doc::decimal (doc, "velocity"), held = false)
+
+    // A note-off ends the oldest note of its pitch still sounding.
+    ended (notes, pitch, at) =
+        open = ui::Lists::position (notes, \n => n.pitch == pitch && n.frames == 0)
+        synth::Sequences::mapIndexed (notes, \(index, n) => ui::Pick::either (index == open, n(frames = max 1 (satSub at n.due)), n))
+
+    noted (heardSoFar, doc, line) =
+        frame = ui::Doc::number (doc, "frame")
+        match ui::Doc::flag (doc, "on")
+            true => heardSoFar(notes = listAppend heardSoFar.notes (note (doc, line, frame)))
+            false => heardSoFar(notes = ended (heardSoFar.notes, ui::Doc::number (doc, "pitch"), satSub frame line))
+
+    controlled (heardSoFar, doc, line) = heardSoFar(moves = listAppend heardSoFar.moves (PlannedMove(due = satSub (ui::Doc::number (doc, "frame")) line, address = ui::Doc::text (doc, "address"), value = ui::Doc::decimal (doc, "value"))))
+
+    // The bar the model writes, event by event, until it says `done`.
+    listened (heardSoFar, line) =
+        doc = heard ()
+        match kind doc
+            "note" => listened (noted (heardSoFar, doc, line), line)
+            "control" => listened (controlled (heardSoFar, doc, line), line)
+            "fault" => listened (heardSoFar(fault = ui::Doc::text (doc, "reason")), line)
+            "done" => heardSoFar
+            "closed" => heardSoFar(fault = "The note model stopped.", closed = true)
+            _ => listened (heardSoFar, line)
+
+    // [LIVE-NOTES-SPEED] A bar's making, in frames of the transport.
+    elapsed since = satMul (satSub (monotonicMillis ()) since) 48
+
+    // One bar from the model for the first slot it can reach, placed where the play then is.
+    written (stage, aim) =
+        place = LiveNotes::slot (stage.clock, aim)
+        line = LiveNotes::songFrame (stage.clock, place.songBar)
+        since = monotonicMillis ()
+        say [word ("event", "seek"), count ("frame", line)]
+        say [word ("event", "render"), count ("frames", frames (stage, place.songBar))]
+        bar = listened ({ notes = [], moves = [], fault = "", closed = false }, line)
+        kept (stage(fault = bar.fault, open = !bar.closed), aim, bar, elapsed since)
+
+    // A bar that failed is no phrase: the last good one goes on repeating.
+    kept (stage, aim, bar, took) = match bar.fault == ""
+        false => rested (publish (stage(held = stage.held(took = took))))
+        true => publish (stage(held = LiveNotes::placed (stage.clock, stage.held, aim, satAdd (reached stage.path) guard, took, filterList (bar.notes, \n => n.frames > 0), bar.moves)))
+
+    waited stage =
+        doc = heard ()
+        match kind doc
+            "rested" => stage
+            "closed" => stage(open = false)
+            _ => waited stage
+
+    // The model's process keeps the time: Osprey has no clock to wait on.
+    rested stage = match stage.open
+        false => stage
+        true =>
+            say [word ("event", "rest"), count ("milliseconds", restMilliseconds)]
+            waited stage
+
+    turned (stage, now) =
+        aim = LiveNotes::wanted (stage.clock, stage.held, satAdd now guard)
+        match stage.player.enabled && satSub stage.held.next (LiveNotes::open (stage.clock, now)) < lead
+            true => written (stage, aim)
+            false => rested (publish stage)
+
+    samePlay (one, other) = one.prompt == other.prompt && one.seed == other.seed
+
+    sameShape (one, other) = one.steps == other.steps && one.low == other.low && one.high == other.high && one.voices == other.voices && structuralEquals (one.controls, other.controls)
+
+    unless (same, tell) = match same
+        true => 0
+        false =>
+            _told = tell ()
+            1
+
+    // [LIVE-NOTES-STEER] A new prompt or shape is heard from the first bar line the model can still reach.
+    steered (stage, player) = match samePlay (stage.player, player) && sameShape (stage.player, player)
+        true => stage(player = player)
+        false =>
+            _shape = unless (sameShape (stage.player, player), \() => shaped player)
+            _prompt = unless (samePlay (stage.player, player), \() => prompted player)
+            stage(player = player, held = LiveNotes::steered (stage.clock, stage.held, satAdd (reached stage.path) guard))
+
+    playerOf (song, track) = synth::Outcomes::carried (Projects::required (song.tracks, track, "There is no track ${satAdd track 1}."), \voice => Projects::required (voice.players, 0, "${voice.name} has no note module."))
+
+    // A removed module, or another model, ends this conductor: its script starts the one now asked for.
+    answered (stage, player) = match player.model == stage.player.model
+        true => steered (stage, player)
+        false => stage(open = false, player = player(enabled = true))
+
+    listening stage = match LiveControls::latest (stage.path, stage.revision)
+        Error _ => stage
+        Success news => match playerOf (news.song, stage.track)
+            Error _ => publish (stage(revision = news.revision, open = false, player = stage.player(enabled = false)))
+            Success player => answered (stage(revision = news.revision), player)
+
+    running stage = match stage.open
+        false => stage
+        true => running (stepped (listening stage))
+
+    stepped stage = match stage.open
+        false => stage
+        true => turned (stage, reached stage.path)
+
+    prior file = parseInt (listGet (split (readFile file ?: "0") "\n" ?: []) 0 ?: "0") ?: 0
+
+    started (song, request, track, path, player) = synth::Outcomes::carried (TrackContexts::of (song, track), \context =>
+        synth::Outcomes::carried (TrackContexts::event context, \line =>
+            print line
+            _shape = shaped player
+            _prompt = prompted player
+            Success(value = running (publish ({ path = path, track = track, clock = LiveNotes::clock (song, request.from, request.beats), player = player, held = LiveNotes::fresh, version = prior (NotePlans::file (path, track)), revision = 0, fault = "", open = true })))))
+
+    // Settings changed since Play opened stand over the project's own.
+    current (song, track, path) = match LiveControls::latest (path, 0)
+        Error _ => playerOf (song, track)
+        Success news => playerOf (news.song, track)
+
+    (** Conduct track `track` of `song` until the module goes, its model changes or the model stops. *)
+    export conducted (request, song, track, path) = synth::Outcomes::carried (current (song, track, path), \player => started (song, request, track, path, player))
