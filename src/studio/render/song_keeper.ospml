@@ -1,0 +1,155 @@
+// [DAW-STORE-GIT] The background saver: `daw keep` takes edits from Studio, `daw log` commits them once they pause.
+namespace daw
+
+import ui::Doc
+
+(** Saves a song and its history outside Studio's own process, so neither the window nor the player waits for a disk or git. *)
+module SongKeeper
+    attempts = 5
+
+    // Milliseconds between two tries at a repository another writer holds.
+    pause = 200
+
+    // Starts the program in its own process group and returns once it runs: it outlives this process and Studio.
+    detach = "pipe(R,W);if(!fork){close R;setpgrp(0,0);exec @ARGV;exit 1}close W;<R>"
+
+    unheard (_process, _kind, _text) = print ""
+
+    // The last commit's edits, project and name; an empty history holds nothing.
+    headed repository = synth::Outcomes::carried (SongGit::head repository, \commit =>
+        match commit
+            "" => Success(value = Headed(commit = "", logged = 0, held = ""))
+            _ => synth::Outcomes::carried (SongGit::message (repository, commit), \said =>
+                synth::Outcomes::carried (SongGit::song (repository, commit), \held => Success(value = Headed(commit = commit, logged = SongMessages::newest said, held = held)))))
+
+    // The text a commit holds, compact again, to compare with the edit that follows it.
+    compacted held = match jsonDecode held
+        Error _ => ""
+        Success doc => jsonEncode doc ?: ""
+
+    // Edits made by hand share a commit; each prompt's edits are a commit of their own.
+    grouped edits = foldList (edits, [], \(groups, edit: Logged) =>
+        match listGet groups (satSub (length groups) 1)
+            Error _ => [[edit]]
+            Success group => match edit.prompt == "" && edit.how != "open" && ui::Lists::any (group, \prior => prior.prompt == "" && prior.how != "open")
+                true => listAppend (listTake groups (satSub (length groups) 1)) (listAppend group edit)
+                false => listAppend groups [edit])
+
+    last edits = listGet edits (satSub (length edits) 1) ?: Logged(number = 0, how = "", prompt = "", text = "")
+
+    sentences (before, group) = (foldList (group, { prior = before, said = [] }, \(sofar, edit) => { prior = edit, said = listConcat sofar.said (SongMessages::told (sofar.prior, edit)) })).said
+
+    committed (repository, place, top: Headed, group) =
+        before = Logged(number = top.logged, how = "", prompt = "", text = top.held)
+        newest = last group
+        first = listGet group 0 ?: newest
+        match sentences (before, group)
+            [] => Success(value = top)
+            said => synth::Outcomes::carried (SongText::lined newest.text, \text =>
+                synth::Outcomes::carried (SongGit::commit (repository, place, top.commit, text, SongMessages::message (said, newest.prompt, first.number, newest.number)), \made =>
+                    Success(value = Headed(commit = made, logged = newest.number, held = newest.text))))
+
+    // An edit damaged on disk is passed over: the next whole one still carries everything it changed.
+    whole (song, numbers) = foldList (numbers, [], \(edits, number) =>
+        match SongJournal::edit (song, number)
+            Error _ => edits
+            Success edit => ui::Pick::either (edit.text == "", edits, listAppend edits edit))
+
+    written (song, repository, place, numbers) = synth::Outcomes::carried (headed repository, \found =>
+        top = found(held = compacted found.held)
+        fresh = whole (song, filterList (numbers, \number => number > top.logged))
+        synth::Outcomes::carried (foldList (grouped fresh, Success(value = top), \(outcome, group) => synth::Outcomes::carried (outcome, \sofar => committed (repository, place, sofar, group))), \_ =>
+            SongJournal::settled (song, foldList (numbers, 0, max))))
+
+    once (song, numbers) = synth::Outcomes::carried (SongGit::opened (SongJournal::repository song), \repository =>
+        synth::Outcomes::carried (SongJournal::staged song, \place =>
+            outcome = written (song, repository, place, numbers)
+            _cleaned = removeTree place
+            _packed = SongGit::packed repository
+            outcome))
+
+    // Another writer or a passing lock is waited out; what still fails is told to Studio, and the edits stay on disk.
+    tried (song, left) = match SongJournal::waiting song
+        [] => Success(value = [])
+        numbers => match once (song, numbers)
+            Success done => Success(value = done)
+            Error why => match left > 1
+                false => Error(message = why)
+                true =>
+                    sleep pause
+                    tried (song, satSub left 1)
+
+    (** Commit every waiting edit now. *)
+    export flush song = match tried (song, attempts)
+        Success _ => SongJournal::faulted (song, "")
+        Error why => SongJournal::faulted (song, why)
+
+    (** [DAW-STORE-GIT-DEBOUNCE] Whether the saver that woke for edit `mine` commits: when nothing newer has arrived, or
+        when the oldest edit has waited `longest`. Otherwise the newer edit's own saver does it. *)
+    export due (mine, newest, waited, longest) = newest <= mine || waited >= longest
+
+    (** Wait `quiet` milliseconds, then commit unless a newer edit has taken over. *)
+    export settle (song, mine, quiet, longest) =
+        sleep quiet
+        match SongJournal::waiting song
+            [] => Success(value = 0)
+            [oldest, ...rest] => match due (mine, foldList (rest, oldest, max), SongJournal::age (song, oldest), longest)
+                false => Success(value = 0)
+                true => flush song
+
+    // Without perl to detach it the commit happens here, still outside Studio.
+    launched (song, engine, mine, quiet, longest) = match spawnArgv ("perl", ["-e", detach, "nice", "-n", "19", engine, "log", song, toString mine, toString quiet, toString longest], "", ["null", "null", "null"], unheard)
+        Error _ => flush song
+        Success process =>
+            status = awaitProcess process
+            _released = cleanupProcess process
+            match status == 0
+                true => Success(value = 0)
+                false => flush song
+
+    // A finished file replaces the project in one step; a link, or a file with its own permissions, is written in place.
+    replaced (path, text) =
+        beside = "${path}.saving-${random () ?: 0}"
+        synth::Outcomes::carried (writeFile beside text, \_ =>
+            kind = pathKind path ?: "other"
+            swap = kind == "missing" || (kind == "file" && (fileMode path ?: 0) == (fileMode beside ?: 1))
+            outcome = match swap
+                true => renamePath beside path
+                false => writeFile path text
+            _cleaned = removeTree beside
+            outcome)
+
+    project record = match jsonDecode record
+        Error _ => Error(message = "Studio sent an edit that is not valid JSON.")
+        Success doc => match jsonEncode (Doc::field (doc, "song"))
+            Error why => Error(message = why)
+            Success text => Success(value = { how = Doc::text (doc, "how"), text = text })
+
+    // The project file is always the newest edit's; opening a song never writes it.
+    saved (song, record) = synth::Outcomes::carried (project record, \edit =>
+        match edit.how
+            "open" => Success(value = 0)
+            _ => replaced (song, edit.text))
+
+    known song = match SongJournal::forgotten song && (pathKind "${SongJournal::repository song}/HEAD" ?: "missing") == "file"
+        false => 0
+        true => match headed (SongJournal::repository song)
+            Error _ => 0
+            Success top => top.logged
+
+    journalled (song, records) =
+        logged = known song
+        foldList (records, Success(value = 0), \(outcome, record) => synth::Outcomes::carried (outcome, \_ => SongJournal::added (song, record, logged)))
+
+    received rows = match input ()
+        None => listReverse rows
+        Some row => received (ui::Pick::either (trim row == "", rows, listPrepend rows row))
+
+    (** Take the edits on standard input, one JSON object a line: save the newest as the project, log every one, and
+        leave the commit to a saver of its own. The result is what is wrong with the history, if anything. *)
+    export keep (song, engine, quiet, longest) = match received []
+        [] => Error(message = "Studio sent no edits.")
+        records => synth::Outcomes::carried (saved (song, listGet records (satSub (length records) 1) ?: ""), \_ =>
+            synth::Outcomes::carried (SongJournal::opened song, \_ =>
+                synth::Outcomes::carried (journalled (song, records), \mine =>
+                    synth::Outcomes::carried (launched (song, engine, mine, quiet, longest), \_ => Success(value = SongJournal::fault song)))))
