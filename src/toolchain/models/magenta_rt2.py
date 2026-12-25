@@ -21,28 +21,9 @@ import events
 FRAME = 1920  # one model step: 25 a second
 OFF, HELD, ONSET = 0, 1, 2
 DELAY = 3000  # the usual 62 ms from the step a note is sent on to hearing it, measured over 70 notes and 2 prompts
-AFTERWARDS = 3 * FRAME  # sound past an attack that finding it needs, beyond the steps run ahead
+AFTERWARDS = 5 * FRAME  # sound past an attack that finding it needs, beyond the steps run ahead
 SETTLE = 10  # silent steps before the first note, so the model does not open with a noise of its own
-MANIFEST = {
-    "id": "magenta-rt2-small",
-    "name": "Magenta RealTime 2 (small)",
-    "licence": "CC BY 4.0",
-    "delivery": "stream",
-    "place": "local",
-    "needs": "Apple Silicon to play live, as Google states; any computer renders slower than live",
-    "uses": [
-        {"part": "notes", "how": "input"},
-        {"part": "velocity", "how": "applied"},
-        {"part": "tempo", "how": "words"},
-        {"part": "meter", "how": "words"},
-        {"part": "key", "how": "words"},
-        {"part": "chords", "how": "ignored"},
-        {"part": "control", "how": "ignored"},
-        {"part": "seed", "how": "ignored"},
-        {"part": "audio", "how": "ignored"},
-    ],
-    "voices": [],
-}
+MANIFEST = events.manifest("magenta_rt2")
 
 
 def roll(notes: list[events.Note], first: int) -> list[int]:
@@ -64,14 +45,14 @@ def system(size: str):
     if importlib.util.find_spec("mlx"):
         from magenta_rt import MagentaRTStdMlxfn
 
-        return MagentaRTStdMlxfn(size=size, temperature=1.1, top_k=40)
+        return MagentaRTStdMlxfn(size=size)
     import jax.numpy as jnp
     from magenta_rt.jax import model
     from magenta_rt.jax.system import MagentaRTSystem
 
     # CPUs emulate bfloat16: float32 is 1.5 times faster and as exact.
     model.MagentaRTMIDIBase.compute_dtype = jnp.float32
-    return MagentaRTSystem(size=size, temperature=1.1, top_k=40)
+    return MagentaRTSystem(size=size)
 
 
 class Instrument:
@@ -101,9 +82,14 @@ class Instrument:
 
     def step(self, session: events.Session, first: int) -> np.ndarray:
         began = time.perf_counter()
-        scales = {"musiccoca": 3.0, "notes": session.strength, "drums": 4.0 if session.drums else 1.0}
+        now = {s["key"]: session.value(s["key"], first) for s in session.settings}
         wave, self.state = self.model.generate(
-            conditioning=self.conditions(session, first), cfg_scales=scales, frames=1, state=self.state
+            conditioning=self.conditions(session, first),
+            cfg_scales={"musiccoca": now["words"], "notes": now["notes"], "drums": now["hits"] if session.drums else 1.0},
+            temperature=now["temperature"],
+            top_k=round(now["top_k"]),
+            frames=1,
+            state=self.state,
         )
         self.spent, self.made = self.spent + time.perf_counter() - began, self.made + 1
         return np.asarray(wave.samples, dtype=np.float32)
@@ -142,7 +128,7 @@ class Instrument:
     def render(self, session: events.Session, frames: int) -> None:
         self.restyle(session)
         if self.state is None:
-            if session.live:
+            if session.played:
                 self.ahead, self.aligner = 0, align.Aligner(0)
             self.settle(session)
         while session.given < session.position + frames + self.ahead + AFTERWARDS * bool(self.ahead):
@@ -161,7 +147,6 @@ def options() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--describe", action="store_true", help="print the manifest and exit")
     parser.add_argument("--size", default="mrt2_small")
-    parser.add_argument("--follow", type=float, default=5.0, help="how strongly the notes steer the model, -1 to 7")
     parser.add_argument("--ahead", type=int, default=6, help="40 ms steps the model runs ahead; 0 for live keys")
     parser.add_argument("--drums", action="store_true", help="play a drum: every note is a hit, whatever its pitch")
     parser.add_argument("--without", nargs="*", default=[], choices=["notes", "words", "velocity"])
@@ -173,7 +158,7 @@ def main() -> None:
     if chosen.describe:
         print(json.dumps(MANIFEST))
         return
-    instrument, session = Instrument(chosen), events.Session(strength=chosen.follow, drums=chosen.drums)
+    instrument, session = Instrument(chosen), events.Session(settings=MANIFEST["settings"], drums=chosen.drums)
     events.tell(event="ready")
     for event in events.events(sys.stdin):
         if event["event"] == "stop":

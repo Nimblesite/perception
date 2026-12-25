@@ -13,7 +13,10 @@ type PatchModulation { source: Int outlet: Int destination: Int key: String dept
 type ControlTarget { identity: Int key: String low: Float high: Float curve: Float }
 type PatchControl { slot: Int label: String steps: Int targets: List<ControlTarget> }
 type Routing { nodes: List<PatchNode> cables: List<PatchCable> modulations: List<PatchModulation> controls: List<PatchControl> attack: Float release: Float }
-union Instrument { PatchInstrument { routing: Routing } PluckInstrument { brightness: Float decay: Float } BowInstrument { pressure: Float brightness: Float vibrato: Float } BellInstrument { decay: Float brightness: Float } MalletInstrument { decay: Float brightness: Float } OperatorInstrument { tone: Tone } DrumInstrument { hit: Hit } PromptInstrument { maker: String prompt: String seed: Int strength: Float drums: Bool } }
+# [SYNTH-ADVANCED-NEURAL-SETTINGS] One setting its model declares (`src/toolchain/models/<maker>.json`), and a change to one at a beat.
+type ModelValue { key: String value: Float }
+type ModelMove { beat: Float key: String value: Float }
+union Instrument { PatchInstrument { routing: Routing } PluckInstrument { brightness: Float decay: Float } BowInstrument { pressure: Float brightness: Float vibrato: Float } BellInstrument { decay: Float brightness: Float } MalletInstrument { decay: Float brightness: Float } OperatorInstrument { tone: Tone } DrumInstrument { hit: Hit } PromptInstrument { maker: String prompt: String seed: Int drums: Bool settings: List<ModelValue> moves: List<ModelMove> } }
 type Note { pitch: Int start: Float length: Float velocity: Float }
 type NodePosition { layoutNode: Int layoutX: Float layoutY: Float }
 type AudioSend { sendId: Int source: Int outlet: Int bus: String level: Float enabled: Bool }
