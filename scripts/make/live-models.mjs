@@ -134,12 +134,21 @@ const tests = {
     check(heard.frames > 0 && made >= 8 * BEAT, `play began with ${made} frames made of the ${8 * BEAT} a pass plays`);
     await ended(1);
   },
+  // Two tracks alike in sound and notes have a model each, and are twice as loud as one.
+  async 'twin tracks'({ play, ended }) {
+    const tone = await model('tone');
+    const one = finished('one track', await play('one', [track(tone)], { beats: 2 }));
+    const twins = finished('twin tracks', await play('twins', [track(tone), track(tone, { name: 'Second' })], { beats: 2 }));
+    const ratio = loudness(twins.pcm, 0, BEAT) / loudness(one.pcm, 0, BEAT);
+    check(Math.abs(ratio - 2) < 0.01, `twin tracks were ${ratio} times as loud as one`);
+    await ended(3);
+  },
   async 'a killed play'({ play, ended }) {
     const tone = await model('tone');
     const heard = await play('killed', [track(tone), track(tone, { name: 'Second' })], {
       onBlock: (frames, _controls, player) => { if (frames < 50_000) return; player.kill('SIGKILL'); return false; },
     });
-    check(heard.code === 'SIGKILL', `the renderer ended with ${heard.code}`);
+    check(heard.code === 'SIGKILL', `the renderer ended with ${heard.code}: ${heard.fault}`);
     await ended(2);
   },
   async 'a refused model'({ play, ended }) {
