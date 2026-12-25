@@ -6,6 +6,7 @@
 daw=$1 project=$2 folder=$3 from=$4 beats=$5 controls=$6
 here=$(cd "$(dirname "$0")" && pwd)
 settings=$HOME/.perception/notes/settings
+# shellcheck source=/dev/null
 [ -n "${NOTE_PYTHON:-}" ] || [ ! -r "$settings" ] || . "$settings"
 export NOTES_OSC_PORT NOTES_OSC_TO NOTE_PYTHON MIDI_LLM_GGUF NOTES_CHAT_URL NOTES_CHAT_MODEL NOTES_CHAT_KEY
 
@@ -46,7 +47,7 @@ conduct() {
   conductor=$!
   printf '%s\n%s\n' "$writer" "$conductor" >> "$started"
   wait "$conductor"
-  wait "$writer" || refused "$track" "$id" "$(tail -n 1 "$pipe/errors" | tr -d '"\\')"
+  wait "$writer" || refused "$track" "$id" "$(tail -n 1 "$pipe/errors" | tr -d '\042\134')"
   rm -rf "$pipe"
 }
 
