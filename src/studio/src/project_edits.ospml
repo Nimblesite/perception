@@ -1,0 +1,151 @@
+// [PROMPT-EDITS] What a prompt may do to a song: typed, checked changes, the same ones the editor makes by hand.
+namespace daw
+
+import synth::Outcomes
+
+(** One musical change at a time, applied to a song or refused with the reason. A refused edit changes nothing.
+    Names are the ones on screen: a track, a bus ("Master" for the main output), a module's number, a dial's key. *)
+module ProjectEdits
+    trackNamed (song, name) =
+        wanted = toLowerCase (trim name)
+        index = ui::Lists::position (song.tracks, \track => toLowerCase track.name == wanted)
+        match index >= 0
+            true => Success(value = index)
+            false => Error(message = "There is no track called \"${name}\".")
+
+    voiceAt (song, index) = Projects::required (song.tracks, index, "There is no such track.")
+
+    (** The index of the track called `name`, whatever its case. *)
+    export track (song, name) = trackNamed (song, name)
+
+    busCalled name = ui::Pick::either (toLowerCase (trim name) == "master", "", trim name)
+
+    // The patch as Studio draws it, which knows every dial's range.
+    drawn routing = PatchVoices::patched (Note(pitch = 60, start = 0.0, length = 1.0, velocity = 1.0), routing)
+
+    // The track with `change` made to its patch, kept only when the changed patch still plays.
+    repatched (song, name, change) =
+        use index <- Outcomes::carried (trackNamed (song, name))
+        use voice <- Outcomes::carried (voiceAt (song, index))
+        use routing <- Outcomes::carried (change (TrackPatches::routing voice.instrument))
+        use graph <- Outcomes::carried (drawn routing)
+        match synth::Graphs::prepare graph
+            synth::Invalid fault => Error(message = "That patch would not play: ${fault}.")
+            synth::Valid _ => Projects::replaced (song, index, voice(instrument = PatchInstrument(routing = routing)))
+
+    moduleAt (routing: Routing, identity) = match listGet (filterList (routing.nodes, \n => n.identity == identity)) 0
+        Error _ => Error(message = "The patch has no module ${identity}.")
+        Success item => Success(value = item)
+
+    drawnAt (graph, identity) = match synth::Graphs::node (graph, identity)
+        synth::Invalid _ => Error(message = "The patch has no module ${identity}.")
+        synth::Valid n => Success(value = n)
+
+    dial (routing, identity, key) =
+        use graph <- Outcomes::carried (drawn routing)
+        use found <- Outcomes::carried (drawnAt (graph, identity))
+        match synth::Graphs::parameterNamed (found, key)
+            Error _ => Error(message = "${synth::Descriptors::title found.processor} ${identity} has no dial \"${key}\"; it has ${join (mapList (found.parameters, \p => p.key)) ", "}.")
+            Success p => Success(value = p)
+
+    // A pitch that follows the notes is stored against middle C, as PatchRecords stores a turned dial.
+    stored (setting: Setting, value) = match setting.follow
+        Pitched => setting(value = value / synth::Waves::midiFrequency 60.0)
+        _ => setting(value = value)
+
+    turned (item: PatchNode, key, value) = match ui::Lists::any (item.settings, \s => s.key == key)
+        true => item(settings = mapList (item.settings, \s => ui::Pick::either (s.key == key, stored (s, value), s)))
+        false => item(settings = listAppend item.settings (Setting(key = key, value = value, follow = Constant)))
+
+    parameter (song, name, identity, key, value) =
+        use index <- Outcomes::carried (trackNamed (song, name))
+        use voice <- Outcomes::carried (voiceAt (song, index))
+        use known <- Outcomes::carried (dial (TrackPatches::routing voice.instrument, identity, key))
+        use fits <- Outcomes::carried (Projects::limited (value, known.minimum, known.maximum, "${known.label} goes from ${known.minimum} to ${known.maximum}."))
+        repatched (song, name, \routing => Success(value = routing(nodes = mapList (routing.nodes, \n => ui::Pick::either (n.identity == identity, turned (n, key, fits), n)))))
+
+    (** The effects a prompt can put into a patch, each with one audio input and one output. *)
+    export effects = ["reverb", "shaper", "modulatedLowpass", "lowpass", "allpass", "lossFilter", "gain", "delay", "resonator", "shifter", "pitchShifter"]
+
+    room component = match component
+        "delay" => 12000
+        "pitchShifter" => 1024
+        _ => 0
+
+    fresh routing = satAdd (foldList (routing.nodes, 0, \(top, n) => max top n.identity)) 1
+
+    // The new module takes over every cable that left the module before it.
+    spliced (routing, component, after) =
+        identity = fresh routing
+        item = PatchNode(identity = identity, component = component, size = room component, seed = 0, asset = "", settings = [])
+        moved = mapList (routing.cables, \c => ui::Pick::either (c.source == after && c.outlet == 0, c(source = identity, outlet = 0), c))
+        routing(nodes = listAppend routing.nodes item, cables = listAppend moved (PatchCable(source = after, outlet = 0, destination = identity, inlet = 0)))
+
+    added (song, name, component, after) = match ui::Lists::any (effects, \e => e == component)
+        false => Error(message = "\"${component}\" is not an effect a prompt can add; choose ${join effects ", "}.")
+        true => repatched (song, name, \routing => Outcomes::carried (moduleAt (routing, after), \_ => Success(value = spliced (routing, component, after))))
+
+    // What fed the removed module feeds what it fed.
+    bridged (cables, identity) =
+        kept = filterList (cables, \c => c.source != identity && c.destination != identity)
+        feeding = filterList (cables, \c => c.destination == identity && c.inlet == 0)
+        fed = filterList (cables, \c => c.source == identity)
+        foldList (feeding, kept, \(all, from) => listConcat all (mapList (fed, \to => to(source = from.source, outlet = from.outlet))))
+
+    removed (song, name, identity) = repatched (song, name, \routing => Outcomes::carried (moduleAt (routing, identity), \item =>
+        match startsWith (toLowerCase item.component) "output" || item.component == "stereoOutput"
+            true => Error(message = "A patch keeps its audio output.")
+            false => Success(value = routing(nodes = filterList (routing.nodes, \n => n.identity != identity), cables = bridged (routing.cables, identity), modulations = filterList (routing.modulations, \m => m.source != identity && m.destination != identity)))))
+
+    (** `song` with `edit` made, or why it cannot be. *)
+    export apply (song: Arrangement, edit) = match edit
+        SetTempo tempo => Outcomes::carried (Projects::limited (tempo, 20.0, 400.0, "The tempo goes from 20 to 400 BPM."), \bpm => Success(value = song(tempo = bpm)))
+        SetMeter top bottom => match Arrangements::validMeter (top, bottom)
+            true => Success(value = song(meterTop = top, meterBottom = bottom))
+            false => Error(message = "${top}/${bottom} is not a meter this song can use.")
+        MixTrack name gain pan => Outcomes::carried (trackNamed (song, name), \index => Projects::mixed (song, index, gain, pan))
+        RouteTrack name bus => Outcomes::carried (trackNamed (song, name), \index => Projects::routed (song, index, busCalled bus))
+        MixBus bus gain => Projects::busGain (song, bus, gain)
+        SetParameter name identity key value => parameter (song, name, identity, key, value)
+        AddModule name component after => added (song, name, component, after)
+        RemoveModule name identity => removed (song, name, identity)
+        noted => noteEdit (song, noted)
+
+    // [LIVE-NOTES-EDITS] A change to the note module of the track an edit names.
+    onTrack (song, name, change) = Outcomes::carried (trackNamed (song, name), \index => Outcomes::carried (voiceAt (song, index), \voice => Outcomes::carried (change voice, \next => Projects::replaced (song, index, next))))
+
+    noteEdit (song, edit) = match edit
+        AttachNotes name model prompt target => onTrack (song, name, \voice => NoteEdits::attached (voice, model, prompt, target))
+        DetachNotes name => onTrack (song, name, \voice => NoteEdits::detached voice)
+        SteerNotes name prompt => onTrack (song, name, \voice => NoteEdits::steered (voice, prompt))
+        PickNoteModel name model => onTrack (song, name, \voice => NoteEdits::picked (voice, model))
+        ShapeNotes name steps low high voices => onTrack (song, name, \voice => NoteEdits::shaped (voice, steps, low, high, voices))
+        ControlNotes name controls => onTrack (song, name, \voice => NoteEdits::controlling (voice, controls))
+        SwitchNotes name on => onTrack (song, name, \voice => NoteEdits::switched (voice, on))
+        RecordNotes name take => onTrack (song, name, \voice => NoteEdits::recorded (voice, take))
+        _ => Error(message = "That change is not one a prompt can make.")
+
+    noteWords edit = match edit
+        AttachNotes name _ prompt _ => "${name}: AI notes, \"${prompt}\""
+        DetachNotes name => "${name}: AI notes removed"
+        SteerNotes name prompt => "${name}: AI notes, now \"${prompt}\""
+        PickNoteModel name model => "${name}: AI notes by ${NoteEdits::named model}"
+        ShapeNotes name steps low high voices => "${name}: AI notes, ${steps} places a beat, ${low} to ${high}, ${voices} at once"
+        ControlNotes name controls => "${name}: AI notes turn ${ui::Pick::either (length controls == 0, "no controls", join controls ", ")}"
+        SwitchNotes name on => "${name}: AI notes ${ui::Pick::either (on, "on", "off")}"
+        RecordNotes name take => "${name}: ${length take} played notes recorded"
+        _ => ""
+
+    tidy value = toString (toFloat (floatToInt (value * 100.0 + 0.5) ?: 0) / 100.0)
+
+    (** The change in words, as the box and the project's history show it. *)
+    export describe edit = match edit
+        SetTempo tempo => "Tempo to ${tidy tempo} BPM"
+        SetMeter top bottom => "Meter to ${top}/${bottom}"
+        MixTrack name gain pan => "${name}: gain ${tidy gain}, pan ${tidy pan}"
+        RouteTrack name bus => "${name} into ${bus}"
+        MixBus bus gain => "${bus} bus: gain ${tidy gain}"
+        SetParameter name identity key value => "${name}: module ${identity} ${key} to ${tidy value}"
+        AddModule name component _ => "${name}: added ${component}"
+        RemoveModule name identity => "${name}: removed module ${identity}"
+        noted => noteWords noted

@@ -1,0 +1,51 @@
+// [PROMPT-AGENT-WIRE] How ACP text reaches the agent: one WebSocket, held by a `websocat` child process because Osprey's own
+// client cannot receive. The host runs the process and hands its output back between events, so the socket is never on the
+// audio or the UI thread. Whatever replaces this keeps these five functions.
+namespace synth
+
+import ui::Doc
+import ui::Requests
+
+(** The connection to an ACP agent at a ws:// or wss:// address, one JSON-RPC message per text frame. *)
+module AgentWire
+    // The largest message either way: a whole song goes with each prompt.
+    messageLimit = 8388608
+
+    // How long one read waits before it is asked again.
+    patience = 600000
+
+    handleOf link = "agent:${link.linkSerial}"
+
+    ticket (link, step) = "agent-${step}:${link.linkSerial}"
+
+    loopback address = ui::Lists::any (["ws://127.0.0.1:", "ws://localhost:", "ws://[::1]:"], \prefix => startsWith address prefix)
+
+    (** An address Studio will dial: this machine in the clear, any other only over TLS. *)
+    export allowed address = startsWith address "wss://" || loopback address
+
+    // [PROMPT-AGENT-SECURITY] The token goes to the child in its environment, so it is on no command line.
+    environment link = match link.linkTokenFile
+        "" => []
+        path => match readFile path
+            Error _ => []
+            Success token => [ui::EnvVar(envName = "WEBSOCAT_BASIC_AUTH", envValue = trim token)]
+
+    (** Start the connection. *)
+    export dial link = Requests::ask (ticket (link, "start"), ui::ProcessStart(processCommand = link.linkProgram, processArguments = ["--text", "--exit-on-eof", "-B", "${messageLimit}", link.linkAddress], processEnv = environment link, processHandle = handleOf link))
+
+    (** Send whole lines. *)
+    export say (link, lines) = Requests::ask (ticket (link, "write"), ui::ProcessWrite(writeHandle = handleOf link, writeBytes = lines))
+
+    (** Wait for the agent's next words. *)
+    export listen link = Requests::ask (ticket (link, "read"), ui::ProcessRead(readHandle = handleOf link, readBytesLimit = messageLimit, readDeadline = patience))
+
+    (** Drop the connection. *)
+    export hangUp link = Requests::ask (ticket (link, "stop"), ui::ProcessStop(stopHandle = handleOf link))
+
+    (** The step a completed ticket belongs to: "start", "write", "read", or "" for another connection's. *)
+    export step (link, done) = listGet (filterList (["start", "write", "read"], \name => ticket (link, name) == done)) 0 ?: ""
+
+    (** What a read brought: the text, and whether the connection has closed with the child's last words. *)
+    export heard receipt =
+        doc = Doc::parse receipt
+        { text = Doc::text (doc, "output"), closed = Doc::flag (doc, "exited"), why = trim (Doc::text (doc, "stderr")) }
