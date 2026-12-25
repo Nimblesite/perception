@@ -27,7 +27,9 @@ canary:
 	$(BIN) build src/studio/render --memory=arc --quiet -o target/daw/daw
 	$(if $(filter Windows_NT,$(OS)),,node scripts/make/daw-loop-switch.mjs target/daw/daw src/studio/tracks/elise-motif.json 0 2)
 	$(if $(filter Windows_NT,$(OS)),,bash scripts/make/render-clock.sh target/daw/daw)
+	$(if $(filter Windows_NT,$(OS)),,node scripts/make/live-models.mjs target/daw/daw)
 	$(if $(filter Windows_NT,$(OS)),,python3 src/toolchain/models/midi/test_notes.py)
+	$(if $(filter Windows_NT,$(OS)),,python3 scripts/make/child-talks.py)
 	$(if $(filter Darwin,$(UNAME_S)),OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --smoke)
 	$(if $(CANARY_GOLDENS),$(MAKE) -f $(firstword $(MAKEFILE_LIST)) studio-goldens)
 

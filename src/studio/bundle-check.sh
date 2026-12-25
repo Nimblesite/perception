@@ -32,7 +32,7 @@ moved="$work/Applications/Perception Studio.app"
 mkdir -p "$work/Applications" && ditto "$bundle" "$moved"
 cat > "$moved/Contents/MacOS/ferroui-osprey-native" <<'HOST'
 #!/usr/bin/env bash
-printf '%s\n' "$@" "title=$OSPREY_NATIVE_TITLE" "window=$OSPREY_NATIVE_WINDOW" "appearance=$OSPREY_NATIVE_APPEARANCE"
+printf '%s\n' "$@" "title=$OSPREY_NATIVE_TITLE" "window=$OSPREY_NATIVE_WINDOW" "appearance=$OSPREY_NATIVE_APPEARANCE" "adapters=$PERCEPTION_ADAPTERS"
 HOST
 launcher=$(value CFBundleExecutable)
 # One launch of the copy, from /, with a home of its own; a launch that runs a real host is stopped after 30 s and fails.
@@ -62,7 +62,13 @@ for tool in singer:singing/sing.sh ear:speech/listen.sh; do
     [[ $(after "--${tool%%:*}" "$work/first") == "$moved/Contents/Resources/models/${tool#*:}" && -r "$moved/Contents/Resources/models/${tool#*:}" ]] ||
         fail "--${tool%%:*} is not the bundle's own ${tool#*:}"
 done
-[[ -r "$moved/Contents/Resources/models/events.py" ]] || fail "the singer's events.py is not in the bundle"
+# [SYNTH-ADVANCED-NEURAL-INSTRUMENT] Every sound model of the repository is in the bundle, and the renderer plays one from there.
+grep -qxF "adapters=$moved/Contents/Resources/models" "$work/first" || fail "the app is not told where its sound models are"
+for file in "$repo/src/toolchain/models/"*.{sh,py,json}; do
+    cmp -s "$file" "$moved/Contents/Resources/models/${file##*/}" || fail "the sound models' ${file##*/} is not in the bundle"
+done
+(cd / && PERCEPTION_ADAPTERS="$moved/Contents/Resources/models" "$moved/Contents/MacOS/daw" "$repo/src/studio/test/render-clock.json" "$work/song") > "$work/song.log" ||
+    { cat "$work/song.log"; fail "the bundle's renderer cannot play an AI instrument"; }
 [[ -n $(value NSMicrophoneUsageDescription) ]] || fail "the app does not say why it wants the microphone"
 # Every skin image the machine draws ({{assets}}/skins/...) is in the bundle beside it, and not empty.
 missing=$(grep -o '{{assets}}/[^"]*' "$moved/Contents/Resources/signal_flow.machine.json" | sort -u |

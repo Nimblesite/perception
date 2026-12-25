@@ -10,7 +10,7 @@ Singing is a target of the one prompt box, not a second input. **Sing…** in th
 - three choices show: voice, melody and model.
 - the line starts at the song's start marker.
 
-The model runs as its own process. The window, the render clock and the audio device never wait for it. **Stop** ends it. One line is sung at a time. When it is ready it lands as one edit with one Undo. A line is refused, and the song left alone, when the model fails, when the tempo changed meanwhile or when another song was opened. A song that is already playing plays the new vocal from its next Play.
+The model runs as its own process. The window, the render clock and the audio device never wait for it. **Stop** ends it, also when an agent asked for the line. One line is sung at a time. When it is ready it lands as one edit with one Undo. A line is refused, and the song left alone, when the model fails, when the tempo changed meanwhile or when another song was opened. A song that is already playing plays the new vocal from its next Play.
 
 An agent sings through the `sing` tool, with the same four choices stated: words, melody, voice and model [SINGING-TOOL].
 

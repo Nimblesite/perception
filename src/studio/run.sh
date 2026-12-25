@@ -56,7 +56,8 @@ for part in singing speech; do
     mkdir -p "$app/Contents/Resources/models/$part"
     cp "$repo/src/toolchain/models/$part/"*.{sh,py} "$app/Contents/Resources/models/$part/"
 done
-cp "$repo/src/toolchain/models/events.py" "$app/Contents/Resources/models/"
+# [SYNTH-ADVANCED-NEURAL-INSTRUMENT] The sound models' adapters and manifests, which Studio and the renderer both read.
+cp "$repo/src/toolchain/models/"*.{sh,py,json} "$app/Contents/Resources/models/"
 cp "$repo/src/toolchain/models/singing/requirements.txt" "$app/Contents/Resources/models/singing/"
 plutil -replace NSMicrophoneUsageDescription -string "Perception Studio listens while you talk to its prompt box." "$app/Contents/Info.plist"
 bash "$here/launcher.sh" > "$app/Contents/MacOS/Perception Studio"

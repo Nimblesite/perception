@@ -33,7 +33,7 @@ module ModelTakes
         Outcomes::carried (TrackContexts::event (context(notes = ui::Pick::either (live, [], context.notes))), \about =>
             Outcomes::carried (promptLine (prompt, seed, settings, drums, live), \asked => ok "${about}\n${asked}\n${moveLines (song, moves)}")))
 
-    script (action, take, value) = Shell::quietly (3600, "sh ${Shell::quoted (signalflow::Repository::path "src/toolchain/models/clock.sh")} ${action} ${Shell::quoted take} ${value}")
+    script (action, take, value) = Shell::quietly (3600, "sh ${Shell::quoted (SoundModels::adapter "clock.sh")} ${action} ${Shell::quoted take} ${value}")
 
     made take = intDiv (fileSize "${take}/take.raw" ?: 0) frameBytes
 
@@ -61,8 +61,23 @@ module ModelTakes
 
     started (song, folder, count, index) = Outcomes::carried (Projects::required (song.tracks, index, missing), \voice => modelled (song, folder, count, index, voice))
 
+    stopped (model: ModelTake) =
+        _told = script ("stop", model.take, "")
+        model.track
+
+    (** Stop every model; the tracks they played. A take that is whole stays for the next render. *)
+    export stop models = mapList (models, stopped)
+
+    // Nothing is left running for a song that will not be played.
+    orStopped (models, outcome) = match outcome
+        Success value => ok value
+        Error why =>
+            _stopped = stop models
+            Error(message = why)
+
     (** Start every prompt-driven track's model on its own track context; `count` is the song's length in frames. *)
-    export start (song, folder, count) = Outcomes::carried (SendRenders::collect (ArrangeMath::indices song.tracks, \index => started (song, folder, count, index)), \takes => ok (foldList (takes, [], \(all, one) => listConcat all one)))
+    export start (song, folder, count) = foldList (ArrangeMath::indices song.tracks, ok [], \(outcome, index) => Outcomes::carried (outcome, \models =>
+        Outcomes::carried (orStopped (models, started (song, folder, count, index)), \model => ok (listConcat models model))))
 
     logged (take, why) = "The AI instrument stopped: ${why} ${readFile "${take}/log.txt" ?: ""}"
 
@@ -93,13 +108,16 @@ module ModelTakes
 
     read (take, from, frames) = Outcomes::carried (readFileBytes ("${take}/take.raw", satMul from frameBytes, satMul frames frameBytes), \bytes => sides (bytes, frames))
 
+    // A send hears the same sound at its own level: a left and a right lane each, after the dry pair.
+    sent (lanes, sends) = foldList (sends, lanes, \(all, one) => listConcat all (mapList (lanes, \lane => mapList (lane, \value => ArrangeMath::scaled (value, one.level)))))
+
     // The block sounds as one note already made, so the mixer needs to know nothing about models.
     sounding (from, lanes) = Sounding(cue = Cue(due = from, note = Note(pitch = 60, start = 0.0, length = 0.0, velocity = 1.0)), at = from, driver = RecordedNote, lanes = lanes)
 
     // A note that came due on a track with a note module, as the model hears it: the key down, then up.
     keyLine (note, on, frame) = jsonEncode (JsonObject [JsonMember "event" (JsonString "note"), JsonMember "pitch" (JsonInt note.pitch), JsonMember "velocity" (JsonFloat note.velocity), JsonMember "on" (JsonBool on), JsonMember "frame" (JsonInt frame)]) ?: ""
 
-    keyed (song, cue) = "${keyLine (cue.note, true, cue.due)}\n${keyLine (cue.note, false, satAdd cue.due (floatToInt (ArrangeMath::beatFrames (cue.note.length, song.tempo, toFloat song.sampleRate)) ?: 1))}\n"
+    keyed (song, cue, due) = "${keyLine (cue.note, true, due)}\n${keyLine (cue.note, false, satAdd due (floatToInt (ArrangeMath::beatFrames (cue.note.length, song.tempo, toFloat song.sampleRate)) ?: 1))}\n"
 
     // Lines the model reads before its next frames.
     said (take, lines) = match lines
@@ -129,13 +147,34 @@ module ModelTakes
             true => ok 0
             false => turn (model, dialled was, dialled now, frame)
 
-    (** [SYNTH-ADVANCED-NEURAL-SETTINGS] Tell each model the dials turned since the last block, heard from `frame` on. A
-        take made ahead of the play keeps the sound it has; the new setting is in the next one. *)
-    export turned (models, before, after, frame) = Outcomes::carried (SendRenders::collect (models, \model => turnedOn (model, before, after, frame)), \_ => ok models)
+    // [DAW-TRANSPORT-LOOP] A written track repeats its take each pass. One with a note module hears new notes in every
+    // pass, so its take runs on: `passed` is the frames played before the pass in flight.
+    offset (model, passed) = ui::Pick::either (model.live, passed, 0)
 
-    pressed (song, track, take, until) = match filterList (track.pending, \cue => cue.due < until)
+    (** [SYNTH-ADVANCED-NEURAL-SETTINGS] Tell each model the dials turned since the last block, heard from `frame` of the
+        pass on. A take made ahead of the play keeps the sound it has; the new setting is in the next one. *)
+    export turned (models, before, after, passed, frame) = Outcomes::carried (SendRenders::collect (models, \model => turnedOn (model, before, after, satAdd (offset (model, passed)) frame)), \_ => ok models)
+
+    // The model a track started with plays until the next Play; its dials move meanwhile.
+    held (was, now) = match was
+        PromptInstrument maker _ _ _ _ _ => match now
+            PromptInstrument other _ _ _ _ _ => ui::Pick::either (other == maker, now, was)
+            _ => was
+        _ => match now
+            PromptInstrument _ _ _ _ _ _ => was
+            _ => now
+
+    settledVoice (before, index, voice) = match listGet before.tracks index
+        Error _ => voice
+        Success prior => voice(instrument = held (prior.instrument, voice.instrument))
+
+    (** [SYNTH-ADVANCED-NEURAL-SETTINGS] The changed song as this play can sound it: a track that gains, loses or changes
+        its model keeps the instrument it has, and the new one is heard from the next Play. *)
+    export settled (before, after) = after(tracks = synth::Sequences::mapIndexed (after.tracks, \(index, voice) => settledVoice (before, index, voice)))
+
+    pressed (song, track, take, passed, until) = match filterList (track.pending, \cue => cue.due < until)
         [] => ok 0
-        cues => said (take, join (mapList (cues, \cue => keyed (song, cue))) "")
+        cues => said (take, join (mapList (cues, \cue => keyed (song, cue, satAdd passed cue.due))) "")
 
     heardAt (at, index, track, sound, until) = match at == index
         true => track(sounding = [sound], pending = filterList (track.pending, \cue => cue.due >= until))
@@ -143,16 +182,18 @@ module ModelTakes
 
     replaced (tracks, index, sound, until) = synth::Sequences::mapIndexed (tracks, \(at, track) => heardAt (at, index, track, sound, until))
 
-    joined (playing, model, frames) =
+    joined (playing, model, passed, frames) =
+        begun = offset (model, passed)
         until = satAdd playing.cursor frames
         use track <- Outcomes::carried (Projects::required (playing.tracks, model.track, missing))
-        use _pressed <- Outcomes::carried (pressed (playing.score, track, model.take, until))
-        use _made <- Outcomes::carried (waited (model.take, until))
-        use lanes <- Outcomes::carried (read (model.take, playing.cursor, frames))
-        ok (playing(tracks = replaced (playing.tracks, model.track, sounding (playing.cursor, lanes), until)))
+        use _pressed <- Outcomes::carried (pressed (playing.score, track, model.take, begun, until))
+        use _made <- Outcomes::carried (waited (model.take, satAdd begun until))
+        use lanes <- Outcomes::carried (read (model.take, satAdd begun playing.cursor, frames))
+        ok (playing(tracks = replaced (playing.tracks, model.track, sounding (playing.cursor, sent (lanes, track.sends)), until)))
 
-    (** The project with every model's next `frames` frames in place. It returns only when the slowest has made them. *)
-    export block (models, playing, frames) = foldList (models, ok playing, \(outcome, model) => Outcomes::carried (outcome, \ready => joined (ready, model, frames)))
+    (** The project with every model's next `frames` frames in place, `passed` frames having been played before this pass.
+        It returns only when the slowest has made them. *)
+    export block (models, playing, passed, frames) = foldList (models, ok playing, \(outcome, model) => Outcomes::carried (outcome, \ready => joined (ready, model, passed, frames)))
 
     hundredths value =
         cents = floatToInt (value * 100.0) ?: 0
@@ -183,11 +224,4 @@ module ModelTakes
         foldList (toList (range (0, satAdd (intDiv whole rate) 1)), ok (min whole rate), \(outcome, _) => Outcomes::carried (outcome, \reached => nextSecond (folder, model, whole, rate, satSub began 1000, reached))))
 
     (** Before live playing: a model that keeps up plays live; a slower one has its whole track made first. *)
-    export ahead (models, folder, rate, whole) = Outcomes::carried (SendRenders::collect (filterList (models, \model => model.live == false), \model => aheadOf (folder, model, whole, rate)), \_ => ok models)
-
-    stopped (model: ModelTake) =
-        _told = script ("stop", model.take, "")
-        model.track
-
-    (** Stop every model; the tracks they played. A take that is whole stays for the next render. *)
-    export stop models = mapList (models, stopped)
+    export ahead (models, folder, rate, whole) = orStopped (models, Outcomes::carried (SendRenders::collect (filterList (models, \model => model.live == false), \model => aheadOf (folder, model, whole, rate)), \_ => ok models))

@@ -8,10 +8,10 @@ import ui::Runtime
 (** The prompt box's state and its conversation with the agent. *)
 module PromptDesk
     (** The box before anyone opens it. *)
-    export closed = PromptBox(promptShown = false, promptMode = OnePrompt, promptEarlier = false, promptSetup = false, promptAim = PromptAim(aimKind = ProjectPrompt, aimTrack = ""), promptWords = "", promptSent = "", promptSpoken = false, promptEdits = [], promptLines = [], promptAsks = [], promptMark = -1, promptHeard = "")
+    export closed = PromptBox(promptShown = false, promptMode = OnePrompt, promptEarlier = false, promptSetup = false, promptAim = PromptAim(aimKind = ProjectPrompt, aimTrack = ""), promptWords = "", promptSent = "", promptSong = "", promptSpoken = false, promptEdits = [], promptLines = [], promptAsks = [], promptMark = -1, promptHeard = "")
 
     (** No agent chosen. *)
-    export unlinked = AgentLink(linkPhase = AgentOff, linkAddress = "", linkProgram = "websocat", linkTokenFile = "", linkHeader = "", linkTalk = ChildTalk(talkFolder = "", talkSerial = 0, talkSaid = 0, talkRead = 0, talkSize = 0), linkCarries = false, linkEmbeds = false, linkTools = ChildTalk(talkFolder = "", talkSerial = 0, talkSaid = 0, talkRead = 0, talkSize = 0), linkToolBuffer = "", linkToolReplies = [], linkBuffer = "", linkRpc = 0, linkSession = "", linkAnswers = [], linkOutbox = [])
+    export unlinked = AgentLink(linkPhase = AgentOff, linkAddress = "", linkProgram = "websocat", linkTokenFile = "", linkHeader = "", linkTalk = ChildTalk(talkFolder = "", talkSerial = 0, talkSaid = 0, talkRead = 0, talkSize = 0), linkCarries = false, linkEmbeds = false, linkTools = ChildTalk(talkFolder = "", talkSerial = 0, talkSaid = 0, talkRead = 0, talkSize = 0), linkToolBuffer = "", linkToolLanes = [], linkBuffer = "", linkRpc = 0, linkSession = "", linkAnswers = [], linkOutbox = [])
 
     // Beside the shortcuts, so the choice outlives the window. It names the key's file, never the key.
     settingsFile home = "${home}/.perception-studio/agent.json"
@@ -140,7 +140,7 @@ module PromptDesk
     (** Show the conversation from its start, or its latest lines. *)
     export earlier editor = Runtime::step (boxed (editor, \box => box(promptEarlier = !box.promptEarlier)))
 
-    said (editor, words) = boxed (editor, \box => box(promptWords = "", promptSent = words, promptSpoken = box.promptHeard == words, promptHeard = "", promptEdits = [], promptMark = -1, promptAsks = [], promptLines = listAppend (ui::Pick::either (conversing editor, box.promptLines, [])) (PromptLine(lineKind = YouSaid, lineKey = "you:${editor.agentLink.linkRpc}", lineText = words, lineState = ""))))
+    said (editor, words) = boxed (editor, \box => box(promptWords = "", promptSent = words, promptSong = editor.songPath, promptSpoken = box.promptHeard == words, promptHeard = "", promptEdits = [], promptMark = -1, promptAsks = [], promptLines = listAppend (ui::Pick::either (conversing editor, box.promptLines, [])) (PromptLine(lineKind = YouSaid, lineKey = "you:${editor.agentLink.linkRpc}", lineText = words, lineState = ""))))
 
     // [LIVE-NOTES-CARD] A note model reads the words itself, so AI notes are steered with no agent chosen.
     steered (editor, words) =
@@ -190,7 +190,7 @@ module PromptDesk
 
     told editor =
         words = trim editor.promptBox.promptWords
-        address = editor.agentLink.linkAddress
+        address = trim editor.agentLink.linkAddress
         match words == "" || busy editor
             true => Runtime::step editor
             false => match address == ""
@@ -201,18 +201,25 @@ module PromptDesk
 
     withdrawn (editor, ask) = out (editor, AgentMessages::permitted (ask.askRpc, ""))
 
-    (** Stop the turn: no edit lands after this, and what already landed stays until it is undone. *)
-    export stop editor = match editor.agentLink.linkPhase
+    hushed editor = match SingingDesk::busy editor
+        true => SingingDesk::stopped (singingLine (editor, "Stopped singing.", "failed"))
+        false => Runtime::step editor
+
+    (** Stop the turn and any line being sung: no edit lands after this, and what already landed stays until it is undone.
+        Stopped again before the agent has answered, Studio hangs up. *)
+    export stop editor =
+        quiet = hushed editor
+        step = turnStopped quiet.stepStore
+        step(requests = listConcat quiet.requests step.requests)
+
+    turnStopped editor = match editor.agentLink.linkPhase
         AgentWorking =>
             leaving = out (editor, AgentMessages::cancel editor.agentLink.linkSession)
             dropped = foldList (editor.promptBox.promptAsks, leaving, withdrawn)
             flushed (phased (boxed (dropped, \box => box(promptAsks = [])), AgentStopping), [])
-        AgentStopping => Runtime::step editor
         _ => match turning editor
             true => Runtime::asking (phased (editor, AgentOff), hungUp editor)
-            false => match SingingDesk::busy editor
-                true => SingingDesk::stopped (singingLine (editor, "Stopped singing.", "failed"))
-                false => Runtime::step editor
+            false => Runtime::step editor
 
     (** Answer the permission the agent asked for. *)
     export answered (editor, rpc, option) = match ui::Lists::any (editor.promptBox.promptAsks, \ask => ask.askRpc == rpc)
@@ -232,7 +239,7 @@ module PromptDesk
 
     // [PROMPT-UNDO] A turn's edits share one undo unless something else changed the song in between.
     landed (editor, song) = Outcomes::carried (DawSession::committed (editor, song), \next =>
-        joined = editor.promptBox.promptMark == editor.revision
+        joined = editor.promptBox.promptMark == editor.revision && length editor.past > 0
         revision = satAdd next.revision 1
         shown = next(revision = revision, past = ui::Pick::either (joined, editor.past, next.past), laneTraces = TimelineView::tracesFor next, overview = Header::overview song)
         Success(value = seated (boxed (shown, \box => box(promptMark = revision)))))
@@ -289,9 +296,14 @@ module PromptDesk
         AgentWorking => true
         _ => false
 
-    toolCall (editor, key, params) = match working editor
-        false => { editor = editor, body = AgentMessages::told ("The user stopped this turn. Nothing was changed.", true) }
-        true => called (editor, key, Doc::text (Doc::field (params, "params"), "name"), Doc::field (Doc::field (params, "params"), "arguments"))
+    // Why the turn may not change the song, "" when it may: its words were about the song it began with.
+    barred editor = match working editor
+        false => "The user stopped this turn. Nothing was changed."
+        true => ui::Pick::either (editor.promptBox.promptSong == editor.songPath, "", "The user has opened another song since this prompt. Nothing was changed.")
+
+    toolCall (editor, key, params) = match barred editor
+        "" => called (editor, key, Doc::text (Doc::field (params, "params"), "name"), Doc::field (Doc::field (params, "params"), "arguments"))
+        why => { editor = editor, body = AgentMessages::told (why, true) }
 
     toolReply (editor, key, params) = match Doc::text (params, "method")
         "tools/list" => { editor = editor, body = AgentMessages::listed (PromptTools::all ()) }
@@ -324,22 +336,25 @@ module PromptDesk
         AgentCalled => line.lineState == "in_progress" || line.lineState == "pending"
         _ => false
 
-    replying (editor, line) = relinked (editor, \link => link(linkToolReplies = listAppend link.linkToolReplies line))
+    replying (editor, lane, text) = match ToolDoor::answer (editor.agentLink, lane, text)
+        Error why => failed (editor, "Studio's tools could not answer: ${why}")
+        Success link => relinked (editor, \_ => link)
 
-    knocked (editor, text) =
-        message = Doc::parse text
+    knocked (editor, line) =
+        said = ToolDoor::passed line
+        message = Doc::parse said.text
         rpc = AgentMessages::idOf message
-        match rpc
-            "" => editor
-            _ =>
+        match said.lane == "" || rpc == ""
+            true => editor
+            false =>
                 method = Doc::text (message, "method")
                 reply = match method
-                    "tools/call" => toolCall (editor, running (editor, "door:${editor.agentLink.linkTools.talkSerial}:${rpc}"), message)
+                    "tools/call" => toolCall (editor, running (editor, "door:${said.lane}:${rpc}"), message)
                     "tools/list" => { editor = editor, body = AgentMessages::listed (PromptTools::all ()) }
                     "initialize" => { editor = editor, body = AgentMessages::welcomed (Doc::text (Doc::field (message, "params"), "protocolVersion")) }
                     "ping" => { editor = editor, body = AgentMessages::pinged () }
                     other => { editor = editor, body = AgentMessages::unknown other }
-                replying (reply.editor, AgentMessages::direct (rpc, reply.body))
+                replying (reply.editor, said.lane, AgentMessages::direct (rpc, reply.body))
 
     // Hear what came through the door.
     doorHeard editor =
@@ -349,14 +364,10 @@ module PromptDesk
     // Act on every whole message that has come, and keep the start of the next.
     messaged (editor, parts, kept, each) = foldList (parts.whole, relinked (editor, \_ => kept parts.rest), each)
 
-    // Answer what was asked through the door, and wait for more.
-    doorAnswered editor =
-        link = editor.agentLink
-        match length link.linkToolReplies == 0
-            true => flushed (editor, [ToolDoor::listen link.linkTools])
-            false => match ToolDoor::answer link
-                Error why => Runtime::step (failed (editor, "Studio's tools could not answer: ${why}"))
-                Success next => flushed (relinked (editor, \_ => next), [ToolDoor::listen next.linkTools])
+    // Once what was asked through the door is answered, wait for more.
+    doorAnswered editor = match live editor
+        true => flushed (editor, [ToolDoor::listen editor.agentLink.linkTools])
+        false => Runtime::asking (editor, hungUp editor)
 
     // The agent's words arrive in pieces; pieces in a row are one line.
     spoke (editor, words) =

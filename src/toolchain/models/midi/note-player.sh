@@ -8,7 +8,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 settings=$HOME/.perception/notes/settings
 # shellcheck source=/dev/null
 [ -n "${NOTE_PYTHON:-}" ] || [ ! -r "$settings" ] || . "$settings"
-export NOTES_OSC_PORT NOTES_OSC_TO NOTE_PYTHON MIDI_LLM_GGUF NOTES_CHAT_URL NOTES_CHAT_MODEL NOTES_CHAT_KEY
+# The models end with this process, however it ends.
+NOTE_PLAYER=$$
+export NOTE_PLAYER NOTES_OSC_PORT NOTES_OSC_TO NOTE_PYTHON MIDI_LLM_GGUF NOTES_CHAT_URL NOTES_CHAT_MODEL NOTES_CHAT_KEY
 
 adapter() {
   case $1 in
@@ -30,6 +32,7 @@ if [ -s "$started" ]; then
   done < "$started"
   for plan in "$controls".notes.*; do : > "$plan"; done
 fi
+rm -rf "$folder"/notes.??????/
 : > "$started"
 
 # One model for one track, until its conductor ends it. A model that stopped by itself says why on the card.
@@ -57,18 +60,22 @@ bridge=$!
 echo "$bridge" >> "$started"
 running=" " told=
 trap 'kill "$bridge" 2>/dev/null; for one in $running; do kill "${one#*:}" 2>/dev/null; done; exit' TERM INT
-still=0 clock=
-# The play is over when its clock says so, or has stood still for twenty seconds.
+still=0 clock="" parent=$(ps -o ppid= -p $$)
+# The play is over when its clock says so, or has stood still for twenty seconds. It reads 0 until the song starts, which
+# may take minutes when an instrument is made first: until then the play lasts as long as whoever started it.
 while [ "$still" -lt 40 ]; do
   now=$(cat "$controls.at" 2>/dev/null)
   [ "$now" = -1 ] && break
-  if [ "$now" = "$clock" ]; then still=$((still + 1)); else still=0 clock=$now; fi
+  if [ "$now" = 0 ]; then
+    [ "$(ps -o ppid= -p $$)" = "$parent" ] || break
+  elif [ "$now" = "$clock" ]; then still=$((still + 1)); else still=0 clock=$now; fi
   revision=$(cat "$controls" 2>/dev/null)
   left=" "
   for one in $running; do kill -0 "${one#*:}" 2>/dev/null && left="$left$one "; done
   if [ "$revision" != "$told" ] || [ "$left" != "$running" ]; then
     [ "$revision" = "$told" ] && changed=no || changed=yes
-    running=$left wanted=$("$daw" "$project" "$folder" "$from" "$beats" modules "$controls") && told=$revision
+    running=$left
+    if wanted=$("$daw" "$project" "$folder" "$from" "$beats" modules "$controls"); then told=$revision; else wanted=; fi
     while read -r track id; do
       case "$running" in *" $track:"*) continue ;; esac
       [ -n "$id" ] || continue
