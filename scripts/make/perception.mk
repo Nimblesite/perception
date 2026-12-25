@@ -26,6 +26,7 @@ canary:
 	$(if $(filter Windows_NT,$(OS)),,node scripts/make/daw-loop-switch.mjs target/daw/daw src/studio/tracks/elise-motif.json 0 2)
 	$(if $(filter Windows_NT,$(OS)),,node scripts/make/daw-history-playback.mjs target/daw/daw src/studio/tracks/elise-motif.json 4 untimed)
 	$(if $(filter Windows_NT,$(OS)),,bash scripts/make/render-clock.sh target/daw/daw)
+	$(if $(filter Windows_NT,$(OS)),,python3 src/toolchain/models/midi/test_notes.py)
 	$(if $(filter Darwin,$(UNAME_S)),OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --smoke)
 	$(if $(filter Darwin,$(UNAME_S)),OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --goldens)
 
@@ -82,6 +83,10 @@ daw-models:
 	node scripts/make/osprey-schema.mjs "$(TYPEDIAGRAM_DIST)" src/studio/daw.td src/studio/src/editor_model.ospml synth
 	node scripts/make/osprey-schema.mjs "$(TYPEDIAGRAM_DIST)" src/studio/daw.td src/studio/src/project_codec.ospml daw Arrangement
 	node scripts/make/osprey-schema.mjs "$(TYPEDIAGRAM_DIST)" src/studio/models.td src/studio/src/model_contract.ospml daw
+
+## note-models: Install the models the AI notes module plays: a Python runtime and MIDI-LLM's weights (1 GB). [LIVE-NOTES-MODELS]
+note-models:
+	sh src/toolchain/models/midi/setup.sh
 
 ## synth-vst: Verify isolated VST3 scanning and real instrument/effect processing headlessly.
 synth-vst: _vst_worker_test

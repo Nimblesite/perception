@@ -196,6 +196,15 @@ Spec: [DAW-COMMANDS], [DAW-KEYS], [DAW-ACCESS], [DAW-STORE] in [Perception](../.
 - [ ] Notes play the selected track's patch and record into the timeline at the playhead.
 - [ ] Controller learn, stored in the project.
 
+## AI notes [LIVE-NOTES]
+
+- [x] A note module dragged onto any sound source plays it live from words, a bar at a time, two bars ahead; a late bar repeats the last phrase and says so [LIVE-NOTES-CARD] [LIVE-NOTES-CONDUCTOR].
+- [x] Two models behind one adapter protocol: MIDI-LLM 1B, and any chat model at an OpenAI-style address [LIVE-NOTES-MODELS].
+- [x] Steer, limit, switch, record and undo, by hand, by the prompt box's tools and over OSC [LIVE-NOTES-EDITS] [LIVE-NOTES-RECORD].
+- [ ] Prove that the bars a play sounds tile it with no gap or overlap; today a journey checks it over many tempos, meters and ranges [LIVE-NOTES-CONDUCTOR].
+- [ ] Hear the module through a macOS audio device, with the model on the Mac's graphics chip, and write down its speed there.
+- [ ] A phone or a second app is found and connected from Studio, not from an environment variable [DAW-OSC-PEERS].
+
 ## OSC [DAW-OSC]
 
 - [x] OSC 1.0 packet reader and writer in Osprey with bounds checks, as a package with tests: `@osprey/osc` in `src/osc`, its model generated from `osc.td`; seven journeys read and write the specification's examples byte for byte, carry every type at its edges, cut and change a loaded packet at every byte and hold each limit; the hunt driver `src/osc/hunt/packet` runs in CI [DAW-OSC-PACKET] [CI-HUNT].
@@ -203,7 +212,7 @@ Spec: [DAW-COMMANDS], [DAW-KEYS], [DAW-ACCESS], [DAW-STORE] in [Perception](../.
 - [x] The address router: a checked packet goes to the project addresses or to every module whose prefix it is under; an unknown address is refused [DAW-OSC-MODULE] [DAW-OSC-CHECK]. `OscRoutes` in `src/studio/src/osc_routes.ospml`; journeys play every pitch × velocity, control × value and silence under six prefixes, refuse each malformed message with its reason, route nested and shared prefixes in every order and open bundles in written order; the hunt driver `src/studio/hunt/osc` runs in CI. Project addresses join with the listener.
 - [ ] UDP listener on localhost behind an effect. Blocked upstream: ospreylang v0.34 has no UDP socket; a UDP effect (bind, receive a datagram with its sender, send) is requested from ospreylang.
 - [ ] Live OSC notes: an OSC note-on starts a voice on the module's track at its arrival frame and its note-off ends it; the live stream holds voices open until their note-off, `silence` or the transport stops [DAW-OSC-MODULE].
-- [ ] PENDING_EDITS
+- [x] While the song plays, a bridge process takes the project addresses and the AI notes' prompt and switch on UDP 9000 of this computer, and sends the notes and control moves the module plays to one peer, stamped with the time they sound [DAW-OSC-PEERS]. It goes when the UDP effect lands.
 - [ ] Addresses generated from daw.td; messages go through the same checked edits.
 - [ ] Feedback of playhead, meters and changed values.
 

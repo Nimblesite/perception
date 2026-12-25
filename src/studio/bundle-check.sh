@@ -56,6 +56,8 @@ for tool in renderer:daw vst-worker:osprey-vst-worker; do
     [[ $(after "--${tool%%:*}" "$work/first") == "$moved/Contents/MacOS/${tool#*:}" && -x "$moved/Contents/MacOS/${tool#*:}" ]] ||
         fail "--${tool%%:*} is not the bundle's own ${tool#*:}"
 done
+[[ $(after --note-player "$work/first") == "$moved/Contents/Resources/notes/note-player.sh" && -r "$moved/Contents/Resources/notes/note_model.py" ]] ||
+    fail "--note-player is not the bundle's own"
 # Every skin image the machine draws ({{assets}}/skins/...) is in the bundle beside it, and not empty.
 missing=$(grep -o '{{assets}}/[^"]*' "$moved/Contents/Resources/signal_flow.machine.json" | sort -u |
     while IFS= read -r asset; do [[ -s "$moved/Contents/Resources/${asset#'{{assets}}/'}" ]] || echo "$asset"; done)
