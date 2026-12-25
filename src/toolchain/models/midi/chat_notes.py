@@ -1,4 +1,4 @@
-"""Any chat model as a live note model [LIVE-NOTES-CHAT]: Ollama on this computer, or a hosted service with your own key.
+"""Any chat model as a live note model [LIVE-NOTES-MODELS]: Ollama on this computer, or a hosted service with your own key.
 
 The model is asked for one bar at a time as JSON whose schema already limits every note to the grid, the range and the
 key, so a small model cannot answer with prose or a wrong note. It can also move the instrument's own controls.

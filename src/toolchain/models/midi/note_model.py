@@ -1,4 +1,4 @@
-"""The line protocol every note model speaks [LIVE-NOTES-MODEL]: one JSON event per line, in and out.
+"""The line protocol every note model speaks [LIVE-NOTES-MODELS]: one JSON event per line, in and out.
 
 A model turns the track's context and a prompt into notes, one window of transport time after another. It answers each
 `render` with `note` and `control` events on absolute 48 kHz frames inside that window, then one `done`.

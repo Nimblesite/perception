@@ -1,4 +1,4 @@
-// [LIVE-NOTES-DESK] What pressing, dropping and playing do to the open patch's AI notes module.
+// [LIVE-NOTES-CARD] What pressing, dropping and playing do to the open patch's AI notes module.
 namespace synth
 
 import ui::Runtime
@@ -10,12 +10,17 @@ module NoteDesk
         Error _ => ""
         Success track => track.name
 
+    // The timeline and the overview draw the song as it now is.
+    redrawn (next, message) = next(message = message, laneTraces = TimelineView::tracesFor next, overview = Header::overview next.song, revision = satAdd next.revision 1)
+
     (** Make one edit to the song: saved, one undo, and heard at once by a song that is playing. *)
     export edited (editor, edit) = match DawSession::synced editor
         Error why => Runtime::step (editor(message = why))
         Success ready => match daw::ProjectEdits::apply (ready.song, edit)
             Error why => Runtime::step (ready(message = why))
-            Success song => DawSession::savedTrack (ready(message = daw::ProjectEdits::describe edit), ready.patchTrack, Success(value = song))
+            Success song => match DawSession::committed (ready, song)
+                Error why => Runtime::step (ready(message = why))
+                Success next => Runtime::step (redrawn (next, daw::ProjectEdits::describe edit))
 
     // What a module plays until it is told more.
     opening = "a melody that fits this track"
@@ -47,14 +52,14 @@ module NoteDesk
 
     controls editor = "${DawSession::live editor}/controls"
 
-    (** What the module played this Play, as the clip's own notes. *)
-    export take editor =
-        heard = daw::NotePlans::read (readFile (daw::NotePlans::heardFile (controls editor, editor.patchTrack)) ?: "")
+    (** What track `index`'s module played this Play, as the clip's own notes. *)
+    export take (editor, index) =
+        heard = daw::NotePlans::read (readFile (daw::NotePlans::heardFile (controls editor, index)) ?: "")
         clock = daw::LiveNotes::clock (editor.song, DawSession::rangeStart editor, DawSession::rangeEnd editor - DawSession::rangeStart editor)
         daw::LiveNotes::taken (clock, heard.notes)
 
     (** [LIVE-NOTES-RECORD] Keep what was played as the clip's own notes and switch the module off. *)
-    export recorded editor = edited (editor, daw::RecordNotes(editTrack = trackName editor, editTake = take editor))
+    export recorded editor = edited (editor, daw::RecordNotes(editTrack = trackName editor, editTake = take (editor, editor.patchTrack)))
 
     prompted editor = PromptDesk::open (editor, PromptAim(aimKind = NotesPrompt, aimTrack = trackName editor))
 
@@ -89,9 +94,30 @@ module NoteDesk
         Error why => Runtime::step (editor(message = why))
         Success held => changed (editor, held, name, text)
 
+    // A run of messages is one undo step, as a fader's drag is.
+    messaged (before, arrived) =
+        live = before.noteLive
+        told = before(message = arrived.arrivedWords, noteLive = live(liveSerial = arrived.arrivedSerial))
+        match structuralEquals (before.song, arrived.arrivedSong)
+            true => told
+            false => match DawSession::committed (told, arrived.arrivedSong)
+                Error why => told(message = why)
+                Success next =>
+                    kept = ui::Pick::either (startsWith before.message "OSC ", before.past, next.past)
+                    PromptDesk::seated (redrawn (next(past = kept), arrived.arrivedWords))
+
+    (** [DAW-OSC-PEERS] What other apps sent since the last frame, made into checked edits of the song. *)
+    export received editor =
+        arrived = daw::OscInbox::taken (editor.song, readFile (daw::OscInbox::file (controls editor)) ?: "", editor.noteLive.liveSerial)
+        match arrived.arrivedWords
+            "" => editor
+            _ => messaged (editor, arrived)
+
     (** What the conductor last said, read once a display frame while the song plays. *)
     export refreshed editor = match NoteCards::player editor
-        Error _ => editor(noteLive = NoteCards::idle)
+        Error _ =>
+            resting = NoteCards::idle
+            editor(noteLive = resting(liveSerial = editor.noteLive.liveSerial))
         Success _ =>
             told = ui::Doc::parse (readFile (daw::NotePlans::stateFile (controls editor, editor.patchTrack)) ?: "")
             at = parseInt (trim (readFile (daw::NotePlans::clockFile (controls editor)) ?: "0")) ?: 0
@@ -99,7 +125,7 @@ module NoteDesk
             plan = match daw::NotePlans::newer (body, editor.noteLive.livePlan.version)
                 true => daw::NotePlans::read body
                 false => editor.noteLive.livePlan
-            editor(noteLive = NoteLive(livePhase = phased (ui::Doc::text (told, "state")), liveFault = ui::Doc::text (told, "fault"), liveAhead = ui::Doc::number (told, "ahead"), liveMade = ui::Doc::number (told, "made"), liveLate = ui::Doc::number (told, "late"), liveSpeed = ui::Doc::decimal (told, "speed"), liveAt = max 0 at, livePlan = plan))
+            editor(noteLive = NoteLive(livePhase = phased (ui::Doc::text (told, "state")), liveFault = ui::Doc::text (told, "fault"), liveAhead = ui::Doc::number (told, "ahead"), liveMade = ui::Doc::number (told, "made"), liveLate = ui::Doc::number (told, "late"), liveSpeed = ui::Doc::decimal (told, "speed"), liveAt = max 0 at, liveSerial = editor.noteLive.liveSerial, livePlan = plan))
 
     // Until the model's process speaks it is loading.
     phased said = ui::Pick::either (said == "", "loading", said)

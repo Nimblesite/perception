@@ -1,4 +1,4 @@
-"""MIDI-LLM as a live note model [LIVE-NOTES-MIDI-LLM]: https://github.com/slSeanWU/MIDI-LLM (Llama 3.2 Community License).
+"""MIDI-LLM as a live note model [LIVE-NOTES-MODELS]: https://github.com/slSeanWU/MIDI-LLM (Llama 3.2 Community License).
 
 The model writes music as triplets of onset, duration and instrument-pitch tokens, 10 ms apart. Each token is sampled
 only from the places the track allows: the meter's grid, the key, the range and the number of voices.
@@ -60,8 +60,11 @@ class MidiLlm:
         keep = order[:np.searchsorted(np.cumsum(odds[order]), NUCLEUS) + 1]
         return int(places[self.rng.choice(keep, p=odds[keep] / odds[keep].sum())])
 
-    def feed(self, onset, length, note):
-        self.llm.eval([TEXT + ONSET + onset, TEXT + LENGTH + length, TEXT + PITCH + note])
+    def feed(self, events):
+        """Read events in one pass, which costs a small part of reading them one by one."""
+        if events:
+            self.llm.eval([token for onset, length, note in events
+                           for token in (TEXT + ONSET + onset, TEXT + LENGTH + length, TEXT + PITCH + note)])
 
     def tick(self, frame):
         return round((frame - self.base) / TICK)
@@ -77,15 +80,14 @@ class MidiLlm:
         self.played = [event for event in self.played if event[0] >= self.base]
         self.fresh, self.told = False, self.base
         self.others(context, at)
-        for frame, length, note in self.played:
-            self.feed(self.tick(frame), length, note)
+        self.feed([(self.tick(frame), length, note) for frame, length, note in self.played])
 
     def others(self, context, until):
         """The song's own notes up to `until`, as events of the piano program."""
-        for note in context.notes:
-            frame = round(note["start"] * context.beat)
-            if self.told <= frame < until and self.llm.n_tokens < ROOM - 64:
-                self.feed(self.tick(frame), max(1, min(999, round(note["length"] * context.beat / TICK))), note["pitch"])
+        rows = [(round(note["start"] * context.beat), note) for note in context.notes]
+        room = max(0, (ROOM - 64 - self.llm.n_tokens) // 3)
+        self.feed([(self.tick(frame), max(1, min(999, round(note["length"] * context.beat / TICK))), note["pitch"])
+                   for frame, note in rows if self.told <= frame < until][:room])
         self.told = max(self.told, until)
 
     def pitches(self, context, shape, taken):

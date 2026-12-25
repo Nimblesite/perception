@@ -7,7 +7,7 @@ daw=$1 project=$2 folder=$3 from=$4 beats=$5 controls=$6
 here=$(cd "$(dirname "$0")" && pwd)
 settings=$HOME/.perception/notes/settings
 [ -n "${NOTE_PYTHON:-}" ] || [ ! -r "$settings" ] || . "$settings"
-export NOTE_PYTHON MIDI_LLM_GGUF NOTES_CHAT_URL NOTES_CHAT_MODEL NOTES_CHAT_KEY
+export NOTES_OSC_PORT NOTES_OSC_TO NOTE_PYTHON MIDI_LLM_GGUF NOTES_CHAT_URL NOTES_CHAT_MODEL NOTES_CHAT_KEY
 
 adapter() {
   case $1 in
@@ -38,8 +38,11 @@ conduct() {
   rm -rf "$pipe"
 }
 
+# [DAW-OSC-PEERS] Other apps talk to the play for as long as it lasts.
+"${NOTE_PYTHON:-python3}" "$here/osc_bridge.py" "$controls" 2>/dev/null &
+bridge=$!
 running=" " told=
-trap 'for one in $running; do kill "${one#*:}" 2>/dev/null; done; exit' TERM INT
+trap 'kill "$bridge" 2>/dev/null; for one in $running; do kill "${one#*:}" 2>/dev/null; done; exit' TERM INT
 still=0 clock=
 # The play is over when its clock says so, or has stood still for twenty seconds.
 while [ "$still" -lt 40 ]; do
@@ -62,4 +65,5 @@ EOF
   fi
   sleep 0.5
 done
+kill "$bridge" 2>/dev/null
 wait
