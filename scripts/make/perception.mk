@@ -79,6 +79,7 @@ daw-models:
 	node scripts/make/osprey-schema.mjs "$(TYPEDIAGRAM_DIST)" src/studio/daw.td src/studio/src/daw_model.ospml daw
 	node scripts/make/osprey-schema.mjs "$(TYPEDIAGRAM_DIST)" src/studio/daw.td src/studio/src/editor_model.ospml synth
 	node scripts/make/osprey-schema.mjs "$(TYPEDIAGRAM_DIST)" src/studio/daw.td src/studio/src/project_codec.ospml daw Arrangement
+	node scripts/make/osprey-schema.mjs "$(TYPEDIAGRAM_DIST)" src/studio/models.td src/studio/src/model_contract.ospml daw
 
 ## synth-vst: Verify isolated VST3 scanning and real instrument/effect processing headlessly.
 synth-vst: _vst_worker_test
