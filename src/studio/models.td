@@ -5,7 +5,9 @@ typeDiagram
 type TrackKey { tonic: Int mode: String confidence: Float }
 type ChordSpan { bar: Int root: Int quality: String }
 type ContextNote { pitch: Int velocity: Float start: Float length: Float }
-type TrackContext { title: String tempo: Float meterTop: Int meterBottom: Int sampleRate: Int key: TrackKey chords: List<ChordSpan> notes: List<ContextNote> }
+# The tempo and meter from a beat on. The first span starts at beat 0; a project has one until it can change tempo.
+type TimingSpan { beat: Float tempo: Float meterTop: Int meterBottom: Int }
+type TrackContext { title: String tempo: Float meterTop: Int meterBottom: Int timing: List<TimingSpan> sampleRate: Int key: TrackKey chords: List<ChordSpan> notes: List<ContextNote> }
 # How a model takes one part of the context: "input" is a real model input, "words" is text added to the prompt,
 # "applied" is done to the audio afterwards, "ignored" never reaches it.
 type ContextUse { part: String how: String }
