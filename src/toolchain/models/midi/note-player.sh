@@ -34,7 +34,8 @@ conduct() {
     mkfifo "$pipe/events" "$pipe/orders"
     "${NOTE_PYTHON:-python3}" "$here/$file" < "$pipe/orders" > "$pipe/events" 2> "$pipe/errors" &
     writer=$!
-    "$daw" "$project" "$folder" "$from" "$beats" notes "$track" "$controls" < "$pipe/events" > "$pipe/orders"
+    # Each side opens the orders first: a pipe opens only once both its ends do.
+    "$daw" "$project" "$folder" "$from" "$beats" notes "$track" "$controls" > "$pipe/orders" < "$pipe/events"
     kill "$writer" 2>/dev/null
     wait "$writer" 2>/dev/null
     why=$(tail -n 1 "$pipe/errors" | tr -d '"\\')

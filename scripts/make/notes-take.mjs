@@ -73,7 +73,8 @@ async function play(folder) {
   const last = await Promise.all(tracks.map((track) => readFile(`${controls}.notes.${track}.state`, 'utf8').then(JSON.parse).catch(() => ({}))));
   const fault = await readFile(join(folder, 'fault.txt'), 'utf8').catch(() => '');
   process.kill(-models.pid, 'SIGTERM');
-  if (!frames) throw Error(`Nothing played: ${fault}`);
+  const code = player.exitCode;
+  if (fault || code) throw Error(`The renderer stopped after ${frames} frames (${code}): ${fault}`);
   return { pcm: Buffer.concat(blocks), frames, late, notes, last, states };
 }
 
