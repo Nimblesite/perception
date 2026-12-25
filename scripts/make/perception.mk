@@ -81,6 +81,10 @@ daw-models:
 	node scripts/make/osprey-schema.mjs "$(TYPEDIAGRAM_DIST)" src/studio/daw.td src/studio/src/project_codec.ospml daw Arrangement
 	node scripts/make/osprey-schema.mjs "$(TYPEDIAGRAM_DIST)" src/studio/models.td src/studio/src/model_contract.ospml daw
 
+## note-models: Install the models the AI notes module plays: a Python runtime and MIDI-LLM's weights (1 GB). [LIVE-NOTES-MODELS]
+note-models:
+	sh src/toolchain/models/midi/setup.sh
+
 ## synth-vst: Verify isolated VST3 scanning and real instrument/effect processing headlessly.
 synth-vst: _vst_worker_test
 

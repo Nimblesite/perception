@@ -11,6 +11,9 @@ module Conductor
     // The renderer makes at most this many frames before it reads a plan again, so a plan never changes them.
     guard = 16384
 
+    // A play whose clock stands still this long is over, however it ended.
+    abandonedMilliseconds = 20000
+
     // How long to rest when there is nothing to write.
     restMilliseconds = 60
 
@@ -160,9 +163,17 @@ module Conductor
             Error _ => publish (stage(revision = news.revision, open = false, player = stage.player(enabled = false)))
             Success player => answered (stage(revision = news.revision), player)
 
+    // The renderer ends its clock with -1; one that was killed leaves it standing.
+    timed stage =
+        clock = trim (readFile (NotePlans::clockFile stage.path) ?: "0")
+        now = monotonicMillis ()
+        match clock == stage.clocked
+            false => stage(clocked = clock, moved = now, open = stage.open && clock != NotePlans::over)
+            true => stage(open = stage.open && satSub now stage.moved < abandonedMilliseconds)
+
     running stage = match stage.open
         false => stage
-        true => running (stepped (listening stage))
+        true => running (stepped (timed (listening stage)))
 
     stepped stage = match stage.open
         false => stage
@@ -175,7 +186,7 @@ module Conductor
             print line
             _shape = shaped player
             _prompt = prompted player
-            Success(value = running (publish ({ path = path, track = track, clock = LiveNotes::clock (song, request.from, request.beats), player = player, held = LiveNotes::fresh, version = prior (NotePlans::file (path, track)), revision = 0, fault = "", open = true })))))
+            Success(value = running (publish ({ path = path, track = track, clock = LiveNotes::clock (song, request.from, request.beats), player = player, held = LiveNotes::fresh, version = prior (NotePlans::file (path, track)), revision = 0, fault = "", open = true, clocked = "", moved = monotonicMillis () })))))
 
     // Settings changed since Play opened stand over the project's own.
     current (song, track, path) = match LiveControls::latest (path, 0)
@@ -184,3 +195,14 @@ module Conductor
 
     (** Conduct track `track` of `song` until the module goes, its model changes or the model stops. *)
     export conducted (request, song, track, path) = synth::Outcomes::carried (current (song, track, path), \player => started (song, request, track, path, player))
+
+    moduled (song, index) = match playerOf (song, index)
+        Error _ => []
+        Success player => ["${index} ${player.model}"]
+
+    (** Every track with a note module and the model it asks for, one to a line, as the play now stands. *)
+    export modules (song, path) =
+        now = match LiveControls::latest (path, 0)
+            Error _ => song
+            Success news => news.song
+        join (foldList (ArrangeMath::indices now.tracks, [], \(rows, index) => listConcat rows (moduled (now, index)))) "\n"

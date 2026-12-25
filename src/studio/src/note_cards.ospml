@@ -1,0 +1,207 @@
+// [LIVE-NOTES-CARD] The AI notes module on the patch canvas: its card, its cable to the sound source it plays, and the drop.
+namespace synth
+
+import ui::Scenes
+
+(** The module is a track's, so it is no node of the audio graph: it snaps to the sound source it was dropped on and
+    moves with it. Painting, pressing and the screen reader's controls share one set of places. *)
+module NoteCards
+    (** The library's key for the module. *)
+    export kind = "ai-notes"
+
+    (** The card's own number on the canvas, past every patch module's. *)
+    export identity = 1000000
+
+    (** Nothing playing. *)
+    export idle = NoteLive(livePhase = "", liveFault = "", liveAhead = 0, liveMade = 0, liveLate = 0, liveSpeed = 0.0, liveAt = 0, livePlan = daw::NotePlan(version = 0, notes = [], moves = []))
+
+    (** The open patch's note module. *)
+    export player editor = Outcomes::carried (daw::Projects::required (editor.song.tracks, editor.patchTrack, "Open a track's patch first."), \track => daw::NoteEdits::player track)
+
+    (** Whether a module makes sound of its own, and so has notes to be played. *)
+    export sounding n = match n.processor
+        Oscillator => true
+        TableOscillator _ => true
+        Additive => true
+        PhaseOperator => true
+        Exciter _ => true
+        SamplePlayer _ => true
+        Granular _ _ _ => true
+        Bowed _ => true
+        Waveguide _ => true
+        Modal => true
+        External _ _ => true
+        _ => false
+
+    (** The patch's sound sources. *)
+    export sources editor = filterList (editor.graph.nodes, sounding)
+
+    // Beside the source where there is room: left, above, below, then further down.
+    candidates at = listConcat [{ x = at.layoutX - 330.0, y = at.layoutY }, { x = at.layoutX, y = at.layoutY - 215.0 }] (mapList (toList (range (1, 24)), \row => { x = at.layoutX, y = at.layoutY + 215.0 * toFloat row }))
+
+    clear (editor, spot) = spot.x >= 160.0 && spot.y >= 160.0 && !ui::Lists::any (editor.graph.nodes, \n =>
+        other = EditorLayout::stored (editor, n.identity)
+        CanvasGeometry::collides (spot.x, spot.y, other.layoutX, other.layoutY))
+
+    // The source the module names, or the first one when that module has gone.
+    targeted (editor, player) = match ui::Lists::find (editor.graph.nodes, \n => n.identity == player.target)
+        Success n => [n]
+        Error _ => synth::Sequences::take (sources editor, 1)
+
+    (** Where the card is, before any pan, and the source it plays: nothing for a track without the module. *)
+    export placed editor = match player editor
+        Error _ => []
+        Success held => mapList (targeted (editor, held), \n =>
+            at = EditorLayout::stored (editor, n.identity)
+            spot = ui::Lists::find (candidates at, \c => clear (editor, c)) ?: { x = at.layoutX - 330.0, y = at.layoutY }
+            { player = held, source = n.identity, x = spot.x, y = spot.y })
+
+    // The card as it is drawn now.
+    here editor = mapList (placed editor, \card => card(x = card.x - editor.panX, y = card.y - editor.panY))
+
+    solid (colour, alpha) = ui::Solid(tint = Scenes::hex (colour, alpha))
+
+    stroke width = ui::Line(width = width, dashes = [], bevel = false)
+
+    // The design system's coral, teal and violet.
+    coral = 16745538
+
+    teal = 5233363
+
+    violet = 9076680
+
+    ink (colour) = Scenes::rgb (intDiv colour 65536, (intDiv colour 256) % 256, colour % 256)
+
+    playing editor = editor.noteLive.livePhase != ""
+
+    bars count = ui::Pick::either (count == 1, "1 bar", "${count} bars")
+
+    (** What the module is doing, in words, and the colour that goes with it. *)
+    export status (editor, held) =
+        live = editor.noteLive
+        match held.enabled
+            false => { words = "Off. The clip plays.", colour = violet }
+            true => match live.livePhase
+                "" => { words = "Ready. Press Play.", colour = violet }
+                "loading" => { words = "Loading ${daw::NoteEdits::named held.model}…", colour = violet }
+                "warming" => { words = "Writing the first phrase…", colour = violet }
+                "holding" => { words = "Model is late: repeating the last phrase", colour = 16764277 }
+                "fault" => { words = ui::Pick::either (live.liveFault == "", "The model stopped.", live.liveFault), colour = 16742546 }
+                _ => { words = "Playing, ${bars live.liveAhead} ahead", colour = teal }
+
+    // Every place on the card that does something, about its centre.
+    spots held = [{ name = "power", label = ui::Pick::either (held.enabled, "Turn AI notes off", "Turn AI notes on"), dx = 112.0, dy = -64.0, wide = 44.0, tall = 24.0 }, { name = "prompt", label = "Prompt: ${held.prompt}", dx = 0.0, dy = -28.0, wide = 260.0, tall = 26.0 }, { name = "record", label = "Record AI notes to the clip", dx = 84.0, dy = 71.0, wide = 62.0, tall = 22.0 }, { name = "remove", label = "Remove AI notes", dx = 130.0, dy = 71.0, wide = 22.0, tall = 22.0 }]
+
+    (** What a press at a canvas point does: a control's name, "card" on the card itself, or "" off it. *)
+    export pressed (editor, px, py) = match here editor
+        [card] => match ui::Lists::find (spots card.player, \s => EditorView::inside (px, py, card.x + s.dx, card.y + s.dy, s.wide / 2.0, s.tall / 2.0))
+            Success s => s.name
+            Error _ => ui::Pick::either (EditorView::inside (px, py, card.x, card.y, 146.0, 87.0), "card", "")
+        _ => ""
+
+    (** The card's controls for a screen reader, a test or an agent, with what the module is doing. *)
+    export access editor = match here editor
+        [card] => listConcat [EditorView::accessible ("AI notes: ${(status (editor, card.player)).words}", card.x - 128.0, card.y - 76.0, 180.0, 24.0, editor.selected == identity)] (mapList (spots card.player, \s => EditorView::accessible (s.label, card.x + s.dx - s.wide / 2.0, card.y + s.dy - s.tall / 2.0, s.wide, s.tall, false)))
+        _ => []
+
+    // The plan as a piano roll: a bar behind the playhead and three ahead, notes the model repeats drawn hollow.
+    behind = 1.0
+
+    shown = 4.0
+
+    noteMark (card, left, wide, barFrames, at, note) =
+        from = FitMath::clip (left + wide * (floatDiv (toFloat (satSub note.due at), barFrames) + behind) / shown, left, left + wide)
+        until = FitMath::clip (left + wide * (floatDiv (toFloat (satSub (satAdd note.due note.frames) at), barFrames) + behind) / shown, left, left + wide)
+        reach = toFloat (max 1 (satSub card.player.high card.player.low))
+        y = card.y + 40.0 - 42.0 * floatDiv (toFloat (satSub note.pitch card.player.low), reach)
+        sounded = note.due <= at && satAdd note.due note.frames > at
+        match until - from > 0.5
+            false => []
+            true => match note.held
+                true => [EditorView::rounded (from, y - 2.5, max 3.0 (until - from - 1.0), 5.0, 2.0, stroke 1.2, solid (coral, 0.7), 6)]
+                false => [EditorView::rounded (from, y - 2.5, max 3.0 (until - from - 1.0), 5.0, 2.0, ui::Fill, solid (ui::Pick::either (sounded, 16777215, coral), ui::Pick::either (note.due < at && !sounded, 0.35, 1.0)), 6)]
+
+    roll (editor, card) =
+        left = card.x - 126.0
+        wide = 252.0
+        barFrames = max 1.0 (floatDiv (daw::Arrangements::beatsPerBar editor.song * 60.0 * 48000.0, editor.song.tempo))
+        live = editor.noteLive
+        lines = mapList ([1.0, 2.0, 3.0], \bar => Scenes::rect (left + wide * bar / shown, card.y + 19.0, 1.0, 52.0, 0.0, Scenes::rgb (45, 38, 74), 4))
+        head = Scenes::rect (left + wide * behind / shown, card.y + 19.0, 1.5, 52.0, 0.0, Scenes::rgb (255, 255, 255), 7)
+        ui::Lists::flatten [lines, [head], ui::Lists::flatten (mapList (live.livePlan.notes, \note => noteMark (card, left, wide, barFrames, live.liveAt, note)))]
+
+    // A spark: the mark of everything a model makes.
+    spark (x, y, r, colour, depth) = Scenes::path ([ui::MoveTo(toX = x, toY = y - r), ui::CurveTo(toX = x + r, toY = y, ctrlX = x + r * 0.15, ctrlY = y - r * 0.15), ui::CurveTo(toX = x, toY = y + r, ctrlX = x + r * 0.15, ctrlY = y + r * 0.15), ui::CurveTo(toX = x - r, toY = y, ctrlX = x - r * 0.15, ctrlY = y + r * 0.15), ui::CurveTo(toX = x, toY = y - r, ctrlX = x - r * 0.15, ctrlY = y - r * 0.15), ui::Close], ui::Fill, solid (colour, 1.0), depth)
+
+    power (x, y, on) = [EditorView::rounded (x - 17.0, y - 9.0, 34.0, 18.0, 9.0, ui::Fill, solid (ui::Pick::either (on, coral, 3944028), 1.0), 5), Scenes::disc (ui::Pick::either (on, x + 8.0, x - 8.0), y, 6.5, Scenes::rgb (255, 255, 255), 6)]
+
+    border (chosen, left, top, lit) = match chosen
+        true => [EditorView::rounded (left, top, 292.0, 174.0, 10.0, stroke 8.0, solid (coral, 0.22), 3), EditorView::rounded (left, top, 292.0, 174.0, 10.0, stroke 2.0, solid (coral, 1.0), 3)]
+        false => [EditorView::rounded (left, top, 292.0, 174.0, 10.0, stroke 1.5, solid (ui::Pick::either (lit, coral, 5588590), ui::Pick::either (lit, 0.75, 1.0)), 3)]
+
+    drawn (editor, card) =
+        left = card.x - 146.0
+        top = card.y - 87.0
+        doing = status (editor, card.player)
+        paint = ui::Linear(angle = 90.0, from = Scenes::hex (2759757, 1.0), fromAt = 0.0, to = Scenes::hex (1314336, 1.0), toAt = 1.0, oklab = false)
+        frame = [EditorView::rounded (left, top, 292.0, 174.0, 10.0, ui::Fill, paint, 2), EditorView::rounded (left + 14.0, top + 46.0, 264.0, 26.0, 6.0, ui::Fill, solid (986143, 0.9), 3), EditorView::rounded (left + 14.0, top + 78.0, 264.0, 58.0, 6.0, ui::Fill, solid (986143, 1.0), 3), EditorView::rounded (left + 14.0, top + 78.0, 264.0, 58.0, 6.0, stroke 1.0, solid (2958922, 1.0), 4)]
+        words = [spark (left + 26.0, top + 23.0, 9.0, coral, 5), Scenes::lettering ("AI notes", left + 44.0, top + 15.0, 15.0, TimelineView::ink (), 0, 600.0, 4), Scenes::lettering (daw::NoteEdits::named card.player.model, left + 112.0, top + 18.0, 11.0, Scenes::rgb (170, 160, 206), 0, 500.0, 4), Scenes::lettering (TimelineView::abbreviate ("“${card.player.prompt}”", 38), left + 24.0, top + 52.0, 12.0, Scenes::rgb (255, 214, 190), 0, 500.0, 5)]
+        foot = [Scenes::disc (left + 22.0, top + 158.0, 3.5, ink doing.colour, 5), Scenes::lettering (TimelineView::abbreviate (doing.words, 27), left + 32.0, top + 151.0, 11.0, Scenes::rgb (200, 194, 228), 0, 500.0, 5), EditorView::rounded (card.x + 53.0, card.y + 60.0, 62.0, 22.0, 6.0, ui::Fill, solid (3944028, 1.0), 4), Scenes::disc (card.x + 65.0, card.y + 71.0, 4.0, Scenes::rgb (255, 120, 146), 5), Scenes::lettering ("Record", card.x + 73.0, card.y + 64.0, 10.0, Scenes::rgb (240, 236, 255), 0, 600.0, 5), Scenes::lettering ("×", card.x + 130.0, card.y + 60.0, 17.0, Scenes::rgb (200, 194, 228), 1, 500.0, 5)]
+        ui::Lists::flatten [frame, border (editor.selected == identity, left, top, card.player.enabled && playing editor), words, power (card.x + 112.0, top + 23.0, card.player.enabled), roll (editor, card), foot]
+
+    // The cable that carries the notes: into the source's near side, dashed as every control cable is.
+    link (editor, card) =
+        at = EditorLayout::position (editor, card.source)
+        colour = ui::Pick::either (card.player.enabled, ink coral, Scenes::rgb (90, 76, 146))
+        match card.x < at.layoutX - 10.0
+            true => listConcat [CableCanvas::curve (card.x + 146.0, card.y, at.layoutX - 146.0, at.layoutY, colour, 3.0, true, 1)] (listConcat (CableCanvas::jack (card.x + 146.0, card.y, 7.0, Control, 8)) (CableCanvas::jack (at.layoutX - 146.0, at.layoutY, 7.0, Control, 30000)))
+            false =>
+                down = ui::Pick::either (card.y > at.layoutY, 1.0, -1.0)
+                from = card.y - 87.0 * down
+                to = at.layoutY + 87.0 * down
+                listConcat [CableCanvas::wirePath ([ui::MoveTo(toX = card.x, toY = from), ui::LineTo(toX = at.layoutX, toY = to)], colour, 3.0, true, 1)] (listConcat (CableCanvas::jack (card.x, from, 7.0, Control, 8)) (CableCanvas::jack (at.layoutX, to, 7.0, Control, 30000)))
+
+    (** The card and its cable, in canvas units. *)
+    export shapes editor = ui::Lists::flatten (mapList (here editor, \card => listConcat (link (editor, card)) (mapList (drawn (editor, card), \item => Header::placedShape (item, 0.0, 0.0, 50)))))
+
+    (** Whether the module is in hand, on its way from the library to a sound source. *)
+    export held editor = editor.paletteDrag == kind
+
+    // How near a source's card a drop still snaps to it.
+    reach = 60.0
+
+    (** The sound source a drop at a canvas point snaps to. *)
+    export under (editor, px, py) = ui::Lists::find (sources editor, \n =>
+        at = EditorLayout::position (editor, n.identity)
+        EditorView::inside (px, py, at.layoutX, at.layoutY, 146.0 + reach, 87.0 + reach))
+
+    ring (editor, chosen, n) =
+        at = EditorLayout::position (editor, n.identity)
+        near = n.identity == chosen
+        glow = EditorView::rounded (at.layoutX - 152.0, at.layoutY - 93.0, 304.0, 186.0, 14.0, stroke (ui::Pick::either (near, 10.0, 6.0)), solid (coral, ui::Pick::either (near, 0.35, 0.12)), 39000)
+        edge = EditorView::rounded (at.layoutX - 152.0, at.layoutY - 93.0, 304.0, 186.0, 14.0, stroke (ui::Pick::either (near, 3.0, 1.5)), solid (coral, ui::Pick::either (near, 1.0, 0.6)), 39001)
+        match near
+            false => [glow, edge]
+            true => [glow, edge, EditorView::rounded (at.layoutX - 74.0, at.layoutY - 116.0, 148.0, 28.0, 14.0, ui::Fill, solid (coral, 1.0), 39002), Scenes::lettering ("Drop to play this", at.layoutX, at.layoutY - 109.0, 13.0, Scenes::rgb (32, 22, 48), 1, 600.0, 39003)]
+
+    (** While the module is in hand: every sound source that can take it, the nearest one lit. In canvas units. *)
+    export targets editor = match held editor
+        false => []
+        true =>
+            chosen = match under (editor, CanvasView::canvasX (editor, editor.wireX), CanvasView::canvasY (editor, editor.wireY))
+                Success n => n.identity
+                Error _ => -1
+            ui::Lists::flatten (mapList (sources editor, \n => ring (editor, chosen, n)))
+
+    (** The module in hand, following the pointer, in screen points. *)
+    export ghost editor = match held editor && editor.wireX > 0.0
+        false => []
+        true =>
+            x = editor.wireX
+            y = editor.wireY
+            [EditorView::rounded (x - 80.0, y - 22.0, 160.0, 44.0, 10.0, ui::Fill, solid (2759757, 0.95), 60000), EditorView::rounded (x - 80.0, y - 22.0, 160.0, 44.0, 10.0, stroke 2.0, solid (coral, 1.0), 60001), spark (x - 58.0, y, 9.0, coral, 60002), Scenes::lettering ("AI notes", x - 40.0, y - 9.0, 15.0, TimelineView::ink (), 0, 600.0, 60002)]
+
+    stampNote editor = "${editor.noteLive.livePhase}${editor.noteLive.liveAhead}:${editor.noteLive.liveAt}:${editor.noteLive.livePlan.version}:${editor.noteLive.liveFault}"
+
+    (** What makes the card redraw besides the song. *)
+    export stamp editor = stampNote editor

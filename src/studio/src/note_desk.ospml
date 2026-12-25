@@ -1,0 +1,125 @@
+// [LIVE-NOTES-DESK] What pressing, dropping and playing do to the open patch's AI notes module.
+namespace synth
+
+import ui::Runtime
+import ui::Ui
+
+(** Every change is one of the project's typed edits, saved and undone like any other. *)
+module NoteDesk
+    trackName editor = match listGet editor.song.tracks editor.patchTrack
+        Error _ => ""
+        Success track => track.name
+
+    (** Make one edit to the song: saved, one undo, and heard at once by a song that is playing. *)
+    export edited (editor, edit) = match DawSession::synced editor
+        Error why => Runtime::step (editor(message = why))
+        Success ready => match daw::ProjectEdits::apply (ready.song, edit)
+            Error why => Runtime::step (ready(message = why))
+            Success song => DawSession::savedTrack (ready(message = daw::ProjectEdits::describe edit), ready.patchTrack, Success(value = song))
+
+    // What a module plays until it is told more.
+    opening = "a melody that fits this track"
+
+    (** Put the module on sound source `target` of the open patch, playing at once. *)
+    export attached (editor, target) = match editor.songPath == "" || editor.patchTrack < 0
+        true => Runtime::step (editor(message = "Open a song first: AI notes play one of its tracks."))
+        false =>
+            model = (listGet daw::NoteEdits::models 0 ?: { id = "", name = "" }).id
+            edited (editor(paletteShown = false, selected = NoteCards::identity), daw::AttachNotes(editTrack = trackName editor, editNoteModel = model, editPrompt = opening, editTarget = target))
+
+    // A click in the library puts the module on the chosen source, or the first.
+    clicked editor = match NoteCards::sources editor
+        [] => Runtime::step (editor(message = "This patch has no sound source for AI notes to play."))
+        [first, ..._] =>
+            chosen = ui::Lists::find (NoteCards::sources editor, \n => n.identity == editor.selected) ?: first
+            attached (editor, chosen.identity)
+
+    (** The module in hand moves with the pointer; letting go over a sound source snaps it there. *)
+    export dragged (editor, x, y, down) = match down
+        true => Runtime::step (editor(wireX = x, wireY = y))
+        false =>
+            released = editor(paletteDrag = "", wireX = 0.0, wireY = 0.0)
+            match EditorView::paletteAt (editor, x, y)
+                true => clicked released
+                false => match NoteCards::under (editor, CanvasView::canvasX (editor, x), CanvasView::canvasY (editor, y))
+                    Success n => attached (released, n.identity)
+                    Error _ => Runtime::step (released(message = "Drop AI notes on a sound source: a module that makes sound of its own."))
+
+    controls editor = "${DawSession::live editor}/controls"
+
+    (** What the module played this Play, as the clip's own notes. *)
+    export take editor =
+        heard = daw::NotePlans::read (readFile (daw::NotePlans::heardFile (controls editor, editor.patchTrack)) ?: "")
+        clock = daw::LiveNotes::clock (editor.song, DawSession::rangeStart editor, DawSession::rangeEnd editor - DawSession::rangeStart editor)
+        daw::LiveNotes::taken (clock, heard.notes)
+
+    (** [LIVE-NOTES-RECORD] Keep what was played as the clip's own notes and switch the module off. *)
+    export recorded editor = edited (editor, daw::RecordNotes(editTrack = trackName editor, editTake = take editor))
+
+    prompted editor = PromptDesk::open (editor, PromptAim(aimKind = NotesPrompt, aimTrack = trackName editor))
+
+    (** One of the card's or the panel's controls, by name. *)
+    export tapped (editor, name) = match name
+        "power" => match NoteCards::player editor
+            Error why => Runtime::step (editor(message = why))
+            Success held => edited (editor, daw::SwitchNotes(editTrack = trackName editor, editOn = !held.enabled))
+        "prompt" => prompted editor
+        "record" => recorded editor
+        "remove" => edited (editor(selected = -1), daw::DetachNotes(editTrack = trackName editor))
+        _ => Runtime::step (editor(selected = NoteCards::identity, selectedCable = -1))
+
+    whole text = parseInt (trim text) ?: -1
+
+    turned (held, name) = match listContains held.controls name
+        true => filterList (held.controls, \c => c != name)
+        false => listAppend held.controls name
+
+    shaped (editor, held) = edited (editor, daw::ShapeNotes(editTrack = trackName editor, editSteps = held.steps, editLow = held.low, editHigh = held.high, editVoices = held.voices))
+
+    changed (editor, held, name, text) = match name
+        "model" => edited (editor, daw::PickNoteModel(editTrack = trackName editor, editNoteModel = text))
+        "steps" => shaped (editor, held(steps = whole text))
+        "low" => shaped (editor, held(low = whole text))
+        "high" => shaped (editor, held(high = whole text))
+        "voices" => shaped (editor, held(voices = whole text))
+        _ => edited (editor, daw::ControlNotes(editTrack = trackName editor, editControls = turned (held, name)))
+
+    (** A field of the module's panel set to `text`; any other name is one of the instrument's controls, let go or taken up. *)
+    export typed (editor, name, text) = match NoteCards::player editor
+        Error why => Runtime::step (editor(message = why))
+        Success held => changed (editor, held, name, text)
+
+    (** What the conductor last said, read once a display frame while the song plays. *)
+    export refreshed editor = match NoteCards::player editor
+        Error _ => editor(noteLive = NoteCards::idle)
+        Success _ =>
+            told = ui::Doc::parse (readFile (daw::NotePlans::stateFile (controls editor, editor.patchTrack)) ?: "")
+            at = parseInt (trim (readFile (daw::NotePlans::clockFile (controls editor)) ?: "0")) ?: 0
+            body = readFile (daw::NotePlans::file (controls editor, editor.patchTrack)) ?: ""
+            plan = match daw::NotePlans::newer (body, editor.noteLive.livePlan.version)
+                true => daw::NotePlans::read body
+                false => editor.noteLive.livePlan
+            editor(noteLive = NoteLive(livePhase = phased (ui::Doc::text (told, "state")), liveFault = ui::Doc::text (told, "fault"), liveAhead = ui::Doc::number (told, "ahead"), liveMade = ui::Doc::number (told, "made"), liveLate = ui::Doc::number (told, "late"), liveSpeed = ui::Doc::decimal (told, "speed"), liveAt = max 0 at, livePlan = plan))
+
+    // Until the model's process speaks it is loading.
+    phased said = ui::Pick::either (said == "", "loading", said)
+
+    pick (name, title, options, key) = Ui::picker (title, options, key, NoteField(noteField = name))
+
+    number (name, title, value, prompt) = ui::Field(label = title, value = "${value}", prompt = prompt, secure = false, multiline = false, commit = ui::OnSubmit, bind = NoteField(noteField = name))
+
+    density () = [Ui::choice ("1", "One a beat"), Ui::choice ("2", "Eighths"), Ui::choice ("3", "Triplets"), Ui::choice ("4", "Sixteenths"), Ui::choice ("8", "Thirty-seconds")]
+
+    numberWord () = [Ui::choice ("1", "One note"), Ui::choice ("2", "Two notes"), Ui::choice ("3", "Three notes"), Ui::choice ("4", "Four notes")]
+
+    // Six controls are enough for a model to turn well; the instrument's own order puts the ones reached for first.
+    offered editor = Sequences::take (Instruments::controls (Instruments::stored (editor.song, editor.patchTrack), editor.graph), 6)
+
+    moving (editor, held) = mapList (offered editor, \control =>
+        name = Instruments::slug control.macro.name
+        Ui::toggle (control.macro.name, listContains held.controls name, NoteField(noteField = name)))
+
+    speed live = ui::Pick::either (live.liveSpeed > 0.0, "${floatDiv (floor (live.liveSpeed * 10.0), 10.0)}× real time, ${live.liveLate} of ${live.liveMade} bars late", "")
+
+    (** The module's panel beside the canvas. *)
+    export panel (editor, held) = ui::Lists::flatten [[Ui::styled ("“${held.prompt}”", ui::Body, ui::Accent), Ui::row [Ui::button ("Change prompt…", "", NoteTap(noteTap = "prompt")), Ui::button (ui::Pick::either (held.enabled, "Turn off", "Turn on"), "", NoteTap(noteTap = "power"))], Ui::caption (NoteCards::status (editor, held)).words, Ui::caption (speed editor.noteLive)], [pick ("model", "Model", mapList (daw::NoteEdits::models, \m => Ui::choice (m.id, m.name)), held.model), pick ("steps", "Shortest note", density (), "${held.steps}"), pick ("voices", "At once", numberWord (), "${held.voices}"), number ("low", "Lowest note", held.low, "0 to 127"), number ("high", "Highest note", held.high, "0 to 127")], [Ui::section ("Let the model turn", "", moving (editor, held))], [Ui::row [Ui::button ("Record to clip", "", NoteTap(noteTap = "record")), Ui::button ("Remove", "", NoteTap(noteTap = "remove"))]]]

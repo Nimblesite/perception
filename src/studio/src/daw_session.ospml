@@ -84,7 +84,7 @@ module DawSession
 
     // Implements [DAW-TRANSPORT-LIVE]. One folder beside the song holds the snapshot being played, the
     // device's last receipt and the renderer's refusal, if any.
-    live editor = "${folder editor}/live"
+    export live editor = "${folder editor}/live"
 
     // Implements [DAW-RENDER]. The whole song renders into its own folder.
     whole editor = "${folder editor}/song"
@@ -205,13 +205,27 @@ module DawSession
         Error why => couldNot (editor, "open live controls", why)
         Success _ => streaming editor
 
+    // [LIVE-NOTES-CONDUCTOR] What an earlier play left would be played again, so each Play starts with none.
+    unplanned editor = foldList (daw::ArrangeMath::indices editor.song.tracks, writeFile (daw::NotePlans::clockFile (controls editor)) "0\n", \(_, index) =>
+        _plan = writeFile (daw::NotePlans::file (controls editor, index)) ""
+        _heard = writeFile (daw::NotePlans::heardFile (controls editor, index)) ""
+        writeFile (daw::NotePlans::stateFile (controls editor, index)) "")
+
+    notesTicket = "daw-notes:"
+
+    // The note models run beside the player, for as long as it plays.
+    noteRuns editor = match editor.noteRunner == ""
+        true => []
+        false => [Requests::ask (notesTicket, ui::Run(executable = "/bin/sh", arguments = [editor.noteRunner, editor.renderer, snapshot (live editor), live editor, "${rangeStart editor}", "${rangeEnd editor - rangeStart editor}", controls editor], timeout = 7200000, outputLimit = 4096, plist = false, runSlice = ""))]
+
     streaming editor =
         place = live editor
+        _plans = unplanned editor
         ticket = "${liveTicket}${place}"
         _cleared = writeFile (fault place) ""
         _levels = writeFile (levels place) ""
         _loop = daw::Loops::opened (controls editor, editor.looping)
-        Runtime::asking (editor(meters = daw::Meters::rewound editor.meters, songTicket = ticket, playBeat = rangeStart editor, playClock = 0.0, message = "${ui::Pick::either (editor.looping, "Looping", "Playing")} ${span editor} of ${editor.song.title}."), [Requests::ask (ticket, ui::Run(executable = "/bin/sh", arguments = ["-c", pipeline, editor.workerPath, editor.renderer, snapshot place, place, "${rangeStart editor}", "${rangeEnd editor - rangeStart editor}", ui::Pick::either (editor.looping, "loop", "live")], timeout = 7200000, outputLimit = 4096, plist = false, runSlice = "")), clock true])
+        Runtime::asking (editor(meters = daw::Meters::rewound editor.meters, songTicket = ticket, playBeat = rangeStart editor, playClock = 0.0, message = "${ui::Pick::either (editor.looping, "Looping", "Playing")} ${span editor} of ${editor.song.title}."), listConcat (noteRuns editor) [Requests::ask (ticket, ui::Run(executable = "/bin/sh", arguments = ["-c", pipeline, editor.workerPath, editor.renderer, snapshot place, place, "${rangeStart editor}", "${rangeEnd editor - rangeStart editor}", ui::Pick::either (editor.looping, "loop", "live")], timeout = 7200000, outputLimit = 4096, plist = false, runSlice = "")), clock true])
 
     rendering editor =
         ticket = "${renderTicket}${whole editor}"
@@ -240,7 +254,7 @@ module DawSession
         to the beat the device has sounded, the lanes keep it in view, and the meters show the renderer's levels. *)
     export framed (editor, elapsed) = match startsWith editor.songTicket liveTicket
         false => Runtime::step editor
-        true => Runtime::step (metered (heard (editor, elapsed, ui::Doc::parse (readFile (receipt (live editor)) ?: ""))))
+        true => Runtime::step (NoteDesk::refreshed (metered (heard (editor, elapsed, ui::Doc::parse (readFile (receipt (live editor)) ?: "")))))
 
     (** [DAW-TRANSPORT-LOOP] Turn Loop on or off. A song that is playing takes it at once: its renderer repeats
         the range from then on, or lets the pass in flight run past the end marker and ring out. *)
@@ -307,7 +321,7 @@ module DawSession
     (** Stop the render or the playback in flight; the playhead returns to the start marker. *)
     export stop editor = match editor.songTicket == ""
         true => Runtime::step editor
-        false => Runtime::asking (editor(songTicket = "", playBeat = -1.0, playClock = 0.0, message = "Stopped."), [Requests::ask ("daw-song:stop", ui::Cancel(cancelled = editor.songTicket)), clock false])
+        false => Runtime::asking (editor(songTicket = "", playBeat = -1.0, playClock = 0.0, message = "Stopped."), listConcat [Requests::ask ("daw-song:stop", ui::Cancel(cancelled = editor.songTicket)), clock false] (ui::Pick::either (editor.noteRunner == "", [], [Requests::ask ("daw-notes:stop", ui::Cancel(cancelled = notesTicket))])))
 
     (** Ask for a song project to open. *)
     export choose editor = Runtime::asking (editor, [Requests::ask ("daw-open", ui::ChooseFile(types = ["json"], chosenLimit = 0, chosenSlice = ""))])

@@ -45,7 +45,7 @@ async function play(folder) {
   const controls = join(folder, 'controls'), steer = steerable(controls);
   await publish(controls, 2);
   for (const file of ['.loop', '.pass']) await writeFile(controls + file, mode === 'loop' ? 'loop\n' : 'once\n');
-  const models = spawn(runner, [resolve(daw), resolve(project), folder, from, beats, controls, ...tracks.map(String)], { stdio: ['ignore', 'inherit', 'inherit'], detached: true });
+  const models = spawn(runner, [resolve(daw), resolve(project), folder, from, beats, controls], { stdio: ['ignore', 'inherit', 'inherit'], detached: true });
   const player = spawn(daw, [project, folder, from, beats, mode, controls, process.env.MAKERS ?? ''], { stdio: ['pipe', 'pipe', 'inherit'] });
   const exited = new Promise((done) => player.once('close', done));
   const blocks = [], states = [];
