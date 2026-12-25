@@ -47,6 +47,9 @@ cp "$repo/target/vst-worker/osprey-vst-worker" "$repo/target/daw/daw" "$app/Cont
 cp "$machine" "$repo/src/studio/tracks/codex-version.json" "$app/Contents/Resources/"
 # The skin art the machine draws as {{assets}}/skins/... (Perception's own copy: the registry can't carry PNGs, osprey-packages#126).
 ditto "$here/skins" "$app/Contents/Resources/skins"
+# [LIVE-NOTES-CONDUCTOR] The note models' player and its adapters.
+mkdir -p "$app/Contents/Resources/notes"
+cp "$repo/src/toolchain/models/midi/"*.{sh,py} "$app/Contents/Resources/notes/"
 bash "$here/launcher.sh" > "$app/Contents/MacOS/Perception Studio"
 if [ "${1:-}" = --bundle ]; then
     echo "$app"

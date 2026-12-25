@@ -1,4 +1,4 @@
-"""The line protocol every note model speaks [LIVE-NOTES-MODEL]: one JSON event per line, in and out.
+"""The line protocol every note model speaks [LIVE-NOTES-MODELS]: one JSON event per line, in and out.
 
 A model turns the track's context and a prompt into notes, one window of transport time after another. It answers each
 `render` with `note` and `control` events on absolute 48 kHz frames inside that window, then one `done`.
@@ -100,6 +100,13 @@ def say(event):
 
 def frame_of(step, context, steps):
     return round(step * context.beat / steps)
+
+
+def reach(end, bar, waiting):
+    """The first place out of reach of a model choosing its next note. It may look a bar past the end, and so leave the rest
+    of this bar silent. A bar of rest is music; two in a row is a player that has stopped, so one that is `waiting`, having
+    rested the whole bar before, has to choose a place in this one."""
+    return end if waiting else end + bar
 
 
 def first_step(frame, context, steps):
