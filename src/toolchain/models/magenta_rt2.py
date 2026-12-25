@@ -125,6 +125,11 @@ class Instrument:
         self.gain = float(gains[-1])
         return smooth.astype(np.float32)[:, None]
 
+    def output(self, session: events.Session, first: int, frames: int) -> np.ndarray:
+        """The model plays quietly, so its own output gain comes last; a turn of it glides over 2 ms."""
+        gains = np.array([session.value("gain", at) for at in range(first - 95, first + frames, 96)], dtype=np.float32)
+        return np.interp(np.arange(frames), np.arange(len(gains)) * 96, gains).astype(np.float32)[:, None]
+
     def render(self, session: events.Session, frames: int) -> None:
         self.restyle(session)
         if self.state is None:
@@ -136,6 +141,7 @@ class Instrument:
         sound = self.aligner.read(session.position, frames)
         if not {"velocity", "notes"} & self.off:
             sound = sound * self.levels(session, session.position, frames)
+        sound = sound * self.output(session, session.position, frames)
         session.position += frames
         sys.stdout.buffer.write(sound.astype("<f4").tobytes())
         sys.stdout.buffer.flush()
