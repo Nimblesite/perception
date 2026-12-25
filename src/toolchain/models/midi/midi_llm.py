@@ -25,6 +25,10 @@ MANIFEST = {
 }
 
 
+# Two cores are left for the sound and the screen.
+THREADS = max(1, min(6, (os.cpu_count() or 4) - 2))
+
+
 class MidiLlm:
     def __init__(self):
         import llama_cpp
@@ -32,7 +36,7 @@ class MidiLlm:
         path = os.environ.get("MIDI_LLM_GGUF", "")
         if not path:
             raise SystemExit("MIDI_LLM_GGUF does not name the MIDI-LLM weights file.")
-        self.llm = llama_cpp.Llama(path, n_ctx=ROOM, n_batch=512, n_threads=int(os.environ.get("NOTE_THREADS", "3")),
+        self.llm = llama_cpp.Llama(path, n_ctx=ROOM, n_batch=512, n_threads=int(os.environ.get("NOTE_THREADS") or THREADS),
                                    n_gpu_layers=-1, verbose=False)
         self.size = self.llm.n_vocab()
         self.prompt, self.rng, self.fresh = "", np.random.default_rng(0), True

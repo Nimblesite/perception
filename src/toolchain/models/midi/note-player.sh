@@ -21,6 +21,16 @@ refused() {
   printf '{"state":"fault","model":"%s","fault":"%s","ahead":0,"made":0,"late":0,"speed":0}' "$2" "$3" > "$controls.notes.$1.state"
 }
 
+# A stopped play may have been cut off before it could end what it started: end it here, and drop what it wrote.
+started=$controls.started
+if [ -s "$started" ]; then
+  while read -r pid; do
+    case "$(ps -o args= -p "$pid" 2>/dev/null)" in *"$controls"* | *"$here"*) kill "$pid" ;; esac
+  done < "$started"
+  for plan in "$controls".notes.*; do : > "$plan"; done
+fi
+: > "$started"
+
 # One model for one track, until its conductor ends it. A model that stopped by itself says why on the card.
 conduct() {
   track=$1 id=$2
@@ -28,11 +38,13 @@ conduct() {
   pipe=$(mktemp -d "$folder/notes.XXXXXX") || return
   trap 'kill "$conductor" "$writer" 2>/dev/null; rm -rf "$pipe"; exit' TERM
   mkfifo "$pipe/events" "$pipe/orders"
-  "${NOTE_PYTHON:-python3}" "$here/$file" < "$pipe/orders" > "$pipe/events" 2> "$pipe/errors" &
+  # The sound and the screen come before the model.
+  nice -n 10 "${NOTE_PYTHON:-python3}" "$here/$file" < "$pipe/orders" > "$pipe/events" 2> "$pipe/errors" &
   writer=$!
   # Each side opens the orders first: a pipe opens only once both its ends do.
   "$daw" "$project" "$folder" "$from" "$beats" notes "$track" "$controls" > "$pipe/orders" < "$pipe/events" &
   conductor=$!
+  printf '%s\n%s\n' "$writer" "$conductor" >> "$started"
   wait "$conductor"
   wait "$writer" || refused "$track" "$id" "$(tail -n 1 "$pipe/errors" | tr -d '"\\')"
   rm -rf "$pipe"
@@ -41,6 +53,7 @@ conduct() {
 # [DAW-OSC-PEERS] Other apps talk to the play for as long as it lasts.
 "${NOTE_PYTHON:-python3}" "$here/osc_bridge.py" "$controls" 2>/dev/null &
 bridge=$!
+echo "$bridge" >> "$started"
 running=" " told=
 trap 'kill "$bridge" 2>/dev/null; for one in $running; do kill "${one#*:}" 2>/dev/null; done; exit' TERM INT
 still=0 clock=
@@ -67,3 +80,4 @@ EOF
 done
 kill "$bridge" 2>/dev/null
 wait
+rm -f "$started"

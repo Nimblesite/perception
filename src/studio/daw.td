@@ -62,7 +62,7 @@ type NoteClock { from: Float beats: Float bar: Float tempo: Float }
 type NoteSlot { line: Int opens: Int closes: Int songBar: Int }
 type Phrase { slot: Int notes: List<PlannedNote> moves: List<PlannedMove> }
 # [LIVE-NOTES-CONDUCTOR] What a conductor has placed so far: the next open slot, bars made and late, and how long the last one took in frames.
-type Conducted { phrases: List<Phrase> next: Int made: Int late: Int took: Int }
+type Conducted { phrases: List<Phrase> next: Int made: Int late: Int took: Int last: Int }
 type LiveStream { playing: Playing controlVersion: Int controlScore: Arrangement noteFolders: List<String> meters: List<Meter> metered: Int looping: Bool pass: Int readers: List<PlanReader> models: List<ModelTake> }
 type Played { playing: Playing left: List<Float> right: List<Float> levels: List<Level> }
 # [DAW-TRANSPORT-OVERLOAD] A block's peak on one track, bus or Master, and the meter that shows it: its loudest block since it was last written, the blocks past full scale so far, and whether it is held red.

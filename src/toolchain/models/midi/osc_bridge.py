@@ -137,7 +137,8 @@ class Outbox:
 def main(controls):
     peer = os.environ.get("NOTES_OSC_TO", "")
     boxes = [Inbox(controls)] + ([Outbox(controls, peer)] if peer else [])
-    while text(controls + ".at").strip() != "-1":
+    parent = os.getppid()
+    while text(controls + ".at").strip() != "-1" and os.getppid() == parent:
         for box in boxes:
             box.read()
         time.sleep(0.01)
