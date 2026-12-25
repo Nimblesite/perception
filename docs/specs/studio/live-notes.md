@@ -28,7 +28,7 @@ flowchart LR
 - **Two bars ahead.** The conductor keeps two bars written beyond the one sounding. Before the first phrase arrives the track's own clip plays; from then on it rests.
 - **Late.** A bar that misses its line goes into the next open one, and the gap repeats the last phrase, shown hollow and counted as late. Nothing is ever filled in by a rule and shown as the model's. Only two slow bars running make the conductor aim further ahead.
 - **Failed.** A model that stops says why on the card, and is started again at the next change or Play.
-- **Steering.** A new prompt, range or density takes effect at the first bar the model can still reach; the bars before it play as planned.
+- **Steering.** The card's prompt opens Studio's one prompt box. With no agent chosen, the words go to the note model as they are. A new prompt, range or density takes effect at the first bar the model can still reach; the bars before it play as planned.
 
 ## Models [LIVE-NOTES-MODELS]
 

@@ -20,7 +20,7 @@ cmp "$out/fast/song.wav" "$out/slow/song.wav" || fail "a take read back changed 
 # The song turns the level down on beat 2, which is frame 60,000 and byte 480,000 of the take; without that move the take is the same up to there.
 sed 's|{"beat": 2.0, "key": "level", "value": 0.05}||' "$song" >"$out/still.json"
 render 0 "$out/still.json" still
-turned=$(cmp "$out"/still/models/*/take.raw "$out"/fast/models/*/take.raw | sed 's/.*\(byte\|char\) \([0-9]*\),.*/\2/') || true
+turned=$(cmp "$out"/still/models/*/take.raw "$out"/fast/models/*/take.raw | sed -E 's/.*(byte|char) ([0-9]+),.*/\2/') || true
 [ "${turned:-0}" -gt 480000 ] && [ "$turned" -le 480016 ] || fail "a setting was turned at byte ${turned:-none}, not on its beat"
 refused() {
   sed "s|\"$3\": \"$4\"|\"$3\": \"$1\"|" "$song" >"$out/bad.json"
