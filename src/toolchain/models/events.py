@@ -163,6 +163,22 @@ def events(source: TextIO) -> Iterator[dict]:
             yield json.loads(line)
 
 
+def chord(context: dict, at: int) -> set[int]:
+    """The pitch classes of the chord the song is on at a transport frame; none where its notes spell no chord."""
+    bar = 0
+    while (
+        frame(context, (bar + 1) * 4 * context["meterTop"] / context["meterBottom"])
+        <= at
+    ):
+        bar += 1
+    shapes = {"major": (0, 4, 7), "minor": (0, 3, 7)}
+    here = next(
+        (c for c in context["chords"] if c["bar"] == bar),
+        {"root": 0, "quality": "none"},
+    )
+    return {(here["root"] + step) % 12 for step in shapes.get(here["quality"], ())}
+
+
 def words(context: dict) -> str:
     """The context as prompt text, for a model with no input for it."""
     key = context["key"]

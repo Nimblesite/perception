@@ -19,7 +19,7 @@ import events
 import numpy as np
 
 FRAME = 1920  # one model step: 25 a second
-OFF, HELD, ONSET = 0, 1, 2
+FREE, OFF, HELD, ONSET = -1, 0, 1, 2
 DELAY = 3000  # the usual 62 ms from the step a note is sent on to hearing it, measured over 70 notes and 2 prompts
 AFTERWARDS = (
     5 * FRAME
@@ -37,6 +37,14 @@ def roll(notes: list[events.Note], first: int) -> list[int]:
                 keys[note.pitch], ONSET if note.start >= first else HELD
             )
     return keys
+
+
+def harmonised(keys: list[int], free: set[int]) -> list[int]:
+    """The keys with the chord's own notes left to the model, from C2 to C6, wherever the track plays none."""
+    return [
+        FREE if state == OFF and 36 <= key <= 84 and key % 12 in free else state
+        for key, state in enumerate(keys)
+    ]
 
 
 def struck(notes: list[events.Note], first: int) -> int:
@@ -88,7 +96,14 @@ class Instrument:
                 "drum_pianoroll_tokens": [hit],
             }
         if "notes" not in self.off:
-            given["pianoroll_with_onsets_tokens"] = roll(session.notes(), first)
+            free = (
+                events.chord(session.context, first)
+                if session.value("harmony", first) >= 0.5
+                else set()
+            )
+            given["pianoroll_with_onsets_tokens"] = harmonised(
+                roll(session.notes(), first), free
+            )
         return given
 
     def step(self, session: events.Session, first: int) -> np.ndarray:
@@ -158,6 +173,16 @@ class Instrument:
         self.gain = float(gains[-1])
         return smooth.astype(np.float32)[:, None]
 
+    def output(self, session: events.Session, first: int, frames: int) -> np.ndarray:
+        """The model plays quietly, so its own output gain comes last; a turn of it glides over 2 ms."""
+        gains = np.array(
+            [session.value("gain", at) for at in range(first - 95, first + frames, 96)],
+            dtype=np.float32,
+        )
+        return np.interp(np.arange(frames), np.arange(len(gains)) * 96, gains).astype(
+            np.float32
+        )[:, None]
+
     def render(self, session: events.Session, frames: int) -> None:
         self.restyle(session)
         if self.state is None:
@@ -172,6 +197,7 @@ class Instrument:
         sound = self.aligner.read(session.position, frames)
         if not {"velocity", "notes"} & self.off:
             sound = sound * self.levels(session, session.position, frames)
+        sound = sound * self.output(session, session.position, frames)
         session.position += frames
         sys.stdout.buffer.write(sound.astype("<f4").tobytes())
         sys.stdout.buffer.flush()
