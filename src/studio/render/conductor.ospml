@@ -11,6 +11,9 @@ module Conductor
     // The renderer makes at most this many frames before it reads a plan again, so a plan never changes them.
     guard = 16384
 
+    // A play whose clock stands still this long is over, however it ended.
+    abandonedMilliseconds = 20000
+
     // How long to rest when there is nothing to write.
     restMilliseconds = 60
 
@@ -46,10 +49,10 @@ module Conductor
                 0 => "warming"
                 _ => ui::Pick::either (stage.held.next <= LiveNotes::open (stage.clock, now), "holding", "playing")
 
-    // [LIVE-NOTES-STATE] What the module's card shows.
+    // [LIVE-NOTES-CARD] What the module's card shows.
     told (stage, now) =
         bar = frames (stage, 0)
-        jsonEncode (JsonObject [word ("state", phase (stage, now)), word ("model", stage.player.model), word ("fault", stage.fault), count ("ahead", max 0 (satSub stage.held.next (LiveNotes::open (stage.clock, now)))), count ("made", stage.held.made), count ("late", stage.held.late), member ("speed", JsonFloat (floatDiv (toFloat bar, toFloat (max 1 stage.held.took))))]) ?: "{}"
+        jsonEncode (JsonObject [word ("state", phase (stage, now)), word ("model", stage.player.model), word ("fault", stage.fault), count ("ahead", max 0 (satSub stage.held.next (LiveNotes::open (stage.clock, now)))), count ("made", stage.held.made), count ("late", stage.held.late), member ("speed", JsonFloat (ui::Pick::either (stage.held.last == 0, 0.0, floatDiv (toFloat bar, toFloat (max 1 stage.held.last)))))]) ?: "{}"
 
     frames (stage, songBar) = satSub (LiveNotes::songFrame (stage.clock, satAdd songBar 1)) (LiveNotes::songFrame (stage.clock, songBar))
 
@@ -91,7 +94,7 @@ module Conductor
             "closed" => heardSoFar(fault = "The note model stopped.", closed = true)
             _ => listened (heardSoFar, line)
 
-    // [LIVE-NOTES-SPEED] A bar's making, in frames of the transport.
+    // [LIVE-NOTES-CONDUCTOR] A bar's making, in frames of the transport.
     elapsed since = satMul (satSub (monotonicMillis ()) since) 48
 
     // One bar from the model for the first slot it can reach, placed where the play then is.
@@ -106,7 +109,7 @@ module Conductor
 
     // A bar that failed is no phrase: the last good one goes on repeating.
     kept (stage, aim, bar, took) = match bar.fault == ""
-        false => rested (publish (stage(held = stage.held(took = took))))
+        false => rested (publish (stage(held = LiveNotes::paced (stage.held, took))))
         true => publish (stage(held = LiveNotes::placed (stage.clock, stage.held, aim, satAdd (reached stage.path) guard, took, filterList (bar.notes, \n => n.frames > 0), bar.moves)))
 
     waited stage =
@@ -139,7 +142,7 @@ module Conductor
             _told = tell ()
             1
 
-    // [LIVE-NOTES-STEER] A new prompt or shape is heard from the first bar line the model can still reach.
+    // [LIVE-NOTES-CONDUCTOR] A new prompt or shape is heard from the first bar line the model can still reach.
     steered (stage, player) = match samePlay (stage.player, player) && sameShape (stage.player, player)
         true => stage(player = player)
         false =>
@@ -160,9 +163,17 @@ module Conductor
             Error _ => publish (stage(revision = news.revision, open = false, player = stage.player(enabled = false)))
             Success player => answered (stage(revision = news.revision), player)
 
+    // The renderer ends its clock with -1; one that was killed leaves it standing.
+    timed stage =
+        clock = trim (readFile (NotePlans::clockFile stage.path) ?: "0")
+        now = monotonicMillis ()
+        match clock == stage.clocked
+            false => stage(clocked = clock, moved = now, open = stage.open && clock != NotePlans::over)
+            true => stage(open = stage.open && satSub now stage.moved < abandonedMilliseconds)
+
     running stage = match stage.open
         false => stage
-        true => running (stepped (listening stage))
+        true => running (stepped (timed (listening stage)))
 
     stepped stage = match stage.open
         false => stage
@@ -175,7 +186,7 @@ module Conductor
             print line
             _shape = shaped player
             _prompt = prompted player
-            Success(value = running (publish ({ path = path, track = track, clock = LiveNotes::clock (song, request.from, request.beats), player = player, held = LiveNotes::fresh, version = prior (NotePlans::file (path, track)), revision = 0, fault = "", open = true })))))
+            Success(value = running (publish ({ path = path, track = track, clock = LiveNotes::clock (song, request.from, request.beats), player = player, held = LiveNotes::fresh, version = prior (NotePlans::file (path, track)), revision = 0, fault = "", open = true, clocked = "", moved = monotonicMillis () })))))
 
     // Settings changed since Play opened stand over the project's own.
     current (song, track, path) = match LiveControls::latest (path, 0)
@@ -184,3 +195,14 @@ module Conductor
 
     (** Conduct track `track` of `song` until the module goes, its model changes or the model stops. *)
     export conducted (request, song, track, path) = synth::Outcomes::carried (current (song, track, path), \player => started (song, request, track, path, player))
+
+    moduled (song, index) = match playerOf (song, index)
+        Error _ => []
+        Success player => ["${index} ${player.model}"]
+
+    (** Every track with a note module and the model it asks for, one to a line, as the play now stands. *)
+    export modules (song, path) =
+        now = match LiveControls::latest (path, 0)
+            Error _ => song
+            Success news => news.song
+        join (foldList (ArrangeMath::indices now.tracks, [], \(rows, index) => listConcat rows (moduled (now, index)))) "\n"
