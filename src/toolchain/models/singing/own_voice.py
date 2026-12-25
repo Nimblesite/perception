@@ -7,7 +7,6 @@ voice and accent. The time goes on finding the sounds, not on singing them.
 from __future__ import annotations
 
 import numpy as np
-
 import score
 import voices
 

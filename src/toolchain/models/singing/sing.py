@@ -19,7 +19,6 @@ import numpy as np
 
 sys.path.insert(1, str(Path(__file__).resolve().parent.parent))
 import events
-
 import score
 import voices
 
