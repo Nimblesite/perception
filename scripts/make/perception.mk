@@ -24,7 +24,11 @@ canary:
 	$(BIN) test src/osprey/examples/pocket_orchestra/test
 	$(BIN) build src/studio/render --memory=arc --quiet -o target/daw/daw
 	$(if $(filter Windows_NT,$(OS)),,node scripts/make/daw-loop-switch.mjs target/daw/daw src/studio/tracks/elise-motif.json 0 2)
+<<<<<<< HEAD
 	$(if $(filter Windows_NT,$(OS)),,node scripts/make/daw-history-playback.mjs target/daw/daw src/studio/tracks/elise-motif.json 4 untimed)
+=======
+	$(if $(filter Windows_NT,$(OS)),,bash scripts/make/render-clock.sh target/daw/daw)
+>>>>>>> origin/feature/prompt-to-audio
 	$(if $(filter Darwin,$(UNAME_S)),OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --smoke)
 	$(if $(filter Darwin,$(UNAME_S)),OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --goldens)
 
