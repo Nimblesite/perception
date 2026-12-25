@@ -44,11 +44,20 @@ module VoiceDesk
         Error why => failed (editor, "Could not reach the microphone: ${why}")
         Success talk => Runtime::asking (eared (editor, \ear => ear(earTalk = talk)), requests)
 
-    started editor = match ChildTalks::prepared (editor.voiceEar.earTalk, DawSession::folder editor, kind)
+    // Start the listener with the microphone closed; `orders` is what to tell it at once.
+    started (editor, phase, orders) = match ChildTalks::prepared (editor.voiceEar.earTalk, DawSession::folder editor, kind)
         Error why => failed (editor, "Could not start listening: ${why}")
         Success talk =>
-            ready = eared (editor, \ear => ear(earTalk = talk, earBuffer = "", earPhase = EarStarting))
-            ordered (ready, listenOrder editor, [ChildTalks::start (talk, kind, "\"$1\" < \"$d/say\" > \"$d/heard\"", [ready.voiceEar.earProgram]), ChildTalks::listen (talk, kind)])
+            ready = eared (editor, \ear => ear(earTalk = talk, earBuffer = "", earPhase = phase))
+            asks = [ChildTalks::start (talk, kind, "\"$1\" < \"$d/say\" > \"$d/heard\"", [ready.voiceEar.earProgram]), ChildTalks::listen (talk, kind)]
+            match orders
+                [] => Runtime::asking (ready, asks)
+                [order, ..._rest] => ordered (ready, order, asks)
+
+    (** Load the listener ahead of the first word, with the microphone closed, so that talking starts at once. *)
+    export warmed editor = match live editor || editor.voiceEar.earProgram == ""
+        true => Runtime::step editor
+        false => started (editor, EarIdle, [])
 
     listening editor =
         kept = eared (editor, \ear => ear(earBefore = trim editor.promptBox.promptWords))
@@ -56,14 +65,32 @@ module VoiceDesk
             true => ordered (phased (kept, EarStarting), listenOrder editor, [])
             false => match kept.voiceEar.earProgram == ""
                 true => Runtime::step (phased (kept, EarFailed(voiceFault = "Speech to text is not set up on this machine.")))
-                false => started kept
+                false => started (kept, EarStarting, [listenOrder editor])
+
+    // [PROMPT-VOICE-HOLD] Let go before the microphone is open and it stays open until a pause: a tap works like the button.
+    released editor = match editor.voiceEar.earPhase
+        EarHearing => ui::Pick::either (editor.voiceEar.earHandsFree, Runtime::step editor, talked editor)
+        _ => Runtime::step editor
+
+    shown editor =
+        box = editor.promptBox
+        ui::Pick::either (box.promptShown, editor, editor(promptBox = box(promptShown = true, promptAim = PromptTargets::natural editor)))
+
+    (** The key held to talk, from any page: down opens the box and the microphone, up sends the words. *)
+    export held (editor, down) = match down
+        false => released editor
+        true => match hearing editor
+            true => Runtime::step editor
+            false => match editor.voiceEar.earPhase
+                EarFinishing => Runtime::step editor
+                _ => listening (shown editor)
 
     (** The Talk button: open the microphone, or say that the words are complete. *)
     export talked editor = match editor.voiceEar.earPhase
         EarHearing => ordered (phased (editor, EarFinishing), simple "finish", [])
         EarStarting => closed editor
         EarFinishing => Runtime::step editor
-        _ => listening editor
+        _ => listening (shown editor)
 
     (** Close the microphone and drop what was being said. *)
     export closed editor = match live editor
@@ -85,13 +112,18 @@ module VoiceDesk
         editor(promptBox = box(promptWords = ui::Pick::either (before == "", text, "${before} ${text}")))
 
     // [PROMPT-VOICE-COMMANDS] A whole utterance that is one of these is done at once, with no agent.
-    command (editor, text) = match text
+    command (editor, text) = match toLowerCase (trim (replace text "." "" ?: text))
         "undo" => [Undo]
         "undo that" => [Undo]
         "redo" => [Redo]
         "play" => [PlaySong]
         "stop" => [ui::Pick::either (PromptDesk::busy editor, StopPrompt, StopSong)]
         _ => []
+
+    // The box remembers that these exact words were spoken; typing over them makes them typed.
+    spoken editor =
+        box = editor.promptBox
+        editor(promptBox = box(promptHeard = trim box.promptWords))
 
     // Words said while the agent works wait in the box for the next pause after it is done.
     uttered (editor, text) =
@@ -102,7 +134,7 @@ module VoiceDesk
                 whole = worded (editor, text)
                 match PromptDesk::busy editor
                     true => { editor = eared (whole, \ear => ear(earBefore = whole.promptBox.promptWords)), acts = [] }
-                    false => { editor = eared (whole, \ear => ear(earBefore = "")), acts = [SendPrompt] }
+                    false => { editor = eared (spoken whole, \ear => ear(earBefore = "")), acts = [SendPrompt] }
 
     // One push of Talk is one prompt: a pause ends it too. Hands-free stays open.
     ending editor = match editor.voiceEar.earPhase

@@ -124,6 +124,19 @@ Spec: [module browser](../../specs/studio/patch-editor.md#module-browser-studio-
 - [ ] **Plug-in maker and sub-categories**: read them from each bundle's `Contents/Resources/moduleinfo.json` or `Contents/moduleinfo.json` and add both to `PluginClass`. The file has trailing commas, so a strict JSON parser refuses it. Only 3 of the 28 bundles on the development Mac have the file, so find an Osprey-only source for the rest: the worker knows both, but it is C++ and may not grow. Cover a plug-in that declares nothing [STUDIO-MODULE-BROWSER-VST].
 - [ ] **Keyboard, accessibility and goldens** for the open browser, a filtered list, chosen chips, each grouping and no results [DAW-ACCESS] [STUDIO-GOLDENS].
 
+## Prompting [PROMPT-BOX]
+
+Spec: [prompting](../../specs/studio/prompting.md).
+
+- [x] **The box**: typed prompts, Prompt and Agent modes, targets, edits checked and undone as one, Stop. Journeys: `src/studio/test/prompting.ospml` [PROMPT-MODE] [PROMPT-EDITS] [PROMPT-UNDO].
+- [x] **Any ACP agent**: the address, key file and key header are settings. Goose 1.64.0 with a local Qwen3 1.7B changed a song from the box, with every message of the turn valid against the ACP v1 schema [PROMPT-AGENT-ACP] [PROMPT-TOOLS-DOOR].
+- [x] **Talking**: Talk, hold V and hands-free, on a listener that runs on this computer [PROMPT-VOICE].
+- [ ] **Commandeer's ACP client** in place of the stand-in (`AgentMessages`, `AgentWire`, `ToolDoor`), once its repository can be read.
+- [ ] **A dropped connection**: load the session again and finish the turn, with no edit lost or made twice [PROMPT-TOOLS-ONCE].
+- [ ] **An agent on another machine** over `wss://`, tried for real. It cannot start Studio's stdio server, so it needs MCP over ACP [PROMPT-TOOLS-DOOR].
+- [ ] **Talking over the song**: take the song's own sound out of the microphone, or duck it. Of 54 synthetic words the listener missed 4 in quiet, 8 with the music 15 dB below the voice, 10 at 10 dB, 15 at 5 dB and 16 at equal level. Then measure with real voices [PROMPT-VOICE].
+- [ ] **The listener in the app bundle**, so that talking needs no setup [PROMPT-VOICE-LISTENER].
+
 ## Agreed designs [DESIGN-CRITIQUE-DECISIONS]
 
 From the [design critique](../../designs/critique.md#decisions-design-critique-decisions). The user's rule for routing: "It follows the analogy of cables."

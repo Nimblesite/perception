@@ -8,6 +8,7 @@ Out: `ready`, `listening`, `heard` with the words so far, `said` with one whole 
 `stopped`, and `fault` with the reason. The microphone is open only between `listening` and `stopped`. Nothing leaves
 this machine. A take is written as mono 48 kHz only when `wav` names a file; word times are seconds into it.
 """
+
 import argparse
 import json
 import queue
@@ -21,6 +22,7 @@ BLOCK = RATE // 20
 PAUSE = 1.1
 HOTWORD_SCORE = 2.0
 TAIL = 0.6
+FAULTS = (OSError, ValueError, RuntimeError, ImportError)
 
 
 def tell(event, **fields):
@@ -28,21 +30,49 @@ def tell(event, **fields):
 
 
 def recognizer(folder):
-    """The streaming transducer in `folder`; full-precision files are used only where no int8 one exists."""
+    """The streaming transducer in `folder`; full-precision files are used only where no int8 one exists.
+
+    A model that comes with its word pieces (bpe.vocab) also leans towards the names it is told to expect.
+    """
     import sherpa_onnx
 
     def part(name):
-        found = sorted(folder.glob(f"{name}*.int8.onnx")) or sorted(folder.glob(f"{name}*.onnx"))
+        found = sorted(folder.glob(f"{name}*.int8.onnx")) or sorted(
+            folder.glob(f"{name}*.onnx")
+        )
         if not found:
             raise FileNotFoundError(f"The speech model in {folder} has no {name}.")
         return str(found[0])
 
     vocab = folder / "bpe.vocab"
-    biased = {"modeling_unit": "bpe", "bpe_vocab": str(vocab), "hotwords_score": HOTWORD_SCORE} if vocab.exists() else {}
-    return sherpa_onnx.OnlineRecognizer.from_transducer(
-        tokens=str(folder / "tokens.txt"), encoder=part("encoder"), decoder=part("decoder"), joiner=part("joiner"),
-        num_threads=1, sample_rate=16000, feature_dim=80, decoding_method="modified_beam_search",
-        enable_endpoint_detection=True, rule1_min_trailing_silence=8, rule2_min_trailing_silence=PAUSE, **biased)
+    search = {"decoding_method": "greedy_search"}
+    if vocab.exists():
+        search = {
+            "decoding_method": "modified_beam_search",
+            "modeling_unit": "bpe",
+            "bpe_vocab": str(vocab),
+            "hotwords_score": HOTWORD_SCORE,
+        }
+    engine = sherpa_onnx.OnlineRecognizer.from_transducer(
+        tokens=str(folder / "tokens.txt"),
+        encoder=part("encoder"),
+        decoder=part("decoder"),
+        joiner=part("joiner"),
+        num_threads=2,
+        sample_rate=16000,
+        feature_dim=80,
+        enable_endpoint_detection=True,
+        rule1_min_trailing_silence=8,
+        rule2_min_trailing_silence=PAUSE,
+        **search,
+    )
+    return engine, vocab.exists()
+
+
+def plain(text):
+    """Words as a person writes them: a model that only knows capitals is not shouting."""
+    text = text.strip()
+    return text.lower() if text.isupper() else text
 
 
 def timed(tokens, starts, end):
@@ -60,23 +90,18 @@ def timed(tokens, starts, end):
 class Take:
     """One stretch of listening: the recogniser's stream, the file it is kept in and how much has been heard."""
 
-    def __init__(self, engine, words, path):
+    def __init__(self, engine, names, path):
         self.engine = engine
-        self.stream = engine.create_stream(hotwords="/".join(w.upper() for w in words if w.strip())) if words else engine.create_stream()
-        self.file = None
+        self.stream = engine.create_stream(**names)
+        self.kept = bytearray()
         self.path = path
         self.frames = 0
         self.began = 0.0
         self.shown = ""
-        if path:
-            self.file = wave.open(path, "wb")
-            self.file.setnchannels(1)
-            self.file.setsampwidth(2)
-            self.file.setframerate(RATE)
 
     def feed(self, samples):
-        if self.file:
-            self.file.writeframes((samples.clip(-1, 1) * 32767).astype("<i2").tobytes())
+        if self.path:
+            self.kept += (samples.clip(-1, 1) * 32767).astype("<i2").tobytes()
         self.frames += len(samples)
         self.stream.accept_waveform(RATE, samples)
         while self.engine.is_ready(self.stream):
@@ -84,19 +109,31 @@ class Take:
         text = self.engine.get_result(self.stream).strip()
         if text != self.shown:
             self.shown = text
-            tell("heard", text=text.lower())
+            tell("heard", text=plain(text))
         if self.engine.is_endpoint(self.stream):
             self.settle()
+
+    def keep(self):
+        """The take so far as a file, whole before anyone is told of it."""
+        if self.path:
+            with wave.open(self.path, "wb") as file:
+                file.setnchannels(1)
+                file.setsampwidth(2)
+                file.setframerate(RATE)
+                file.writeframes(self.kept)
 
     def settle(self):
         """Report what was said since the last pause as one utterance."""
         end = self.frames / RATE
         if self.shown:
             result = self.engine.get_result_all(self.stream)
-            words = timed(result.tokens, [self.began + t for t in result.timestamps], end)
+            words = timed(
+                result.tokens, [self.began + t for t in result.timestamps], end
+            )
             for word in words:
-                word["word"] = word["word"].lower()
-            tell("said", text=self.shown.lower(), words=words, wav=self.path)
+                word["word"] = plain(word["word"])
+            self.keep()
+            tell("said", text=plain(self.shown), words=words, wav=self.path)
         self.engine.reset(self.stream)
         self.began = end
         self.shown = ""
@@ -110,16 +147,13 @@ class Take:
         self.shown = self.engine.get_result(self.stream).strip()
         self.settle()
 
-    def close(self):
-        if self.file:
-            self.file.close()
-
 
 class Listener:
     """Owns the microphone and at most one take. Orders and sound arrive on one queue, so neither can overtake the other."""
 
-    def __init__(self, engine, source):
+    def __init__(self, engine, biased, source):
         self.engine = engine
+        self.biased = biased
         self.source = source
         self.inbox = queue.Queue()
         self.microphone = None
@@ -129,11 +163,23 @@ class Listener:
         import sounddevice
 
         self.quiet()
-        self.take = Take(self.engine, order.get("words") or [], order.get("wav") or "")
-        self.microphone = sounddevice.InputStream(
-            samplerate=RATE, channels=1, dtype="float32", blocksize=BLOCK, device=self.source,
-            callback=lambda data, _frames, _time, _status: self.inbox.put(data[:, 0].copy()))
-        self.microphone.start()
+        words = [word.upper() for word in order.get("words") or [] if word.strip()]
+        names = {"hotwords": "/".join(words)} if words and self.biased else {}
+        self.take = Take(self.engine, names, order.get("wav") or "")
+        try:
+            self.microphone = sounddevice.InputStream(
+                samplerate=RATE,
+                channels=1,
+                dtype="float32",
+                blocksize=BLOCK,
+                device=self.source,
+                callback=lambda data, _frames, _time, _status: self.inbox.put(
+                    data[:, 0].copy()
+                ),
+            )
+            self.microphone.start()
+        except sounddevice.PortAudioError as problem:
+            raise RuntimeError(f"The microphone would not open: {problem}") from problem
         tell("listening")
 
     def quiet(self):
@@ -141,9 +187,7 @@ class Listener:
             self.microphone.close()
             self.microphone = None
             tell("stopped")
-        if self.take:
-            self.take.close()
-            self.take = None
+        self.take = None
 
     def obey(self, order):
         op = order.get("op")
@@ -159,18 +203,18 @@ class Listener:
     def orders(self):
         for line in sys.stdin:
             if line.strip():
-                self.inbox.put(json.loads(line))
+                self.inbox.put(line)
         self.inbox.put(None)
 
     def run(self):
         threading.Thread(target=self.orders, daemon=True).start()
         while (item := self.inbox.get()) is not None:
             try:
-                if isinstance(item, dict):
-                    self.obey(item)
+                if isinstance(item, str):
+                    self.obey(json.loads(item))
                 elif self.take:
                     self.take.feed(item)
-            except Exception as problem:  # the box must hear of any device or model failure, and listening must end
+            except FAULTS as problem:  # the box must hear of any device or model failure, and listening must end
                 tell("fault", why=str(problem))
                 self.quiet()
         self.quiet()
@@ -178,13 +222,17 @@ class Listener:
 
 def main():
     options = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    options.add_argument("model", type=Path, help="folder of a sherpa-onnx streaming transducer")
-    options.add_argument("--device", help="microphone name or number; the system's own by default")
+    options.add_argument(
+        "model", type=Path, help="folder of a sherpa-onnx streaming transducer"
+    )
+    options.add_argument(
+        "--device", help="microphone name or number; the system's own by default"
+    )
     chosen = options.parse_args()
     device = int(chosen.device) if (chosen.device or "").isdigit() else chosen.device
     try:
-        listener = Listener(recognizer(chosen.model), device)
-    except Exception as problem:  # a missing model or package is told, not traced
+        listener = Listener(*recognizer(chosen.model), device)
+    except FAULTS as problem:  # a missing model or package is told, not traced
         tell("fault", why=str(problem))
         return
     tell("ready")
