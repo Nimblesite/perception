@@ -9,10 +9,26 @@ module AgentWire
     // The largest message either way: a whole song goes with each prompt.
     messageLimit = 8388608
 
-    loopback address = ui::Lists::any (["ws://127.0.0.1:", "ws://localhost:", "ws://[::1]:"], \prefix => startsWith address prefix)
+    // A port in plain digits and nothing else: "8765@evil.example" names another machine to a URL parser.
+    portly text = match parseInt text
+        Error _ => false
+        Success port => port > 0 && port <= 65535 && "${port}" == text
 
-    (** An address Studio will dial: this machine in the clear, any other only over TLS. *)
-    export allowed address = startsWith address "wss://" || loopback address
+    // What follows `prefix`, up to the path.
+    authority (address, prefix) = listGet (split (substring address (length prefix) (length address) ?: "") "/" ?: []) 0 ?: ""
+
+    loopback address = ui::Lists::any (["ws://127.0.0.1:", "ws://localhost:", "ws://[::1]:"], \prefix => startsWith address prefix && portly (authority (address, prefix)))
+
+    // A machine's name with no user before it, which could pass for the machine.
+    encrypted address =
+        host = authority (address, "wss://")
+        startsWith address "wss://" && host != "" && !ui::Lists::any (["@", "?", "#"], \mark => contains host mark)
+
+    // Characters that URL parsers drop or read as another one.
+    misread address = ui::Lists::any ([" ", "\t", "\n", "\r", "\\"], \mark => contains address mark)
+
+    (** [PROMPT-AGENT-SECURITY] An address Studio will dial: this machine in the clear, any other only over TLS. *)
+    export allowed address = !(misread address) && (encrypted address || loopback address)
 
     retalked (link, outcome) = Outcomes::carried (outcome, \talk => Success(value = link(linkTalk = talk)))
 
@@ -21,7 +37,7 @@ module AgentWire
 
     // [PROMPT-AGENT-SECURITY] A key with no header of its own goes in the child's environment. An agent that wants it in a named
     // header gets it as an argument, the one way websocat takes one: this machine's other users could read it there.
-    command = "p=$1 a=$2 k=$3 h=$4; shift 4; if [ -n \"$k\" ]; then key=$(cat \"$k\") || exit 1; if [ -n \"$h\" ]; then set -- \"-H=$h $key\"; else export WEBSOCAT_BASIC_AUTH=\"$key\"; fi; fi; \"$p\" --text --exit-on-eof -B ${messageLimit} \"$@\" \"$a\" < \"$d/say\" > \"$d/heard\""
+    command = "p=$1 a=$2 k=$3 h=$4; shift 4; if [ -n \"$k\" ]; then key=$(cat \"$k\" 2>/dev/null) || { echo \"Could not read the key file $k.\" >&2; exit 1; }; if [ -n \"$h\" ]; then set -- \"-H=$h $key\"; else export WEBSOCAT_BASIC_AUTH=\"$key\"; fi; fi; \"$p\" --text --exit-on-eof -B ${messageLimit} \"$@\" \"$a\" < \"$d/say\" > \"$d/heard\""
 
     (** Start the connection. *)
     export dial link = ChildTalks::start (link.linkTalk, kind, command, [link.linkProgram, trim link.linkAddress, trim link.linkTokenFile, trim link.linkHeader])

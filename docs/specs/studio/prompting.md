@@ -28,7 +28,9 @@ One prompt is one undo, however many edits it made. If you change something your
 
 ### Stop [PROMPT-TURN]
 
-Stop ends the turn. No edit lands after it, and any permission the agent was waiting for is refused. What already landed stays until you undo it.
+Stop ends the turn. No edit lands after it, and any permission the agent was waiting for is refused. What already landed stays until you undo it. If the agent never answers, Stop again and Perception hangs up.
+
+Opening another song also bars the turn: its words were about the first song, so no edit reaches the second.
 
 ### The record [PROMPT-RECORD]
 
@@ -52,7 +54,7 @@ Perception is a client of the [Agent Client Protocol](https://agentclientprotoco
 
 ### Connecting [PROMPT-AGENT-WIRE]
 
-The connection is a WebSocket with one JSON-RPC message in each text frame. Perception dials only this computer (`ws://127.0.0.1`, `ws://localhost`, `ws://[::1]`) or an encrypted `wss://` address [PROMPT-AGENT-SECURITY]. A key stays in a file you choose; Perception stores the file's path, never the key.
+The connection is a WebSocket with one JSON-RPC message in each text frame. Perception dials only this computer (`ws://127.0.0.1`, `ws://localhost`, `ws://[::1]`) with a port, or an encrypted `wss://` address [PROMPT-AGENT-SECURITY]. An address that only looks like one of these, such as `ws://127.0.0.1:8765@evil.example`, is refused. A key stays in a file you choose; Perception stores the file's path, never the key, and says so when the file cannot be read.
 
 ### What the agent is told [PROMPT-AGENT-CONTEXT]
 
@@ -63,7 +65,7 @@ Each prompt carries your words and a summary of the open song: tempo, meter, tra
 Studio offers its edits as MCP tools: tempo, meter, mix, routing, dials, effects, modules, AI notes and AI instruments. They reach the agent in one of two ways:
 
 - Down the ACP connection itself, when the agent says it carries MCP over ACP. This is a draft of the protocol.
-- Through a small stdio MCP server the agent starts, which every ACP agent supports [PROMPT-TOOLS-DOOR]. The agent must run on this computer.
+- Through a small stdio MCP server the agent starts, which every ACP agent supports [PROMPT-TOOLS-DOOR]. The agent must run on this computer. It may start the server more than once: each one gets the answers to its own calls.
 
 A repeated call gets its first answer again, and the edit is not made twice [PROMPT-TOOLS-ONCE].
 
@@ -71,7 +73,7 @@ A repeated call gets its first answer again, and the edit is not made twice [PRO
 
 - Code: `PromptDesk` (state and turns), `PromptView` (the box), `PromptTargets` (aims and context), `PromptTools` (tools to edits), `daw::ProjectEdits` (checked edits), `VoiceDesk` (microphone).
 - `AgentMessages`, `AgentWire` and `ToolDoor` are a stand-in ACP client. Commandeer's client replaces them when it can be read; the rest of Studio knows only what `PromptDesk` calls.
-- [PROMPT-CHILD] FerroUI runs a process only to its end, so `ChildTalks` keeps websocat and the listener as ordinary runs and exchanges text with them through files in the song's folder.
+- [PROMPT-CHILD] FerroUI runs a process only to its end, so `ChildTalks` keeps websocat and the listener as ordinary runs and exchanges text with them through files in the song's folder. `scripts/make/child-talks.py` runs that shell text as the host does.
 - [PROMPT-VOICE-LISTENER] `src/toolchain/models/speech`: `setup.sh` fetches the pinned model once and `listen.sh` runs it (`--ear`). Any program that speaks the JSON lines at the top of `listen.py` can replace it.
 - [PROMPT-AGENT-SCRIPTED] `src/studio/agent` is a scripted agent for journeys: no model, a fixed script. The app does not know it exists.
 - Launch options: `--agent <address>`, `--agent-token <key file>`, `--agent-header <"X-Secret-Key:">`, `--agent-wire <websocat>`, `--ear <listener>`. An agent's own header is passed to websocat as an argument, so other users of this computer could read the key while connected.

@@ -27,6 +27,7 @@ canary:
 	$(if $(filter Windows_NT,$(OS)),,bash scripts/make/render-clock.sh target/daw/daw)
 	$(if $(filter Windows_NT,$(OS)),,node scripts/make/live-models.mjs target/daw/daw)
 	$(if $(filter Windows_NT,$(OS)),,python3 src/toolchain/models/midi/test_notes.py)
+	$(if $(filter Windows_NT,$(OS)),,python3 scripts/make/child-talks.py)
 	$(if $(filter Darwin,$(UNAME_S)),OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --smoke)
 	$(if $(filter Darwin,$(UNAME_S)),OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --goldens)
 

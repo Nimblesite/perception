@@ -123,11 +123,11 @@ union PromptLineKind { YouSaid {} AgentSaid {} AgentPlanned {} AgentCalled {} Ed
 type PromptLine { lineKind: PromptLineKind lineKey: String lineText: String lineState: String }
 type PromptOption { optionId: String optionName: String optionKind: String }
 type PromptAsk { askRpc: String askTitle: String askOptions: List<PromptOption> }
-# promptSent is the words of the turn under way or just finished; promptMark is the revision its last edit left, so a turn's edits share one undo. promptSpoken says the turn's words were spoken (promptHeard holds spoken words until they are sent), and promptEdits what the turn changed so far.
+# promptSent is the words of the turn under way or just finished, and promptSong the file of the song they were about; promptMark is the revision its last edit left, so a turn's edits share one undo. promptSpoken says the turn's words were spoken (promptHeard holds spoken words until they are sent), and promptEdits what the turn changed so far.
 # [PROMPT-MODE] OnePrompt: each prompt stands alone and acts. Conversation: the agent remembers, and the box keeps the whole exchange.
 union PromptMode { OnePrompt {} Conversation {} }
-type PromptBox { promptShown: Bool promptMode: PromptMode promptEarlier: Bool promptSetup: Bool promptAim: PromptAim promptWords: String promptSent: String promptSpoken: Bool promptHeard: String promptEdits: List<String> promptLines: List<PromptLine> promptAsks: List<PromptAsk> promptMark: Int }
-# [PROMPT-AGENT-LINK] The ACP connection to whichever agent the user points at. linkCarries: it takes MCP over ACP; linkEmbeds: it takes the song as a resource; linkTools: the stdio door to Studio's tools for an agent that does not carry them.
+type PromptBox { promptShown: Bool promptMode: PromptMode promptEarlier: Bool promptSetup: Bool promptAim: PromptAim promptWords: String promptSent: String promptSong: String promptSpoken: Bool promptHeard: String promptEdits: List<String> promptLines: List<PromptLine> promptAsks: List<PromptAsk> promptMark: Int }
+# [PROMPT-AGENT-LINK] The ACP connection to whichever agent the user points at. linkCarries: it takes MCP over ACP; linkEmbeds: it takes the song as a resource; linkTools: the stdio door to Studio's tools for an agent that does not carry them; linkToolLanes: what each server started there has been told.
 union AgentPhase { AgentOff {} AgentGreeting {} AgentOpening {} AgentReady {} AgentWorking {} AgentStopping {} AgentFailed { agentFault: String } }
 # [PROMPT-CHILD] A long-lived child process Studio talks to through files in one folder: writes said so far, characters read and the file's size at that look.
 type ChildTalk { talkFolder: String talkSerial: Int talkSaid: Int talkRead: Int talkSize: Int }
@@ -135,7 +135,7 @@ type ChildTalk { talkFolder: String talkSerial: Int talkSaid: Int talkRead: Int 
 union VoicePhase { EarOff {} EarStarting {} EarIdle {} EarHearing {} EarFinishing {} EarFailed { voiceFault: String } }
 type VoiceEar { earPhase: VoicePhase earHandsFree: Bool earDips: Bool earProgram: String earTalk: ChildTalk earBuffer: String earBefore: String }
 type AgentAnswer { answerKey: String answerBody: String }
-type AgentLink { linkPhase: AgentPhase linkAddress: String linkProgram: String linkTokenFile: String linkHeader: String linkTalk: ChildTalk linkCarries: Bool linkEmbeds: Bool linkTools: ChildTalk linkToolBuffer: String linkToolReplies: List<String> linkBuffer: String linkRpc: Int linkSession: String linkAnswers: List<AgentAnswer> linkOutbox: List<String> }
+type AgentLink { linkPhase: AgentPhase linkAddress: String linkProgram: String linkTokenFile: String linkHeader: String linkTalk: ChildTalk linkCarries: Bool linkEmbeds: Bool linkTools: ChildTalk linkToolBuffer: String linkToolLanes: List<ChildTalk> linkBuffer: String linkRpc: Int linkSession: String linkAnswers: List<AgentAnswer> linkOutbox: List<String> }
 # [SINGING-DESK] The prompt box's singing target. singMelody is a track's name, or "" for a line made up over the song's chords.
 type SungTake { takeFile: String takeWords: String takeFrom: Float takeUntil: Float }
 union SingingPhase { SingingIdle {} SingingAsked { askedScript: String } SingingNow {} }
