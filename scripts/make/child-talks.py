@@ -18,7 +18,9 @@ PATIENCE = 5.0
 def literal(file, name, known):
     """The Osprey string `name` is bound to, with the bindings in `known` put in."""
     text = (SOURCES / file).read_text(encoding="utf-8")
-    found = re.search(rf'^\s*(?:export )?{name} = "((?:[^"\\]|\\.)*)"$', text, re.M)
+    found = re.search(
+        rf'^\s*(?:export )?{name} = "((?:[^"\\]|\\.)*)"$', text, re.MULTILINE
+    )
     if found is None:
         sys.exit(f"{file} binds no string {name}")
     body = re.sub(r"\\(.)", lambda m: {"n": "\n", "t": "\t"}.get(m[1], m[1]), found[1])
@@ -36,8 +38,17 @@ DIAL = literal("agent_wire.ospml", "command", {"messageLimit": "8388608"})
 def talk(folder, command, *arguments):
     folder.mkdir()
     (folder / "heard").touch()
-    line = ["/bin/sh", "-c", SPEAKING + command, "perception", str(folder), *map(str, arguments)]
-    return subprocess.Popen(line, stdin=subprocess.DEVNULL, stdout=-1, stderr=-1, start_new_session=True)
+    line = [
+        "/bin/sh",
+        "-c",
+        SPEAKING + command,
+        "perception",
+        str(folder),
+        *map(str, arguments),
+    ]
+    return subprocess.Popen(
+        line, stdin=subprocess.DEVNULL, stdout=-1, stderr=-1, start_new_session=True
+    )
 
 
 def say(folder, number, text):
@@ -65,17 +76,32 @@ def until(check, what):
 
 def key_file(room):
     echo = room / "wire"
-    echo.write_text('#!/bin/sh\nprintf "%s\\n" "$*" "$WEBSOCAT_BASIC_AUTH"\ncat\n', encoding="utf-8")
+    echo.write_text(
+        '#!/bin/sh\nprintf "%s\\n" "$*" "$WEBSOCAT_BASIC_AUTH"\ncat\n', encoding="utf-8"
+    )
     echo.chmod(0o755)
-    status, errors = ended(talk(room / "missing", DIAL, echo, "ws://127.0.0.1:1/", room / "no key", ""))
-    assert status == 1 and errors.strip() == f"Could not read the key file {room / 'no key'}.", (status, errors)
+    status, errors = ended(
+        talk(room / "missing", DIAL, echo, "ws://127.0.0.1:1/", room / "no key", "")
+    )
+    assert (
+        status == 1
+        and errors.strip() == f"Could not read the key file {room / 'no key'}."
+    ), (status, errors)
     (room / "key").write_text("secret\n", encoding="utf-8")
-    for name, header, shown in (("plain", "", "\nsecret\n"), ("named", "X-Key:", "-H=X-Key: secret")):
+    for name, header, shown in (
+        ("plain", "", "\nsecret\n"),
+        ("named", "X-Key:", "-H=X-Key: secret"),
+    ):
         child = talk(room / name, DIAL, echo, "ws://127.0.0.1:1/", room / "key", header)
         say(room / name, 1, "hello\n")
         heard = room / name / "heard"
-        until(lambda heard=heard: "hello" in heard.read_text(encoding="utf-8"), "the agent hears what is said")
-        assert shown in heard.read_text(encoding="utf-8"), heard.read_text(encoding="utf-8")
+        until(
+            lambda heard=heard: "hello" in heard.read_text(encoding="utf-8"),
+            "the agent hears what is said",
+        )
+        assert shown in heard.read_text(encoding="utf-8"), heard.read_text(
+            encoding="utf-8"
+        )
         for file in (room / name).iterdir():
             file.unlink()
         (room / name).rmdir()
@@ -83,21 +109,32 @@ def key_file(room):
 
 
 def failing(room):
-    for name, command, wanted in (("status", "exit 7", 7), ("absent", '"$d/none" < "$d/say"', 127), ("fine", "true", 0)):
+    for name, command, wanted in (
+        ("status", "exit 7", 7),
+        ("absent", '"$d/none" < "$d/say"', 127),
+        ("fine", "true", 0),
+    ):
         assert ended(talk(room / name, command))[0] == wanted, name
 
 
 def server(door):
     line = ["/bin/sh", "-c", BRIDGE, "perception", str(door)]
-    return subprocess.Popen(line, stdin=-1, stdout=-1, stderr=-1, text=True, start_new_session=True)
+    return subprocess.Popen(
+        line, stdin=-1, stdout=-1, stderr=-1, text=True, start_new_session=True
+    )
 
 
 def asked(door, bridge, line):
     """The lane the line was passed on by."""
     bridge.stdin.write(line + "\n")
     bridge.stdin.flush()
-    lines = lambda: (door / "heard").read_text(encoding="utf-8").splitlines()  # noqa: E731
-    until(lambda: any(one.endswith(" " + line) for one in lines()), f"Studio hears {line}")
+
+    def lines():
+        return (door / "heard").read_text(encoding="utf-8").splitlines()
+
+    until(
+        lambda: any(one.endswith(" " + line) for one in lines()), f"Studio hears {line}"
+    )
     return next(one for one in lines() if one.endswith(" " + line)).split(" ", 1)[0]
 
 
