@@ -193,7 +193,7 @@ A `PromptInstrument` track plays its MIDI with a sound described in words. The m
 
 ### The model and its settings are patch parameters [SYNTH-ADVANCED-NEURAL-SETTINGS]
 
-An AI instrument's patch is one module wired to the output. Its first dial picks the provider and model. The others are the numbers that model says it takes: Magenta RealTime 2 has temperature, top-k and how strongly it is held to the prompt, the notes and the drum hits. They are turned like any dial, by hand or by a prompt, and are saved with the project.
+An AI instrument's patch is one module wired to the output. Its first dial picks the provider and model. The others are the numbers that model says it takes: Magenta RealTime 2 has temperature, top-k and how strongly it is held to the prompt, the notes and the drum hits, and its output gain. They are turned like any dial, by hand or by a prompt, and are saved with the project.
 
 - A manifest's `settings` gives each one a key, label, range, starting value and when a change is heard: `playing` (from the frame it changes on) or `start` (from the next Play).
 - Changing the model keeps the prompt and every setting both models have, held to the new model's range. The rest start where the new model starts them. A new model is heard from the next Play.
