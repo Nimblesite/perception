@@ -24,6 +24,7 @@ canary:
 	$(BIN) test src/osprey/examples/pocket_orchestra/test
 	$(BIN) build src/studio/render --memory=arc --quiet -o target/daw/daw
 	$(if $(filter Windows_NT,$(OS)),,node scripts/make/daw-loop-switch.mjs target/daw/daw src/studio/tracks/elise-motif.json 0 2)
+	$(if $(filter Windows_NT,$(OS)),,node scripts/make/daw-history-playback.mjs target/daw/daw src/studio/tracks/elise-motif.json 4 untimed)
 	$(if $(filter Darwin,$(UNAME_S)),OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --smoke)
 	$(if $(filter Darwin,$(UNAME_S)),OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --goldens)
 
@@ -209,6 +210,14 @@ daw-playback-rate:
 	mkdir -p target/daw-profile
 	nice -n 10 $(BIN) build src/studio/render --memory=$(DAW_MEMORY) -o "$(DAW_RATE_RENDERER)"
 	node scripts/make/daw-playback-rate.mjs "$(DAW_RATE_RENDERER)" "$(DAW_RATE_BARS)" $(DAW_RATE_SONGS)
+
+## daw-history-playback: [DAW-STORE-GIT-PLAYBACK] Play DAW_HISTORY_SECONDS of DAW_HISTORY_SONG in real time, alone and while
+##                       it is edited with a slowed git and a busy disk: the same samples and no missed block.
+DAW_HISTORY_SONG ?= src/studio/tracks/codex-version2.json
+DAW_HISTORY_SECONDS ?= 20
+.PHONY: daw-history-playback
+daw-history-playback: _daw-renderer
+	node scripts/make/daw-history-playback.mjs target/daw/daw "$(DAW_HISTORY_SONG)" "$(DAW_HISTORY_SECONDS)"
 
 .PHONY: synth-vst-ui synth-vst-ui-headless
 ## synth-vst-ui: Perception Modular's real discovery, parameter and routing journey in a native window.

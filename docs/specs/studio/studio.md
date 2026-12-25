@@ -168,11 +168,28 @@ Everything the daw can do is a **command**: a stable name, a title, its argument
 
 Where a project is kept is a pluggable layer behind one interface: open, save, list and history. The project model does not know which store is in use.
 
-**Persistence is an abstraction ([DAW-STORE-ABSTRACT]).** Nothing outside the store reads or writes a project directly. The editor, the engine and the commands open and save through the store interface. The store is an effect, so a test or the app can swap it. **Not built yet:** today the daw calls `SongFiles` and file reads and writes directly. Putting them behind the store interface comes before any second store is added.
+**Persistence is an abstraction ([DAW-STORE-ABSTRACT]).** Nothing outside the store reads or writes a project directly. The editor, the engine and the commands open and save through the store interface. The store is an effect, so a test or the app can swap it. **Not built yet:** today the daw calls `SongFiles` and the background saver directly. Putting them behind the store interface comes before any second store is added; the git history below is a log of the JSON store, not a second store.
 
 - **JSON file.** One project file on disk ([DAW-PROJECT]). This is what ships today.
 - **Database.** The project as rows, for large projects and shared libraries.
-- **Git.** Every save is a commit, so the project has versions, a history to browse and a way back to any of them.
+- **Git.** Every edit is logged to the song's own git history ([DAW-STORE-GIT]). Browsing it in Studio, going back to a version, branches and merging are not built yet.
+
+### Git history [DAW-STORE-GIT]
+
+Every finished edit in Studio ends up in a git repository that belongs to that song alone, with no button to press. What is in memory is the song; the disk and git follow behind it, and neither the window nor the player waits for them.
+
+- **Where it is.** Beside `My song.json`, in the song's own folder: `My song/history/song.git`. It is a bare repository with no remote, holding one file, `song.json`. Studio names that repository in every git command, so a repository around the song is never read or changed, and the history folder tells it to ignore the history. Studio never pushes.
+- **Reading it.** `git --git-dir "My song/history/song.git" log -p` shows every change with its diff.
+- **Handing over ([DAW-STORE-GIT-HAND-OVER]).** A finished edit (a dial let go, a note moved, an undo, a patch change, a prompt's edit) goes on a queue in memory. One delivery at a time takes the queue to `daw keep`, a process of its own, which writes the project file and logs the edits. A slow disk makes the queue longer and nothing else. If the saver cannot take an edit, Studio writes the project itself and says that the edit is not in the history.
+- **Journal ([DAW-STORE-GIT-JOURNAL]).** Each edit is a complete file on disk before git is involved. If Studio, the saver or git is killed at any point after that, the next saver, at the latest when the song is next opened, commits what was left. The last line of a commit message (`Edits: 12-18`) names the edits it holds, so none is logged twice.
+- **Debounce ([DAW-STORE-GIT-DEBOUNCE]).** A commit is made 1.5 seconds after the last edit, or 10 seconds after the first when edits keep coming. It runs at the lowest priority in a process that outlives Studio, so quitting loses nothing already handed over. Edits by hand in one pause share a commit; so do the edits of one prompt. What another program changed is logged alone, when the song is opened.
+- **Messages ([DAW-STORE-GIT-MESSAGE]).** The message is worked out from the song before and after each edit, never by an AI: `Bass: cutoff 400 Hz to 1.2 kHz`, `Keys: C4 at beat 3 moved to beat 3.5`, `Undo: Tempo 128 to 120 BPM`. An edit made by a prompt also quotes the prompt.
+- **Layout ([DAW-STORE-GIT-TEXT]).** The copy in git has one note, dial, cable or field on each line, so a diff shows what changed and two edits to different things touch different lines. Tracks and buses are known by their names and modules by their numbers, which is what a later merge will match on. It decodes to exactly the same project.
+- **Audio.** A sample is a path in the project, so the history holds the path and never the audio. Recordings will follow the same rule: files beside the song, named in the project.
+- **Trouble ([DAW-STORE-GIT-FAULT]).** With no git installed, a locked repository or a full disk, the song still saves. The edits wait in the journal, Studio's status line says why once, and they are committed when git works again.
+- **Playback ([DAW-STORE-GIT-PLAYBACK]).** Logging changes no sample and misses no block. `make _daw-history-playback` plays a song in real time alone and again while it is edited with a slowed git and a busy disk, and fails if the two differ.
+
+Not covered: macOS and Linux only, because the Windows host cannot hand a process its input yet. A project over 2 MB of JSON is saved by the window itself and not logged. An edit still queued in memory behind a stalled disk is lost if Studio is killed at that moment, and a power cut can lose what the system had not yet written. Renaming or copying a song file starts a new history.
 
 ## Keyboard [DAW-KEYS]
 
@@ -182,14 +199,14 @@ A **keymap** assigns the shortcuts. The daw ships three: **Perception**, **Ablet
 
 ## One project file [DAW-PROJECT]
 
-A song is one JSON file, and nothing about a song lives anywhere else. Its root holds exactly these ([DAW-PROJECT-ROOT]): `title`, `tempo`, the time signature (`meterTop`, `meterBottom`), `sampleRate`, the markers (`playhead`, `endBeat`, `loops`, [DAW-TRANSPORT-PLAYHEAD]), `buses` and `tracks`. Nothing else belongs at the root: there is no master drive, no shared reverb, no intro recording and no sustains. Drive and reverb are modules a user puts in a patch or on a bus. Each track stores its notes, gain, pan, the cables from its output and the complete patch it plays. Today those cables are a `bus` name and a `sends` list ([DAW-TERMS-GAPS]). The JSON file is today's store only; the project reaches it through the persistence abstraction ([DAW-STORE-ABSTRACT]).
+A song is one JSON file, and nothing about a song lives anywhere else. Its root holds exactly these ([DAW-PROJECT-ROOT]): `title`, `tempo`, the time signature (`meterTop`, `meterBottom`), `sampleRate`, the markers (`playhead`, `endBeat`, `loops`, [DAW-TRANSPORT-PLAYHEAD]), `buses` and `tracks`. Nothing else belongs at the root: there is no master drive, no shared reverb, no intro recording and no sustains. Drive and reverb are modules a user puts in a patch or on a bus. Each track stores its notes, gain, pan, the cables from its output and the complete patch it plays. Today those cables are a `bus` name and a `sends` list ([DAW-TERMS-GAPS]). The JSON file is the project; its git history ([DAW-STORE-GIT]) is a record beside it, and deleting that history loses nothing of the song. The project reaches it through the persistence abstraction ([DAW-STORE-ABSTRACT]).
 
 - **Refused project ([DAW-PROJECT]).** A project that cannot be read or fails validation keeps the previous song and is named with its path and validation error in an accessible dialog with **Open Song…** (choose another project) and **Dismiss** recovery action; it never falls back silently to the empty studio patch.
 - **One model ([DAW-PROJECT-MODEL]).** [daw.td](https://perceptionsynth.studio/) declares the project. The Osprey types are generated from it. The JSON keys are the typeDiagram field names. The editor and the file both follow this model; neither keeps a parallel format.
 - **Patches in the project ([DAW-PROJECT-PATCH]).** Every track has its own patch ([DAW-TERMS-PATCH]). A track still on a built-in instrument ([DAW-TERMS-GAPS]) opens in Perception as one voice node wired to the output. A routed patch opens as its own graph. A patch edited in Perception is written back into its track in the project file. Opening the file again restores the same graph, its pitch and velocity bindings, its cables and its instrument controls ([STUDIO-INSTRUMENT-CONTROLS]).
 - **Lossless round trip ([DAW-PROJECT-ROUNDTRIP]).** `SongFiles::encode` writes every key that `SongFiles::decode` reads. A decoded project re-encodes to identical text. A JSON encoding failure is an error, never a `"null"` file.
 - **Checked edits ([DAW-PROJECT-EDIT]).** Gain must be 0–4 and pan −1 (left) to 1 (right). A refused edit, or an edit to a track that does not exist, leaves the project unchanged and says why.
-- **Saving ([DAW-PROJECT-SAVE]).** Save reads its own encoded text back before writing. A project that would not reopen is never written over the old file. A path containing a quote is refused. Osprey has no file-rename primitive, so the final write is not atomic.
+- **Saving ([DAW-PROJECT-SAVE]).** Save reads its own encoded text back before writing. A project that would not reopen is never written over the old file. A path containing a quote is refused. Studio's background saver ([DAW-STORE-GIT-HAND-OVER]) writes a new file beside the old one and swaps it in, so a crash leaves one whole project or the other. A link, or a file with its own permissions, is written in place.
 
 ## Transport [DAW-TRANSPORT]
 
