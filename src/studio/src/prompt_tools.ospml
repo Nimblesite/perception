@@ -1,0 +1,157 @@
+// [PROMPT-TOOLS] The project's checked edits, offered to the agent as MCP tools and read back from its calls. Every argument is
+// checked here: a missing or mistyped one is refused in words, never read as zero.
+namespace synth
+
+import ui::Doc
+
+(** The tools a prompt's agent may call, and the edit each call asks for. *)
+module PromptTools
+    schema (given, about) = JsonObject [Doc::str ("type", given), Doc::str ("description", about)]
+
+    text (key, about) = { key = key, shape = schema ("string", about) }
+
+    number (key, about) = { key = key, shape = schema ("number", about) }
+
+    whole (key, about) = { key = key, shape = schema ("integer", about) }
+
+    track () = text ("track", "The track's name, exactly as the song lists it.")
+
+    moduleId about = whole ("module", about)
+
+    tool (name, about, fields) =
+        shape = JsonObject [Doc::str ("type", "object"), JsonMember "properties" (JsonObject (mapList (fields, \f => JsonMember f.key f.shape))), JsonMember "required" (Doc::strings (mapList (fields, \f => f.key))), Doc::bit ("additionalProperties", false)]
+        JsonObject [Doc::str ("name", name), Doc::str ("description", about), JsonMember "inputSchema" shape]
+
+    mixing () = [tool ("set_tempo", "Set the song's tempo.", [number ("bpm", "20 to 400")]), tool ("set_meter", "Set the song's meter.", [whole ("beats", "Beats in a bar"), whole ("unit", "The note that is one beat: 4 or 8")]), tool ("mix_track", "Set a track's gain and pan.", [track (), number ("gain", "0 to 4, 1 is unity"), number ("pan", "-1 left to 1 right")]), tool ("route_track", "Send a track to a bus or Master instead of where it goes now.", [track (), text ("bus", "A bus's name, or Master")]), tool ("mix_bus", "Set a bus's gain.", [text ("bus", "The bus's name"), number ("gain", "0 to 4, 1 is unity")])]
+
+    patching () = [tool ("set_dial", "Turn one dial of one module in a track's patch.", [track (), moduleId "The module's id in the patch", text ("dial", "The dial's key"), number ("value", "Within the dial's range")]), tool ("add_effect", "Put an effect into a track's patch, right after a module.", [track (), text ("effect", "One of: ${join daw::ProjectEdits::effects ", "}"), moduleId "The id of the module it follows"]), tool ("remove_module", "Take a module out of a track's patch and join what it connected.", [track (), moduleId "The module's id"])]
+
+    // [LIVE-NOTES-EDITS] The AI notes module: a model that writes a track's notes live, in the song's key, meter and tempo.
+    noting () = [tool ("attach_notes", "Put an AI notes module on a track, which writes and plays its notes live while the song plays.", [track (), text ("model", "One of: ${join (mapList (daw::NoteEdits::models, \m => m.id)) ", "}"), text ("prompt", "What to play, in words"), moduleId "The id of the sound source it plays, from the track's modules"]), tool ("detach_notes", "Take a track's AI notes module away; its own clip plays again.", [track ()]), tool ("steer_notes", "Give a track's AI notes module a new prompt. A playing song follows it from the next bar the model can reach.", [track (), text ("prompt", "What to play, in words")]), tool ("pick_note_model", "Let another model write a track's AI notes.", [track (), text ("model", "One of: ${join (mapList (daw::NoteEdits::models, \m => m.id)) ", "}")]), tool ("shape_notes", "Limit what a track's AI notes may play.", [track (), whole ("steps", "Places a beat, 1 to 12"), whole ("low", "Lowest MIDI note"), whole ("high", "Highest MIDI note"), whole ("voices", "Notes at once, 1 to 8")]), tool ("switch_notes", "Turn a track's AI notes on or off. Off, its own clip plays.", [track (), { key = "on", shape = schema ("boolean", "true for on") }]), tool ("record_notes", "Keep what a track's AI notes last played as the track's own editable notes, and turn the module off.", [track ()])]
+
+    prompting () = [tool ("prompt_instrument", "Hand a sound description to a track's AI instrument, which plays it in time with the song.", [track (), text ("description", "The sound, in words")])]
+
+    listing offered = join (mapList (offered, \o => "${o.id} (${o.name})")) ", "
+
+    // [SINGING-TOOL] A line of words sung over the song.
+    singingTools () = [tool ("sing", "Sing a line of words in the song's key, tempo and meter, from the start marker, on a vocal track of its own. It is sung in the background and lands when it is ready.", [text ("words", "The words to sing and nothing else"), text ("melody", "The track whose notes are the melody, or empty for one made up over the chords"), text ("voice", "One of: ${listing daw::Singing::voices}. My voice needs a recording made with the box aimed at singing"), text ("model", "One of: ${listing daw::Singing::models}. The first takes seconds; the second takes longer and sings more smoothly")])]
+
+    (** What a call to "sing" asks for, or why it asks for nothing. *)
+    export singing args =
+        use line <- Outcomes::carried (words (args, "words"))
+        use melody <- Outcomes::carried (words (args, "melody"))
+        use voice <- Outcomes::carried (words (args, "voice"))
+        use model <- Outcomes::carried (words (args, "model"))
+        Success(value = { words = line, melody = melody, voice = voice, model = model })
+
+    (** Every tool, as MCP lists them. *)
+    export all () = JsonArray (ui::Lists::flatten [mixing (), patching (), noting (), prompting (), singingTools ()])
+
+    member (args, key) = match Doc::kind (Doc::field (args, key))
+        "null" => Error(message = "It needs \"${key}\".")
+        _ => Success(value = Doc::field (args, key))
+
+    wordsOf (key, value) = match value
+        JsonString said => Success(value = said)
+        _ => Error(message = "\"${key}\" must be text.")
+
+    countOf (key, value) = match value
+        JsonInt n => Success(value = n)
+        _ => Error(message = "\"${key}\" must be a whole number.")
+
+    realOf (key, value) = match Doc::kind value
+        "number" => Success(value = Doc::real value)
+        _ => Error(message = "\"${key}\" must be a number.")
+
+    (** The text argument `key`, or why there is none. *)
+    export words (args, key) = Outcomes::carried (member (args, key), \value => wordsOf (key, value))
+
+    real (args, key) = Outcomes::carried (member (args, key), \value => realOf (key, value))
+
+    count (args, key) = Outcomes::carried (member (args, key), \value => countOf (key, value))
+
+    // The readers an edit is built with: each hands on its argument, or stops with why it cannot.
+    said (args, key, next) = Outcomes::carried (words (args, key), next)
+
+    onTrack (args, next) = said (args, "track", next)
+
+    measured (args, key, next) = Outcomes::carried (real (args, key), next)
+
+    counted (args, key, next) = Outcomes::carried (count (args, key), next)
+
+    mixTrack args =
+        use name <- onTrack args
+        use gain <- measured (args, "gain")
+        use pan <- measured (args, "pan")
+        Success(value = daw::MixTrack(editTrack = name, editGain = gain, editPan = pan))
+
+    mixBus args =
+        use bus <- said (args, "bus")
+        use gain <- measured (args, "gain")
+        Success(value = daw::MixBus(editBus = bus, editGain = gain))
+
+    setMeter args =
+        use beats <- counted (args, "beats")
+        use unit <- counted (args, "unit")
+        Success(value = daw::SetMeter(editTop = beats, editBottom = unit))
+
+    // The track and the module in its patch that most patch edits start from.
+    onModule (args, next) = onTrack (args, \name => counted (args, "module", \id => next (name, id)))
+
+    setDial args =
+        use name, id <- onModule args
+        use dial <- said (args, "dial")
+        use value <- measured (args, "value")
+        Success(value = daw::SetParameter(editTrack = name, editModule = id, editKey = dial, editValue = value))
+
+    addEffect args =
+        use name, id <- onModule args
+        use wanted <- said (args, "effect")
+        Success(value = daw::AddModule(editTrack = name, editComponent = wanted, editAfter = id))
+
+    truthOf (key, value) = match value
+        JsonBool on => Success(value = on)
+        _ => Error(message = "\"${key}\" must be true or false.")
+
+    attachNotes args =
+        use name, id <- onModule args
+        use model <- said (args, "model")
+        use prompt <- said (args, "prompt")
+        Success(value = daw::AttachNotes(editTrack = name, editNoteModel = model, editPrompt = prompt, editTarget = id))
+
+    // An edit that takes a track and one more word.
+    trackWord (args, key, edited) =
+        use name <- onTrack args
+        use word <- said (args, key)
+        Success(value = edited (name, word))
+
+    shapeNotes args =
+        use name <- onTrack args
+        use steps <- counted (args, "steps")
+        use low <- counted (args, "low")
+        use high <- counted (args, "high")
+        use voices <- counted (args, "voices")
+        Success(value = daw::ShapeNotes(editTrack = name, editSteps = steps, editLow = low, editHigh = high, editVoices = voices))
+
+    switchNotes args =
+        use name <- onTrack args
+        use on <- Outcomes::carried (Outcomes::carried (member (args, "on"), \value => truthOf ("on", value)))
+        Success(value = daw::SwitchNotes(editTrack = name, editOn = on))
+
+    (** The edit a call to `name` asks for, or why it asks for none. *)
+    export edit (name, args) = match name
+        "set_tempo" => measured (args, "bpm", \bpm => Success(value = daw::SetTempo(editTempo = bpm)))
+        "set_meter" => setMeter args
+        "mix_track" => mixTrack args
+        "route_track" => trackWord (args, "bus", \(held, bus) => daw::RouteTrack(editTrack = held, editBus = bus))
+        "mix_bus" => mixBus args
+        "set_dial" => setDial args
+        "add_effect" => addEffect args
+        "remove_module" => onModule (args, \(name, id) => Success(value = daw::RemoveModule(editTrack = name, editModule = id)))
+        "attach_notes" => attachNotes args
+        "detach_notes" => onTrack (args, \held => Success(value = daw::DetachNotes(editTrack = held)))
+        "steer_notes" => trackWord (args, "prompt", \(held, prompt) => daw::SteerNotes(editTrack = held, editPrompt = prompt))
+        "pick_note_model" => trackWord (args, "model", \(held, model) => daw::PickNoteModel(editTrack = held, editNoteModel = model))
+        "shape_notes" => shapeNotes args
+        "switch_notes" => switchNotes args
+        _ => Error(message = "Perception Studio has no tool called \"${name}\".")

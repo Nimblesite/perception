@@ -19,6 +19,16 @@ The patch palette has an LFO with seven shapes, wired only into Modulated gain a
 - [x] **More modulators**: an envelope follower (`synth::EnvelopeFollowers`), a step sequencer (`synth::StepSequencers`: 1–64 steps, exponential glide, all 18 tempo-synced note values, zero drift), a multi-segment envelope with loop points (`synth::MultiEnvelopes`: 1–32 curved segments, forward sustain loop, click-free mid-loop release, legato retrigger), and macro knobs as smoothed modulation sources (`synth::Macros::stream` and `Macros::curved`), each with its own E2E journey in `src/synth/tests/modulator_journeys.ospml` [DAW-MODULATORS].
 - [x] **Polyphonic modulation**: each note of a patch track builds its own voice, so it runs its own envelope and LFO phase. Journey: `src/studio/test/polyphonic_modulation.ospml`, four overlapping pairs (other pitches and the same pitch, the second note starting in the first's attack, decay or sustain) with a retriggered and a free-running LFO, each pair sample for sample the sum of its notes alone [DAW-MODULATORS].
 
+## Singing [SINGING-DESK]
+
+Requirements: [Singing](../../specs/studio/singing.md).
+
+- [x] **The prompt box sings**: words typed or spoken, melody from a track or made up over the chords, two models and four synthetic stock voices beside the speaker's own, landing on a Vocal track as one Undo. Journeys: `src/studio/test/singing.ospml`; the adapter's word-to-note rules: `src/toolchain/models/singing/test_score.py`, run by `scripts/lint.sh`.
+- [ ] **Speak into the microphone and hear your own voice sing it** on a Mac: the take, its timings and My voice are tested with a recording and a written `said` line, never with a real microphone.
+- [ ] Measure both models on an Apple-silicon Mac and on a graphics card.
+- [ ] Hear a new vocal in a song that is already playing, without pressing Play again.
+- [ ] Prove the made-up melody stays in the key and that syllables never overlap (`make _synth-proofs`).
+
 ## Real-time play [DAW-TRANSPORT-LIVE]
 
 - [x] **Keep Elise Unbound supplied through the first 16 beats**: `make _daw-playback-rate DAW_RATE_SONGS=src/studio/tracks/elise-unbound.json DAW_RATE_BARS=4` reports zero deadline misses and 2.55× real time (1.68× headroom full song, 2.47× offline WAV export) on ARC with Osprey v0.49.0 [DAW-TRANSPORT-LIVE-SPEED].
@@ -114,6 +124,20 @@ Spec: [module browser](../../specs/studio/patch-editor.md#module-browser-studio-
 - [ ] **Plug-in maker and sub-categories**: read them from each bundle's `Contents/Resources/moduleinfo.json` or `Contents/moduleinfo.json` and add both to `PluginClass`. The file has trailing commas, so a strict JSON parser refuses it. Only 3 of the 28 bundles on the development Mac have the file, so find an Osprey-only source for the rest: the worker knows both, but it is C++ and may not grow. Cover a plug-in that declares nothing [STUDIO-MODULE-BROWSER-VST].
 - [ ] **Keyboard, accessibility and goldens** for the open browser, a filtered list, chosen chips, each grouping and no results [DAW-ACCESS] [STUDIO-GOLDENS].
 
+## Prompting [PROMPT-BOX]
+
+Spec: [prompting](../../specs/studio/prompting.md).
+
+- [x] **The box**: typed prompts, Prompt and Agent modes, targets, edits checked and undone as one, Stop. Journeys: `src/studio/test/prompting.ospml` [PROMPT-MODE] [PROMPT-EDITS] [PROMPT-UNDO].
+- [x] **Any ACP agent**: the address, key file and key header are settings. Goose 1.64.0 with a local Qwen3 1.7B changed a song from the box, with every message of the turn valid against the ACP v1 schema [PROMPT-AGENT-ACP] [PROMPT-TOOLS-DOOR].
+- [x] **Talking**: Talk, hold V and hands-free, on a listener that runs on this computer [PROMPT-VOICE].
+- [ ] **Commandeer's ACP client** in place of the stand-in (`AgentMessages`, `AgentWire`, `ToolDoor`), once its repository can be read.
+- [ ] **A dropped connection**: load the session again and finish the turn, with no edit lost or made twice [PROMPT-TOOLS-ONCE].
+- [ ] **An agent on another machine** over `wss://`, tried for real. It cannot start Studio's stdio server, so it needs MCP over ACP [PROMPT-TOOLS-DOOR].
+- [x] **Talking over the song**: the song goes down 30 dB while the microphone is open [PROMPT-VOICE-DIP]. Of 54 synthetic words the listener missed 16 with the music as loud as the voice, 5 with it 30 dB down and 4 in quiet.
+- [ ] Measure the listener again with real voices in a real room [PROMPT-VOICE].
+- [ ] **The listener in the app bundle**, so that talking needs no setup [PROMPT-VOICE-LISTENER].
+
 ## Agreed designs [DESIGN-CRITIQUE-DECISIONS]
 
 From the [design critique](../../designs/critique.md#decisions-design-critique-decisions). The user's rule for routing: "It follows the analogy of cables."
@@ -192,6 +216,15 @@ Spec: [DAW-COMMANDS], [DAW-KEYS], [DAW-ACCESS], [DAW-STORE] in [Perception](../.
 - [ ] Notes play the selected track's patch and record into the timeline at the playhead.
 - [ ] Controller learn, stored in the project.
 
+## AI notes [LIVE-NOTES]
+
+- [x] A note module dragged onto any sound source plays it live from words, a bar at a time, two bars ahead; a late bar repeats the last phrase and says so [LIVE-NOTES-CARD] [LIVE-NOTES-CONDUCTOR].
+- [x] Two models behind one adapter protocol: MIDI-LLM 1B, and any chat model at an OpenAI-style address [LIVE-NOTES-MODELS].
+- [x] Steer, limit, switch, record and undo, by hand, by the prompt box's tools and over OSC [LIVE-NOTES-EDITS] [LIVE-NOTES-RECORD].
+- [ ] Prove that the bars a play sounds tile it with no gap or overlap; today a journey checks it over many tempos, meters and ranges [LIVE-NOTES-CONDUCTOR].
+- [ ] Hear the module through a macOS audio device, with the model on the Mac's graphics chip, and write down its speed there.
+- [ ] A phone or a second app is found and connected from Studio, not from an environment variable [DAW-OSC-PEERS].
+
 ## OSC [DAW-OSC]
 
 - [x] OSC 1.0 packet reader and writer in Osprey with bounds checks, as a package with tests: `@osprey/osc` in `src/osc`, its model generated from `osc.td`; seven journeys read and write the specification's examples byte for byte, carry every type at its edges, cut and change a loaded packet at every byte and hold each limit; the hunt driver `src/osc/hunt/packet` runs in CI [DAW-OSC-PACKET] [CI-HUNT].
@@ -199,7 +232,7 @@ Spec: [DAW-COMMANDS], [DAW-KEYS], [DAW-ACCESS], [DAW-STORE] in [Perception](../.
 - [x] The address router: a checked packet goes to the project addresses or to every module whose prefix it is under; an unknown address is refused [DAW-OSC-MODULE] [DAW-OSC-CHECK]. `OscRoutes` in `src/studio/src/osc_routes.ospml`; journeys play every pitch × velocity, control × value and silence under six prefixes, refuse each malformed message with its reason, route nested and shared prefixes in every order and open bundles in written order; the hunt driver `src/studio/hunt/osc` runs in CI. Project addresses join with the listener.
 - [ ] UDP listener on localhost behind an effect. Blocked upstream: ospreylang v0.34 has no UDP socket; a UDP effect (bind, receive a datagram with its sender, send) is requested from ospreylang.
 - [ ] Live OSC notes: an OSC note-on starts a voice on the module's track at its arrival frame and its note-off ends it; the live stream holds voices open until their note-off, `silence` or the transport stops [DAW-OSC-MODULE].
-- [ ] PENDING_EDITS
+- [x] While the song plays, a bridge process takes the project addresses and the AI notes' prompt and switch on UDP 9000 of this computer, and sends the notes and control moves the module plays to one peer, stamped with the time they sound [DAW-OSC-PEERS]. It goes when the UDP effect lands.
 - [ ] Addresses generated from daw.td; messages go through the same checked edits.
 - [ ] Feedback of playhead, meters and changed values.
 

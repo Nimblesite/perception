@@ -1,0 +1,279 @@
+// [PROMPT-BOX] [PROMPT-TURN] [PROMPT-EDITS] [PROMPT-UNDO] The prompt box against recorded ACP messages, with no agent and no
+// microphone: what Studio says, which edits land or are refused, one undo for a turn, a stop, a repeated call, both ways to
+// Studio's tools, and what the listener heard. The files a child process would write are written here.
+
+promptFolder () = "${outputFolder ()}/prompt"
+
+promptStart (address) =
+    outputMade ()
+    _made = makeDir (promptFolder ())
+    _song = makeDir "${promptFolder ()}/song"
+    editor = synth::EditorState::initial ()
+    link = editor.agentLink
+    editor(song = arrangedSong (120.0, 48000, [arrangedBell ("Bell", 0.4, []), arrangedDrum ("Kick", 0.8, 0.2, [])]), songPath = "${promptFolder ()}/song.json", agentLink = link(linkAddress = address), promptBox = synth::PromptDesk::closed)
+
+promptTyped (editor, words) = (synth::PromptDesk::typed (editor, words)).stepStore
+
+promptSent (editor, words) = (synth::PromptDesk::submit (promptTyped (editor, words))).stepStore
+
+promptAgentFile name = "${promptFolder ()}/song/agent/${name}"
+
+// What a read that went well answers, an address no agent listens at, and the words that open a session.
+promptReadWell () = "{\"status\":0,\"stderr\":\"\"}"
+
+promptNowhere () = "ws://127.0.0.1:9/acp"
+
+// How a tool call that changed nothing is marked.
+promptBarred () = "\"isError\":true"
+
+promptOpensSession () = "\"method\":\"session/new\""
+
+// The child behind `talk` says `lines` after what Studio has already read, so one editor can be led several ways.
+childSays (talk, lines) =
+    heard = "${talk.talkFolder}/heard"
+    before = substring (readFile heard ?: "") 0 talk.talkRead ?: ""
+    promptWrote (writeFile heard "${before}${join lines "\n"}\n")
+
+// The agent says `lines`; Studio looks.
+promptHears (editor, lines) =
+    childSays (editor.agentLink.linkTalk, lines)
+    (synth::PromptDesk::completed (editor, "agent-read:${editor.agentLink.linkTalk.talkSerial}", Success(value = promptReadWell ()))).stepStore
+
+promptWrote outcome = match outcome
+    Error why => expect (why, "written")
+    Success _ => expect (true, true)
+
+// Studio's latest words to the agent.
+promptSaid editor = readFile (promptAgentFile "${editor.agentLink.linkTalk.talkSaid}") ?: "nothing"
+
+promptHello able = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":${able}}}"
+
+carriesTools = "{\"mcpCapabilities\":{\"acp\":true},\"promptCapabilities\":{\"embeddedContext\":true}}"
+
+promptOpened id = "{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"sessionId\":\"s1\"}}"
+
+promptCall (rpc, request, tool, arguments) = "{\"jsonrpc\":\"2.0\",\"id\":${rpc},\"method\":\"mcp/message\",\"params\":{\"serverId\":\"perception-studio\",\"requestId\":\"${request}\",\"method\":\"tools/call\",\"params\":{\"name\":\"${tool}\",\"arguments\":${arguments}}}}"
+
+promptUpdate body = "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":${body}}}"
+
+promptDone (id, reason) = "{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"stopReason\":\"${reason}\"}}"
+
+promptSays (editor, words) = forEachList (words, \word => expect (contains (promptSaid editor) word, true))
+
+// A turn under way: greeted, a session open, the prompt gone out with the song beside it.
+promptWorking (able, words) =
+    sent = promptSent (promptStart (promptNowhere ()), words)
+    promptSays (sent, ["\"method\":\"initialize\"", "\"protocolVersion\":1"])
+    greeted = promptHears (sent, [promptHello able])
+    promptSays (greeted, [promptOpensSession (), "\"cwd\":"])
+    opened = promptHears (greeted, [promptOpened 2])
+    promptSays (opened, ["\"method\":\"session/prompt\"", "\"sessionId\":\"s1\"", words, "Bell", "Kick"])
+    expect (synth::PromptDesk::busy opened, true)
+    opened
+
+promptShown editor = mapList (editor.promptBox.promptLines, \l => "${l.lineText} ${l.lineState}")
+
+// [PROMPT-AGENT-SECURITY] Addresses that look like this machine, or like a trusted one, and are not. The first is another machine
+// to a URL parser: what stands before "@" is a user's name.
+promptHostile () = listConcat ["wss://", "wss:///acp", "wss://agent.example@evil.example/acp", "wss://agent.example\\@evil.example/", "wss://agent.example:443@evil.example", "wss://evil.example?@agent.example/", "WS://127.0.0.1:1/", "ws://127.0.0.1", "ws://127.0.0.1/acp", "ws://127.1:1/", "ws://0.0.0.0:1/", "ws://2130706433:1/", "ws://localhost@evil.example:1/", "ws://user@127.0.0.1:1/", "ws://[::1]@evil.example:1/", "ws://[::1].evil.example:1/", "ws://[::ffff:8.8.8.8]:1/", "x ws://127.0.0.1:1/"] (ui::Lists::flatten (mapList (["ws://127.0.0.1:", "ws://localhost:", "ws://[::1]:"], \near => mapList (promptPorts (), \port => "${near}${port}"))))
+
+// What may not stand where the port does.
+promptPorts () = ["8765@evil.example/acp", "@evil.example/", "8765:key@evil.example/", "8765#@evil.example/", "8765?@evil.example/", "8765\\@evil.example/", "8765\t@evil.example/", "80\n@evil.example/", "80 @evil.example/", "80%40evil.example/", "80.evil.example/", "", "/acp", "0/", "65536/", "99999999999999999999/", "-1/", "+80/", "080/", "0x50/", "80a/", "8 0/"]
+
+promptAddresses () =
+    forEachList (["ws://127.0.0.1:1/acp", "ws://localhost:80/", "ws://[::1]:3284/acp", "ws://127.0.0.1:65535", "wss://agent.example/acp", "wss://agent.example:8443/", "wss://agent.example/a?user=me@home"], \address => expect (synth::AgentWire::allowed address, true))
+    forEachList (listConcat ["", "http://127.0.0.1:1", "ws://agent.example/acp", "ws://127.0.0.1.evil.example:1/", "ws://localhost.evil.example:1/"] (promptHostile ()), \address =>
+        expect (synth::AgentWire::allowed address, false)
+        refused = promptSent (promptStart address, "Faster")
+        expect (synth::PromptDesk::busy refused, false)
+        expect (refused.message == "", false))
+
+promptTurnJourney () =
+    promptAddresses ()
+    working = promptWorking (carriesTools, "Make it move")
+    quick = promptHears (working, [promptCall (70, "a", "set_tempo", "{\"bpm\":140}"), promptCall (71, "b", "mix_track", "{\"track\":\"kick\",\"gain\":0.5,\"pan\":-0.25}")])
+    expect (quick.song.tempo, 140.0)
+    expect (mapList (quick.song.tracks, \t => t.gain), [1.0, 0.5])
+    promptSays (quick, ["\"id\":70", "\"id\":71", "\"isError\":false"])
+    countOf (quick.past, satAdd (length working.past) 1)
+    expect (quick.promptBox.promptEdits, ["Tempo to 140 BPM", "Kick: gain 0.5, pan -0.25"])
+    expect (quick.promptBox.promptSent, "Make it move")
+    expect (quick.promptBox.promptSpoken, false)
+    // [PROMPT-TOOLS-ONCE] The agent repeats a call after a dropped answer: same answer, no second edit.
+    again = promptHears (quick(song = daw::ProjectEdits::apply (quick.song, daw::SetTempo(editTempo = 90.0)) ?: quick.song), [promptCall (72, "a", "set_tempo", "{\"bpm\":140}")])
+    expect (again.song.tempo, 90.0)
+    promptSays (again, ["\"id\":72", "140 BPM"])
+    promptRefusals quick
+    ended = promptHears (quick, [promptUpdate "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"Faster, \"}}", promptUpdate "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"softer kick.\"}}", promptUpdate "{\"sessionUpdate\":\"something_new\"}", promptDone (3, "end_turn")])
+    expect (contains (join (promptShown ended) "|") "Faster, softer kick.", true)
+    expect (synth::PromptDesk::busy ended, false)
+    promptModes ended
+
+// Each refusal leaves the song alone and tells the agent why.
+promptRefusals editor = forEachList ([
+{ tool = "set_tempo", given = "{\"bpm\":4000}", why = "20 to 400" }, { tool = "set_tempo", given = "{}", why = "bpm" }, { tool = "mix_track", given = "{\"track\":\"Nobody\",\"gain\":1,\"pan\":0}", why = "Nobody" }, { tool = "add_effect", given = "{\"track\":\"Kick\",\"effect\":\"rm -rf\",\"module\":1}", why = "effect" },
+{ tool = "format_disk", given = "{}", why = "format_disk" }], \row =>
+    after = promptHears (editor, [promptCall (80, "refused ${row.why}", row.tool, row.given)])
+    expect (structuralEquals (after.song, editor.song), true)
+    expect (after.revision, editor.revision)
+    promptSays (after, [promptBarred (), row.why]))
+
+// [PROMPT-MODE] A lone prompt opens a session of its own; a conversation goes on in the one it has.
+promptModes ended =
+    alone = promptSent (ended, "Now slower")
+    promptSays (alone, [promptOpensSession ()])
+    countOf (alone.promptBox.promptLines, 1)
+    talking = (synth::PromptDesk::moded (ended, synth::Conversation)).stepStore
+    first = promptSent (talking, "Hello")
+    promptSays (first, [promptOpensSession ()])
+    told = promptHears (promptHears (first, [promptOpened first.agentLink.linkRpc]), [promptDone (satAdd first.agentLink.linkRpc 1, "end_turn")])
+    second = promptSent (told, "And again")
+    promptSays (second, ["\"method\":\"session/prompt\"", "And again"])
+    expect (mapList (second.promptBox.promptLines, \l => l.lineText), ["Hello", "And again"])
+
+// Stop: Studio cancels, refuses what the agent still tries, and keeps what already landed.
+promptStopJourney () =
+    working = promptHears (promptWorking (carriesTools, "Go on"), [promptCall (70, "a", "set_tempo", "{\"bpm\":100}")])
+    asking = promptHears (working, ["{\"jsonrpc\":\"2.0\",\"id\":\"p1\",\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s1\",\"toolCall\":{\"toolCallId\":\"t\",\"title\":\"Delete the drums\"},\"options\":[{\"optionId\":\"yes\",\"name\":\"Allow\",\"kind\":\"allow_once\"}]}}"])
+    expect (mapList (asking.promptBox.promptAsks, \ask => ask.askTitle), ["Delete the drums"])
+    allowed = (synth::PromptDesk::answered (asking, "\"p1\"", "yes")).stepStore
+    promptSays (allowed, ["\"id\":\"p1\"", "\"outcome\":\"selected\"", "\"optionId\":\"yes\""])
+    stopping = (synth::PromptDesk::stop asking).stepStore
+    promptSays (stopping, ["session/cancel", "\"outcome\":\"cancelled\""])
+    late = promptHears (stopping, [promptCall (71, "b", "set_tempo", "{\"bpm\":200}")])
+    expect (late.song.tempo, 100.0)
+    promptSays (late, [promptBarred (), "stopped"])
+    over = promptHears (late, [promptDone (3, "cancelled")])
+    expect (synth::PromptDesk::busy over, false)
+    // An agent that never answers the cancel is left at the second Stop, and another can be named.
+    left = (synth::PromptDesk::stop late).stepStore
+    expect (synth::PromptDesk::busy left, false)
+    pointed = (synth::PromptDesk::pointed (left, \link => link(linkAddress = "ws://127.0.0.1:2/"))).stepStore
+    expect (pointed.agentLink.linkAddress, "ws://127.0.0.1:2/")
+    promptOtherSong working
+
+// Another song opened in the middle of a turn is not the one the words were about: no edit reaches it or its file.
+promptOtherSong working =
+    other = "${promptFolder ()}/other.json"
+    promptWrote (daw::Projects::saved (arrangedSong (90.0, 48000, [arrangedBell ("Second", 0.4, [])]), other))
+    written = readFile other ?: ""
+    opened = (synth::DawSession::opening (working, other)).stepStore
+    expect ([opened.songPath, "${synth::PromptDesk::busy opened}"], [other, "true"])
+    tried = promptHears (opened, [promptCall (81, "x", "set_tempo", "{\"bpm\":200}"), promptCall (82, "y", "mix_track", "{\"track\":\"Second\",\"gain\":0.1,\"pan\":0}")])
+    promptSays (tried, ["\"id\":81", "\"id\":82", promptBarred (), "another song"])
+    expect (structuralEquals (tried.song, opened.song), true)
+    expect (readFile other ?: "", written)
+    // The next prompt is about the song now open, and its edits land there with an undo of their own.
+    rested = promptHears (tried, [promptDone (3, "end_turn")])
+    again = promptSent (rested, "Faster")
+    turned = promptHears (promptHears (again, [promptOpened again.agentLink.linkRpc]), [promptCall (83, "z", "set_tempo", "{\"bpm\":150}")])
+    expect (turned.song.tempo, 150.0)
+    countOf (turned.past, 1)
+
+// [PROMPT-TOOLS-DOOR] An agent that starts its own MCP servers reaches the same tools through files.
+promptDoorJourney () =
+    sent = promptSent (promptStart (promptNowhere ()), "Faster")
+    greeted = promptHears (sent, [promptHello "{}"])
+    promptSays (greeted, ["\"command\":\"/bin/sh\"", "\"env\":[]"])
+    working = promptHears (greeted, [promptOpened 2])
+    door = working.agentLink.linkTools
+    calls = ["{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}", "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}", "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"set_tempo\",\"arguments\":{\"bpm\":150}}}", "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"resources/list\"}"]
+    // Each server the agent starts makes a lane and names it before every line.
+    first = doorHears (working, "lane.aaaaaa", calls)
+    expect (first.song.tempo, 150.0)
+    answers = join (mapList ([1, 2, 3, 4], \n => doorSaid (door, "lane.aaaaaa", n))) ""
+    forEachList (["\"protocolVersion\":\"2025-06-18\"", "\"name\":\"set_tempo\"", "\"inputSchema\"", "\"isError\":false", "-32601"], \word => expect (contains answers word, true))
+    expect (doorSaid (door, "lane.aaaaaa", 5), "nothing")
+    promptDoorAgain (first, door)
+
+doorHears (editor, lane, lines) =
+    door = editor.agentLink.linkTools
+    _lane = makeDir "${door.talkFolder}/${lane}"
+    childSays (door, mapList (lines, \line => "${lane} ${line}"))
+    (synth::PromptDesk::completed (editor, "tools-read:${door.talkSerial}", Success(value = promptReadWell ()))).stepStore
+
+doorSaid (door, lane, n) = readFile "${door.talkFolder}/${lane}/${n}" ?: "nothing"
+
+doorTempo (rpc, bpm) = "{\"jsonrpc\":\"2.0\",\"id\":${rpc},\"method\":\"tools/call\",\"params\":{\"name\":\"set_tempo\",\"arguments\":{\"bpm\":${bpm}}}}"
+
+// A server started again in the same session numbers its calls from the start, and gets its own answers from the start; the
+// first one, still there, goes on where it was. A line that names no lane of the door's, or a path out of it, does nothing.
+promptDoorAgain (first, door) =
+    second = doorHears (first, "lane.bbbbbb", [doorTempo (2, 160)])
+    expect (second.song.tempo, 160.0)
+    expect ([contains (doorSaid (door, "lane.bbbbbb", 1)) "160 BPM", contains (doorSaid (door, "lane.aaaaaa", 5)) "160 BPM"], [true, false])
+    third = doorHears (second, "lane.aaaaaa", [doorTempo (9, 170)])
+    expect (contains (doorSaid (door, "lane.aaaaaa", 5)) "170 BPM", true)
+    childSays (third.agentLink.linkTools, mapList (["", "lane.x/../../..", "elsewhere"], \lane => "${lane} ${doorTempo (3, 60)}"))
+    strayed = (synth::PromptDesk::completed (third, "tools-read:${door.talkSerial}", Success(value = promptReadWell ()))).stepStore
+    expect ([strayed.song.tempo, third.song.tempo], [170.0, 170.0])
+    expect (synth::PromptDesk::busy strayed, true)
+    // The next session's door is another folder, and this one is gone.
+    rested = promptHears (strayed, [promptDone (3, "end_turn")])
+    next = promptSent (rested, "Again")
+    left = fileSize "${door.talkFolder}/heard" ?: -1
+    expect ([next.agentLink.linkTools.talkFolder == door.talkFolder, left >= 0], [false, false])
+
+heardBy (editor, lines) =
+    ear = editor.voiceEar.earTalk
+    childSays (ear, lines)
+    synth::VoiceDesk::completed (editor, "voice-read:${ear.talkSerial}", Success(value = promptReadWell ()))
+
+voiceOrder editor = readFile "${editor.voiceEar.earTalk.talkFolder}/${editor.voiceEar.earTalk.talkSaid}" ?: "nothing"
+
+// [PROMPT-VOICE] Hold, speak, let go: the words show as they come and are sent as one spoken prompt.
+promptVoiceJourney () =
+    editor = promptStart (promptNowhere ())
+    none = (synth::VoiceDesk::talked editor).stepStore
+    expect (synth::VoiceDesk::hearing none, false)
+    ear = editor.voiceEar
+    fitted = editor(voiceEar = ear(earProgram = "/bin/true"))
+    down = (synth::VoiceDesk::held (fitted, true)).stepStore
+    expect (down.promptBox.promptShown, true)
+    forEachList (["\"op\":\"listen\"", "Bell", "Kick", "reverb"], \word => expect (contains (voiceOrder down) word, true))
+    hearing = (heardBy (down, ["{\"event\":\"ready\"}", "{\"event\":\"listening\"}", "{\"event\":\"heard\",\"text\":\"make it\"}"])).step.stepStore
+    expect (hearing.promptBox.promptWords, "make it")
+    up = (synth::VoiceDesk::held (hearing, false)).stepStore
+    expect (contains (voiceOrder up) "finish", true)
+    said = heardBy (up, ["{\"event\":\"said\",\"text\":\"make it slower\",\"words\":[]}", "{\"event\":\"stopped\"}"])
+    expect (said.step.stepStore.promptBox.promptWords, "make it slower")
+    expect (structuralEquals (said.acts, [synth::SendPrompt]), true)
+    sent = (synth::PromptDesk::submit said.step.stepStore).stepStore
+    expect ([sent.promptBox.promptSpoken, synth::VoiceDesk::hearing sent], [true, false])
+    voiceCommands hearing
+
+// [PROMPT-VOICE-COMMANDS] "Undo" is done at once; the same word inside a sentence is part of the prompt.
+voiceCommands hearing = forEachList ([
+{ words = "undo", act = synth::Undo }, { words = "play", act = synth::PlaySong }, { words = "stop", act = synth::StopSong }, { words = "undo the reverb", act = synth::SendPrompt }], \row =>
+    news = heardBy (hearing, ["{\"event\":\"said\",\"text\":\"${row.words}\",\"words\":[]}"])
+    expect (structuralEquals (news.acts, [synth::HushVoice, row.act]), true))
+
+// [PROMPT-VOICE-DIP] While a song plays, an open microphone turns it down, and the switch in the box leaves it alone.
+promptDipJourney () =
+    editor = promptStart (promptNowhere ())
+    ear = editor.voiceEar
+    playing = editor(voiceEar = ear(earProgram = "/bin/true"), songTicket = "daw-song:live:dips")
+    file = "${synth::DawSession::live playing}/controls"
+    _home = makeDir (synth::DawSession::folder playing)
+    _room = makeDir (synth::DawSession::live playing)
+    asks = \(before, after, dipped) =>
+        settled = synth::VoiceDesk::dipped (before, after)
+        expect ([synth::VoiceDesk::dipping settled, daw::SongDips::wanted (file, 1.0) < 1.0], [dipped, dipped])
+        settled
+    talking = asks (playing, (synth::VoiceDesk::talked playing).stepStore, true)
+    loud = asks (talking, (synth::VoiceDesk::dips talking).stepStore, false)
+    again = asks (loud, (synth::VoiceDesk::dips loud).stepStore, true)
+    _shut = asks (again, (synth::VoiceDesk::closed again).stepStore, false)
+    expect (synth::VoiceDesk::dipping (talking(songTicket = "")), false)
+    promptDipSound file
+
+// The renderer's side: full level passes samples through untouched, and a change moves evenly across the block.
+promptDipSound file =
+    samples = [1.0, -0.5, 1.0, 1.0]
+    expect (daw::SongDips::scaled (samples, 1.0, 1.0), samples)
+    expect (daw::SongDips::scaled (samples, 1.0, 0.0), [0.75, -0.25, 0.25, 0.0])
+    expect (daw::SongDips::scaled (samples, 0.5, 0.5), [0.5, -0.25, 0.5, 0.5])
+    expect (daw::SongDips::scaled ([], 1.0, 0.5), [])
+    forEachList (["", "down", "loud\n"], \torn => expect ([daw::SongDips::asked (torn, 1.0), daw::SongDips::asked (torn, 0.25)], [1.0, 0.25]))
+    expect (daw::SongDips::wanted ("", 0.25), 0.25)
+    expect (daw::SongDips::wanted ("${file}-nothing", 0.25), 0.25)

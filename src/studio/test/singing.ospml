@@ -1,0 +1,218 @@
+// [SINGING-DESK] A line of words becomes a vocal on a track of its own, from the one prompt box, without waiting for the model.
+
+import uitest::Drive
+
+// The song's tracks before any vocal, and what the box says of a line that was stopped.
+startingTracks () = ["bell", "keys", "pluck"]
+
+hushedWords () = "Stopped singing."
+
+lineSung () = "Hold the light until the morning finds us"
+
+pitches notes = mapList (notes, \(n : daw::Note) => n.pitch)
+
+beatsOf notes = mapList (notes, \(n : daw::Note) => n.start)
+
+// [SINGING-MELODY] About one note for each syllable, whatever the words.
+syllableJourney () =
+    alike (mapList (["hold", "the", "until", "morning", "table", "machine", "beautiful", "us", "I", "free"], daw::Singing::syllables), [1, 1, 2, 2, 2, 2, 3, 1, 1, 1])
+    expect (daw::Singing::syllables (lineSung ()), 10)
+    alike (daw::Singing::wordsOf "  Hold   The light ", ["hold", "the", "light"])
+    expect (daw::Singing::syllables "", 0)
+
+contextIn (tonic, mode, root, quality, tempo, top, bottom) = daw::TrackContext(title = "", tempo = tempo, meterTop = top, meterBottom = bottom, timing = [], sampleRate = 48000, key = daw::TrackKey(tonic = tonic, mode = mode, confidence = 0.9), chords = mapList ([0, 1, 2, 3, 4, 5], \bar => daw::ChordSpan(bar = bar, root = root, quality = quality)), notes = [])
+
+classesUp (tonic, steps) = mapList (steps, \step => (tonic + step) % 12)
+
+inside (classes, pitch) = expect (ui::Lists::any (classes, \c => c == pitch % 12), true)
+
+following (notes: List<daw::Note>, i, n: daw::Note) = match listGet notes (satAdd i 1)
+    Error _ => expect (n.length > 0.0, true)
+    Success next => expect (abs (n.start + n.length - next.start) < 0.000001, true)
+
+// A made-up line has a note for every syllable, touching the next, in the voice's range and in the key; it opens on the
+// chord and closes on it.
+madeUpIn (tonic, mode, scale, triad, tempo, top, bottom) =
+    notes = daw::Singing::madeUp (contextIn (tonic, mode, tonic, mode, tempo, top, bottom), lineSung (), 4.0)
+    countOf (notes, 10)
+    alike (synth::Sequences::take (beatsOf notes, 1), [4.0])
+    forEachList (pitches notes, \pitch =>
+        expect (pitch >= 55 && pitch < 77, true)
+        inside (classesUp (tonic, scale), pitch))
+    inside (classesUp (tonic, triad), listGet (pitches notes) 0 ?: -1)
+    inside (classesUp (tonic, triad), listGet (pitches notes) 9 ?: -1)
+    forEachList (daw::ArrangeMath::indices notes, \i => reads (listGet notes i, \n => following (notes, i, n)))
+
+madeUpJourney () = forEachList (toList (range (0, 12)), \tonic =>
+    madeUpIn (tonic, "major", [0, 2, 4, 5, 7, 9, 11], [0, 4, 7], 92.0, 4, 4)
+    madeUpIn (tonic, "minor", [0, 2, 3, 5, 7, 8, 10], [0, 3, 7], 174.0, 7, 8))
+
+tuneTrack () = onPluck "Lead"
+
+leadNotes () = [struck (60, 0.0, 1.0, 0.8), struck (72, 4.0, 1.0, 0.8), struck (55, 4.0, 1.0, 0.8), struck (74, 5.0, 1.0, 0.8), struck (76, 6.0, 0.5, 0.8), struck (77, 12.0, 1.0, 0.8), struck (79, 13.0, 1.0, 0.8)]
+
+// A track's own tune is sung from the start marker: the highest of notes struck together, as many as there are syllables,
+// and never over a long rest. A line that could not be one vocal is refused before any model runs.
+phraseJourney () =
+    led = tuneTrack ()
+    lead = led(notes = leadNotes ())
+    succeeds (daw::Singing::phrase (lead, 4.0, 10), \notes => alike (pitches notes, [72, 74, 76]))
+    succeeds (daw::Singing::phrase (lead, 4.0, 2), \notes => alike (pitches notes, [72, 74]))
+    succeeds (daw::Singing::phrase (lead, 12.0, 4), \notes => alike (pitches notes, [77, 79]))
+    failsWith (daw::Singing::phrase (lead, 20.0, 4), "Lead has no notes to sing after the start marker.")
+    held = lead(notes = [struck (60, 0.0, 41.0, 0.8)])
+    long = timeline [held]
+    failsWith (daw::Singing::melody (long, "Hold", "Lead", 0.0), "That melody holds the line for 20 seconds, and one line can last 18. Choose another melody or move the start marker.")
+    failsWith (daw::Singing::melody (long, "Hold", "Nobody", 0.0), "There is no track called \"Nobody\".")
+    succeeds (daw::Singing::melody (long, "Hold the light", "", 8.0), \notes => alike (synth::Sequences::take (beatsOf notes, 1), [8.0]))
+
+names song = mapList (song.tracks, \track => track.name)
+
+vocal name = "/room/vocals/${name}.wav"
+
+placedAt (song, name, beat, check) = succeeds (daw::ProjectEdits::apply (song, daw::PlaceVocal(editAsset = vocal name, editBeat = beat, editBeats = 12.0)), check)
+
+assetsOf track = match track.instrument
+    daw::PatchInstrument routing => filterList (mapList (routing.nodes, \n => n.asset), \asset => asset != "")
+    _ => []
+
+// [SINGING-TRACK] The first take adds a cabled Vocal track; a second take on the same beat keeps the track and its mix; another
+// beat gets another track. The song still encodes, and reads back with the same tracks.
+trackJourney () = placedAt (song (), "one", 3.0, \first =>
+    alike (names first, ["bell", "keys", "pluck", "Vocal"])
+    expect (daw::ChannelCables::feeds (first.cables, false, "Vocal", ""), true)
+    expect (daw::Singing::where (first, vocal "one"), "Sung on Vocal from bar 2.")
+    trackAt (first, 3, \track =>
+        alike (track.notes, [struck (60, 3.0, 12.0, 1.0)])
+        alike (assetsOf track, [vocal "one"])
+        succeeds (daw::Projects::mixed (first, 3, 0.4, 0.25), \quieter => placedAt (quieter, "two", 3.0, \again =>
+            alike (names again, names first)
+            trackAt (again, 3, \kept =>
+                expect ("${kept.gain} ${kept.pan}", "0.4 0.25")
+                alike (assetsOf kept, [vocal "two"])))))
+    placedAt (first, "three", 19.0, \both => alike (names both, ["bell", "keys", "pluck", "Vocal", "Vocal 2"]))
+    encoded (first, \text => decoded (text, \read => alike (names read, names first)))
+    failsWith (daw::Singing::placed (first, vocal "four", 0.0, 40.0), "That line lasts longer than a note can; sing it in parts."))
+
+clipLine () = "{\"event\": \"clip\", \"path\": \"x\", \"start\": 3.0, \"syllables\": 10, \"octaves\": 0, \"seconds\": 6.0, \"took\": 7.5}"
+
+receiptOf (status, output, errors) = ui::Doc::write (JsonObject [JsonMember "status" (JsonInt status), JsonMember "stdout" (JsonString output), JsonMember "stderr" (JsonString errors)])
+
+heldSong d = (Drive::holding d).song
+
+lastSaid d = match listGet (Drive::holding d).promptBox.promptLines 1
+    Error _ => ""
+    Success line => "${line.lineState}: ${line.lineText}"
+
+typedLine (d, words) = Drive::press (Drive::choose (d, "Words to sing", words), "Sing it")
+
+// The model's whole order, as the file it is handed says it.
+orderOf path = split (fileRead path) "\n" ?: []
+
+orderIn (given, model, out, voice) =
+    expect (listGet given 0 ?: "", "/models/sing.sh")
+    expect (listGet given 1 ?: "", model)
+    expect (endsWith (listGet given 3 ?: "") out, true)
+    order = orderOf (listGet given 2 ?: "")
+    expect (contains (listGet order 0 ?: "") "\"event\":\"context\"", true)
+    expect (contains (listGet order 1 ?: "") (lineSung ()), true)
+    expect (contains (listGet order 2 ?: "") voice, true)
+
+ranModel (capability, model, out, voice) = match capability
+    ui::Run ran given timeout _ _ _ =>
+        expect (ran, "/bin/sh")
+        expect (timeout, 600000)
+        orderIn (given, model, out, voice)
+    _ => expect ("another request", "a run")
+
+sungOrder (asked, model, out, voice) = firstAsk (asked, \request => ranModel (request.capability, model, out, voice))
+
+// The one prompt box, aimed at singing: the choices show, the words go to the model and not to an agent, the vocal lands as one
+// edit and one Undo takes it away, and Stop, a failed model, a changed tempo and a late answer each leave the song as it was.
+boxJourney () =
+    room = madeRoom "singing"
+    _old = removeTree "${room}/lines"
+    path = "${room}/lines.json"
+    songSaved path
+    opened = Drive::press (editorLaunched ["--song", path, "--singer", "/models/sing.sh"], "Sing…")
+    forEachList (["Voice", "Melody", "Model", "Agent", "From bar 1"], \name => viewShows (opened, name, true))
+    asked = typedLine (opened, lineSung ())
+    sungOrder (asked, "own-voice", "vocals/sung-1.wav", "\"id\":\"am_michael\"")
+    expect (lastSaid asked, "in_progress: Michael is singing it on a melody made up over the chords, with Quick… Speak the line to hear it in your own voice.")
+    viewShows (asked, "Stop", true)
+    sung = Drive::completed (asked, "singing:1", true, receiptOf (0, "loading\n${clipLine ()}\n", ""))
+    alike (names (heldSong sung), ["bell", "keys", "pluck", "Vocal"])
+    expect (lastSaid sung, "completed: Sung on Vocal from bar 2.")
+    trackAt (heldSong sung, 3, \track => alike (track.notes, [struck (60, 3.0, 12.0, 1.0)]))
+    undone = Drive::press (sung, "Undo")
+    alike (names (heldSong undone), startingTracks ())
+    refusals undone
+    recordings undone
+
+unsung (d, words) =
+    alike (names (heldSong d), startingTracks ())
+    expect (lastSaid d, "failed: ${words}")
+
+refusals d =
+    louder = Drive::choose (Drive::choose (Drive::choose (d, "Model", "soulx-singer"), "Voice", "bm_george"), "Melody", "keys")
+    asked = typedLine (louder, lineSung ())
+    sungOrder (asked, "soulx-singer", ".wav", "\"id\":\"bm_george\"")
+    unsung (Drive::completed (asked, "singing:2", true, receiptOf (1, "", "the model made no sound\n")), "the model made no sound")
+    again = typedLine (asked, lineSung ())
+    stopped = Drive::press (Drive::completed (asked, "singing:1", true, receiptOf (0, clipLine (), "")), "Stop")
+    unsung (stopped, hushedWords ())
+    firstAsk (stopped, \request => alike (request.capability, ui::Cancel(cancelled = "singing:2")))
+    unsung (Drive::completed (stopped, "singing:2", true, receiptOf (0, clipLine (), "")), hushedWords ())
+    unsung (Drive::completed (asked, "singing:2", true, receiptOf (0, "no clip", "")), "The singing model did not say where its clip starts.")
+    // A second line waits for the first.
+    expect ((Drive::holding again).singing.singSerial, 2)
+
+saidDoc (words, wav) = ui::Doc::parse "{\"event\":\"said\",\"text\":\"${words}\",\"words\":[{\"word\":\"a\",\"start\":0.4,\"end\":0.7},{\"word\":\"b\",\"start\":0.7,\"end\":1.9}],\"wav\":\"${wav}\"}"
+
+takeAsked phase = match phase
+    synth::SingingAsked script => forEachList (["\"recording\":\"/r/spoken-1.wav\"", "\"words\":\"hold the light\"", "\"from\":0.4", "\"until\":1.9"], \part => expect (contains script part, true))
+    _ => expect ("nothing asked", "a line to sing")
+
+// [SINGING-TAKE] What was spoken is sung in the speaker's own voice, from the stretch of the recording it is in; a corrected word
+// keeps the recording, and other words fall back to a stock voice. No take is kept unless the box is aimed at singing.
+recordings d =
+    editor = Drive::holding d
+    expect (endsWith (synth::SingingDesk::takeFile editor) "/vocals/spoken-1.wav", true)
+    expect (synth::SingingDesk::takeFile (synth::PromptDesk::open (editor, synth::PromptTargets::project)).stepStore, "")
+    heard = synth::SingingDesk::heard (synth::SingingDesk::heard (editor, saidDoc ("hold the", "/r/spoken-1.wav")), saidDoc ("lie", "/r/spoken-1.wav"))
+    expect (synth::SingingDesk::singer (heard, "hold the light"), "My voice")
+    expect (synth::SingingDesk::singer (heard, "something else entirely now"), "Michael")
+    expect (synth::SingingDesk::singer (synth::SingingDesk::heard (editor, saidDoc ("hold", "")), "hold"), "Michael")
+    succeeds (synth::SingingDesk::begun (heard, "hold the light"), \begun => takeAsked begun.singing.singPhase)
+    failsWith (synth::SingingDesk::begun (editor(songPath = ""), "hold"), "Open a song first; the vocal is sung in its key, tempo and meter.")
+    failsWith (synth::SingingDesk::begun (editor, "  "), "Say what to sing.")
+    failsWith (synth::SingingDesk::begun (synth::SingingDesk::voiced (editor, "elvis"), "hold"), "\"elvis\" is not a singing voice; choose user, af_heart, bf_emma, am_michael, bm_george.")
+
+// [SINGING-TOOL] The agent sings with the same choices, all of them stated.
+toolJourney () =
+    expect (contains (ui::Doc::write (synth::PromptTools::all ())) "\"name\":\"sing\"", true)
+    succeeds (synth::PromptTools::singing (ui::Doc::parse "{\"words\":\"hold\",\"melody\":\"\",\"voice\":\"bf_emma\",\"model\":\"own-voice\"}"), \wanted => expect ("${wanted.words}|${wanted.melody}|${wanted.voice}|${wanted.model}", "hold||bf_emma|own-voice"))
+    failsWith (synth::PromptTools::singing (ui::Doc::parse "{\"words\":\"hold\"}"), "It needs \"melody\".")
+
+sungOver (editor, ticket) = (synth::PromptDesk::sung (editor, ticket, Success(value = receiptOf (0, clipLine (), "")))).stepStore
+
+unsungIn (editor, tracks, words) =
+    alike (names editor.song, tracks)
+    expect (ui::Lists::any (promptShown editor, \line => line == "${words} failed"), true)
+
+// [SINGING-DESK] A line the agent asked for lands by itself, but not after Stop, whose turn it belongs to, and not in a song
+// opened, or at a tempo set, while it was being sung.
+agentLineJourney () =
+    asked = promptHears (promptWorking (carriesTools, "sing it"), [promptCall (7, "r7", "sing", "{\"words\":\"${lineSung ()}\",\"melody\":\"\",\"voice\":\"am_michael\",\"model\":\"own-voice\"}")])
+    expect (synth::SingingDesk::busy asked, true)
+    alike (names (sungOver (asked, "singing:1")).song, ["Bell", "Kick", "Vocal"])
+    stopped = synth::PromptDesk::stop asked
+    expect (synth::SingingDesk::busy stopped.stepStore, false)
+    reads (listGet stopped.requests 0, \request => alike (request.capability, ui::Cancel(cancelled = "singing:1")))
+    promptSays (stopped.stepStore, ["session/cancel"])
+    unsungIn (sungOver (stopped.stepStore, "singing:1"), ["Bell", "Kick"], hushedWords ())
+    other = "${madeRoom "singing"}/other.json"
+    songSaved other
+    unsungIn (sungOver (synth::DawSession::loaded (asked, other), "singing:1"), startingTracks (), "Another song was opened while this line was being sung. It is kept as ${asked.singing.singFile}.")
+    song = asked.song
+    unsungIn (sungOver (asked(song = song(tempo = 90.0)), "singing:1"), ["Bell", "Kick"], "The tempo changed while this line was being sung. Sing it again.")

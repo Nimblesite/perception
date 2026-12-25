@@ -3,7 +3,7 @@
 // Compares every emitted file (.access.txt today, plus .png once Nimblesite/osprey-native#53 ships).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 
 const args = process.argv.slice(2);
@@ -158,6 +158,8 @@ try {
       if (!produced.includes(file)) { diffs.push(`missing shot: ${file}`); continue; }
       if (!readFileSync(join(goldensDir, file)).equals(readFileSync(join(shots, file)))) diffs.push(`changed golden: ${file}${accessDiff(file)}`);
     }
+    // What this run drew is kept, so a change can be looked at and accepted from a CI artifact.
+    if (diffs.length > 0) cpSync(shots, resolve(root, 'target/studio-goldens'), { recursive: true });
     assert.equal(diffs.length, 0, `Studio golden mismatch:\n  ${diffs.join('\n  ')}`);
     console.log(`PASS ${accessFiles.length} access goldens, ${pngFiles.length} PNG goldens`);
   }

@@ -1,0 +1,186 @@
+// [SINGING-MELODY] What a line of words is sung on: a track's own notes, or a line made up over the song's chords.
+namespace daw
+
+import synth::Outcomes
+
+(** Words, the notes they are sung on, and the track the finished vocal sits on. *)
+module Singing
+    (** [SINGING-MODELS] The ways Studio can sing, first choice first, by the names src/toolchain/models/singing/sing.py answers to. *)
+    export models = [{ id = "own-voice", name = "Quick" }, { id = "soulx-singer", name = "SoulX-Singer" }]
+
+    (** The voice of whoever spoke the line. *)
+    export mine = "user"
+
+    (** [SINGING-VOICES] Who sings: whoever spoke, or a synthetic stock voice. No real singer is on offer. *)
+    export voices = [{ id = mine, name = "My voice" }, { id = "af_heart", name = "Heart" }, { id = "bf_emma", name = "Emma" }, { id = "am_michael", name = "Michael" }, { id = "bm_george", name = "George" }]
+
+    (** The stock voice that sings a typed line: the one a recogniser understood best. *)
+    export stock = "am_michael"
+
+    (** The entry of `offered` called `id`, or why there is none. *)
+    export chosen (offered, id, what) = match ui::Lists::find (offered, \o => o.id == id)
+        Success o => Success(value = o)
+        Error _ => Error(message = "\"${id}\" is not a ${what}; choose ${join (mapList (offered, \o => o.id)) ", "}.")
+
+    letters word = mapList (ArrangeMath::indices word, \i => substring word i (satAdd i 1) ?: "")
+
+    vowel letter = contains "aeiouy" letter && letter != ""
+
+    // Runs of vowels, less a silent final e: near enough to choose how many notes to sing. The adapter's dictionary has the last word.
+    inWord word =
+        runs = foldList (letters word, { count = 0, before = false }, \(held, letter) => { count = ui::Pick::either (vowel letter && !held.before, satAdd held.count 1, held.count), before = vowel letter })
+        silent = endsWith word "e" && !endsWith word "le" && !endsWith word "ee" && runs.count > 1
+        max 1 (ui::Pick::either (silent, satSub runs.count 1, runs.count))
+
+    (** The words of a line, without the spaces between them. *)
+    export wordsOf line = filterList (split (toLowerCase (trim line)) " " ?: [], \word => word != "")
+
+    (** About how many syllables a line has. *)
+    export syllables line = foldList (wordsOf line, 0, \(sum, word) => satAdd sum (inWord word))
+
+    earlier (a: Note, b: Note) = ui::Pick::either (a.start < b.start, -1, ui::Pick::either (a.start > b.start, 1, satSub b.pitch a.pitch))
+
+    joining (line, n: Note) = match listGet line (satSub (length line) 1)
+        Error _ => [n]
+        Success before => ui::Pick::either (n.start - before.start < 0.05, line, listAppend line n)
+
+    // Of notes struck together the highest is the tune.
+    tune notes = foldList (listSortBy (notes, earlier), [], joining)
+
+    // A phrase ends where the tune rests for a bar of four.
+    rest = 4.0
+
+    together (line, n: Note) = match listGet line (satSub (length line) 1)
+        Error _ => [n]
+        Success before => ui::Pick::either (n.start - before.start - before.length > rest, line, listAppend line n)
+
+    // A gap closes the phrase for good: a later note may not join over it.
+    unbroken (line, notes) = foldList (notes, line, together)
+
+    (** The next `count` notes of a track's tune from beat `from`: one for each syllable, and none past a long rest. *)
+    export phrase (track: Track, from, count) = match unbroken ([], synth::Sequences::take (filterList (tune track.notes, \(n : Note) => n.start >= from - 0.001), count))
+        [] => Error(message = "${track.name} has no notes to sing after the start marker.")
+        notes => Success(value = notes)
+
+    // An eighth note is one syllable, unless the song is so fast that nobody could say it.
+    unit tempo = ui::Pick::either (tempo > 130.0, 1.0, 0.5)
+
+    lengthsIn (word, step) = mapList (toList (range (0, inWord word)), \i => ui::Pick::either (satAdd i 1 == inWord word && length word > 3, step * 2.0, step))
+
+    // How long each syllable lasts: words are spoken in eighths, a word of any weight leans on its end, and the line rests on its last.
+    lengths (line, step) =
+        spoken = ui::Lists::flatten (mapList (wordsOf line, \word => lengthsIn (word, step)))
+        last = satSub (length spoken) 1
+        synth::Sequences::mapIndexed (spoken, \(i, beats) => ui::Pick::either (i == last, step * 4.0, beats))
+
+    scale key = mapList (ui::Pick::either (key.mode == "minor", [0, 2, 3, 5, 7, 8, 10], [0, 2, 4, 5, 7, 9, 11]), \step => satAdd key.tonic step % 12)
+
+    triad (root, minor) = mapList ([0, ui::Pick::either (minor, 3, 4), 7], \step => satAdd root step % 12)
+
+    home key = triad (key.tonic, key.mode == "minor")
+
+    // The chord under a beat; a bar the song leaves silent rests on the key's own.
+    under (context: TrackContext, bar) = match ui::Lists::find (context.chords, \c => c.bar == bar)
+        Error _ => home context.key
+        Success c => ui::Pick::either (c.quality == "none", home context.key, triad (c.root, c.quality == "minor"))
+
+    reach () = toList (range (55, 77))
+
+    closer (wanted, best, pitch) = ui::Pick::either (abs (toFloat pitch - wanted) < abs (toFloat best - wanted), pitch, best)
+
+    // Of the pitches allowed, the one nearest the shape of the line.
+    nearest (classes, wanted) =
+        allowed = filterList (reach (), \pitch => ui::Lists::any (classes, \c => c == pitch % 12))
+        foldList (allowed, listGet allowed 0 ?: 60, \(best, pitch) => closer (wanted, best, pitch))
+
+    // The line rises to its middle and falls home, stepping back a little on every other syllable.
+    shape (i, count) = 62.0 + 7.0 * sin (3.141592653589793 * floatDiv (toFloat i, toFloat (max 1 (satSub count 1)))) - ui::Pick::either (i % 2 == 1, 1.8, 0.0)
+
+    onBeat start = abs (start - (floor (start + 0.5))) < 0.001
+
+    pitchAt (context: TrackContext, i, count, start) =
+        bar = floatToInt (floatDiv (start * toFloat context.meterBottom, 4.0 * toFloat context.meterTop)) ?: 0
+        nearest (ui::Pick::either (onBeat start || satAdd i 1 == count, under (context, bar), scale context.key), shape (i, count))
+
+    (** A melody made up for `line` from beat `from`: chord tones on the beat, scale steps between, one note a syllable. *)
+    export madeUp (context: TrackContext, line, from) =
+        beats = lengths (line, unit context.tempo)
+        made = foldList (beats, { at = from, notes = [] }, \(held, long) =>
+            { at = held.at + long, notes = listAppend held.notes (Note(pitch = pitchAt (context, length held.notes, length beats, held.at), start = held.at, length = long, velocity = 0.8)) })
+        made.notes
+
+    // [SINGING-LENGTH] A vocal is one note of the renderer, which holds 20 seconds with its ring.
+    seconds = 18.0
+
+    lasting (song: Arrangement, notes) =
+        opens = foldList (notes, 1000000000.0, \(least, n: Note) => min least n.start)
+        closes = foldList (notes, 0.0, \(most, n: Note) => max most (n.start + n.length))
+        match floatDiv ((closes - opens) * 60.0, song.tempo) > seconds
+            true => Error(message = "That melody holds the line for ${floatToInt (floatDiv ((closes - opens) * 60.0, song.tempo)) ?: 0} seconds, and one line can last ${floatToInt seconds ?: 0}. Choose another melody or move the start marker.")
+            false => Success(value = notes)
+
+    (** The notes `line` is sung on: from the track called `melody`, or made up when it is "". *)
+    export melody (song: Arrangement, line, melody, from) = Outcomes::carried (source (song, line, melody, from), \notes => lasting (song, notes))
+
+    source (song: Arrangement, line, melody, from) = match melody
+        "" => Outcomes::carried (TrackContexts::of (song, 0), \context => Success(value = madeUp (context, line, from)))
+        name => Outcomes::carried (ProjectEdits::track (song, name), \index => Outcomes::carried (Projects::required (song.tracks, index, "There is no such track."), \track => phrase (track, from, syllables line)))
+
+    sung (item: PatchNode) = item.component == "sample" && contains item.asset "/vocals/"
+
+    vocalNode (track: Track) = match track.instrument
+        PatchInstrument routing => ui::Lists::any (routing.nodes, sung)
+        _ => false
+
+    startsAt (track: Track, beat) = ui::Lists::any (track.notes, \(n : Note) => abs (n.start - beat) < 0.001)
+
+    fixed (key, value) = Setting(key = key, value = value, follow = Constant)
+
+    node (identity, component, size, asset, settings) = PatchNode(identity = identity, component = component, size = size, seed = 0, asset = asset, settings = settings)
+
+    cable (source, outlet, destination, inlet) = PatchCable(source = source, outlet = outlet, destination = destination, inlet = inlet)
+
+    room (identity, size) = node (identity, "reverb", 0, "", [fixed ("size", size), fixed ("decay", 1.9), fixed ("damping", 0.45), fixed ("mix", 0.2)])
+
+    // The voice in the middle of a small stereo room, every part of it open to be repatched.
+    patch asset = PatchInstrument(routing = Routing(controls = [], modulations = [], attack = 0.001, release = 1.5, nodes = [node (1, "sample", 0, asset, [fixed ("gain", 1.0)]), node (2, "stereo", 0, "", []), node (3, "split", 2, "", []), room (4, 1.2), room (5, 1.37), node (6, "join", 2, "", []), node (7, "stereoOutput", 0, "", [])], cables = [cable (1, 0, 2, 0), cable (2, 0, 3, 0), cable (3, 0, 4, 0), cable (3, 1, 5, 0), cable (4, 0, 6, 0), cable (5, 0, 6, 1), cable (6, 0, 7, 0)]))
+
+    holds (track: Track, asset) = match track.instrument
+        PatchInstrument routing => ui::Lists::any (routing.nodes, \n => n.asset == asset)
+        _ => false
+
+    (** Where the vocal kept in `asset` is, in words. *)
+    export where (song: Arrangement, asset) = match ui::Lists::find (song.tracks, \track => holds (track, asset))
+        Error _ => "Sung."
+        Success track =>
+            // The clip opens with half a second of quiet, so the first word is a little after it.
+            beat = foldList (track.notes, 0.0, \(_, n: Note) => n.start) + floatDiv (0.5 * song.tempo, 60.0)
+            "Sung on ${track.name} from bar ${satAdd (floatToInt (floatDiv ((beat + 0.001) * toFloat song.meterBottom, 4.0 * toFloat song.meterTop)) ?: 0) 1}."
+
+    clip (beat, beats) = [Note(pitch = 60, start = beat, length = beats, velocity = 1.0)]
+
+    reissued (track: Track, asset, beat, beats) = match track.instrument
+        PatchInstrument routing => track(instrument = PatchInstrument(routing = routing(nodes = mapList (routing.nodes, \item => ui::Pick::either (sung item, item(asset = asset), item)))), notes = clip (beat, beats))
+        _ => track
+
+    // "Vocal", then "Vocal 2", "Vocal 3".
+    named (song: Arrangement, n) =
+        name = ui::Pick::either (n == 1, "Vocal", "Vocal ${n}")
+        match ui::Lists::any (song.tracks, \track => toLowerCase track.name == toLowerCase name)
+            true => named (song, satAdd n 1)
+            false => name
+
+    added (song: Arrangement, asset, beat, beats) =
+        name = named (song, 1)
+        track = Track(name = name, instrument = patch asset, gain = 0.9, pan = 0.0, bus = ChannelCables::master, sends = [], positions = [], notes = clip (beat, beats), players = [])
+        ChannelCables::connect (song(tracks = listAppend song.tracks track), false, name, ChannelCables::master, ChannelCables::unity)
+
+    longest = 960000.0
+
+    (** [SINGING-TRACK] The song with a finished vocal in it. Singing again from the same beat gives that vocal's track the new take, keeping its patch and mix; anywhere else it gets a track of its own. *)
+    export placed (song: Arrangement, asset, beat, beats) = match ArrangeMath::beatFrames (beats, song.tempo, toFloat song.sampleRate) + 1.5 * toFloat song.sampleRate > longest
+        true => Error(message = "That line lasts longer than a note can; sing it in parts.")
+        false => match ui::Lists::position (song.tracks, \track => vocalNode track && startsAt (track, beat))
+            index => match index >= 0
+                false => added (song, asset, beat, beats)
+                true => Outcomes::carried (Projects::required (song.tracks, index, "There is no such track."), \track => Projects::replaced (song, index, reissued (track, asset, beat, beats)))

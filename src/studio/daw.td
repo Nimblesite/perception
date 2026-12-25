@@ -13,13 +13,18 @@ type PatchModulation { source: Int outlet: Int destination: Int key: String dept
 type ControlTarget { identity: Int key: String low: Float high: Float curve: Float }
 type PatchControl { slot: Int label: String steps: Int targets: List<ControlTarget> }
 type Routing { nodes: List<PatchNode> cables: List<PatchCable> modulations: List<PatchModulation> controls: List<PatchControl> attack: Float release: Float }
-union Instrument { PatchInstrument { routing: Routing } PluckInstrument { brightness: Float decay: Float } BowInstrument { pressure: Float brightness: Float vibrato: Float } BellInstrument { decay: Float brightness: Float } MalletInstrument { decay: Float brightness: Float } OperatorInstrument { tone: Tone } DrumInstrument { hit: Hit } }
+# [SYNTH-ADVANCED-NEURAL-SETTINGS] One setting its model declares (`src/toolchain/models/<maker>.json`), and a change to one at a beat.
+type ModelValue { key: String value: Float }
+type ModelMove { beat: Float key: String value: Float }
+union Instrument { PatchInstrument { routing: Routing } PluckInstrument { brightness: Float decay: Float } BowInstrument { pressure: Float brightness: Float vibrato: Float } BellInstrument { decay: Float brightness: Float } MalletInstrument { decay: Float brightness: Float } OperatorInstrument { tone: Tone } DrumInstrument { hit: Hit } PromptInstrument { maker: String prompt: String seed: Int drums: Bool settings: List<ModelValue> moves: List<ModelMove> } }
 type Note { pitch: Int start: Float length: Float velocity: Float }
 type NodePosition { layoutNode: Int layoutX: Float layoutY: Float }
 type AudioSend { sendId: Int source: Int outlet: Int bus: String level: Float enabled: Bool }
 type TapLane { tapNode: Int tapOutlet: Int tapChannel: Int tapGain: Float }
 type Capture<K> { captureState: K captureLanes: List<List<Float>> }
-type Track { name: String instrument: Instrument gain: Float pan: Float bus: String sends: List<AudioSend> positions: List<NodePosition> notes: List<Note> }
+# [LIVE-NOTES-CARD] A module that writes this track's notes while the song plays: which model, its prompt and seed, and the player's limits. `steps` is places a beat, `target` the patch module it is snapped to, `controls` the instrument controls it may turn.
+type NotePlayer { model: String prompt: String seed: Int steps: Int low: Int high: Int voices: Int controls: List<String> enabled: Bool target: Int }
+type Track { name: String instrument: Instrument gain: Float pan: Float bus: String sends: List<AudioSend> positions: List<NodePosition> notes: List<Note> players: List<NotePlayer> }
 type Equaliser { low: Float mid: Float high: Float }
 type Compressor { threshold: Float ratio: Float knee: Float attack: Float release: Float sidechain: String }
 type Bus { name: String output: String gain: Float equaliser: Equaliser compressor: Compressor }
@@ -49,11 +54,26 @@ type Heard { plays: List<TrackPlay> buses: Buses peaks: List<Float> }
 type BusState { name: String leftBand: BandState rightBand: BandState level: Float }
 type Mastering { buses: Buses states: List<BusState> levels: List<Level> }
 type Playing { score: Arrangement cursor: Int tracks: List<TrackPlay> states: List<BusState> }
-type LiveStream { playing: Playing controlVersion: Int controlScore: Arrangement noteFolders: List<String> meters: List<Meter> metered: Int looping: Bool pass: Int }
+# [LIVE-NOTES-CONDUCTOR] What a note module has written ahead of the playhead. Frames count from Play across every pass of a loop. A held note repeats the last phrase because the model is late.
+type PlannedNote { due: Int frames: Int pitch: Int velocity: Float held: Bool }
+type PlannedMove { due: Int address: String value: Float }
+type OscArrived { arrivedSong: Arrangement arrivedSerial: Int arrivedWords: String }
+type NotePlan { version: Int notes: List<PlannedNote> moves: List<PlannedMove> }
+type PlanReader { track: Int plan: NotePlan heard: List<PlannedNote> }
+# [LIVE-NOTES-CONDUCTOR] The bars Play sounds, counted across every pass. A phrase's frames count from its own bar line.
+type NoteClock { from: Float beats: Float bar: Float tempo: Float }
+type NoteSlot { line: Int opens: Int closes: Int songBar: Int }
+type Phrase { slot: Int notes: List<PlannedNote> moves: List<PlannedMove> }
+# [LIVE-NOTES-CONDUCTOR] What a conductor has placed so far: the next open slot, bars made and late, and how long the last one took in frames.
+type Conducted { phrases: List<Phrase> next: Int made: Int late: Int took: Int last: Int }
+# [PROMPT-VOICE-DIP] dip is the gain the last block ended at: 1 at full level, less while the microphone is open.
+type LiveStream { playing: Playing controlVersion: Int controlScore: Arrangement noteFolders: List<String> meters: List<Meter> metered: Int looping: Bool pass: Int dip: Float readers: List<PlanReader> models: List<ModelTake> }
 type Played { playing: Playing left: List<Float> right: List<Float> levels: List<Level> }
 # [DAW-TRANSPORT-OVERLOAD] A block's peak on one track, bus or Master, and the meter that shows it: its loudest block since it was last written, the blocks past full scale so far, and whether it is held red.
 type Level { name: String peak: Float }
 type Meter { name: String level: Float over: Int red: Bool }
+# [DAW-RENDER-CLOCK] A prompt-driven track and the folder its model's sound is kept in.
+type ModelTake { track: Int take: String live: Bool }
 type Take { playing: Playing lefts: List<List<Float>> rights: List<List<Float>> }
 type Stereo { name: String left: List<Float> right: List<Float> }
 type Keyed { name: String samples: List<Float> }
@@ -65,6 +85,9 @@ union OscPlayed { OscPlayedNote { pitch: Int velocity: Float } OscPlayedControl 
 type OscReceiver { receiver: Int prefix: String }
 type OscDelivery { receiver: Int played: OscPlayed }
 union OscOutcome { OscRouted { deliveries: List<OscDelivery> } OscRefused { reason: String } }
+# [PROMPT-EDITS] One musical change to a song, by the names a person sees: what a prompt may do to a project, and the only thing it may do.
+union Edit { SetTempo { editTempo: Float } SetMeter { editTop: Int editBottom: Int } MixTrack { editTrack: String editGain: Float editPan: Float } RouteTrack { editTrack: String editBus: String } MixBus { editBus: String editGain: Float } SetParameter { editTrack: String editModule: Int editKey: String editValue: Float } AddModule { editTrack: String editComponent: String editAfter: Int } RemoveModule { editTrack: String editModule: Int } AttachNotes { editTrack: String editNoteModel: String editPrompt: String editTarget: Int } DetachNotes { editTrack: String } SteerNotes { editTrack: String editPrompt: String } PickNoteModel { editTrack: String editNoteModel: String } ShapeNotes { editTrack: String editSteps: Int editLow: Int editHigh: Int editVoices: Int } ControlNotes { editTrack: String editControls: List<String> } SwitchNotes { editTrack: String editOn: Bool } RecordNotes { editTrack: String editTake: List<Note> } PlaceVocal { editAsset: String editBeat: Float editBeats: Float } }
+type EditTurn { turnPrompt: String turnAgent: String turnEdits: List<Edit> }
 
 # osprey namespace synth
 # osprey import ui::Stamp ui::Primitive ui::Accessible ui::PathStep
@@ -81,7 +104,7 @@ type CardMarks { cardRole: String cardMarks: List<Stamp> }
 # Drawn module artwork and controls, reusable while its appearance key matches.
 type CardArt { artNode: Int artKey: String artShapes: List<Primitive> artControls: List<Accessible> }
 union Page { PatchPage {} TimelinePage {} MixPage {} }
-union OutputEdit { SongTiming { bpm: String meter: String } PluginSettings { folder: String } NodeMenu { nodeId: Int left: Float top: Float } OutputClosed {} ChoosingOutput { focus: Int } NamingGroup { proposed: String } CommandPalette { query: String } }
+union OutputEdit { SongTiming { bpm: String meter: String } OpenFailed { path: String why: String } PluginSettings { folder: String } NodeMenu { nodeId: Int left: Float top: Float } OutputClosed {} ChoosingOutput { focus: Int } NamingGroup { proposed: String } CommandPalette { query: String } }
 type RollMotion { anchorX: Float anchorY: Float rowSize: Float stem: Bool original: Note preview: Note }
 union RollDrag { RollIdle {} RollHeld { motion: RollMotion } }
 type Shortcut { command: String keys: String }
@@ -92,5 +115,32 @@ type Keymap { name: String shortcuts: List<Shortcut> }
 union MixFader { FaderIdle {} TrackFader { index: Int } GroupFader { name: String } CableSlider { fromBus: Bool source: String destination: String } CableBadgeDrag { fromBus: Bool source: String destination: String startY: Float startLevel: Float moved: Bool } RouteCableDrag { fromBus: Bool source: String movingDest: String movingLevel: Float wireX: Float wireY: Float } }
 union DialTurn { DialIdle {} DialButtonDown {} DialHeld { identity: Int key: String startY: Float startValue: Float moved: Bool } }
 union PatchPan { PanIdle {} PanHeld { lastX: Float lastY: Float } ScrollHeld { vertical: Bool fromPan: Float fromAt: Float } }
-type Editor<G,M> { skin: M graph: G past: List<GraphSnapshot<G>> future: List<GraphSnapshot<G>> gesture: List<GraphSnapshot<G>> paletteShown: Bool instrumentShown: Bool panelTop: Int detailsShown: Bool paletteDrag: String paletteTop: Int note: Int armedNote: Int positions: List<NodePosition> flowPositions: List<NodePosition> panX: Float panY: Float canvasZoom: Float panning: PatchPan dragging: Int grabX: Float grabY: Float layoutRevision: Int selected: Int nextIdentity: Int source: Int outlet: Int wireDragging: Bool wireMonitor: Bool wireX: Float wireY: Float selectedCable: Int revision: Int message: String workerPath: String audioPath: String pluginPath: String scanQueue: List<String> scanWarning: String catalog: List<PluginClass> pluginBindings: List<PluginBinding> sampleSerial: Int sampleTicket: String pluginSerial: Int patchWindowSerial: Int editorWindows: List<PluginWindow> pluginTicket: String pluginClassId: String cards: List<CardMarks> art: List<CardArt> page: Page outputEdit: OutputEdit laneTop: Int laneZoom: Float laneStart: Float laneTraces: List<List<PathStep>> overview: List<PathStep> song: Arrangement songPath: String renderer: String track: Int patchTrack: Int selectedNote: Int rollDrag: RollDrag rollBar: Int playStart: Int playEnd: Int playBeat: Float playClock: Float looping: Bool songTicket: String meters: List<Meter> keymap: Keymap keysPath: String mixFader: MixFader dial: DialTurn dialOffset: Int dialEntry: String fineHeld: Bool songWidth: Float songHeight: Float }
-union EditorAction { ShowPalette {} PaletteText {} RunCommand { commandName: String } PatchSurface {} ClosePluginWindow { identity: Int } OpenPluginWindow { identity: Int } Undo {} Redo {} Add { kind: String } Select { identity: Int } Source { identity: Int outlet: Int } Connect { identity: Int inlet: Int } Disconnect { identity: Int inlet: Int } RemoveCable {} Remove {} EditParameter { identity: Int key: String } EditFormula { identity: Int } Modulate { identity: Int key: String } Surface {} ShowModules {} ShowDetails {} ShowInstrument { shown: Bool } PluginPath {} LoadSample {} BuiltinSample {} EditTiming {} TempoText {} PickMeter {} ApplyTiming {} ShowSettings {} SaveSettings {} ShowPage { page: Page } PickTrack { index: Int bar: Int } SelectNote { index: Int } SetVelocity { value: Float } AdjustMix { index: Int gain: Float pan: Float } AdjustBusGain { name: String gain: Float } PickRouteCable { index: Int } AdjustCableLevel { fromBus: Bool source: String destination: String level: Float } UnplugCable { fromBus: Bool source: String destination: String } ScrollLanes { top: Int } ZoomLanes { factor: Float } ZoomCanvas { factor: Float } ChooseOutput { index: Int offset: Int } NewGroup {} GroupName {} CommitGroup {} CloseOutput {} AssignBus { index: Int bus: String } OpenTrack { index: Int } PlaySong {} RenderSong {} StopSong {} ToggleLoop {} MoveEnd { bar: Int } MoveStart { bar: Int } ScrubSong { bar: Int } ClearMeter { name: String } SaveProject {} UseKeymap { name: String } LoadKeymap {} Controls {} }
+# [PROMPT-TARGET] What a prompt acts on: the project, or one track's patch, AI instrument, AI notes or singing. The one prompt box serves them all.
+union PromptKind { ProjectPrompt {} PatchPrompt {} InstrumentPrompt {} NotesPrompt {} SingingPrompt {} }
+type PromptAim { aimKind: PromptKind aimTrack: String }
+# [PROMPT-TURN] What the box shows of a turn: the words sent, what the agent said, planned and called, and each edit made, keyed so an update replaces its line.
+union PromptLineKind { YouSaid {} AgentSaid {} AgentPlanned {} AgentCalled {} EditMade {} }
+type PromptLine { lineKind: PromptLineKind lineKey: String lineText: String lineState: String }
+type PromptOption { optionId: String optionName: String optionKind: String }
+type PromptAsk { askRpc: String askTitle: String askOptions: List<PromptOption> }
+# promptSent is the words of the turn under way or just finished, and promptSong the file of the song they were about; promptMark is the revision its last edit left, so a turn's edits share one undo. promptSpoken says the turn's words were spoken (promptHeard holds spoken words until they are sent), and promptEdits what the turn changed so far.
+# [PROMPT-MODE] OnePrompt: each prompt stands alone and acts. Conversation: the agent remembers, and the box keeps the whole exchange.
+union PromptMode { OnePrompt {} Conversation {} }
+type PromptBox { promptShown: Bool promptMode: PromptMode promptEarlier: Bool promptSetup: Bool promptAim: PromptAim promptWords: String promptSent: String promptSong: String promptSpoken: Bool promptHeard: String promptEdits: List<String> promptLines: List<PromptLine> promptAsks: List<PromptAsk> promptMark: Int }
+# [PROMPT-AGENT-LINK] The ACP connection to whichever agent the user points at. linkCarries: it takes MCP over ACP; linkEmbeds: it takes the song as a resource; linkTools: the stdio door to Studio's tools for an agent that does not carry them; linkToolLanes: what each server started there has been told.
+union AgentPhase { AgentOff {} AgentGreeting {} AgentOpening {} AgentReady {} AgentWorking {} AgentStopping {} AgentFailed { agentFault: String } }
+# [PROMPT-CHILD] A long-lived child process Studio talks to through files in one folder: writes said so far, characters read and the file's size at that look.
+type ChildTalk { talkFolder: String talkSerial: Int talkSaid: Int talkRead: Int talkSize: Int }
+# [PROMPT-VOICE] The microphone behind the prompt box, held by a listener program: earBefore is what the box held when listening began.
+union VoicePhase { EarOff {} EarStarting {} EarIdle {} EarHearing {} EarFinishing {} EarFailed { voiceFault: String } }
+type VoiceEar { earPhase: VoicePhase earHandsFree: Bool earDips: Bool earProgram: String earTalk: ChildTalk earBuffer: String earBefore: String }
+type AgentAnswer { answerKey: String answerBody: String }
+type AgentLink { linkPhase: AgentPhase linkAddress: String linkProgram: String linkTokenFile: String linkHeader: String linkTalk: ChildTalk linkCarries: Bool linkEmbeds: Bool linkTools: ChildTalk linkToolBuffer: String linkToolLanes: List<ChildTalk> linkBuffer: String linkRpc: Int linkSession: String linkAnswers: List<AgentAnswer> linkOutbox: List<String> }
+# [SINGING-DESK] The prompt box's singing target. singMelody is a track's name, or "" for a line made up over the song's chords.
+type SungTake { takeFile: String takeWords: String takeFrom: Float takeUntil: Float }
+union SingingPhase { SingingIdle {} SingingAsked { askedScript: String } SingingNow {} }
+type SingingState { singModel: String singVoice: String singMelody: String singProgram: String singTakes: List<SungTake> singSerial: Int singFile: String singWords: String singSong: String singTempo: Float singPhase: SingingPhase }
+type Editor<G,M> { skin: M graph: G past: List<GraphSnapshot<G>> future: List<GraphSnapshot<G>> gesture: List<GraphSnapshot<G>> paletteShown: Bool instrumentShown: Bool panelTop: Int detailsShown: Bool paletteDrag: String paletteTop: Int note: Int armedNote: Int positions: List<NodePosition> flowPositions: List<NodePosition> panX: Float panY: Float canvasZoom: Float panning: PatchPan dragging: Int grabX: Float grabY: Float layoutRevision: Int selected: Int nextIdentity: Int source: Int outlet: Int wireDragging: Bool wireMonitor: Bool wireX: Float wireY: Float selectedCable: Int revision: Int message: String workerPath: String audioPath: String pluginPath: String scanQueue: List<String> scanWarning: String catalog: List<PluginClass> pluginBindings: List<PluginBinding> sampleSerial: Int sampleTicket: String pluginSerial: Int patchWindowSerial: Int editorWindows: List<PluginWindow> pluginTicket: String pluginClassId: String cards: List<CardMarks> art: List<CardArt> page: Page outputEdit: OutputEdit laneTop: Int laneZoom: Float laneStart: Float laneTraces: List<List<PathStep>> overview: List<PathStep> song: Arrangement songPath: String renderer: String track: Int patchTrack: Int selectedNote: Int rollDrag: RollDrag rollBar: Int playStart: Int playEnd: Int playBeat: Float playClock: Float looping: Bool songTicket: String meters: List<Meter> keymap: Keymap keysPath: String mixFader: MixFader dial: DialTurn dialOffset: Int dialEntry: String fineHeld: Bool songWidth: Float songHeight: Float promptBox: PromptBox agentLink: AgentLink voiceEar: VoiceEar singing: SingingState noteRunner: String noteLive: NoteLive }
+# [LIVE-NOTES-CARD] What the open patch's note module is doing in a playing song, as its conductor last said, with its plan and the frame the play has reached.
+type NoteLive { livePhase: String liveFault: String liveAhead: Int liveMade: Int liveLate: Int liveSpeed: Float liveAt: Int liveSerial: Int livePlan: NotePlan }
+union EditorAction { NoteTap { noteTap: String } NoteField { noteField: String } ShowPalette {} PaletteText {} RunCommand { commandName: String } PatchSurface {} ClosePluginWindow { identity: Int } OpenPluginWindow { identity: Int } Undo {} Redo {} Add { kind: String } Select { identity: Int } Source { identity: Int outlet: Int } Connect { identity: Int inlet: Int } Disconnect { identity: Int inlet: Int } RemoveCable {} Remove {} EditParameter { identity: Int key: String } EditFormula { identity: Int } Modulate { identity: Int key: String } Surface {} ShowModules {} ShowDetails {} ShowInstrument { shown: Bool } PluginPath {} LoadSample {} BuiltinSample {} EditTiming {} TempoText {} PickMeter {} ApplyTiming {} ShowSettings {} SaveSettings {} ShowPage { page: Page } PickTrack { index: Int bar: Int } SelectNote { index: Int } SetVelocity { value: Float } AdjustMix { index: Int gain: Float pan: Float } AdjustBusGain { name: String gain: Float } PickRouteCable { index: Int } AdjustCableLevel { fromBus: Bool source: String destination: String level: Float } UnplugCable { fromBus: Bool source: String destination: String } ScrollLanes { top: Int } ZoomLanes { factor: Float } ZoomCanvas { factor: Float } ChooseOutput { index: Int offset: Int } NewGroup {} GroupName {} CommitGroup {} CloseOutput {} AssignBus { index: Int bus: String } OpenTrack { index: Int } PlaySong {} RenderSong {} StopSong {} ToggleLoop {} MoveEnd { bar: Int } MoveStart { bar: Int } ScrubSong { bar: Int } ClearMeter { name: String } SaveProject {} ShowPrompt { aim: PromptAim } PromptText {} SendPrompt {} StopPrompt {} ClosePrompt {} ChooseMode { mode: PromptMode } ShowEarlier {} ShowAgent {} AgentAddress {} AgentKeyFile {} AgentKeyHeader {} SaveAgent {} Talk {} HandsFree {} DipSong {} HushVoice {} SingWith {} SingAs {} SingTo {} AnswerPrompt { answeredRpc: String chosenOption: String } UseKeymap { name: String } LoadKeymap {} Controls {} }
