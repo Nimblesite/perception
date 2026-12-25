@@ -14,8 +14,9 @@ The box names what the words act on: the whole song, or one track's patch, AI in
 
 - **Prompt**: each prompt stands alone and acts. The agent does not remember the one before.
 - **Agent**: a conversation. The agent keeps the whole exchange, and the box shows it.
+- **Sing**: no agent; the words are sung ([SINGING-DESK](singing.md)).
 
-Both show the agent's plan, what it is doing, what it said, and each change made.
+Prompt and Agent show the agent's plan, what it is doing, what it said, and each change made.
 
 ### Edits [PROMPT-EDITS]
 
@@ -40,6 +41,8 @@ The project's history gets the exact words, whether they were spoken, the mode, 
 - **Hands-free**: the microphone stays open, and every pause sends.
 
 Words appear in the prompt field as they are said, and you can type instead at any moment. "Undo", "redo", "play" and "stop" on their own are done at once, with no agent [PROMPT-VOICE-COMMANDS].
+
+While a song plays and the microphone is open, the song is turned down 30 dB so that your words are heard, then comes back up [PROMPT-VOICE-DIP]. The box says so, and "Lower song" switches it off, for headphones. Only the speakers change: the project, its meters and a rendered file do not. In a synthetic check of 54 spoken words, 16 were wrong over music as loud as the voice, 5 with the music 30 dB down and 4 in silence.
 
 The microphone is open only while the box says "Listening". Speech becomes text on this computer, and the sound goes nowhere else.
 
@@ -72,4 +75,4 @@ A repeated call gets its first answer again, and the edit is not made twice [PRO
 - [PROMPT-VOICE-LISTENER] `src/toolchain/models/speech`: `setup.sh` fetches the pinned model once and `listen.sh` runs it (`--ear`). Any program that speaks the JSON lines at the top of `listen.py` can replace it.
 - [PROMPT-AGENT-SCRIPTED] `src/studio/agent` is a scripted agent for journeys: no model, a fixed script. The app does not know it exists.
 - Launch options: `--agent <address>`, `--agent-token <key file>`, `--agent-header <"X-Secret-Key:">`, `--agent-wire <websocat>`, `--ear <listener>`. An agent's own header is passed to websocat as an argument, so other users of this computer could read the key while connected.
-- Not built yet: resuming a session after a dropped connection, and removing the song's own sound from the microphone.
+- Not built yet: resuming a session after a dropped connection.

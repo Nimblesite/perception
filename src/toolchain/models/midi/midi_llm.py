@@ -17,6 +17,8 @@ TICK = 480
 SYSTEM = "You are a world-class composer. Please compose some music according to the following description: "
 ROOM, SPAN = 2048, 8000
 TEMPERATURE, NUCLEUS = 1.0, 0.98
+# The repetition penalty: past two in the last eight notes, each further one makes a pitch less likely by this much (in logits).
+LATELY, SPARED, WEAR = 8, 2, 1.0
 MANIFEST = {
     "id": "midi-llm",
     "name": "MIDI-LLM 1B",
@@ -92,9 +94,16 @@ class MidiLlm:
             TEXT + low + places
         ].astype(np.float64)
 
-    def pick(self, low, places):
+    def worn(self, options):
+        """How much each pitch has been leaned on lately: a small model that starts repeating a note never stops by itself."""
+        lately = [value % 128 for _, _, value in self.played[-LATELY:]]
+        return np.array(
+            [WEAR * max(0, lately.count(p % 128) - SPARED) for p in options]
+        )
+
+    def pick(self, low, places, against=0.0):
         """Sample one of `places` by the model's own odds among them."""
-        odds = self.logits(low, places) / TEMPERATURE
+        odds = (self.logits(low, places) - against) / TEMPERATURE
         odds = np.exp(odds - odds.max())
         odds /= odds.sum()
         order = np.argsort(-odds)
@@ -190,7 +199,7 @@ class MidiLlm:
         )
         length = self.pick(LENGTH, lengths)
         self.llm.eval([TEXT + LENGTH + length])
-        value = self.pick(PITCH, options)
+        value = self.pick(PITCH, options, self.worn(options))
         self.llm.eval([TEXT + PITCH + value])
         self.program = value // 128
         self.played.append((frame, length, value))
