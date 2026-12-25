@@ -13,13 +13,15 @@ type PatchModulation { source: Int outlet: Int destination: Int key: String dept
 type ControlTarget { identity: Int key: String low: Float high: Float curve: Float }
 type PatchControl { slot: Int label: String steps: Int targets: List<ControlTarget> }
 type Routing { nodes: List<PatchNode> cables: List<PatchCable> modulations: List<PatchModulation> controls: List<PatchControl> attack: Float release: Float }
-union Instrument { PatchInstrument { routing: Routing } PluckInstrument { brightness: Float decay: Float } BowInstrument { pressure: Float brightness: Float vibrato: Float } BellInstrument { decay: Float brightness: Float } MalletInstrument { decay: Float brightness: Float } OperatorInstrument { tone: Tone } DrumInstrument { hit: Hit } }
+union Instrument { PatchInstrument { routing: Routing } PluckInstrument { brightness: Float decay: Float } BowInstrument { pressure: Float brightness: Float vibrato: Float } BellInstrument { decay: Float brightness: Float } MalletInstrument { decay: Float brightness: Float } OperatorInstrument { tone: Tone } DrumInstrument { hit: Hit } PromptInstrument { maker: String prompt: String seed: Int strength: Float drums: Bool } }
 type Note { pitch: Int start: Float length: Float velocity: Float }
 type NodePosition { layoutNode: Int layoutX: Float layoutY: Float }
 type AudioSend { sendId: Int source: Int outlet: Int bus: String level: Float enabled: Bool }
 type TapLane { tapNode: Int tapOutlet: Int tapChannel: Int tapGain: Float }
 type Capture<K> { captureState: K captureLanes: List<List<Float>> }
-type Track { name: String instrument: Instrument gain: Float pan: Float bus: String sends: List<AudioSend> positions: List<NodePosition> notes: List<Note> }
+# [LIVE-NOTES-MODULE] A module that writes this track's notes while the song plays: which model, its prompt and seed, and the player's limits. `steps` is places a beat, `target` the patch module it is snapped to, `controls` the instrument controls it may turn.
+type NotePlayer { model: String prompt: String seed: Int steps: Int low: Int high: Int voices: Int controls: List<String> enabled: Bool target: Int }
+type Track { name: String instrument: Instrument gain: Float pan: Float bus: String sends: List<AudioSend> positions: List<NodePosition> notes: List<Note> players: List<NotePlayer> }
 type Equaliser { low: Float mid: Float high: Float }
 type Compressor { threshold: Float ratio: Float knee: Float attack: Float release: Float sidechain: String }
 type Bus { name: String output: String gain: Float equaliser: Equaliser compressor: Compressor }
@@ -49,11 +51,24 @@ type Heard { plays: List<TrackPlay> buses: Buses peaks: List<Float> }
 type BusState { name: String leftBand: BandState rightBand: BandState level: Float }
 type Mastering { buses: Buses states: List<BusState> levels: List<Level> }
 type Playing { score: Arrangement cursor: Int tracks: List<TrackPlay> states: List<BusState> }
-type LiveStream { playing: Playing controlVersion: Int controlScore: Arrangement noteFolders: List<String> meters: List<Meter> metered: Int looping: Bool pass: Int }
+# [LIVE-NOTES-PLAN] What a note module has written ahead of the playhead. Frames count from Play across every pass of a loop. A held note repeats the last phrase because the model is late.
+type PlannedNote { due: Int frames: Int pitch: Int velocity: Float held: Bool }
+type PlannedMove { due: Int address: String value: Float }
+type NotePlan { version: Int notes: List<PlannedNote> moves: List<PlannedMove> }
+type PlanReader { track: Int plan: NotePlan heard: List<PlannedNote> }
+# [LIVE-NOTES-SLOT] The bars Play sounds, counted across every pass. A phrase's frames count from its own bar line.
+type NoteClock { from: Float beats: Float bar: Float tempo: Float }
+type NoteSlot { line: Int opens: Int closes: Int songBar: Int }
+type Phrase { slot: Int notes: List<PlannedNote> moves: List<PlannedMove> }
+# [LIVE-NOTES-CONDUCTOR] What a conductor has placed so far: the next open slot, bars made and late, and how long the last one took in frames.
+type Conducted { phrases: List<Phrase> next: Int made: Int late: Int took: Int }
+type LiveStream { playing: Playing controlVersion: Int controlScore: Arrangement noteFolders: List<String> meters: List<Meter> metered: Int looping: Bool pass: Int readers: List<PlanReader> models: List<ModelTake> }
 type Played { playing: Playing left: List<Float> right: List<Float> levels: List<Level> }
 # [DAW-TRANSPORT-OVERLOAD] A block's peak on one track, bus or Master, and the meter that shows it: its loudest block since it was last written, the blocks past full scale so far, and whether it is held red.
 type Level { name: String peak: Float }
 type Meter { name: String level: Float over: Int red: Bool }
+# [DAW-RENDER-CLOCK] A prompt-driven track and the folder its model's sound is kept in.
+type ModelTake { track: Int take: String live: Bool }
 type Take { playing: Playing lefts: List<List<Float>> rights: List<List<Float>> }
 type Stereo { name: String left: List<Float> right: List<Float> }
 type Keyed { name: String samples: List<Float> }
@@ -66,7 +81,7 @@ type OscReceiver { receiver: Int prefix: String }
 type OscDelivery { receiver: Int played: OscPlayed }
 union OscOutcome { OscRouted { deliveries: List<OscDelivery> } OscRefused { reason: String } }
 # [PROMPT-EDITS] One musical change to a song, by the names a person sees: what a prompt may do to a project, and the only thing it may do.
-union Edit { SetTempo { editTempo: Float } SetMeter { editTop: Int editBottom: Int } MixTrack { editTrack: String editGain: Float editPan: Float } RouteTrack { editTrack: String editBus: String } MixBus { editBus: String editGain: Float } SetParameter { editTrack: String editModule: Int editKey: String editValue: Float } AddModule { editTrack: String editComponent: String editAfter: Int } RemoveModule { editTrack: String editModule: Int } }
+union Edit { SetTempo { editTempo: Float } SetMeter { editTop: Int editBottom: Int } MixTrack { editTrack: String editGain: Float editPan: Float } RouteTrack { editTrack: String editBus: String } MixBus { editBus: String editGain: Float } SetParameter { editTrack: String editModule: Int editKey: String editValue: Float } AddModule { editTrack: String editComponent: String editAfter: Int } RemoveModule { editTrack: String editModule: Int } AttachNotes { editTrack: String editNoteModel: String editPrompt: String editTarget: Int } DetachNotes { editTrack: String } SteerNotes { editTrack: String editPrompt: String } PickNoteModel { editTrack: String editNoteModel: String } ShapeNotes { editTrack: String editSteps: Int editLow: Int editHigh: Int editVoices: Int } ControlNotes { editTrack: String editControls: List<String> } SwitchNotes { editTrack: String editOn: Bool } RecordNotes { editTrack: String editTake: List<Note> } }
 type EditTurn { turnPrompt: String turnAgent: String turnEdits: List<Edit> }
 
 # osprey namespace synth

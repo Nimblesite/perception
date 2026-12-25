@@ -166,6 +166,39 @@ Codec import/export retains codebook version, quantizer count, sample rate, fram
 
 Text generation takes prompt, seed, duration, model revision and model-specific guidance. Initial duration is 1–30 seconds, default 5, capped by backend capability. Track Idle, Queued, Running, Cancelling, Ready and Failed by stable job ID. Cancellation and timeout invalidate late results. Ready enables separate Preview and Insert sample actions. Save exact audio and generation metadata because backends can differ for a given seed. External services require explicit configuration and visible upload scope.
 
+### Prompt-driven instruments [SYNTH-ADVANCED-NEURAL-INSTRUMENT]
+
+A `PromptInstrument` track plays its MIDI with a sound described in words. The model is the instrument: it streams audio and hears each note as it comes. No model is built in or preferred.
+
+**One process a model.** An adapter `src/toolchain/models/<maker>.py` wraps a ready-made model behind one line protocol, so adding a model changes no Osprey code. `--describe` prints its manifest (`ModelManifest` in `src/studio/models.td`). It then reads one JSON event a line:
+
+| Event | Fields |
+|---|---|
+| `context` | the whole `TrackContext`: title, tempo, meter, timing spans, sample rate, key with its confidence, a chord a bar, the track's notes |
+| `prompt` | `text`, `seed`, `strength` (how closely the model is held to the notes), `drums` (every note is a hit) |
+| `note` | `pitch`, `velocity`, `on`, `frame` |
+| `control` | `address`, `value`, `frame` |
+| `lyrics` | `text`, `words` of `text`, `start`, `end` |
+| `voice` | `id`, or `recording`, a path |
+| `render` | `frames` |
+| `stop` | |
+
+`frame` is the transport's 48 kHz frame, or -1 for now. An audio model answers `render` with exactly that many frames of interleaved stereo little-endian float32 on standard output; a note model answers with `note` events at or after the window's start. A note that arrives after its frame is dropped and counted, never played late. News (`ready`, measured `speed`) goes to standard error.
+
+**The context is the song's.** A project names no key, so the key is the best fit of the pitched tracks' note lengths to the Krumhansl-Kessler profiles, and carries its correlation as `confidence`. Each bar's chord is the triad its notes spell, or `none`.
+
+**On the MIDI clock.** Notes are placed on transport frames, never by a timer. A model answers a note late and hears it on a coarse step, so the adapter runs it ahead of the transport, finds where each attack came out and reads the sound from the offset that puts the attack on its frame. Keys played live cannot be heard ahead, so they keep the model's own delay.
+
+**No pretending.** The manifest's `uses` says how each part reaches the model: `input` (a real model input), `words` (added to the prompt), `applied` (done to the audio afterwards) or `ignored`. Studio shows that beside the model's name, licence and needs, with the speed measured on this computer.
+
+### The render clock waits [DAW-RENDER-CLOCK]
+
+A song is played in blocks of frames. Its clock is the count of frames made, never the wall's, so rendering stretches time to fit the computer: a block is mixed only when every track has made its part, and a slower computer takes longer and writes the same bytes. Every track, note, control and model reads that one clock.
+
+- Rendering prints how far the song has come and its speed beside real time, such as `played 3 of 22 s at 0.14x real time`.
+- A model's sound is kept in `<folder>/models/<key>/take.raw`, keyed by the track context, prompt and settings, so an unchanged track is read back instead of made again.
+- An audio device cannot wait. Before live playing, a model is timed: at 1.5 times real time or faster it plays live, otherwise its whole track is made first and `<folder>/progress.txt` says how far it has come.
+
 ### Combined grain and body method [SYNTH-ADVANCED-HYBRID]
 
 The hypothesis is that body-state-dependent grain contacts give the player control over attack texture and resonant memory within one evolving instrument. Neural granular synthesis, differentiable modal synthesis, integrated granular/modal haptics and neural event-driven instruments constrain originality claims. [Prior-art comparison](research.md#combining-the-methods-and-assessing-originality-synth-research-hybrid)
