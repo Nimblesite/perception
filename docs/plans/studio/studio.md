@@ -134,7 +134,8 @@ Spec: [prompting](../../specs/studio/prompting.md).
 - [ ] **Commandeer's ACP client** in place of the stand-in (`AgentMessages`, `AgentWire`, `ToolDoor`), once its repository can be read.
 - [ ] **A dropped connection**: load the session again and finish the turn, with no edit lost or made twice [PROMPT-TOOLS-ONCE].
 - [ ] **An agent on another machine** over `wss://`, tried for real. It cannot start Studio's stdio server, so it needs MCP over ACP [PROMPT-TOOLS-DOOR].
-- [ ] **Talking over the song**: take the song's own sound out of the microphone, or duck it. Of 54 synthetic words the listener missed 4 in quiet, 8 with the music 15 dB below the voice, 10 at 10 dB, 15 at 5 dB and 16 at equal level. Then measure with real voices [PROMPT-VOICE].
+- [x] **Talking over the song**: the song goes down 30 dB while the microphone is open [PROMPT-VOICE-DIP]. Of 54 synthetic words the listener missed 16 with the music as loud as the voice, 5 with it 30 dB down and 4 in quiet.
+- [ ] Measure the listener again with real voices in a real room [PROMPT-VOICE].
 - [ ] **The listener in the app bundle**, so that talking needs no setup [PROMPT-VOICE-LISTENER].
 
 ## Agreed designs [DESIGN-CRITIQUE-DECISIONS]

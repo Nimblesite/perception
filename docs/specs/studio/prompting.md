@@ -42,7 +42,7 @@ The project's history gets the exact words, whether they were spoken, the mode, 
 
 Words appear in the prompt field as they are said, and you can type instead at any moment. "Undo", "redo", "play" and "stop" on their own are done at once, with no agent [PROMPT-VOICE-COMMANDS].
 
-While a song plays and the microphone is open, the song is turned down 30 dB so that your words are heard, then comes back up [PROMPT-VOICE-DIP]. The box says so, and "Lower song" switches it off, for headphones. Only the speakers change: the project, its meters and a rendered file do not. In a synthetic check of 54 spoken words, 16 were wrong over music as loud as the voice, 5 with the music 30 dB down and 4 in silence.
+While a song plays and the microphone is open, the song is turned down 30 dB so that your words are heard, then comes back up [PROMPT-VOICE-DIP]. The box says so, and "Keep song loud" beside Hands-free switches it off, for headphones; "Lower song" switches it back on. Only the speakers change: the project, its meters and a rendered file do not. In a synthetic check of 54 spoken words, 16 were wrong over music as loud as the voice, 5 with the music 30 dB down and 4 in silence.
 
 The microphone is open only while the box says "Listening". Speech becomes text on this computer, and the sound goes nowhere else.
 
