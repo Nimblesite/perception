@@ -1,0 +1,109 @@
+// [DAW-STORE-GIT-HAND-OVER] Finished edits leave the window for the background saver, which writes the disk and git.
+namespace synth
+
+import ui::Requests
+
+(** The edits on their way out of the window. One delivery is under way at a time and the rest wait in memory in order,
+    so a slow disk delays the history and never the window or the player. *)
+module Handover
+    // Milliseconds without an edit before a commit, and the longest an edit waits while others keep coming.
+    quiet = 1500
+
+    longest = 10000
+
+    // FerroUI passes a process at most 2 MiB of input.
+    roomiest = 2000000
+
+    prefix = "studio-keep:"
+
+    input = "studio-keep"
+
+    report = "studio-keep-report"
+
+    (** Nothing waiting and nothing sent. *)
+    export idle () = Keeping(queued = [], sent = [], latest = [], prompt = "", trouble = "", ticket = "", serial = 0)
+
+    (** Whether the open song has a background saver: the renderer beside the app is one. *)
+    export offered editor = editor.renderer != "" && editor.songPath != "" && daw::SongFiles::safe editor.songPath
+
+    same (kept, path, song) = kept.keptPath == path && structuralEquals (kept.keptSong, song)
+
+    (** Queue the project as an edit left it. `how` is empty for an edit made by hand, else "Undo", "Redo" or "open"; a
+        project already queued or saved is not queued again. *)
+    export queued (editor, how, song) =
+        keeping = editor.keeping
+        match !(offered editor) || ui::Lists::any (keeping.latest, \kept => same (kept, editor.songPath, song))
+            true => editor
+            false =>
+                kept = Kept(keptPath = editor.songPath, keptHow = how, keptPrompt = keeping.prompt, keptSong = song)
+                editor(keeping = keeping(queued = listAppend keeping.queued kept, latest = [kept], prompt = ""))
+
+    line kept = Outcomes::carried (daw::SongFiles::encode kept.keptSong, \song =>
+        Outcomes::carried (jsonEncode (JsonString kept.keptHow), \how =>
+            Outcomes::carried (jsonEncode (JsonString kept.keptPrompt), \prompt => Success(value = "{\"how\":${how},\"prompt\":${prompt},\"song\":${song}}\n"))))
+
+    // As many waiting edits of one song as a delivery holds; the first always goes, so one too large is refused by name.
+    batch (waiting: List<Kept>, path, taken, text) = match listGet waiting (length taken)
+        Error _ => { edits = taken, body = text }
+        Success kept => match kept.keptPath == path
+            false => { edits = taken, body = text }
+            true =>
+                next = line kept ?: ""
+                match length taken > 0 && satAdd (byteLength text) (byteLength next) > roomiest
+                    true => { edits = taken, body = text }
+                    false => batch (waiting, path, listAppend taken kept, "${text}${next}")
+
+    pair (name, value) = ui::Header(headerName = name, headerValue = value)
+
+    delivery (editor, ticket, path) = Requests::ask (ticket, ui::HostCall(hostNamespace = "process", hostOperation = "input", hostArguments = [pair ("executable", editor.renderer), pair ("argv", "keep"), pair ("argv", path), pair ("argv", editor.renderer), pair ("argv", toString quiet), pair ("argv", toString longest), pair ("stdinSlice", input)], hostTimeout = 120000, hostLimit = 65536, hostSlice = report))
+
+    (** Send the next waiting edits with this step, unless a delivery is still under way. *)
+    export posted step =
+        editor = step.stepStore
+        keeping = editor.keeping
+        match listGet keeping.queued 0
+            Error _ => step
+            Success first => match keeping.ticket == ""
+                false => step
+                true =>
+                    load = batch (keeping.queued, first.keptPath, [], "")
+                    serial = satAdd keeping.serial 1
+                    ticket = "${prefix}${serial}"
+                    next = editor(keeping = keeping(queued = listDrop keeping.queued (length load.edits), sent = load.edits, ticket = ticket, serial = serial))
+                    step(stepStore = next, requests = listAppend step.requests (delivery (editor, ticket, first.keptPath)), writes = listAppend step.writes (Requests::write (input, load.body)))
+
+    (** Whether a completion belongs to a delivery. *)
+    export answers ticket = startsWith ticket prefix
+
+    // The history's trouble is said once, and again only when it changes.
+    troubled (editor, trouble) = match trouble == editor.keeping.trouble
+        true => editor
+        false =>
+            keeping = editor.keeping
+            next = editor(keeping = keeping(trouble = trouble))
+            match trouble == ""
+                true => next(message = "The song's git history is up to date again.")
+                false => next(message = "Saved. The song's git history is waiting: ${trouble}")
+
+    // The saver took nothing, so the project is written from here: late, but never lost.
+    rescued (editor, why) = match listGet editor.keeping.sent (satSub (length editor.keeping.sent) 1)
+        Error _ => editor
+        Success kept => match kept.keptHow == "open"
+            true => editor(message = "The song's git history could not start: ${why}")
+            false => match daw::Projects::saved (kept.keptSong, kept.keptPath)
+                Error fault => editor(message = "Could not save ${kept.keptPath}: ${fault}")
+                Success _ => editor(message = "Saved, but this edit is not in the song's git history: ${why}")
+
+    said fallback = match trim (perform ui::Slices.fetch report)
+        "" => fallback
+        text => text
+
+    (** A delivery ended: the next one may go, and anything wrong is told in the status line. *)
+    export completed (editor, ticket, outcome) = match ticket == editor.keeping.ticket
+        false => editor
+        true =>
+            answered = match ProcessResults::checked outcome
+                Error why => rescued (editor, said why)
+                Success _ => troubled (editor, said "")
+            keeping = answered.keeping
+            answered(keeping = keeping(ticket = "", sent = []))

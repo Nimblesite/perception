@@ -68,7 +68,7 @@ module DawSession
         Error why => unread (editor, path, why)
         Success source => match daw::SongFiles::decode source
             Error why => editor(outputEdit = OpenFailed(path = path, why = why), message = "${path}: ${why}")
-            Success song => Markers::opened (editor(outputEdit = OutputClosed, song = song, past = [], future = [], gesture = [], laneZoom = 1.0, laneStart = 0.0, laneTop = 0, laneTraces = TimelineView::tracesIn (song, 1.0, 0.0, 0, (SongLayout::timeline editor).lanesSpan), overview = Header::overview song, songPath = path, track = 0, patchTrack = -1, rollBar = 0, page = TimelinePage))
+            Success song => Handover::queued (Markers::opened (editor(outputEdit = OutputClosed, song = song, past = [], future = [], gesture = [], laneZoom = 1.0, laneStart = 0.0, laneTop = 0, laneTraces = TimelineView::tracesIn (song, 1.0, 0.0, 0, (SongLayout::timeline editor).lanesSpan), overview = Header::overview song, songPath = path, track = 0, patchTrack = -1, rollBar = 0, page = TimelinePage)), "open", song)
 
     stem path =
         name = daw::PatchVoices::fileName path
@@ -329,11 +329,18 @@ module DawSession
                     Success place => exported (editor, place, outcome)
                     Error _ => rested (editor, "${editor.song.title} finished.")
 
-    written (editor, song) = match daw::Projects::saved (Markers::onto (editor, song), editor.songPath)
-        Error why => Error(message = "Could not save ${editor.songPath}: ${why}")
-        Success _ => Success(value = editor(song = Markers::onto (editor, song), message = "Saved ${stem editor.songPath}.json."))
+    // [DAW-STORE-GIT-HAND-OVER] The background saver takes the project when there is one; without it the project is written here.
+    stored (editor, how, song) = match Handover::offered editor
+        true => Success(value = Handover::queued (editor, how, song))
+        false => synth::Outcomes::carried (daw::Projects::saved (song, editor.songPath), \_ => Success(value = editor))
 
-    committed (editor, song) = match written (editor, song)
+    written (editor, how, song) =
+        marked = Markers::onto (editor, song)
+        match stored (editor, how, marked)
+            Error why => Error(message = "Could not save ${editor.songPath}: ${why}")
+            Success kept => Success(value = kept(song = marked, message = "Saved ${stem editor.songPath}.json."))
+
+    committed (editor, song) = match written (editor, "", song)
         Error why => Error(message = why)
         Success next => Success(value = EditorHistory::project (editor, next))
 
@@ -445,17 +452,17 @@ module DawSession
                     true => Success(value = next)
                     false => Error(message = next.message)
 
-    (** Commit the file before advancing the history cursor. A failed save can be retried. *)
-    export restored (previous, candidate) = match candidate.songPath == "" || previous.revision == candidate.revision
+    (** Commit the file before advancing the history cursor. A failed save can be retried. `how` is "Undo" or "Redo". *)
+    export restored (previous, candidate, how) = match candidate.songPath == "" || previous.revision == candidate.revision
         true => Runtime::step candidate
-        false => match synth::Outcomes::carried (draft candidate, \song => synth::Outcomes::carried (historyView (candidate, song), \ready => written (ready, song)))
+        false => match synth::Outcomes::carried (draft candidate, \song => synth::Outcomes::carried (historyView (candidate, song), \ready => written (ready, how, song)))
             Error why => Runtime::step (previous(message = why))
             Success saved => Runtime::step (saved(message = candidate.message))
 
     (** Save the current patch, timeline and mixer to the open project without switching views. *)
     export save editor = match editor.songPath == ""
         true => ui::Runtime::step (editor(message = "Open a song project to save it."))
-        false => match synth::Outcomes::carried (draft editor, \song => written (editor, song))
+        false => match synth::Outcomes::carried (draft editor, \song => written (editor, "", song))
             Error why => ui::Runtime::step (editor(message = why))
             Success saved => ui::Runtime::step saved
 
@@ -464,7 +471,20 @@ module DawSession
         Error why => Error(message = why)
         Success song => match structuralEquals (Markers::onto (editor, song), editor.song)
             true => Success(value = editor)
-            false => written (editor, song)
+            false => written (editor, "", song)
+
+    // Something the pointer still holds is not an edit yet.
+    settled editor = editor.dragging < 0 && editor.dial == DialIdle && editor.paletteDrag == "" && !editor.wireDragging && editor.rollDrag == RollIdle && editor.armedNote == -1 && !(holding editor)
+
+    touched (before, after) = before.revision != after.revision || before.layoutRevision != after.layoutRevision || before.playStart != after.playStart || before.playEnd != after.playEnd || before.looping != after.looping || !(settled before)
+
+    (** [DAW-STORE-GIT] Hand a finished edit to the background saver wherever it was made: a patch, a marker or Loop needs no
+        Save. A patch that is not yet whole waits for the edit that completes it. *)
+    export autosaved (before, after) = match Handover::offered after && settled after && before.songPath == after.songPath && touched (before, after)
+        false => after
+        true => match draft after
+            Error _ => after
+            Success song => Handover::queued (after, "", Markers::onto (after, song))
 
     unsaved (editor, why) = ui::Runtime::step (editor(page = PatchPage, message = "${why} The patch stays open."))
 
