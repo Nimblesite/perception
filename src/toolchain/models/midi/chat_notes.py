@@ -7,9 +7,10 @@ model's name there, and NOTES_CHAT_KEY the key a hosted service needs. The key i
 Usage: chat_notes.py [--describe]
 """
 
+import http.client
 import json
 import os
-import urllib.error
+import time
 import urllib.request
 
 from note_model import Note, first_step, frame_of, say, serve
@@ -51,6 +52,7 @@ class Chat:
         if not MODEL:
             raise SystemExit("NOTES_CHAT_MODEL does not name a chat model.")
         self.prompt, self.seed, self.bars, self.controls = "", 0, [], []
+        self.missed = 0
 
     def steer(self, prompt, seed):
         self.prompt, self.seed = prompt, seed
@@ -156,7 +158,18 @@ class Chat:
         try:
             text = self.ask(context, shape, at, places)
             bar = json.loads(text)
-        except (urllib.error.URLError, TimeoutError, KeyError, ValueError) as why:
+            matched(bar, self.schema(context, shape, places))
+        except (
+            OSError,
+            http.client.HTTPException,
+            LookupError,
+            TypeError,
+            ValueError,
+            RecursionError,
+        ) as why:
+            # The first miss is asked again at once; a service that goes on failing is not asked dozens of times a second.
+            time.sleep(min(4.0, 0.25 * 2 ** (self.missed - 1)) if self.missed else 0.0)
+            self.missed = min(self.missed + 1, 6)
             say(
                 {
                     "event": "fault",
@@ -164,13 +177,12 @@ class Chat:
                 }
             )
             return [], []
+        self.missed = 0
         self.bars.append(text)
         notes = [
             note
             for voice in range(shape.voices)
-            for note in lined(
-                bar.get(f"line{voice + 1}", []), bar["loud"], first, shape
-            )
+            for note in lined(bar[f"line{voice + 1}"], bar["loud"], first, shape)
         ]
         moves = [
             {
@@ -179,12 +191,29 @@ class Chat:
                 "value": percent / 100.0,
                 "frame": frame_of(first + beat * shape.steps, context, shape.steps),
             }
-            for name, row in bar.get("moves", {}).items()
-            for beat, percent in enumerate(row)
+            for name in self.controls
+            for beat, percent in enumerate(bar["moves"][name])
         ]
         return sorted(notes, key=lambda note: note.step), sorted(
             moves, key=lambda move: move["frame"]
         )
+
+
+def matched(value, schema, name="the bar"):
+    """Raise unless `value` is what `schema` asks for: a server may ignore the schema it is sent."""
+    if "enum" in schema:
+        if value not in schema["enum"]:
+            raise ValueError(f"{name} may not hold {str(value)[:20]!r}")
+    elif schema["type"] == "array":
+        if not isinstance(value, list) or len(value) != schema["minItems"]:
+            raise ValueError(f"{name} is not a list of {schema['minItems']}")
+        for item in value:
+            matched(item, schema["items"], name)
+    else:
+        for key in schema["required"]:
+            if not isinstance(value, dict) or key not in value:
+                raise ValueError(f"{name} has no {key}")
+            matched(value[key], schema["properties"][key], key)
 
 
 def beats(places, shape):

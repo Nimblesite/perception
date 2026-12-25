@@ -20,6 +20,8 @@ import osc_bridge
 from note_model import Context, first_step, frame_of, reach
 
 HERE = Path(__file__).parent
+STUDIO = HERE.parents[3]
+DAW = Path(os.environ.get("DAW", STUDIO / "target/daw/daw"))
 BAR = {
     "line1": ["C4", "-", "G4", ".", "C5", "-", "-", "-"],
     "loud": [9, 3, 6, 6],
@@ -27,19 +29,37 @@ BAR = {
 }
 
 
+CLOSED = object()
+
+
 class Asked(BaseHTTPRequestHandler):
-    replies, requests = [], []
+    replies, requests, always = [], [], False
 
     def do_POST(self):
         self.requests.append(
             json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         )
-        body = json.dumps(
-            {"choices": [{"message": {"content": self.replies.pop(0)}}]}
-        ).encode()
+        reply = self.fitting() if self.always else self.replies.pop(0)
+        if reply is CLOSED:
+            self.close_connection = True
+            return
+        if isinstance(reply, (str, type(None))):
+            reply = {"choices": [{"message": {"content": reply}}]}
+        body = json.dumps(reply).encode()
         self.send_response(200)
         self.end_headers()
         self.wfile.write(body)
+
+    def fitting(self):
+        """A bar of one note, as this request asks for it."""
+        asked = self.requests[-1]["response_format"]["json_schema"]["schema"]
+        line, loud = asked["properties"]["line1"], asked["properties"]["loud"]
+        return json.dumps(
+            {
+                "line1": [line["items"]["enum"][-1]] + ["."] * (line["minItems"] - 1),
+                "loud": [9] * loud["minItems"],
+            }
+        )
 
     def log_message(self, *_):
         pass
@@ -156,6 +176,60 @@ class ChatModel(unittest.TestCase):
         broken = self.bar()
         self.assertEqual([e["event"] for e in broken], ["fault", "done"])
 
+    def test_an_answer_that_is_nearly_a_bar_costs_that_bar_and_the_model_plays_on(self):
+        whole = {"line1": ["C4", "-", ".", "."], "loud": [9, 9]}
+        moved = {**whole, "moves": {"cutoff": [0, 100]}}
+        nearly = [
+            json.dumps(wrong)
+            for wrong in (
+                [1],
+                7,
+                None,
+                {},
+                {"line1": whole["line1"], "moves": moved["moves"]},
+                {**moved, "loud": [9]},
+                {**moved, "loud": 9},
+                {**moved, "loud": ["9", "9"]},
+                {**moved, "loud": [9, 90]},
+                {**moved, "line1": ["C4"]},
+                {**moved, "line1": ["C4", "-", ".", ".", "."]},
+                {**moved, "line1": ["Cb4", "-", ".", "."]},
+                {**moved, "line1": ["C9", "-", ".", "."]},
+                {**moved, "line1": [None, "-", ".", "."]},
+                {**moved, "line1": [["C4"], "-", ".", "."]},
+                {**moved, "line1": {"0": "C4"}},
+                whole,
+                {**whole, "moves": []},
+                {**whole, "moves": {}},
+                {**whole, "moves": {"cutoff": [0]}},
+                {**whole, "moves": {"cutoff": [0, 1000]}},
+            )
+        ]
+        nearly += ["[" * 100000, None, {}, [], {"choices": []}, {"choices": None}]
+        nearly += [{"choices": [{"message": None}]}, CLOSED]
+        self.tell(
+            event="shape", steps=2, low=60, high=72, voices=1, controls=["cutoff"]
+        )
+        for wrong in nearly:
+            Asked.replies[:] = [wrong, json.dumps(moved)]
+            with self.subTest(answer=str(wrong)[:80]):
+                self.tell(event="render", frames=48000)
+                events = self.bar()
+                self.assertEqual([e["event"] for e in events], ["fault", "done"])
+                self.assertIn("did not answer with a bar", events[0]["reason"])
+                self.tell(event="render", frames=48000)
+                self.assertEqual(
+                    [e["event"] for e in self.bar()],
+                    ["note", "note", "control", "control", "done"],
+                )
+
+        Asked.replies[:] = ["not a bar"] * 4
+        began = time.monotonic()
+        for _ in range(4):
+            self.tell(event="render", frames=48000)
+            self.assertEqual(self.bar()[0]["event"], "fault")
+        self.assertGreater(time.monotonic() - began, 1.7)
+
 
 class Bridge(unittest.TestCase):
     def setUp(self):
@@ -250,6 +324,180 @@ class Bridge(unittest.TestCase):
             ],
         )
         self.assertEqual([int(row.split(" ")[0]) for row in rows[:-1]], [50, 51])
+
+    def test_bundles_inside_bundles_are_read_a_few_deep_and_never_end_the_bridge(self):
+        gain = osc_bridge.message("/track/1/gain", 0.5)
+        pan = osc_bridge.message("/track/1/pan", 0.25)
+
+        def nested(item, depth):
+            for _ in range(depth):
+                item = osc_bridge.bundle(0, item)
+            return item
+
+        self.assertEqual(osc_bridge.opened(nested(gain, 4)), [gain])
+        self.assertEqual(osc_bridge.opened(nested(gain, 5)), [])
+        time.sleep(0.3)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+            for packet in (nested(gain, 1200), nested(gain, 3000), nested(pan, 2)):
+                sender.sendto(packet, ("127.0.0.1", self.port))
+        time.sleep(0.3)
+        self.assertIsNone(self.bridge.poll())
+        rows = Path(self.controls + ".osc").read_text().split("\n")
+        self.assertEqual(
+            rows, [f"1 {' '.join(map(str, pan))}", "."], "only the shallow one"
+        )
+
+
+def alive(pid):
+    try:
+        return "Z" not in Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1][:3]
+    except OSError:
+        return (
+            subprocess.run(
+                ["ps", "-p", str(pid)], stdout=subprocess.DEVNULL, check=False
+            ).returncode
+            == 0
+        )
+
+
+def until(met, seconds=8.0):
+    """Whether `met` comes true within `seconds`."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if met():
+            return True
+        time.sleep(0.05)
+    return bool(met())
+
+
+class Player(unittest.TestCase):
+    """note-player.sh, the renderer's own conductor, the chat adapter and the bridge together, as Studio starts them."""
+
+    def setUp(self):
+        self.server = HTTPServer(("127.0.0.1", 0), Asked)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        Asked.replies.clear()
+        Asked.requests.clear()
+        Asked.always = True
+        self.folder = tempfile.TemporaryDirectory()
+        self.live = Path(self.folder.name)
+        self.controls = str(self.live / "controls")
+        song = json.loads((STUDIO / "src/studio/test/render-clock.json").read_text())
+        lead = song["tracks"][1]
+        lead["players"] = [
+            {"model": "chat", "prompt": "first words", "seed": 0, "steps": 2}
+            | {"low": 36, "high": 96, "voices": 1, "controls": []}
+            | {"enabled": True, "target": 1}
+        ]
+        self.song = song | {"tracks": [lead]}
+        (self.live / "project.json").write_text(json.dumps(self.song))
+        self.clock(0)
+        self.publish(1, "")
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.bind(("127.0.0.1", 0))
+            self.port = probe.getsockname()[1]
+        self.pids = set()
+        self.player = self.start()
+
+    def tearDown(self):
+        self.clock(-1)
+        until(lambda: not self.left())
+        for pid in self.left():
+            os.kill(pid, 9)
+        self.player.kill()
+        self.player.wait()
+        Asked.always = False
+        self.server.shutdown()
+        self.server.server_close()
+        self.folder.cleanup()
+
+    def start(self):
+        environment = {
+            **os.environ,
+            "NOTE_PYTHON": sys.executable,
+            "NOTES_CHAT_URL": f"http://127.0.0.1:{self.server.server_port}/v1",
+            "NOTES_CHAT_MODEL": "stand-in",
+            "NOTES_OSC_PORT": str(self.port),
+            "NOTES_OSC_TO": "",
+        }
+        return subprocess.Popen(
+            ["/bin/sh", HERE / "note-player.sh", DAW, self.live / "project.json"]
+            + [self.live, "0", "32", self.controls],
+            env=environment,
+        )
+
+    def clock(self, frame):
+        osc_bridge.whole_write(self.controls + ".at", f"{frame}\n")
+
+    def publish(self, revision, song):
+        """The live controls, as Studio writes them: the slot first, then the revision that names it."""
+        slot = Path(f"{self.controls}.{revision % 2}")
+        slot.write_text(f"{revision}\n0\n{song}")
+        osc_bridge.whole_write(self.controls, f"{revision}\n")
+
+    def state(self):
+        try:
+            return json.loads(Path(self.controls + ".notes.0.state").read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def left(self):
+        """What this play started that still runs."""
+        try:
+            started = Path(self.controls + ".started").read_text().split()
+        except OSError:
+            started = []
+        self.pids |= {int(pid) for pid in started}
+        return [pid for pid in self.pids if alive(pid)]
+
+    def test_a_song_slow_to_start_keeps_its_notes_and_osc_and_leaves_nothing_behind(
+        self,
+    ):
+        self.assertTrue(until(lambda: self.state().get("made", 0) >= 1))
+        self.assertEqual(len(self.left()), 3)
+        time.sleep(23)
+        self.assertIsNone(self.player.poll())
+        self.assertEqual(len(self.left()), 3)
+        made = self.state()["made"]
+        # The song starts: the model writes on, new words reach it, and another app is still heard.
+        steered = json.loads(json.dumps(self.song))
+        steered["tracks"][0]["players"][0]["prompt"] = "second words"
+        self.publish(2, json.dumps(steered))
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+            sender.sendto(
+                osc_bridge.message("/track/1/gain", 0.5), ("127.0.0.1", self.port)
+            )
+        for bar in range(1, 5):
+            self.clock(bar * 120000)
+            time.sleep(0.4)
+        self.assertGreater(self.state()["made"], made)
+        self.assertEqual(self.state()["state"], "playing")
+        self.assertIn("second words", Asked.requests[-1]["messages"][-1]["content"])
+        self.assertTrue(Path(self.controls + ".osc").read_text().startswith("1 47 "))
+        self.clock(-1)
+        self.assertEqual(self.player.wait(8), 0)
+        self.assertEqual(self.left(), [])
+        self.assertEqual(list(self.live.glob("notes.*")), [])
+
+    def test_a_player_killed_before_the_song_starts_takes_its_models_with_it(self):
+        self.assertTrue(until(lambda: self.state().get("made", 0) >= 1))
+        self.assertEqual(len(self.left()), 3)
+        self.player.kill()
+        self.player.wait()
+        self.assertTrue(until(lambda: not self.left()), "still running")
+        # A folder a cut-off play could not remove goes at the next.
+        old = self.live / "notes.abc123"
+        old.mkdir()
+        self.player = self.start()
+        self.assertTrue(until(lambda: not old.exists()))
+
+    def test_a_song_that_stands_still_once_started_ends_the_notes_and_says_so(self):
+        self.assertTrue(until(lambda: self.state().get("made", 0) >= 1))
+        self.clock(960)
+        self.assertEqual(self.player.wait(30), 0)
+        self.assertEqual(self.state()["state"], "fault")
+        self.assertIn("20 seconds", self.state()["fault"])
+        self.assertEqual(self.left(), [])
 
 
 if __name__ == "__main__":

@@ -20,6 +20,7 @@ RATE = 48000
 LEAD = 0.25
 ADDRESSES = 256
 EPOCH = 2208988800  # NTP counts from 1900.
+DEEPEST = 4
 
 
 def padded(raw):
@@ -45,16 +46,18 @@ def bundle(at, item):
     )
 
 
-def opened(packet):
-    """A packet's messages, bundles opened in place; a malformed bundle gives none."""
+def opened(packet, depth=0):
+    """A packet's messages, bundles opened in place; a malformed bundle, or one more than a few deep, gives none."""
     if not packet.startswith(b"#bundle\0"):
         return [packet] if packet.startswith(b"/") and len(packet) % 4 == 0 else []
+    if depth == DEEPEST:
+        return []
     found, at = [], 16
     while at + 4 <= len(packet):
         size = struct.unpack(">i", packet[at : at + 4])[0]
         if size <= 0 or at + 4 + size > len(packet):
             return []
-        found += opened(packet[at + 4 : at + 4 + size])
+        found += opened(packet[at + 4 : at + 4 + size], depth + 1)
         at += 4 + size
     return found
 

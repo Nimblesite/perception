@@ -5,6 +5,7 @@ A model turns the track's context and a prompt into notes, one window of transpo
 """
 
 import json
+import os
 import sys
 import time
 from dataclasses import dataclass, field
@@ -143,6 +144,17 @@ def emit(notes, context, shape):
         )
 
 
+def abandoned(player):
+    """Whether the note player that started this model is gone: killed, it could not end what it had started."""
+    if not player:
+        return False
+    try:
+        os.kill(int(player), 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
 def serve(manifest, load):
     """Print the manifest for `--describe`; otherwise load the model and answer events until `stop` or end of input."""
     if "--describe" in sys.argv[1:]:
@@ -151,6 +163,8 @@ def serve(manifest, load):
     model, context, shape, at = load(), Context(), Shape(), 0
     say({"event": "ready", "id": manifest["id"]})
     for line in sys.stdin:
+        if abandoned(os.environ.get("NOTE_PLAYER")):
+            return
         event = json.loads(line)
         kind = event["event"]
         if kind == "context":
