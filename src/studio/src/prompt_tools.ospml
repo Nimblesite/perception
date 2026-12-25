@@ -26,10 +26,13 @@ module PromptTools
 
     patching () = [tool ("set_dial", "Turn one dial of one module in a track's patch.", [track (), moduleId "The module's id in the patch", text ("dial", "The dial's key"), number ("value", "Within the dial's range")]), tool ("add_effect", "Put an effect into a track's patch, right after a module.", [track (), text ("effect", "One of: ${join daw::ProjectEdits::effects ", "}"), moduleId "The id of the module it follows"]), tool ("remove_module", "Take a module out of a track's patch and join what it connected.", [track (), moduleId "The module's id"])]
 
+    // [LIVE-NOTES-EDITS] The AI notes module: a model that writes a track's notes live, in the song's key, meter and tempo.
+    noting () = [tool ("attach_notes", "Put an AI notes module on a track, which writes and plays its notes live while the song plays.", [track (), text ("model", "One of: ${join (mapList (daw::NoteEdits::models, \m => m.id)) ", "}"), text ("prompt", "What to play, in words"), moduleId "The id of the sound source it plays, from the track's modules"]), tool ("detach_notes", "Take a track's AI notes module away; its own clip plays again.", [track ()]), tool ("steer_notes", "Give a track's AI notes module a new prompt. A playing song follows it from the next bar the model can reach.", [track (), text ("prompt", "What to play, in words")]), tool ("pick_note_model", "Let another model write a track's AI notes.", [track (), text ("model", "One of: ${join (mapList (daw::NoteEdits::models, \m => m.id)) ", "}")]), tool ("shape_notes", "Limit what a track's AI notes may play.", [track (), whole ("steps", "Places a beat, 1 to 12"), whole ("low", "Lowest MIDI note"), whole ("high", "Highest MIDI note"), whole ("voices", "Notes at once, 1 to 8")]), tool ("switch_notes", "Turn a track's AI notes on or off. Off, its own clip plays.", [track (), { key = "on", shape = schema ("boolean", "true for on") }])]
+
     prompting () = [tool ("prompt_instrument", "Hand a sound description to a track's AI instrument, which plays it in time with the song.", [track (), text ("description", "The sound, in words")])]
 
     (** Every tool, as MCP lists them. *)
-    export all () = JsonArray (ui::Lists::flatten [mixing (), patching (), prompting ()])
+    export all () = JsonArray (ui::Lists::flatten [mixing (), patching (), noting (), prompting ()])
 
     member (args, key) = match Doc::kind (Doc::field (args, key))
         "null" => Error(message = "It needs \"${key}\".")
@@ -93,6 +96,36 @@ module PromptTools
         use id <- Outcomes::carried (count (args, "module"))
         Success(value = daw::RemoveModule(editTrack = name, editModule = id))
 
+    truthOf (key, value) = match value
+        JsonBool on => Success(value = on)
+        _ => Error(message = "\"${key}\" must be true or false.")
+
+    attachNotes args =
+        use name <- Outcomes::carried (words (args, "track"))
+        use model <- Outcomes::carried (words (args, "model"))
+        use prompt <- Outcomes::carried (words (args, "prompt"))
+        use id <- Outcomes::carried (count (args, "module"))
+        Success(value = daw::AttachNotes(editTrack = name, editNoteModel = model, editPrompt = prompt, editTarget = id))
+
+    // A note edit that takes a track and one more word.
+    noteWord (args, key, edited) =
+        use name <- Outcomes::carried (words (args, "track"))
+        use word <- Outcomes::carried (words (args, key))
+        Success(value = edited (name, word))
+
+    shapeNotes args =
+        use name <- Outcomes::carried (words (args, "track"))
+        use steps <- Outcomes::carried (count (args, "steps"))
+        use low <- Outcomes::carried (count (args, "low"))
+        use high <- Outcomes::carried (count (args, "high"))
+        use voices <- Outcomes::carried (count (args, "voices"))
+        Success(value = daw::ShapeNotes(editTrack = name, editSteps = steps, editLow = low, editHigh = high, editVoices = voices))
+
+    switchNotes args =
+        use name <- Outcomes::carried (words (args, "track"))
+        use on <- Outcomes::carried (Outcomes::carried (member (args, "on"), \value => truthOf ("on", value)))
+        Success(value = daw::SwitchNotes(editTrack = name, editOn = on))
+
     (** The edit a call to `name` asks for, or why it asks for none. *)
     export edit (name, args) = match name
         "set_tempo" => Outcomes::carried (real (args, "bpm"), \bpm => Success(value = daw::SetTempo(editTempo = bpm)))
@@ -103,4 +136,10 @@ module PromptTools
         "set_dial" => setDial args
         "add_effect" => addEffect args
         "remove_module" => removeModule args
+        "attach_notes" => attachNotes args
+        "detach_notes" => Outcomes::carried (words (args, "track"), \held => Success(value = daw::DetachNotes(editTrack = held)))
+        "steer_notes" => noteWord (args, "prompt", \(held, prompt) => daw::SteerNotes(editTrack = held, editPrompt = prompt))
+        "pick_note_model" => noteWord (args, "model", \(held, model) => daw::PickNoteModel(editTrack = held, editNoteModel = model))
+        "shape_notes" => shapeNotes args
+        "switch_notes" => switchNotes args
         _ => Error(message = "Perception Studio has no tool called \"${name}\".")

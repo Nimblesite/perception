@@ -1,0 +1,91 @@
+// [LIVE-NOTES-RENDER] The renderer's side of a note module: planned notes join the track's cues before each block.
+namespace daw
+
+(** Playing never waits for a model. Between blocks the renderer reads the newest whole plan of every track with a note
+    module, cues what falls in the next block, and says how far it has played and which notes it struck. *)
+module PlanPlayer
+    (** One reader for every track that has a note module; a play with no control channel has none. *)
+    export readers (path, song) = match path == ""
+        true => []
+        false => mapList (filterList (ArrangeMath::indices song.tracks, \index => moduled (song, index)), \index => PlanReader(track = index, plan = NotePlan(version = 0, notes = [], moves = []), heard = []))
+
+    moduled (song, index) = match listGet song.tracks index
+        Error _ => false
+        Success track => length track.players > 0
+
+    // A track given its first module while the song plays gets a reader too.
+    joined (path, song, held) = mapList (readers (path, song), \fresh => ui::Lists::find (held, \reader => reader.track == fresh.track) ?: fresh)
+
+    // A missing, torn or older plan keeps the one in hand.
+    refreshed (path, reader) =
+        body = readFile (NotePlans::file (path, reader.track)) ?: ""
+        match NotePlans::newer (body, reader.plan.version)
+            true => reader(plan = NotePlans::read body)
+            false => reader
+
+    (** The newest plans, read as often as the meters are written, and the play's clock written for the conductors. *)
+    export read (path, stream, played) = match readers (path, stream.controlScore)
+        [] => stream
+        _ =>
+            _clock = writeFile (NotePlans::clockFile path) "${played}\n"
+            stream(readers = mapList (joined (path, stream.controlScore, stream.readers), \reader => refreshed (path, reader)))
+
+    cued (tempo, passStart, note) =
+        planned = LiveNotes::noted (tempo, passStart, note)
+        Cue(due = satSub note.due passStart, note = planned)
+
+    listening (stream, reader) = match listGet stream.controlScore.tracks reader.track
+        Error _ => false
+        Success track => ui::Lists::any (track.players, \player => player.enabled)
+
+    struck (stream, reader, from, until) = match listening (stream, reader)
+        false => []
+        true => LiveNotes::due (reader.plan.notes, from, until)
+
+    // [LIVE-NOTES-CLIP] The track's own clip plays until the first phrase is ready and rests while the module plays.
+    clip (stream, reader, track, stop) = match listening (stream, reader) && reader.plan.version > 0 && Arrangements::dueBefore (track, stop)
+        true => filterList (track.pending, \held => held.due >= stop)
+        false => track.pending
+
+    joinedCues (stream, passStart, from, until, index, track) = match ui::Lists::find (stream.readers, \reader => reader.track == index)
+        Error _ => track
+        Success reader =>
+            own = clip (stream, reader, track, satSub until passStart)
+            track(pending = listConcat (mapList (struck (stream, reader, from, until), \note => cued (stream.controlScore.tempo, passStart, note))) own)
+
+    // The last notes struck, enough for a long take, written where Studio's Record reads them.
+    remembered = 1024
+
+    logged (path, stream, from, until, reader) = match struck (stream, reader, from, until)
+        [] => reader
+        notes =>
+            all = listConcat reader.heard notes
+            heard = listDrop all (max 0 (satSub (length all) remembered))
+            _written = writeFile (NotePlans::heardFile (path, reader.track)) (NotePlans::text (NotePlan(version = 0, notes = heard, moves = [])))
+            reader(heard = heard)
+
+    (** The stream with every planned note of the next `frames` frames cued. `passStart` is the frame the pass in flight
+        began at, and `stop` the frame of the pass its notes end at. *)
+    export cues (path, stream, passStart, frames, stop) = match stream.readers
+        [] => stream
+        _ =>
+            from = satAdd passStart stream.playing.cursor
+            until = satAdd passStart (min (satAdd stream.playing.cursor frames) stop)
+            tracks = synth::Sequences::mapIndexed (stream.playing.tracks, \(index, track) => joinedCues (stream, passStart, from, until, index, track))
+            stream(playing = stream.playing(tracks = tracks), readers = mapList (stream.readers, \reader => logged (path, stream, from, until, reader)))
+
+    // A move that names no control of the track changes nothing.
+    turned (song, index, move) = OscRoutes::edited (song, osc::OscMessage(address = "/track/${satAdd index 1}/instrument/${move.address}", arguments = [osc::OscFloat(real = move.value)])) ?: song
+
+    readerMoves (stream, reader, from, until) = match listening (stream, reader)
+        false => []
+        true => mapList (LiveNotes::due (reader.plan.moves, from, until), \move => { track = reader.track, move = move })
+
+    movesDue (stream, from, until) = foldList (stream.readers, [], \(all, reader) => listConcat all (readerMoves (stream, reader, from, until)))
+
+    (** The song with the control moves due in the next `frames` frames made, or no song when none is due. *)
+    export moved (stream, passStart, frames) =
+        from = satAdd passStart stream.playing.cursor
+        match movesDue (stream, from, satAdd from frames)
+            [] => []
+            moves => [foldList (moves, stream.controlScore, \(song, row) => turned (song, row.track, row.move))]

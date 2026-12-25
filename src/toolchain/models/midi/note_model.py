@@ -5,6 +5,7 @@ A model turns the track's context and a prompt into notes, one window of transpo
 """
 import json
 import sys
+import time
 from dataclasses import dataclass, field
 
 RATE = 48000
@@ -36,10 +37,10 @@ class Context:
     controls: list = field(default_factory=list)
 
     @staticmethod
-    def read(doc):
+    def read(doc, controls=()):
         key = doc.get("key") or {}
         return Context(float(doc["tempo"]), int(doc["meterTop"]), int(doc["meterBottom"]), int(key.get("tonic", 0)) % 12,
-                       key.get("mode", "major"), bool(key) and float(key.get("confidence", 1.0)) > 0.0, doc.get("notes", []), doc.get("controls", []))
+                       key.get("mode", "major"), bool(key) and float(key.get("confidence", 1.0)) > 0.0, doc.get("notes", []), list(controls))
 
     @property
     def beat(self):
@@ -80,9 +81,9 @@ def frame_of(step, context, steps):
 
 
 def first_step(frame, context, steps):
-    """The first grid place at or after `frame`."""
+    """The first grid place at or after `frame`; a bar line may be rounded one frame differently by the sender."""
     step = int(frame * steps / context.beat)
-    while frame_of(step, context, steps) < frame:
+    while frame_of(step, context, steps) < frame - 1:
         step += 1
     return step
 
@@ -106,13 +107,19 @@ def serve(manifest, load):
         event = json.loads(line)
         kind = event["event"]
         if kind == "context":
-            context = Context.read(event["context"])
+            context = Context.read(event, context.controls)
         elif kind == "shape":
             shape = Shape(int(event["steps"]), int(event["low"]), int(event["high"]), int(event["voices"]))
+            context.controls = list(event.get("controls", []))
         elif kind == "prompt":
             model.steer(event["text"], int(event.get("seed", 0)))
         elif kind == "seek":
+            if int(event["frame"]) != at:
+                model.moved(at, int(event["frame"]))
             at = int(event["frame"])
+        elif kind == "rest":
+            time.sleep(int(event["milliseconds"]) / 1000.0)
+            say({"event": "rested"})
         elif kind == "render":
             end = at + int(event["frames"])
             notes, controls = model.phrase(context, shape, at, end)
