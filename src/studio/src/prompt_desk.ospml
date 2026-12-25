@@ -11,7 +11,7 @@ module PromptDesk
     export closed = PromptBox(promptShown = false, promptAim = PromptAim(aimKind = ProjectPrompt, aimTrack = ""), promptWords = "", promptSent = "", promptLines = [], promptAsks = [], promptMark = -1)
 
     (** No agent chosen. *)
-    export unlinked = AgentLink(linkPhase = AgentOff, linkAddress = "", linkProgram = "websocat", linkTokenFile = "", linkSerial = 0, linkWriting = false, linkBuffer = "", linkRpc = 0, linkSession = "", linkAnswers = [], linkOutbox = [])
+    export unlinked = AgentLink(linkPhase = AgentOff, linkAddress = "", linkProgram = "websocat", linkTokenFile = "", linkTalk = ChildTalk(talkFolder = "", talkSerial = 0, talkSaid = 0, talkRead = 0, talkSize = 0), linkBuffer = "", linkRpc = 0, linkSession = "", linkAnswers = [], linkOutbox = [])
 
     (** The agent Studio was launched with: `--agent <ws address>`, `--agent-token <file>`, `--agent-wire <websocat>`. *)
     export linked arguments =
@@ -51,12 +51,14 @@ module PromptDesk
         rested = phased (editor, AgentFailed(agentFault = why))
         rested(message = why)
 
-    // What is waiting to go goes in one write; the next waits for that one to finish, so messages never cross.
+    // What is waiting to go is written before the host is asked for anything.
     flushed (editor, requests) =
         link = editor.agentLink
-        match link.linkWriting || length link.linkOutbox == 0
+        match length link.linkOutbox == 0
             true => Runtime::asking (editor, requests)
-            false => Runtime::asking (relinked (editor, \held => held(linkWriting = true, linkOutbox = [])), listConcat [AgentWire::say (link, join link.linkOutbox "")] requests)
+            false => match AgentWire::say (link, join link.linkOutbox "")
+                Error why => Runtime::step (failed (editor, "The agent could not be reached: ${why}"))
+                Success next => Runtime::asking (relinked (editor, \_ => next), requests)
 
     out (editor, text) = relinked (editor, \link => link(linkOutbox = listAppend link.linkOutbox text))
 
@@ -67,8 +69,12 @@ module PromptDesk
         out (moved, build id)
 
     dialled editor =
-        fresh = relinked (editor, \link => link(linkPhase = AgentStarting, linkSerial = satAdd link.linkSerial 1, linkWriting = false, linkBuffer = "", linkSession = "", linkAnswers = [], linkOutbox = []))
-        Runtime::asking (fresh, [AgentWire::dial fresh.agentLink])
+        fresh = relinked (editor, \link => link(linkBuffer = "", linkSession = "", linkAnswers = [], linkOutbox = []))
+        match AgentWire::prepared (fresh.agentLink, DawSession::folder editor)
+            Error why => Runtime::step (failed (editor, "Could not start the agent's connection: ${why}"))
+            Success link =>
+                greeting = asked (relinked (fresh, \_ => link), AgentGreeting, AgentMessages::greeting)
+                flushed (greeting, [AgentWire::dial link, AgentWire::listen link])
 
     prompted editor =
         box = editor.promptBox
@@ -102,7 +108,7 @@ module PromptDesk
             flushed (phased (boxed (dropped, \box => box(promptAsks = [])), AgentStopping), [])
         AgentStopping => Runtime::step editor
         _ => match busy editor
-            true => Runtime::asking (phased (editor, AgentOff), [AgentWire::hangUp editor.agentLink])
+            true => Runtime::asking (phased (editor, AgentOff), AgentWire::hangUp editor.agentLink)
             false => Runtime::step editor
 
     (** Answer the permission the agent asked for. *)
@@ -262,20 +268,12 @@ module PromptDesk
             "" => replied (editor, message)
             method => requested (editor, method, AgentMessages::idOf message, Doc::field (message, "params"))
 
-    received (editor, receipt) =
-        news = AgentWire::heard receipt
+    received editor =
+        news = AgentWire::heard editor.agentLink
         parts = AgentMessages::framed "${editor.agentLink.linkBuffer}${news.text}"
-        next = foldList (parts.whole, relinked (editor, \link => link(linkBuffer = parts.rest)), heard)
-        match news.closed
-            true => Runtime::step (failed (next, "The agent hung up. ${news.why}"))
-            false => flushed (next, [AgentWire::listen next.agentLink])
+        foldList (parts.whole, relinked (editor, \_ => link (news.link, parts.rest)), heard)
 
-    arrived (editor, step, receipt) = match step
-        "start" =>
-            started = asked (editor, AgentGreeting, AgentMessages::greeting)
-            flushed (started, [AgentWire::listen started.agentLink])
-        "write" => flushed (relinked (editor, \link => link(linkWriting = false)), [])
-        _ => received (editor, receipt)
+    link (after, rest) = after(linkBuffer = rest)
 
     // A connection dropped on purpose has nothing more to say.
     live editor = match editor.agentLink.linkPhase
@@ -283,15 +281,21 @@ module PromptDesk
         AgentFailed _ => false
         _ => true
 
-    lost (editor, step, why) = match step
-        "start" => failed (editor, "Could not start ${editor.agentLink.linkProgram}: ${why}")
-        _ => failed (editor, "The agent could not be reached: ${why}")
+    // The child ended: hear its last words, then say why it left.
+    parted (editor, outcome) =
+        last = received editor
+        match ProcessResults::checked outcome
+            Error why => failed (last, "The agent's connection closed. ${trim why}")
+            Success _ => failed (last, "The agent hung up.")
+
+    carriedOn editor = match live editor
+        true => flushed (editor, [AgentWire::listen editor.agentLink])
+        false => Runtime::asking (editor, AgentWire::hangUp editor.agentLink)
 
     (** The host finished something for the agent's connection. *)
-    export completed (editor, ticket, outcome) = match AgentWire::step (editor.agentLink, ticket)
-        "" => Runtime::step editor
-        step => match live editor
-            false => Runtime::step editor
-            true => match outcome
-                Error why => Runtime::step (lost (editor, step, why))
-                Success receipt => arrived (editor, step, receipt)
+    export completed (editor, ticket, outcome) = match live editor
+        false => Runtime::step editor
+        true => match AgentWire::step (editor.agentLink, ticket)
+            "read" => carriedOn (received editor)
+            "line" => Runtime::asking (parted (editor, outcome), AgentWire::hangUp editor.agentLink)
+            _ => Runtime::step editor
