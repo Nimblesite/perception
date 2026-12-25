@@ -38,6 +38,9 @@ class Chat:
     def steer(self, prompt, seed):
         self.prompt, self.seed = prompt, seed
 
+    def moved(self, before, at):
+        """Each bar is asked for on its own, so another part of the song needs nothing."""
+
     def schema(self, context, shape, places):
         pitches = [named(p) for p in range(shape.low, shape.high + 1) if context.allows(p)]
         row = lambda items, count: {"type": "array", "minItems": count, "maxItems": count, "items": items}
