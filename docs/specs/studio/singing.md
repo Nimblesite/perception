@@ -4,7 +4,7 @@ Speak or type a line and Perception sings those words in the song's key, meter a
 
 ## The box sings [SINGING-DESK]
 
-Singing is a target of the one prompt box, not a second input. **Sing…** in the View menu, or **Sing** in the box, aims it. Aimed at singing:
+Singing is a target of the one prompt box, not a second input. **Sing…** in the View menu, or **Sing** beside Prompt and Agent in the box, aims it. Aimed at singing:
 
 - the words in the box are the lyrics. They go straight to the singing model, so no agent is needed.
 - three choices show: voice, melody and model.
