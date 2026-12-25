@@ -10,7 +10,7 @@ import numpy as np
 
 WINDOW, HOP = 2048, 120  # 43 ms analysed every 2.5 ms
 SPAN = 16  # an attack is the largest rise between the 40 ms before a moment and the 40 ms after it
-BEFORE, AFTER = 1440, 2400  # how far round the usual delay an attack is looked for: 30 ms sooner, 50 ms later
+BEFORE, AFTER = 1440, 5760  # how far round the usual delay an attack is looked for: 30 ms sooner, 120 ms later
 MARGIN = SPAN * HOP + WINDOW // 2  # sound the first and last moments looked at still need on either side
 FADE, GUARD = 384, 96  # an 8 ms crossfade that ends 2 ms before the attack
 CLEAR = 0.35  # a rise of this share of the loudest moment is an attack; below it the usual delay is trusted

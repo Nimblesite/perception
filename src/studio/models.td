@@ -13,4 +13,7 @@ type TrackContext { title: String tempo: Float meterTop: Int meterBottom: Int ti
 type ContextUse { part: String how: String }
 # A singing model's voice; its licence can differ from the model's. Other models list none.
 type ModelVoice { id: String name: String licence: String }
-type ModelManifest { id: String name: String licence: String delivery: String place: String needs: String uses: List<ContextUse> voices: List<ModelVoice> }
+# A number the model really takes. One that changes while "playing" is heard from the frame it changes on; any other,
+# from the next "start".
+type ModelSetting { key: String label: String minimum: Float maximum: Float initial: Float change: String }
+type ModelManifest { id: String provider: String name: String licence: String delivery: String place: String needs: String uses: List<ContextUse> voices: List<ModelVoice> settings: List<ModelSetting> }
