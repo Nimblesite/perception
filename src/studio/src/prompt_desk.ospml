@@ -8,15 +8,19 @@ import ui::Runtime
 (** The prompt box's state and its conversation with the agent. *)
 module PromptDesk
     (** The box before anyone opens it. *)
-    export closed = PromptBox(promptShown = false, promptMode = OnePrompt, promptEarlier = false, promptAim = PromptAim(aimKind = ProjectPrompt, aimTrack = ""), promptWords = "", promptSent = "", promptSpoken = false, promptEdits = [], promptLines = [], promptAsks = [], promptMark = -1, promptHeard = "")
+    export closed = PromptBox(promptShown = false, promptMode = OnePrompt, promptEarlier = false, promptSetup = false, promptAim = PromptAim(aimKind = ProjectPrompt, aimTrack = ""), promptWords = "", promptSent = "", promptSpoken = false, promptEdits = [], promptLines = [], promptAsks = [], promptMark = -1, promptHeard = "")
 
     (** No agent chosen. *)
-    export unlinked = AgentLink(linkPhase = AgentOff, linkAddress = "", linkProgram = "websocat", linkTokenFile = "", linkTalk = ChildTalk(talkFolder = "", talkSerial = 0, talkSaid = 0, talkRead = 0, talkSize = 0), linkCarries = false, linkEmbeds = false, linkTools = ChildTalk(talkFolder = "", talkSerial = 0, talkSaid = 0, talkRead = 0, talkSize = 0), linkToolBuffer = "", linkToolReplies = [], linkBuffer = "", linkRpc = 0, linkSession = "", linkAnswers = [], linkOutbox = [])
+    export unlinked = AgentLink(linkPhase = AgentOff, linkAddress = "", linkProgram = "websocat", linkTokenFile = "", linkHeader = "", linkTalk = ChildTalk(talkFolder = "", talkSerial = 0, talkSaid = 0, talkRead = 0, talkSize = 0), linkCarries = false, linkEmbeds = false, linkTools = ChildTalk(talkFolder = "", talkSerial = 0, talkSaid = 0, talkRead = 0, talkSize = 0), linkToolBuffer = "", linkToolReplies = [], linkBuffer = "", linkRpc = 0, linkSession = "", linkAnswers = [], linkOutbox = [])
 
-    (** The agent Studio was launched with: `--agent <ws address>`, `--agent-token <file>`, `--agent-wire <websocat>`. *)
-    export linked arguments =
+    // Beside the shortcuts, so the choice outlives the window. It names the key's file, never the key.
+    settingsFile home = "${home}/.perception-studio/agent.json"
+
+    (** The agent chosen in the box, unless the launch names one: `--agent <ws address>`, `--agent-token <key file>`, `--agent-header <"X-Key:">`, `--agent-wire <websocat>`. *)
+    export linked (arguments, home) =
         after = \(key, fallback) => ui::Lists::after (arguments, key, fallback)
-        unlinked(linkAddress = after ("--agent", ""), linkTokenFile = after ("--agent-token", ""), linkProgram = after ("--agent-wire", "websocat"))
+        kept = Doc::parse (readFile (settingsFile home) ?: "")
+        unlinked(linkAddress = after ("--agent", Doc::text (kept, "address")), linkTokenFile = after ("--agent-token", Doc::text (kept, "keyFile")), linkHeader = after ("--agent-header", Doc::text (kept, "keyHeader")), linkProgram = after ("--agent-wire", "websocat"))
 
     boxed (editor, change) = editor(promptBox = change editor.promptBox)
 
@@ -39,6 +43,24 @@ module PromptDesk
 
     (** The words as they stand, typed or spoken. *)
     export typed (editor, value) = Runtime::step (boxed (editor, \box => box(promptWords = value)))
+
+    (** Show or hide where the agent is. *)
+    export setup editor = Runtime::step (boxed (editor, \box => box(promptSetup = !box.promptSetup)))
+
+    (** Edit where the agent is, between turns: Studio hangs up and dials the new one at the next prompt. *)
+    export pointed (editor, change) = match busy editor
+        true => Runtime::step editor
+        false => match editor.agentLink.linkPhase
+            AgentReady => Runtime::asking (relinked (phased (editor, AgentOff), change), hungUp editor)
+            _ => Runtime::step (relinked (phased (editor, AgentOff), change))
+
+    (** Keep the agent for next time. *)
+    export settled (editor, home) =
+        link = editor.agentLink
+        _folder = makeDir "${home}/.perception-studio"
+        match writeFile (settingsFile home) (Doc::write (JsonObject [Doc::str ("address", trim link.linkAddress), Doc::str ("keyFile", trim link.linkTokenFile), Doc::str ("keyHeader", trim link.linkHeader)]))
+            Error why => Runtime::step (failed (editor, "Could not save the agent: ${why}"))
+            Success _ => setup editor
 
     // A line replaces the one with its key, else joins the end.
     placed (lines, line) = match ui::Lists::any (lines, \l => l.lineKey == line.lineKey)
@@ -78,13 +100,13 @@ module PromptDesk
 
     // [PROMPT-TOOLS-DOOR] An agent that carries MCP over ACP gets Studio's tools down the same connection. Any other starts a
     // small stdio server, which every ACP agent can, whose two ends are files in the song's folder.
-    offering editor = match editor.agentLink.linkCarries
-        true => Success(value = { editor = editor, server = AgentMessages::server () })
-        false => Outcomes::carried (ToolDoor::opened (editor.agentLink.linkTools, DawSession::folder editor), \talk => Success(value = { editor = relinked (editor, \link => link(linkTools = talk, linkToolBuffer = "")), server = ToolDoor::server talk }))
+    sessioned editor = match editor.agentLink.linkCarries
+        true => opening (editor, AgentMessages::server ())
+        false => match ToolDoor::opened (editor.agentLink, DawSession::folder editor)
+            Error why => failed (editor, "Could not offer the agent Studio's tools: ${why}")
+            Success link => opening (relinked (editor, \_ => link), ToolDoor::server link.linkTools)
 
-    sessioned editor = match offering editor
-        Error why => failed (editor, "Could not offer the agent Studio's tools: ${why}")
-        Success offer => asked (offer.editor, AgentOpening, \id => AgentMessages::opening (id, DawSession::home editor, offer.server))
+    opening (editor, tools) = asked (editor, AgentOpening, \id => AgentMessages::opening (id, DawSession::home editor, tools))
 
     // The wait for the first tool call starts with the session.
     doorAsks editor = ui::Pick::either (editor.agentLink.linkCarries, [], [ToolDoor::listen editor.agentLink.linkTools])
@@ -125,7 +147,7 @@ module PromptDesk
         match words == "" || busy editor
             true => Runtime::step editor
             false => match address == ""
-                true => Runtime::step (failed (editor, "No agent is set. Start Studio with --agent and its ws:// address."))
+                true => Runtime::step (failed (boxed (editor, \box => box(promptSetup = true)), "No agent is set. Give the address of any ACP agent."))
                 false => match AgentWire::allowed address
                     true => begun (said (editor, words))
                     false => Runtime::step (failed (editor, "Studio only connects to an agent on this machine, or to a wss:// address."))
@@ -245,17 +267,22 @@ module PromptDesk
                     other => { editor = editor, body = AgentMessages::unknown other }
                 relinked (reply.editor, \link => link(linkToolReplies = listAppend link.linkToolReplies (AgentMessages::direct (rpc, reply.body))))
 
-    // Hear what came through the door, answer it, and wait for more.
+    // Hear what came through the door.
     doorHeard editor =
-        news = ChildTalks::heard editor.agentLink.linkTools
+        news = ToolDoor::heard editor.agentLink
         parts = AgentMessages::framed "${editor.agentLink.linkToolBuffer}${news.text}"
-        next = foldList (parts.whole, relinked (editor, \link => link(linkTools = news.talk, linkToolBuffer = parts.rest, linkToolReplies = [])), knocked)
-        link = next.agentLink
+        foldList (parts.whole, relinked (editor, \_ => leftover (news.link, parts.rest)), knocked)
+
+    leftover (after, rest) = after(linkToolBuffer = rest)
+
+    // Answer what was asked through the door, and wait for more.
+    doorAnswered editor =
+        link = editor.agentLink
         match length link.linkToolReplies == 0
-            true => flushed (next, [ToolDoor::listen link.linkTools])
-            false => match ChildTalks::say (link.linkTools, join link.linkToolReplies "")
-                Error why => Runtime::step (failed (next, "Studio's tools could not answer: ${why}"))
-                Success talk => flushed (relinked (next, \l => l(linkTools = talk, linkToolReplies = [])), [ToolDoor::listen talk])
+            true => flushed (editor, [ToolDoor::listen link.linkTools])
+            false => match ToolDoor::answer link
+                Error why => Runtime::step (failed (editor, "Studio's tools could not answer: ${why}"))
+                Success next => flushed (relinked (editor, \_ => next), [ToolDoor::listen next.linkTools])
 
     // The agent's words arrive in pieces; pieces in a row are one line.
     spoke (editor, words) =
@@ -381,5 +408,5 @@ module PromptDesk
                 carriedOn (next, ui::Pick::either (next.agentLink.linkTools.talkSerial == editor.agentLink.linkTools.talkSerial, [], doorAsks next))
             "line" => Runtime::asking (parted (editor, outcome), hungUp editor)
             _ => match ToolDoor::owns (editor.agentLink.linkTools, ticket)
-                true => doorHeard editor
+                true => doorAnswered (doorHeard editor)
                 false => Runtime::step editor

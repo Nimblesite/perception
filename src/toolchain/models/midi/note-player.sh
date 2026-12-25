@@ -38,7 +38,7 @@ conduct() {
     "$daw" "$project" "$folder" "$from" "$beats" notes "$track" "$controls" > "$pipe/orders" < "$pipe/events"
     kill "$writer" 2>/dev/null
     wait "$writer" 2>/dev/null
-    why=$(tail -n 1 "$pipe/errors" | tr -d '"\\')
+    why=$(tail -n 1 "$pipe/errors" | tr -d '"\134')
     rm -rf "$pipe"
     # A model that stopped by itself says why on the card, and is tried again soon.
     if [ -f "$controls" ] && [ "$(model "$track")" = "$id" ]; then refused "$track" "$id" "${why:-The note model stopped.}"; sleep 2; fi
