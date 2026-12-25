@@ -11,30 +11,34 @@ case $1 in
 start)
   mkfifo "$folder/in" "$folder/out"
   # Opened read-write, so neither end sees the other close between requests.
-  nohup "${MODEL_PYTHON:-python3}" -u "$here/$3.py" 0<>"$folder/in" 1<>"$folder/out" 2>"$folder/log.txt" &
-  echo $! >"$folder/pid"
   : >"$folder/take.raw"
+  (
+    "${MODEL_PYTHON:-python3}" -u "$here/$3.py" 0<>"$folder/in" 1<>"$folder/out" 2>"$folder/log.txt" &
+    echo $! >"$folder/pid"
+    wait $! || true
+    : >"$folder/ended"
+  ) </dev/null >/dev/null 2>&1 &
   ;;
 ask)
-  adapter=$(cat "$folder/pid")
-  if [ -f "$folder/events.jsonl" ]; then
-    cat "$folder/events.jsonl" >"$folder/in"
-    rm "$folder/events.jsonl"
-  fi
-  printf '{"event":"render","frames":%d}\n' "$3" >"$folder/in"
-  head -c $(($3 * 8)) "$folder/out" >"$folder/part.raw" &
+  {
+    if [ -f "$folder/events.jsonl" ]; then
+      cat "$folder/events.jsonl" >"$folder/in"
+      rm "$folder/events.jsonl"
+    fi
+    printf '{"event":"render","frames":%d}\n' "$3" >"$folder/in"
+    exec head -c $(($3 * 8)) "$folder/out" >"$folder/part.raw"
+  } &
   reader=$!
   while kill -0 "$reader" 2>/dev/null; do
-    kill -0 "$adapter" 2>/dev/null || { kill "$reader"; exit 3; }
+    # A model that has stopped never answers.
+    [ ! -e "$folder/ended" ] || { kill "$reader" 2>/dev/null || true; exit 3; }
     sleep 0.02
   done
   [ "$(wc -c <"$folder/part.raw")" -eq $(($3 * 8)) ] || exit 4
   cat "$folder/part.raw" >>"$folder/take.raw"
   ;;
 stop)
-  if [ -p "$folder/in" ]; then
-    kill -0 "$(cat "$folder/pid")" 2>/dev/null && echo '{"event":"stop"}' >"$folder/in" || true
-    rm -f "$folder/in" "$folder/out" "$folder/part.raw"
-  fi
+  [ -e "$folder/ended" ] || kill "$(cat "$folder/pid")" 2>/dev/null || true
+  rm -f "$folder/in" "$folder/out" "$folder/part.raw"
   ;;
 esac

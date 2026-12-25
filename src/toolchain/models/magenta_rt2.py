@@ -142,6 +142,8 @@ class Instrument:
     def render(self, session: events.Session, frames: int) -> None:
         self.restyle(session)
         if self.state is None:
+            if session.live:
+                self.ahead, self.aligner = 0, align.Aligner(0)
             self.settle(session)
         while session.given < session.position + frames + self.ahead + AFTERWARDS * bool(self.ahead):
             self.advance(session)

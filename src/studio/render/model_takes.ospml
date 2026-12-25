@@ -18,11 +18,11 @@ module ModelTakes
     // A project can be a stranger's, so a model is named, never given by a path.
     named maker = maker != "" && length maker <= 40 && ui::Lists::any (ArrangeMath::indices maker, \i => lowercase (byteAt maker i ?: 0) == false) == false
 
-    promptLine (prompt, seed, strength, drums) = Outcomes::carried (jsonEncode (JsonObject [JsonMember "event" (JsonString "prompt"), JsonMember "text" (JsonString prompt), JsonMember "seed" (JsonInt seed), JsonMember "strength" (JsonFloat strength), JsonMember "drums" (JsonBool drums)]), \line => ok line)
+    promptLine (prompt, seed, strength, drums, live) = Outcomes::carried (jsonEncode (JsonObject [JsonMember "event" (JsonString "prompt"), JsonMember "text" (JsonString prompt), JsonMember "seed" (JsonInt seed), JsonMember "strength" (JsonFloat strength), JsonMember "drums" (JsonBool drums), JsonMember "live" (JsonBool live)]), \line => ok line)
 
-    told (song, index, prompt, seed, strength, drums) = Outcomes::carried (TrackContexts::of (song, index), \context =>
-        Outcomes::carried (TrackContexts::event context, \about =>
-            Outcomes::carried (promptLine (prompt, seed, strength, drums), \asked => ok "${about}\n${asked}\n")))
+    told (song, index, prompt, seed, strength, drums, live) = Outcomes::carried (TrackContexts::of (song, index), \context =>
+        Outcomes::carried (TrackContexts::event (context(notes = ui::Pick::either (live, [], context.notes))), \about =>
+            Outcomes::carried (promptLine (prompt, seed, strength, drums, live), \asked => ok "${about}\n${asked}\n")))
 
     script (action, take, value) = Shell::quietly (3600, "sh ${Shell::quoted (signalflow::Repository::path "src/toolchain/models/clock.sh")} ${action} ${Shell::quoted take} ${value}")
 
@@ -33,17 +33,18 @@ module ModelTakes
         Outcomes::carried (Outcomes::carried (makeDir "${folder}/models", \_ => makeDir take), \_ => Outcomes::carried (writeFile "${take}/events.jsonl" events, \_ =>
             Outcomes::carried (script ("start", take, maker), \_ => ok take)))
 
-    // A whole take is read back; a partial one is made again, because a model cannot resume in the middle.
-    opened (folder, count, index, maker, events) =
+    // A whole take is read back. A partial one is made again, because a model cannot resume in the middle, and so is
+    // one played by a note module, whose notes differ each time.
+    opened (folder, count, index, maker, events, live) =
         take = "${folder}/models/${digest::Sha256::ofString "${maker}\n${events}"}"
-        match made take >= count
-            true => ok (ModelTake(track = index, take = take))
-            false => Outcomes::carried (begun (folder, take, maker, events), \_ => ok (ModelTake(track = index, take = take)))
+        match made take >= count && live == false
+            true => ok (ModelTake(track = index, take = take, live = live))
+            false => Outcomes::carried (begun (folder, take, maker, events), \_ => ok (ModelTake(track = index, take = take, live = live)))
 
     modelled (song, folder, count, index, voice) = match voice.instrument
         PromptInstrument maker prompt seed strength drums => match named maker
             false => Error(message = "${voice.name}: \"${maker}\" is not the name of a model.")
-            true => Outcomes::carried (told (song, index, prompt, seed, strength, drums), \events => Outcomes::carried (opened (folder, count, index, maker, events), \take => ok [take]))
+            true => Outcomes::carried (told (song, index, prompt, seed, strength, drums, length voice.players > 0), \events => Outcomes::carried (opened (folder, count, index, maker, events, length voice.players > 0), \take => ok [take]))
         _ => ok []
 
     started (song, folder, count, index) = Outcomes::carried (Projects::required (song.tracks, index, "A track is missing."), \voice => modelled (song, folder, count, index, voice))
@@ -83,14 +84,28 @@ module ModelTakes
     // The block sounds as one note already made, so the mixer needs to know nothing about models.
     sounding (from, lanes) = Sounding(cue = Cue(due = from, note = Note(pitch = 60, start = 0.0, length = 0.0, velocity = 1.0)), at = from, driver = RecordedNote, lanes = lanes)
 
-    heardAt (at, index, track, sound) = match at == index
-        true => track(sounding = [sound])
+    // A note that came due on a track with a note module, as the model hears it: the key down, then up.
+    keyLine (note, on, frame) = jsonEncode (JsonObject [JsonMember "event" (JsonString "note"), JsonMember "pitch" (JsonInt note.pitch), JsonMember "velocity" (JsonFloat note.velocity), JsonMember "on" (JsonBool on), JsonMember "frame" (JsonInt frame)]) ?: ""
+
+    keyed (song, cue) = "${keyLine (cue.note, true, cue.due)}\n${keyLine (cue.note, false, satAdd cue.due (floatToInt (ArrangeMath::beatFrames (cue.note.length, song.tempo, toFloat song.sampleRate)) ?: 1))}\n"
+
+    pressed (song, track, take, until) = match filterList (track.pending, \cue => cue.due < until)
+        [] => ok 0
+        cues => writeFile "${take}/events.jsonl" "${readFile "${take}/events.jsonl" ?: ""}${join (mapList (cues, \cue => keyed (song, cue))) ""}"
+
+    heardAt (at, index, track, sound, until) = match at == index
+        true => track(sounding = [sound], pending = filterList (track.pending, \cue => cue.due >= until))
         false => track
 
-    replaced (tracks, index, sound) = synth::Sequences::mapIndexed (tracks, \(at, track) => heardAt (at, index, track, sound))
+    replaced (tracks, index, sound, until) = synth::Sequences::mapIndexed (tracks, \(at, track) => heardAt (at, index, track, sound, until))
 
-    joined (playing, model, frames) = Outcomes::carried (waited (model.take, satAdd playing.cursor frames), \_ =>
-        Outcomes::carried (read (model.take, playing.cursor, frames), \lanes => ok (playing(tracks = replaced (playing.tracks, model.track, sounding (playing.cursor, lanes))))))
+    joined (playing, model, frames) =
+        until = satAdd playing.cursor frames
+        use track <- Outcomes::carried (Projects::required (playing.tracks, model.track, "A track is missing."))
+        use _pressed <- Outcomes::carried (pressed (playing.score, track, model.take, until))
+        use _made <- Outcomes::carried (waited (model.take, until))
+        use lanes <- Outcomes::carried (read (model.take, playing.cursor, frames))
+        ok (playing(tracks = replaced (playing.tracks, model.track, sounding (playing.cursor, lanes), until)))
 
     (** The project with every model's next `frames` frames in place. It returns only when the slowest has made them. *)
     export block (models, playing, frames) = foldList (models, ok playing, \(outcome, model) => Outcomes::carried (outcome, \ready => joined (ready, model, frames)))
@@ -124,7 +139,7 @@ module ModelTakes
         foldList (toList (range (0, satAdd (intDiv whole rate) 1)), ok (min whole rate), \(outcome, _) => Outcomes::carried (outcome, \reached => nextSecond (folder, model, whole, rate, satSub began 1000, reached))))
 
     (** Before live playing: a model that keeps up plays live; a slower one has its whole track made first. *)
-    export ahead (models, folder, rate, whole) = Outcomes::carried (SendRenders::collect (models, \model => aheadOf (folder, model, whole, rate)), \_ => ok models)
+    export ahead (models, folder, rate, whole) = Outcomes::carried (SendRenders::collect (filterList (models, \model => model.live == false), \model => aheadOf (folder, model, whole, rate)), \_ => ok models)
 
     stopped (model: ModelTake) =
         _told = script ("stop", model.take, "")

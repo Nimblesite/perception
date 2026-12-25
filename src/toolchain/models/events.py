@@ -44,6 +44,7 @@ class Session:
     seed: int = 0
     strength: float = 5.0  # how closely the model is held to the notes
     drums: bool = False  # every note is a hit
+    live: bool = False  # notes are known only as they are played, so the model cannot run ahead of them
     context: dict = field(default_factory=dict)
     clip: list[Note] = field(default_factory=list)
     live: list[Note] = field(default_factory=list)
@@ -66,6 +67,7 @@ class Session:
         elif kind == "prompt":
             self.prompt, self.seed = event["text"], int(event.get("seed", 0))
             self.strength, self.drums = event.get("strength", self.strength), event.get("drums", self.drums)
+            self.live = event.get("live", self.live)
         elif kind == "note":
             self.play(event)
         elif kind not in UNHEARD:

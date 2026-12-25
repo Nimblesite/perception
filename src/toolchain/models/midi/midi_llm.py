@@ -42,6 +42,11 @@ class MidiLlm:
         """A new prompt keeps the notes already played as its past, so the music turns instead of restarting."""
         self.prompt, self.rng, self.fresh, self.program = prompt, np.random.default_rng(seed), True, -1
 
+    def moved(self, before, at):
+        """The next bar is another part of the song: the bars just played become its past, whatever bar follows them."""
+        self.played = [(frame + at - before, length, note) for frame, length, note in self.played]
+        self.fresh = True
+
     def logits(self, low, places):
         row = ctypes.cast(self.api.llama_get_logits_ith(self.llm._ctx.ctx, -1), ctypes.POINTER(ctypes.c_float))
         return np.ctypeslib.as_array(row, shape=(self.size,))[TEXT + low + places].astype(np.float64)
@@ -64,7 +69,8 @@ class MidiLlm:
     def begin(self, context, at):
         """Read the prompt, then the last two bars as the past, on a clock that starts at a bar line."""
         bar = context.bar * context.beat
-        self.base = round(max(0, int(at / bar) - 2) * bar)
+        start = round((round(at / bar) - 2) * bar)
+        self.base = start if any(event[0] >= start for event in self.played) else max(0, start)
         self.llm.reset()
         words = f"{SYSTEM}{self.prompt.rstrip('. ')}, {context.said()}. "
         self.llm.eval(self.llm.tokenize(words.encode(), add_bos=True, special=False) + [TEXT + BOS])
