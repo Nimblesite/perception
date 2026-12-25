@@ -13,7 +13,9 @@ DAW_MAKE = $(MAKE) -f scripts/make/perception.mk BIN="$(BIN)"
 ##         [REPO-SPLIT-CANARY]: the OSC package's doctests and journeys, the synth package journeys, Perception Studio's host-free journeys, Light Orchestra's journeys, the offline song renderer
 ##         compiled under ARC, and on macOS the daw replaying smoke.jsonl in osprey-native's released FerroUI host [DAW-HOST-FERROUI].
 ##         PERCEPTION_COVERAGE=<file> writes the journeys' line coverage there for scripts/coverage.mjs.
+# CI draws the goldens in its live playback job, which has Studio built already [STUDIO-GOLDENS]: CANARY_GOLDENS= leaves them to it.
 PERCEPTION_COVERAGE ?=
+CANARY_GOLDENS ?= $(filter Darwin,$(UNAME_S))
 canary:
 	$(if $(PERCEPTION_COVERAGE),mkdir -p $(dir $(PERCEPTION_COVERAGE)))
 	mkdir -p target/daw
@@ -27,7 +29,12 @@ canary:
 	$(if $(filter Windows_NT,$(OS)),,bash scripts/make/render-clock.sh target/daw/daw)
 	$(if $(filter Windows_NT,$(OS)),,python3 src/toolchain/models/midi/test_notes.py)
 	$(if $(filter Darwin,$(UNAME_S)),OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --smoke)
-	$(if $(filter Darwin,$(UNAME_S)),OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --goldens)
+	$(if $(CANARY_GOLDENS),$(MAKE) -f $(firstword $(MAKEFILE_LIST)) studio-goldens)
+
+## studio-goldens: Every Studio screen drawn headless in the FerroUI host and compared with src/studio/goldens/ferroui [STUDIO-GOLDENS].
+.PHONY: studio-goldens
+studio-goldens:
+	OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --goldens
 
 ## perception-lint: Every Perception project checked with warnings as errors, and every Osprey source
 ##                  formatted: one warning or one unformatted file fails the build [CI-LINT]. scripts/lint.sh checks everything else.
