@@ -182,7 +182,7 @@ A **keymap** assigns the shortcuts. The daw ships three: **Perception**, **Ablet
 
 ## One project file [DAW-PROJECT]
 
-A song is one JSON file, and nothing about a song lives anywhere else. Its root holds exactly these ([DAW-PROJECT-ROOT]): `title`, `tempo`, the time signature (`meterTop`, `meterBottom`), `sampleRate`, the markers (`playhead`, `endBeat`, `loops`, [DAW-TRANSPORT-PLAYHEAD]), `buses` and `tracks`. Nothing else belongs at the root: there is no master drive, no shared reverb, no intro recording and no sustains. Drive and reverb are modules a user puts in a patch or on a bus. Each track stores its notes, gain, pan, the cables from its output and the complete patch it plays. Today those cables are a `bus` name and a `sends` list ([DAW-TERMS-GAPS]). The JSON file is today's store only; the project reaches it through the persistence abstraction ([DAW-STORE-ABSTRACT]).
+A song is one JSON file, and nothing about a song lives anywhere else. Its root holds exactly these ([DAW-PROJECT-ROOT]): `title`, `tempo`, its changes (`tempos`, [DAW-TEMPO-CHANGES]), the time signature (`meterTop`, `meterBottom`), `sampleRate`, the markers (`playhead`, `endBeat`, `loops`, [DAW-TRANSPORT-PLAYHEAD]), `buses` and `tracks`. Nothing else belongs at the root: there is no master drive, no shared reverb, no intro recording and no sustains. Drive and reverb are modules a user puts in a patch or on a bus. Each track stores its notes, gain, pan, the cables from its output and the complete patch it plays. Today those cables are a `bus` name and a `sends` list ([DAW-TERMS-GAPS]). The JSON file is today's store only; the project reaches it through the persistence abstraction ([DAW-STORE-ABSTRACT]).
 
 - **Refused project ([DAW-PROJECT]).** A project that cannot be read or fails validation keeps the previous song and is named with its path and validation error in an accessible dialog with **Open Song…** (choose another project) and **Dismiss** recovery action; it never falls back silently to the empty studio patch.
 - **One model ([DAW-PROJECT-MODEL]).** [daw.td](https://perceptionsynth.studio/) declares the project. The Osprey types are generated from it. The JSON keys are the typeDiagram field names. The editor and the file both follow this model; neither keeps a parallel format.
@@ -367,6 +367,16 @@ flowchart LR
 **VST3 editor windows [STUDIO-ROUTING-VST-WINDOW].** On macOS, select a hosted node in Patch Controls and choose Open plug-in window. Perception opens the vendor’s native editor for that node, exchanges normalized parameter changes with the patch, and lets the user focus or close the editor. An unresponsive editor times out independently and the patch controls remain available.
 
 **Song header and timing ([DAW-HEADER], [DAW-HEADER-TIMING]).** One shared header spans every song page with the page tabs, song overview strip (clickable and draggable to scrub the play marker), icon transport, BPM, Meter, and Position readouts. Click BPM or Meter in the header to edit the tempo and time signature. Apply saves both to the song and updates the bar grid. Undo restores the previous timing.
+
+**Tempo changes ([DAW-TEMPO-CHANGES]).** A song starts at its `tempo`, and `tempos` lists each change after it as a `beat` and a `tempo`, in beat order. A song file without the list has no changes.
+
+- A change is a step on its beat, from 20 to 400 BPM. The meter stands throughout.
+- Every beat reaches its frame through one map (`daw::TempoMap`): note starts and ends, the song's length, Play from any bar, the playhead, a note module's bars and an AI instrument's control moves. The frames are those the AI instrument's own clock gives (`events.frame` in `src/toolchain/models/events.py`).
+- A note held across a change keeps sounding and ends on its written beat.
+- A synced LFO keeps the tempo its note started at; an LFO that runs through the song starts each note at the song's place.
+- A recorded take is audio, so it does not follow a change made after it was recorded.
+- **BPM** in the header shows the tempo at the start marker, or the one sounding. Its dialog says which bar the tempo stands from: bar 1 sets the song's own tempo, `11` or `11.3` a change on that bar or beat, and **Remove tempo change** takes one away. Each change flies a flag over the ruler; pressing it opens the change.
+- A prompt uses `set_tempo_at` and `clear_tempo_at`.
 
 ## The inspector [DAW-INSPECTOR]
 

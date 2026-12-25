@@ -19,6 +19,14 @@ The patch palette has an LFO with seven shapes, wired only into Modulated gain a
 - [x] **More modulators**: an envelope follower (`synth::EnvelopeFollowers`), a step sequencer (`synth::StepSequencers`: 1–64 steps, exponential glide, all 18 tempo-synced note values, zero drift), a multi-segment envelope with loop points (`synth::MultiEnvelopes`: 1–32 curved segments, forward sustain loop, click-free mid-loop release, legato retrigger), and macro knobs as smoothed modulation sources (`synth::Macros::stream` and `Macros::curved`), each with its own E2E journey in `src/synth/tests/modulator_journeys.ospml` [DAW-MODULATORS].
 - [x] **Polyphonic modulation**: each note of a patch track builds its own voice, so it runs its own envelope and LFO phase. Journey: `src/studio/test/polyphonic_modulation.ospml`, four overlapping pairs (other pitches and the same pitch, the second note starting in the first's attack, decay or sustain) with a retriggered and a free-running LFO, each pair sample for sample the sum of its notes alone [DAW-MODULATORS].
 
+## Tempo changes [DAW-TEMPO-CHANGES]
+
+- [x] Step changes on any beat, saved with the song and followed by notes, bars, excerpts, the playhead, note modules and AI instruments. Journeys: `src/studio/test/tempo_changes.ospml`, `src/studio/test/loop_switch.ospml`
+- [x] The BPM dialog's **From bar**, the ruler's flags, and the prompt tools `set_tempo_at` and `clear_tempo_at`
+- [ ] A flag dragged along the ruler to another beat
+- [ ] Meter changes, and tempo ramps
+- [ ] `TempoMap::steady` and `written` proved inverse in the proof kernel
+
 ## Real-time play [DAW-TRANSPORT-LIVE]
 
 - [x] **Keep Elise Unbound supplied through the first 16 beats**: `make _daw-playback-rate DAW_RATE_SONGS=src/studio/tracks/elise-unbound.json DAW_RATE_BARS=4` reports zero deadline misses and 2.55× real time (1.68× headroom full song, 2.47× offline WAV export) on ARC with Osprey v0.49.0 [DAW-TRANSPORT-LIVE-SPEED].
