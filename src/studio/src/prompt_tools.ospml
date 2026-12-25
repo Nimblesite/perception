@@ -57,89 +57,88 @@ module PromptTools
 
     count (args, key) = Outcomes::carried (member (args, key), \value => countOf (key, value))
 
+    // The readers an edit is built with: each hands on its argument, or stops with why it cannot.
+    said (args, key, next) = Outcomes::carried (words (args, key), next)
+
+    onTrack (args, next) = said (args, "track", next)
+
+    measured (args, key, next) = Outcomes::carried (real (args, key), next)
+
+    counted (args, key, next) = Outcomes::carried (count (args, key), next)
+
     mixTrack args =
-        use name <- Outcomes::carried (words (args, "track"))
-        use gain <- Outcomes::carried (real (args, "gain"))
-        use pan <- Outcomes::carried (real (args, "pan"))
+        use name <- onTrack args
+        use gain <- measured (args, "gain")
+        use pan <- measured (args, "pan")
         Success(value = daw::MixTrack(editTrack = name, editGain = gain, editPan = pan))
 
-    routeTrack args =
-        use name <- Outcomes::carried (words (args, "track"))
-        use bus <- Outcomes::carried (words (args, "bus"))
-        Success(value = daw::RouteTrack(editTrack = name, editBus = bus))
-
     mixBus args =
-        use bus <- Outcomes::carried (words (args, "bus"))
-        use gain <- Outcomes::carried (real (args, "gain"))
+        use bus <- said (args, "bus")
+        use gain <- measured (args, "gain")
         Success(value = daw::MixBus(editBus = bus, editGain = gain))
 
     setMeter args =
-        use beats <- Outcomes::carried (count (args, "beats"))
-        use unit <- Outcomes::carried (count (args, "unit"))
+        use beats <- counted (args, "beats")
+        use unit <- counted (args, "unit")
         Success(value = daw::SetMeter(editTop = beats, editBottom = unit))
 
+    // The track and the module in its patch that most patch edits start from.
+    onModule (args, next) = onTrack (args, \name => counted (args, "module", \id => next (name, id)))
+
     setDial args =
-        use name <- Outcomes::carried (words (args, "track"))
-        use id <- Outcomes::carried (count (args, "module"))
-        use dial <- Outcomes::carried (words (args, "dial"))
-        use value <- Outcomes::carried (real (args, "value"))
+        use name, id <- onModule args
+        use dial <- said (args, "dial")
+        use value <- measured (args, "value")
         Success(value = daw::SetParameter(editTrack = name, editModule = id, editKey = dial, editValue = value))
 
     addEffect args =
-        use name <- Outcomes::carried (words (args, "track"))
-        use wanted <- Outcomes::carried (words (args, "effect"))
-        use id <- Outcomes::carried (count (args, "module"))
+        use name, id <- onModule args
+        use wanted <- said (args, "effect")
         Success(value = daw::AddModule(editTrack = name, editComponent = wanted, editAfter = id))
-
-    removeModule args =
-        use name <- Outcomes::carried (words (args, "track"))
-        use id <- Outcomes::carried (count (args, "module"))
-        Success(value = daw::RemoveModule(editTrack = name, editModule = id))
 
     truthOf (key, value) = match value
         JsonBool on => Success(value = on)
         _ => Error(message = "\"${key}\" must be true or false.")
 
     attachNotes args =
-        use name <- Outcomes::carried (words (args, "track"))
-        use model <- Outcomes::carried (words (args, "model"))
-        use prompt <- Outcomes::carried (words (args, "prompt"))
-        use id <- Outcomes::carried (count (args, "module"))
+        use name, id <- onModule args
+        use model <- said (args, "model")
+        use prompt <- said (args, "prompt")
         Success(value = daw::AttachNotes(editTrack = name, editNoteModel = model, editPrompt = prompt, editTarget = id))
 
-    // A note edit that takes a track and one more word.
-    noteWord (args, key, edited) =
-        use name <- Outcomes::carried (words (args, "track"))
-        use word <- Outcomes::carried (words (args, key))
+    // An edit that takes a track and one more word.
+    trackWord (args, key, edited) =
+        use name <- onTrack args
+        use word <- said (args, key)
         Success(value = edited (name, word))
 
     shapeNotes args =
-        use name <- Outcomes::carried (words (args, "track"))
-        use steps <- Outcomes::carried (count (args, "steps"))
-        use low <- Outcomes::carried (count (args, "low"))
-        use high <- Outcomes::carried (count (args, "high"))
-        use voices <- Outcomes::carried (count (args, "voices"))
+        use name <- onTrack args
+        use steps <- counted (args, "steps")
+        use low <- counted (args, "low")
+        use high <- counted (args, "high")
+        use voices <- counted (args, "voices")
         Success(value = daw::ShapeNotes(editTrack = name, editSteps = steps, editLow = low, editHigh = high, editVoices = voices))
 
     switchNotes args =
-        use name <- Outcomes::carried (words (args, "track"))
+        use name <- onTrack args
         use on <- Outcomes::carried (Outcomes::carried (member (args, "on"), \value => truthOf ("on", value)))
         Success(value = daw::SwitchNotes(editTrack = name, editOn = on))
 
     (** The edit a call to `name` asks for, or why it asks for none. *)
     export edit (name, args) = match name
-        "set_tempo" => Outcomes::carried (real (args, "bpm"), \bpm => Success(value = daw::SetTempo(editTempo = bpm)))
+        "set_tempo" => measured (args, "bpm", \bpm => Success(value = daw::SetTempo(editTempo = bpm)))
         "set_meter" => setMeter args
         "mix_track" => mixTrack args
-        "route_track" => routeTrack args
+        "route_track" => trackWord (args, "bus", \(held, bus) => daw::RouteTrack(editTrack = held, editBus = bus))
         "mix_bus" => mixBus args
         "set_dial" => setDial args
         "add_effect" => addEffect args
-        "remove_module" => removeModule args
+        "remove_module" => onModule (args, \(name, id) => Success(value = daw::RemoveModule(editTrack = name, editModule = id)))
         "attach_notes" => attachNotes args
-        "detach_notes" => Outcomes::carried (words (args, "track"), \held => Success(value = daw::DetachNotes(editTrack = held)))
-        "steer_notes" => noteWord (args, "prompt", \(held, prompt) => daw::SteerNotes(editTrack = held, editPrompt = prompt))
-        "pick_note_model" => noteWord (args, "model", \(held, model) => daw::PickNoteModel(editTrack = held, editNoteModel = model))
+        "detach_notes" => onTrack (args, \held => Success(value = daw::DetachNotes(editTrack = held)))
+        "steer_notes" => trackWord (args, "prompt", \(held, prompt) => daw::SteerNotes(editTrack = held, editPrompt = prompt))
+        "pick_note_model" => trackWord (args, "model", \(held, model) => daw::PickNoteModel(editTrack = held, editNoteModel = model))
         "shape_notes" => shapeNotes args
         "switch_notes" => switchNotes args
         _ => Error(message = "Perception Studio has no tool called \"${name}\".")
