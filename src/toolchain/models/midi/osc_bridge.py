@@ -76,6 +76,15 @@ def text(path):
         return ""
 
 
+def clocked(path):
+    """What the renderer's clock says and when it was written, so reading it late moves nothing."""
+    try:
+        with open(path, encoding="ascii") as file:
+            return file.read().strip(), os.fstat(file.fileno()).st_mtime
+    except OSError:
+        return "", 0.0
+
+
 class Inbox:
     def __init__(self, controls):
         self.path, self.serial, self.waiting = controls + ".osc", 0, {}
@@ -126,14 +135,14 @@ class Outbox:
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
     def read(self):
-        clock = text(self.controls + ".at").strip()
+        clock, written = clocked(self.controls + ".at")
         # Until the first block has played the clock reads 0, however long the start takes.
         if not clock.isdigit() or clock == "0":
             return
         frame = int(clock)
         if frame != self.clock:
             # The renderer's clock steps a block at a time, so the earliest start it implies is the truest one.
-            start = time.time() - frame / RATE
+            start = written - frame / RATE
             self.began = (
                 start
                 if self.began is None or frame < self.clock

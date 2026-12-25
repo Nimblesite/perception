@@ -293,6 +293,16 @@ class Bridge(unittest.TestCase):
             self.assertAlmostEqual(stamped[note], step * 0.125, delta=0.03)
         self.assertIn(osc_bridge.message("/track/1/instrument/cutoff", 0.25), stamped)
 
+    def test_a_clock_read_late_does_not_move_the_notes(self):
+        outbox = osc_bridge.Outbox(self.controls, "127.0.0.1:9")
+        written = time.time() - 0.1
+        self.clock(9600)
+        os.utime(self.controls + ".at", (written, written))
+        outbox.read()
+        self.assertAlmostEqual(outbox.began, written - 0.2, delta=0.001)
+        outbox.socket.close()
+        self.clock(0)
+
     def test_the_newest_value_of_each_address_waits_and_malformed_packets_do_not(self):
         time.sleep(0.3)
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
