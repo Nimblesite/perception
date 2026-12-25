@@ -1,7 +1,7 @@
 """Sings words on a track's notes [SINGING-ADAPTER].
 
 Reads the events.py protocol: `context` (the track whose notes are the melody), `lyrics` {text}, `voice` {id} for a stock
-voice or {recording, words} for the user speaking, and `prompt` for its seed. With --out it writes the clip there and prints
+voice or {recording, words, from, until} for the user speaking, the last two in seconds, and `prompt` for its seed. With --out it writes the clip there and prints
 one `clip` event saying where it starts; otherwise each `render` answers with 48 kHz stereo float32 in step with the song.
 """
 
@@ -19,11 +19,11 @@ import numpy as np
 
 sys.path.insert(1, str(Path(__file__).resolve().parent.parent))
 import events
-
 import score
 import voices
 
 PEAK = 0.7
+AROUND = 0.35
 KOKORO = "Synthetic; Kokoro 82M, Apache 2.0"
 VOICES = [{"id": "user", "name": "Your voice", "licence": "Your own recording"}] + [
     {"id": key, "name": name, "licence": KOKORO} for key, name in voices.STOCK.items()
@@ -99,7 +99,10 @@ def speaker(song: Song, model: str, folder: Path) -> voices.Voice:
         raise ValueError(
             "your recording says other words; speak the line to sing, or choose SoulX-Singer"
         )
-    return voices.Voice(path, said)
+    until = song.voice.get("until")
+    # The recogniser hears a word a little after it starts, and its last word's end is a guess.
+    first = max(0.0, song.voice.get("from", 0.0) - AROUND)
+    return voices.Voice(path, said, first, until + AROUND if until else None)
 
 
 def clip(song: Song, model: str) -> tuple[np.ndarray, float, dict]:

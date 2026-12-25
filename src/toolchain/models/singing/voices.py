@@ -10,7 +10,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-
 import score
 
 ALIGNER_RATE = 16000
@@ -43,11 +42,16 @@ class Voice:
 
     path: Path
     words: str
+    first: float = 0.0  # seconds into the recording where the words are
+    last: float | None = None
 
     def samples(self, rate: int) -> np.ndarray:
         import librosa
 
-        return librosa.load(self.path, sr=rate, mono=True)[0]
+        long = None if self.last is None else self.last - self.first
+        return librosa.load(
+            self.path, sr=rate, mono=True, offset=self.first, duration=long
+        )[0]
 
 
 def stock(name: str, words: str, folder: Path) -> Voice:

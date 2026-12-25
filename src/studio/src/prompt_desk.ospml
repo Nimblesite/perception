@@ -8,15 +8,19 @@ import ui::Runtime
 (** The prompt box's state and its conversation with the agent. *)
 module PromptDesk
     (** The box before anyone opens it. *)
-    export closed = PromptBox(promptShown = false, promptAim = PromptAim(aimKind = ProjectPrompt, aimTrack = ""), promptWords = "", promptSent = "", promptLines = [], promptAsks = [], promptMark = -1)
+    export closed = PromptBox(promptShown = false, promptMode = OnePrompt, promptEarlier = false, promptSetup = false, promptAim = PromptAim(aimKind = ProjectPrompt, aimTrack = ""), promptWords = "", promptSent = "", promptSpoken = false, promptEdits = [], promptLines = [], promptAsks = [], promptMark = -1, promptHeard = "")
 
     (** No agent chosen. *)
-    export unlinked = AgentLink(linkPhase = AgentOff, linkAddress = "", linkProgram = "websocat", linkTokenFile = "", linkTalk = ChildTalk(talkFolder = "", talkSerial = 0, talkSaid = 0, talkRead = 0, talkSize = 0), linkBuffer = "", linkRpc = 0, linkSession = "", linkAnswers = [], linkOutbox = [])
+    export unlinked = AgentLink(linkPhase = AgentOff, linkAddress = "", linkProgram = "websocat", linkTokenFile = "", linkHeader = "", linkTalk = ChildTalk(talkFolder = "", talkSerial = 0, talkSaid = 0, talkRead = 0, talkSize = 0), linkCarries = false, linkEmbeds = false, linkTools = ChildTalk(talkFolder = "", talkSerial = 0, talkSaid = 0, talkRead = 0, talkSize = 0), linkToolBuffer = "", linkToolReplies = [], linkBuffer = "", linkRpc = 0, linkSession = "", linkAnswers = [], linkOutbox = [])
 
-    (** The agent Studio was launched with: `--agent <ws address>`, `--agent-token <file>`, `--agent-wire <websocat>`. *)
-    export linked arguments =
+    // Beside the shortcuts, so the choice outlives the window. It names the key's file, never the key.
+    settingsFile home = "${home}/.perception-studio/agent.json"
+
+    (** The agent chosen in the box, unless the launch names one: `--agent <ws address>`, `--agent-token <key file>`, `--agent-header <"X-Key:">`, `--agent-wire <websocat>`. *)
+    export linked (arguments, home) =
         after = \(key, fallback) => ui::Lists::after (arguments, key, fallback)
-        unlinked(linkAddress = after ("--agent", ""), linkTokenFile = after ("--agent-token", ""), linkProgram = after ("--agent-wire", "websocat"))
+        kept = Doc::parse (readFile (settingsFile home) ?: "")
+        unlinked(linkAddress = after ("--agent", Doc::text (kept, "address")), linkTokenFile = after ("--agent-token", Doc::text (kept, "keyFile")), linkHeader = after ("--agent-header", Doc::text (kept, "keyHeader")), linkProgram = after ("--agent-wire", "websocat"))
 
     boxed (editor, change) = editor(promptBox = change editor.promptBox)
 
@@ -24,21 +28,41 @@ module PromptDesk
 
     phased (editor, phase) = relinked (editor, \link => link(linkPhase = phase))
 
-    (** Whether a turn is under way. *)
-    export busy editor = match editor.agentLink.linkPhase
+    (** Whether what the box sent last is still being done: a turn with the agent, or a line being sung. *)
+    export busy editor = turning editor || SingingDesk::aimed editor && SingingDesk::busy editor
+
+    turning editor = match editor.agentLink.linkPhase
         AgentOff => false
         AgentReady => false
         AgentFailed _ => false
         _ => true
 
     (** Open the box on `aim`. *)
-    export open (editor, aim) = Runtime::step (boxed (editor, \box => box(promptShown = true, promptAim = ui::Pick::either (busy editor, box.promptAim, aim))))
+    export open (editor, aim) = Runtime::step (boxed (editor, \box => box(promptShown = true, promptAim = ui::Pick::either (turning editor, box.promptAim, aim))))
 
     (** Put the box away; a turn under way carries on. *)
     export close editor = Runtime::step (boxed (editor, \box => box(promptShown = false)))
 
     (** The words as they stand, typed or spoken. *)
     export typed (editor, value) = Runtime::step (boxed (editor, \box => box(promptWords = value)))
+
+    (** Show or hide where the agent is. *)
+    export setup editor = Runtime::step (boxed (editor, \box => box(promptSetup = !box.promptSetup)))
+
+    (** Edit where the agent is, between turns: Studio hangs up and dials the new one at the next prompt. *)
+    export pointed (editor, change) = match busy editor
+        true => Runtime::step editor
+        false => match editor.agentLink.linkPhase
+            AgentReady => Runtime::asking (relinked (phased (editor, AgentOff), change), hungUp editor)
+            _ => Runtime::step (relinked (phased (editor, AgentOff), change))
+
+    (** Keep the agent for next time. *)
+    export settled (editor, home) =
+        link = editor.agentLink
+        _folder = makeDir "${home}/.perception-studio"
+        match writeFile (settingsFile home) (Doc::write (JsonObject [Doc::str ("address", trim link.linkAddress), Doc::str ("keyFile", trim link.linkTokenFile), Doc::str ("keyHeader", trim link.linkHeader)]))
+            Error why => Runtime::step (failed (editor, "Could not save the agent: ${why}"))
+            Success _ => setup editor
 
     // A line replaces the one with its key, else joins the end.
     placed (lines, line) = match ui::Lists::any (lines, \l => l.lineKey == line.lineKey)
@@ -76,24 +100,86 @@ module PromptDesk
                 greeting = asked (relinked (fresh, \_ => link), AgentGreeting, AgentMessages::greeting)
                 flushed (greeting, [AgentWire::dial link, AgentWire::listen link])
 
+    // [PROMPT-TOOLS-DOOR] An agent that carries MCP over ACP gets Studio's tools down the same connection. Any other starts a
+    // small stdio server, which every ACP agent can, whose two ends are files in the song's folder.
+    sessioned editor = match editor.agentLink.linkCarries
+        true => opening (editor, AgentMessages::server ())
+        false => match ToolDoor::opened (editor.agentLink, DawSession::folder editor)
+            Error why => failed (editor, "Could not offer the agent Studio's tools: ${why}")
+            Success link => opening (relinked (editor, \_ => link), ToolDoor::server link.linkTools)
+
+    opening (editor, tools) = asked (editor, AgentOpening, \id => AgentMessages::opening (id, DawSession::home editor, tools))
+
+    // The wait for the first tool call starts with the session.
+    doorAsks editor = ui::Pick::either (editor.agentLink.linkCarries, [], [ToolDoor::listen editor.agentLink.linkTools])
+
     prompted editor =
         box = editor.promptBox
-        asked (editor, AgentWorking, \id => AgentMessages::prompt (id, editor.agentLink.linkSession, box.promptSent, PromptTargets::context (editor, box.promptAim)))
+        asked (editor, AgentWorking, \id => AgentMessages::prompt (id, editor.agentLink.linkSession, box.promptSent, PromptTargets::context (editor, box.promptAim), editor.agentLink.linkEmbeds))
 
+    // [PROMPT-MODE] A single prompt gets a session of its own, so nothing said before colours it.
     begun editor = match editor.agentLink.linkPhase
-        AgentReady => flushed (prompted editor, [])
+        AgentReady => match conversing editor && editor.agentLink.linkSession != ""
+            true => flushed (prompted editor, [])
+            false =>
+                old = ui::Pick::either (editor.agentLink.linkCarries, [], [ToolDoor::shut editor.agentLink.linkTools])
+                next = sessioned editor
+                flushed (next, listConcat old (doorAsks next))
         _ => dialled editor
 
-    said (editor, words) = boxed (editor, \box => box(promptWords = "", promptSent = words, promptMark = -1, promptAsks = [], promptLines = [PromptLine(lineKind = YouSaid, lineKey = "you", lineText = words, lineState = "")]))
+    (** Whether the box holds a conversation the agent remembers. *)
+    export conversing editor = match editor.promptBox.promptMode
+        Conversation => true
+        OnePrompt => false
 
-    (** Send the words in the box to the agent, dialling it first when it is not connected. *)
-    export submit editor =
+    (** Change what a prompt is: one that stands alone, or a turn in a conversation. A new conversation starts empty. *)
+    export moded (editor, mode) = match busy editor
+        true => Runtime::step editor
+        false => Runtime::step (relinked (boxed (editor, \box => box(promptMode = mode, promptAim = ui::Pick::either (SingingDesk::aimed editor, PromptTargets::natural editor, box.promptAim), promptEarlier = false, promptLines = [], promptAsks = [])), \link => link(linkSession = "")))
+
+    (** Show the conversation from its start, or its latest lines. *)
+    export earlier editor = Runtime::step (boxed (editor, \box => box(promptEarlier = !box.promptEarlier)))
+
+    said (editor, words) = boxed (editor, \box => box(promptWords = "", promptSent = words, promptSpoken = box.promptHeard == words, promptHeard = "", promptEdits = [], promptMark = -1, promptAsks = [], promptLines = listAppend (ui::Pick::either (conversing editor, box.promptLines, [])) (PromptLine(lineKind = YouSaid, lineKey = "you:${editor.agentLink.linkRpc}", lineText = words, lineState = ""))))
+
+    singingLine (editor, text, progress) =
+        shown = lined (editor, PromptLine(lineKind = EditMade, lineKey = "singing:${editor.singing.singSerial}", lineText = text, lineState = progress))
+        shown(message = text)
+
+    // [SINGING-DESK] A line taken by the box or by the agent is handed to the model once the step that took it is over.
+    setOff step =
+        next = SingingDesk::launched step.stepStore
+        match next.fault
+            "" => step(stepStore = next.editor, requests = listConcat step.requests next.requests)
+            why => step(stepStore = singingLine (next.editor, why, "failed"))
+
+    sing (editor, words) = match SingingDesk::begun (editor, words)
+        Error why => Runtime::step (singingLine (said (editor, words), why, "failed"))
+        Success next => setOff (Runtime::step (singingLine (said (next, words), SingingDesk::under (editor, words), "in_progress")))
+
+    vocalLanded editor = "${daw::Singing::where (editor.song, editor.singing.singFile)}${ui::Pick::either (DawSession::phase editor == "Playing", " You will hear it from the next Play.", "")}"
+
+    (** The singing model finished: its vocal lands as one edit, or the box says why there is none. *)
+    export sung (editor, ticket, outcome) = match SingingDesk::awaited (editor, ticket)
+        false => Runtime::step editor
+        true => match Outcomes::carried (SingingDesk::finished (editor, outcome), \edit => edited (editor, edit))
+            Error why => Runtime::step (singingLine (SingingDesk::done editor, trim why, "failed"))
+            Success next => Runtime::step (singingLine (recorded (SingingDesk::done next, vocalLanded next), vocalLanded next, "completed"))
+
+    (** Send the words in the box to the agent, dialling it first when it is not connected; aimed at singing, they are sung. *)
+    export submit editor = match SingingDesk::aimed editor
+        false => told editor
+        true => match busy editor || trim editor.promptBox.promptWords == ""
+            true => Runtime::step editor
+            false => sing (editor, trim editor.promptBox.promptWords)
+
+    told editor =
         words = trim editor.promptBox.promptWords
         address = editor.agentLink.linkAddress
         match words == "" || busy editor
             true => Runtime::step editor
             false => match address == ""
-                true => Runtime::step (failed (editor, "No agent is set. Start Studio with --agent and its ws:// address."))
+                true => Runtime::step (failed (boxed (editor, \box => box(promptSetup = true)), "No agent is set. Give the address of any ACP agent."))
                 false => match AgentWire::allowed address
                     true => begun (said (editor, words))
                     false => Runtime::step (failed (editor, "Studio only connects to an agent on this machine, or to a wss:// address."))
@@ -103,13 +189,15 @@ module PromptDesk
     (** Stop the turn: no edit lands after this, and what already landed stays until it is undone. *)
     export stop editor = match editor.agentLink.linkPhase
         AgentWorking =>
-            told = out (editor, AgentMessages::cancel editor.agentLink.linkSession)
-            dropped = foldList (editor.promptBox.promptAsks, told, withdrawn)
+            leaving = out (editor, AgentMessages::cancel editor.agentLink.linkSession)
+            dropped = foldList (editor.promptBox.promptAsks, leaving, withdrawn)
             flushed (phased (boxed (dropped, \box => box(promptAsks = [])), AgentStopping), [])
         AgentStopping => Runtime::step editor
-        _ => match busy editor
-            true => Runtime::asking (phased (editor, AgentOff), AgentWire::hangUp editor.agentLink)
-            false => Runtime::step editor
+        _ => match turning editor
+            true => Runtime::asking (phased (editor, AgentOff), hungUp editor)
+            false => match SingingDesk::busy editor
+                true => SingingDesk::stopped (singingLine (editor, "Stopped singing.", "failed"))
+                false => Runtime::step editor
 
     (** Answer the permission the agent asked for. *)
     export answered (editor, rpc, option) = match ui::Lists::any (editor.promptBox.promptAsks, \ask => ask.askRpc == rpc)
@@ -118,8 +206,8 @@ module PromptDesk
             kept = boxed (editor, \box => box(promptAsks = filterList (box.promptAsks, \ask => ask.askRpc != rpc)))
             flushed (out (kept, AgentMessages::permitted (rpc, option)), [])
 
-    // The open patch shows what the song now holds.
-    seated editor = match listGet editor.song.tracks editor.patchTrack
+    (** The open patch showing what the song now holds. *)
+    export seated editor = match listGet editor.song.tracks editor.patchTrack
         Error _ => editor
         Success track => match daw::TrackPatches::patch track
             Error _ => editor
@@ -137,10 +225,30 @@ module PromptDesk
     edited (editor, edit) = Outcomes::carried (DawSession::synced editor, \ready =>
         Outcomes::carried (daw::ProjectEdits::apply (ready.song, edit), \song => landed (ready, song)))
 
-    // A tool call's outcome: the editor it leaves and the words the agent gets back.
-    done (editor, key, words) = { editor = lined (editor, PromptLine(lineKind = EditMade, lineKey = "edit:${key}", lineText = words, lineState = "completed")), body = AgentMessages::told (words, false) }
+    // [PROMPT-RECORD] What the turn's prompt has changed so far, for the project's history.
+    recorded (editor, words) = boxed (editor, \box => box(promptEdits = listAppend box.promptEdits words))
 
-    refused (editor, key, why) = { editor = lined (editor, PromptLine(lineKind = EditMade, lineKey = "edit:${key}", lineText = why, lineState = "failed")), body = AgentMessages::told (why, true) }
+    // A tool call's outcome: the editor it leaves and the words the agent gets back.
+    done (editor, key, words) = { editor = lined (recorded (editor, words), PromptLine(lineKind = EditMade, lineKey = key, lineText = words, lineState = "completed")), body = AgentMessages::told (words, false) }
+
+    refused (editor, key, why) = { editor = lined (editor, PromptLine(lineKind = EditMade, lineKey = key, lineText = why, lineState = "failed")), body = AgentMessages::told (why, true) }
+
+    singingCall (editor, key, args) =
+        asked = Outcomes::carried (PromptTools::singing args, \wanted =>
+            chosen = SingingDesk::tuned (SingingDesk::voiced (SingingDesk::modelled (editor, wanted.model), wanted.voice), wanted.melody)
+            Outcomes::carried (SingingDesk::begun (chosen, wanted.words), \next => Success(value = { editor = next, words = SingingDesk::under (chosen, wanted.words) })))
+        match asked
+            Error why => refused (editor, key, why)
+            Success outcome => { editor = singingLine (outcome.editor, outcome.words, "in_progress"), body = AgentMessages::told ("${outcome.words} The vocal lands on its own track by itself when it is ready.", false) }
+
+    // [LIVE-NOTES-RECORD] What was heard is known here, not by the agent.
+    recording (editor, track) =
+        index = ui::Lists::position (editor.song.tracks, \t => t.name == track)
+        daw::RecordNotes(editTrack = track, editTake = ui::Pick::either (index < 0, [], NoteDesk::take (editor, index)))
+
+    wanted (editor, name, args) = match name
+        "record_notes" => Outcomes::carried (PromptTools::words (args, "track"), \track => Success(value = recording (editor, track)))
+        _ => PromptTools::edit (name, args)
 
     instrumented (editor, args) =
         use track <- Outcomes::carried (PromptTools::words (args, "track"))
@@ -149,17 +257,18 @@ module PromptDesk
         use song <- Outcomes::carried (PromptTargets::instrument (ready, track, words))
         use next <- Outcomes::carried (landed (ready, song))
         use brief <- Outcomes::carried (daw::AiTakes::briefed (song, track))
-        Success(value = { editor = next, words = brief })
+        Success(value = { editor = next, words = "${track} now plays “${words}”. ${brief}" })
 
     called (editor, key, name, args) = match name
+        "sing" => singingCall (editor, key, args)
         "prompt_instrument" => match instrumented (editor, args)
             Error why => refused (editor, key, why)
             Success outcome => done (outcome.editor, key, outcome.words)
-        _ => match PromptTools::edit (name, args)
+        _ => match wanted (editor, name, args)
             Error why => refused (editor, key, why)
             Success edit => match edited (editor, edit)
                 Error why => refused (editor, key, why)
-                Success next => done (next, key, daw::ProjectEdits::describe edit)
+                Success next => done (next, key, daw::ProjectEdits::describe (editor.song, edit))
 
     working editor = match editor.agentLink.linkPhase
         AgentWorking => true
@@ -167,11 +276,11 @@ module PromptDesk
 
     toolCall (editor, key, params) = match working editor
         false => { editor = editor, body = AgentMessages::told ("The user stopped this turn. Nothing was changed.", true) }
-        true => called (editor, key, Doc::text (params, "name"), Doc::field (params, "arguments"))
+        true => called (editor, key, Doc::text (Doc::field (params, "params"), "name"), Doc::field (Doc::field (params, "params"), "arguments"))
 
     toolReply (editor, key, params) = match Doc::text (params, "method")
         "tools/list" => { editor = editor, body = AgentMessages::listed (PromptTools::all ()) }
-        "tools/call" => toolCall (editor, key, Doc::field (params, "params"))
+        "tools/call" => toolCall (editor, "call:${ui::Pick::either (Doc::text (params, "toolCallId") == "", key, Doc::text (params, "toolCallId"))}", params)
         other => { editor = editor, body = AgentMessages::unknown other }
 
     answersKept = 64
@@ -191,6 +300,49 @@ module PromptDesk
                     reply = toolReply (editor, key, params)
                     out (remembered (reply.editor, key, reply.body), AgentMessages::answer (rpc, reply.body))
 
+    // Through the door a call does not say which of the agent's tool calls it is: it is the one now running.
+    running (editor, key) = match listGet (filterList (editor.promptBox.promptLines, isRunning)) 0
+        Success line => line.lineKey
+        Error _ => key
+
+    isRunning line = match line.lineKind
+        AgentCalled => line.lineState == "in_progress" || line.lineState == "pending"
+        _ => false
+
+    replying (editor, line) = relinked (editor, \link => link(linkToolReplies = listAppend link.linkToolReplies line))
+
+    knocked (editor, text) =
+        message = Doc::parse text
+        rpc = AgentMessages::idOf message
+        match rpc
+            "" => editor
+            _ =>
+                method = Doc::text (message, "method")
+                reply = match method
+                    "tools/call" => toolCall (editor, running (editor, "door:${editor.agentLink.linkTools.talkSerial}:${rpc}"), message)
+                    "tools/list" => { editor = editor, body = AgentMessages::listed (PromptTools::all ()) }
+                    "initialize" => { editor = editor, body = AgentMessages::welcomed (Doc::text (Doc::field (message, "params"), "protocolVersion")) }
+                    "ping" => { editor = editor, body = AgentMessages::pinged () }
+                    other => { editor = editor, body = AgentMessages::unknown other }
+                replying (reply.editor, AgentMessages::direct (rpc, reply.body))
+
+    // Hear what came through the door.
+    doorHeard editor =
+        news = ToolDoor::heard editor.agentLink
+        messaged (editor, AgentMessages::framed "${editor.agentLink.linkToolBuffer}${news.text}", \rest => news.link(linkToolBuffer = rest), knocked)
+
+    // Act on every whole message that has come, and keep the start of the next.
+    messaged (editor, parts, kept, each) = foldList (parts.whole, relinked (editor, \_ => kept parts.rest), each)
+
+    // Answer what was asked through the door, and wait for more.
+    doorAnswered editor =
+        link = editor.agentLink
+        match length link.linkToolReplies == 0
+            true => flushed (editor, [ToolDoor::listen link.linkTools])
+            false => match ToolDoor::answer link
+                Error why => Runtime::step (failed (editor, "Studio's tools could not answer: ${why}"))
+                Success next => flushed (relinked (editor, \_ => next), [ToolDoor::listen next.linkTools])
+
     // The agent's words arrive in pieces; pieces in a row are one line.
     spoke (editor, words) =
         lines = editor.promptBox.promptLines
@@ -205,10 +357,15 @@ module PromptDesk
         key = "call:${Doc::text (update, "toolCallId")}"
         title = Doc::text (update, "title")
         progress = Doc::text (update, "status")
-        before = ui::Lists::find (editor.promptBox.promptLines, \l => l.lineKey == key) ?: PromptLine(lineKind = AgentCalled, lineKey = key, lineText = "", lineState = "pending")
-        lined (editor, before(lineText = ui::Pick::either (title == "", before.lineText, title), lineState = ui::Pick::either (progress == "", before.lineState, progress)))
+        known = ui::Lists::find (editor.promptBox.promptLines, \l => l.lineKey == key) ?: PromptLine(lineKind = AgentCalled, lineKey = key, lineText = "", lineState = "pending")
+        // What an edit did is Studio's own account; the agent's title does not replace it.
+        lined (editor, reported (known, title, progress))
 
-    planLine (editor, index, entry) = lined (editor, PromptLine(lineKind = AgentPlanned, lineKey = "plan:${index}", lineText = Doc::text (entry, "content"), lineState = Doc::text (entry, "status")))
+    reported (known, title, progress) = match known.lineKind
+        EditMade => known
+        _ => known(lineText = ui::Pick::either (title == "", known.lineText, title), lineState = ui::Pick::either (progress == "", known.lineState, progress))
+
+    planLine (editor, index, entry) = lined (editor, PromptLine(lineKind = AgentPlanned, lineKey = "plan:${editor.agentLink.linkRpc}:${index}", lineText = Doc::text (entry, "content"), lineState = Doc::text (entry, "status")))
 
     planned (editor, update) =
         entries = Doc::items (Doc::field (update, "entries"))
@@ -241,7 +398,9 @@ module PromptDesk
 
     greeted (editor, result) = match Doc::number (result, "protocolVersion") == 1
         false => failed (editor, "This agent speaks another version of the protocol.")
-        true => asked (editor, AgentOpening, \id => AgentMessages::opening (id, DawSession::home editor))
+        true =>
+            able = Doc::field (result, "agentCapabilities")
+            sessioned (relinked (editor, \link => link(linkCarries = Doc::flag (Doc::field (able, "mcpCapabilities"), "acp"), linkEmbeds = Doc::flag (Doc::field (able, "promptCapabilities"), "embeddedContext"))))
 
     opened (editor, result) = match Doc::text (result, "sessionId")
         "" => failed (editor, "The agent opened no session.")
@@ -251,8 +410,8 @@ module PromptDesk
         rested = boxed (phased (editor, AgentReady), \box => box(promptAsks = []))
         match Doc::text (result, "stopReason")
             "end_turn" => rested
-            "cancelled" => lined (rested, PromptLine(lineKind = AgentSaid, lineKey = "end", lineText = "Stopped.", lineState = ""))
-            other => lined (rested, PromptLine(lineKind = AgentSaid, lineKey = "end", lineText = "The agent stopped early: ${other}.", lineState = "failed"))
+            "cancelled" => lined (rested, PromptLine(lineKind = AgentSaid, lineKey = "end:${editor.agentLink.linkRpc}", lineText = "Stopped.", lineState = ""))
+            other => lined (rested, PromptLine(lineKind = AgentSaid, lineKey = "end:${editor.agentLink.linkRpc}", lineText = "The agent stopped early: ${other}.", lineState = "failed"))
 
     moved (editor, result) = match editor.agentLink.linkPhase
         AgentGreeting => greeted (editor, result)
@@ -275,16 +434,15 @@ module PromptDesk
 
     received editor =
         news = AgentWire::heard editor.agentLink
-        parts = AgentMessages::framed "${editor.agentLink.linkBuffer}${news.text}"
-        foldList (parts.whole, relinked (editor, \_ => link (news.link, parts.rest)), heard)
-
-    link (after, rest) = after(linkBuffer = rest)
+        messaged (editor, AgentMessages::framed "${editor.agentLink.linkBuffer}${news.text}", \rest => news.link(linkBuffer = rest), heard)
 
     // A connection dropped on purpose has nothing more to say.
     live editor = match editor.agentLink.linkPhase
         AgentOff => false
         AgentFailed _ => false
         _ => true
+
+    hungUp editor = listAppend (AgentWire::hangUp editor.agentLink) (ToolDoor::shut editor.agentLink.linkTools)
 
     // The child ended: hear its last words, then say why it left.
     parted (editor, outcome) =
@@ -293,14 +451,20 @@ module PromptDesk
             Error why => failed (last, "The agent's connection closed. ${trim why}")
             Success _ => failed (last, "The agent hung up.")
 
-    carriedOn editor = match live editor
-        true => flushed (editor, [AgentWire::listen editor.agentLink])
-        false => Runtime::asking (editor, AgentWire::hangUp editor.agentLink)
+    carriedOn (editor, asks) = match live editor
+        true => flushed (editor, listAppend asks (AgentWire::listen editor.agentLink))
+        false => Runtime::asking (editor, hungUp editor)
 
     (** The host finished something for the agent's connection. *)
-    export completed (editor, ticket, outcome) = match live editor
+    export completed (editor, ticket, outcome) = setOff (heardBack (editor, ticket, outcome))
+
+    heardBack (editor, ticket, outcome) = match live editor
         false => Runtime::step editor
         true => match AgentWire::step (editor.agentLink, ticket)
-            "read" => carriedOn (received editor)
-            "line" => Runtime::asking (parted (editor, outcome), AgentWire::hangUp editor.agentLink)
-            _ => Runtime::step editor
+            "read" =>
+                next = received editor
+                carriedOn (next, ui::Pick::either (next.agentLink.linkTools.talkSerial == editor.agentLink.linkTools.talkSerial, [], doorAsks next))
+            "line" => Runtime::asking (parted (editor, outcome), hungUp editor)
+            _ => match ToolDoor::owns (editor.agentLink.linkTools, ticket)
+                true => doorAnswered (doorHeard editor)
+                false => Runtime::step editor

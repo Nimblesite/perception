@@ -1,0 +1,108 @@
+// [LIVE-NOTES-CARD] [LIVE-NOTES-RECORD] The AI notes module, used as a musician uses it: dragged from the library onto a
+// sound source, heard, turned, recorded and taken off, with the project on disk checked at every step.
+import uitest::Drive
+import uitest::Semantics
+
+aiNotes () = "Add AI notes"
+
+// The module lives in the track's own patch window, so every look and press goes to that window.
+accessOf d = sceneAccess (d, synth::PatchSurface)
+
+patchPointer (d, x, y, down) = sceneEvent (d, synth::PatchSurface, ui::Hosting::pointer, x, y, down, false)
+
+holdsLabel (d, label) = expect (Drive::offers (accessOf d, label), true)
+
+pointOf (d, label) = Semantics::spot (accessOf d, label, 0.5)
+
+playersOf d = match listGet (Drive::holding d).song.tracks 0
+    Success track => track.players
+    Error _ => []
+
+// The one module on the first track, or a blank one that fails every expectation.
+playerOf d = listGet (playersOf d) 0 ?: daw::NotePlayer(model = "", prompt = "", seed = 0, steps = 0, low = 0, high = 0, voices = 0, controls = [], enabled = false, target = -1)
+
+savedPlayers place =
+    song = (synth::DawSession::loaded (synth::EditorState::initial (), "${place}/knobs.json")).song
+    ui::Lists::flatten (mapList (song.tracks, \track => mapList (track.players, \p => "${p.model} ${p.target} ${p.enabled}")))
+
+// The library stays open after a drop that hit nothing.
+libraryOpen d = match Drive::offers (accessOf d, aiNotes ())
+    true => d
+    false => tapAccess (d, synth::PatchSurface, "Modules")
+
+// Pick the module up from the library, carry it to `x`, `y` and let go there.
+droppedAt (d, x, y) =
+    opened = libraryOpen d
+    from = pointOf (opened, aiNotes ())
+    held = patchPointer (opened, from.pointX, from.pointY, true)
+    carried = patchPointer (held, x, y, true)
+    expect ((Drive::holding carried).paletteDrag, synth::NoteCards::kind)
+    expect ([(Drive::holding carried).wireX, (Drive::holding carried).wireY], [x, y])
+    patchPointer (carried, x, y, false)
+
+sourceIn d = match synth::NoteCards::sources (Drive::holding d)
+    [] => -1
+    [first, ..._] => first.identity
+
+// A press and release of one of the card's own controls.
+cardTap (d, label) =
+    at = pointOf (d, label)
+    patchPointer (patchPointer (d, at.pointX, at.pointY, true), at.pointX, at.pointY, false)
+
+// What the card says while the conductor's files say `phase`.
+saidFor (place, d, phase, words) =
+    _state = writeFile "${place}/knobs/live/controls.notes.0.state" "{\"state\":\"${phase}\",\"fault\":\"\",\"ahead\":2,\"made\":5,\"late\":1,\"speed\":1.5}"
+    _clock = writeFile "${place}/knobs/live/controls.at" "24000\n"
+    framed = Drive::frame (d, 0.05)
+    holdsLabel (framed, "AI notes: ${words}")
+    framed
+
+playedJourney (place, dropped) =
+    started = Drive::press (dropped, "Play Song")
+    expect (startsWith (Drive::holding started).songTicket "daw-song:live:", true)
+    // An earlier play's plan is never heard again.
+    expect (readFile "${place}/knobs/live/controls.notes.0" ?: "none", "")
+    warming = saidFor (place, started, "warming", "Writing the first phrase…")
+    late = saidFor (place, warming, "holding", "Model is late: repeating the last phrase")
+    playing = saidFor (place, late, "playing", "Playing, 2 bars ahead")
+    heard = daw::NotePlan(version = 1, notes = [daw::PlannedNote(due = 0, frames = 24000, pitch = 60, velocity = 0.8, held = false), daw::PlannedNote(due = 48000, frames = 12000, pitch = 64, velocity = 0.6, held = false)], moves = [])
+    _heard = writeFile "${place}/knobs/live/controls.notes.0.heard" (daw::NotePlans::text heard)
+    recorded = cardTap (playing, "Record AI notes to the clip")
+    track = (Drive::holding recorded).song.tracks
+    // At 120 bpm a beat is 24,000 frames.
+    expect (ui::Lists::flatten (mapList (synth::Sequences::take (track, 1), \t => mapList (t.notes, \n => "${n.pitch} ${n.start} ${n.length}"))), ["60 0.0 1.0", "64 2.0 0.5"])
+    expect ((playerOf recorded).enabled, false)
+    holdsLabel (recorded, "AI notes: Off. The clip plays.")
+    recorded
+
+noteModuleJourney () =
+    place = madeRoom "note-module"
+    keys = keysTrack ()
+    song = timeline [keys(notes = [beatNote 0.02])]
+    succeeds (daw::Projects::saved (song, "${place}/knobs.json"), \_ =>
+        launched = editorLaunched ["--song", "${place}/knobs.json", "--renderer", "${place}/daw", "--vst-worker", "${place}/worker", "--note-player", "${place}/notes.sh"]
+        patch = regionViewed (studioTap (launched, "Track patch"), synth::PatchSurface, 1152.0, 728.0)
+        source = sourceIn patch
+        target = synth::EditorLayout::position (Drive::holding patch, source)
+        // Let go where there is no sound source, nothing changes and the message says what to do.
+        missed = droppedAt (patch, 4.0, 4.0)
+        expect (length (playersOf missed), 0)
+        expect (contains (Drive::holding missed).message "sound source", true)
+        dropped = droppedAt (missed, synth::CanvasView::screenX (Drive::holding missed, target.layoutX), synth::CanvasView::screenY (Drive::holding missed, target.layoutY))
+        expect ((playerOf dropped).target, source)
+        expect ((playerOf dropped).enabled, true)
+        expect ((Drive::holding dropped).selected, synth::NoteCards::identity)
+        expect (savedPlayers place, ["${(playerOf dropped).model} ${source} true"])
+        holdsLabel (dropped, "AI notes: Ready. Press Play.")
+        recorded = playedJourney (place, dropped)
+        on = cardTap (recorded, "Turn AI notes on")
+        expect ((playerOf on).enabled, true)
+        off = cardTap (on, "Turn AI notes off")
+        expect ((playerOf off).enabled, false)
+        asked = cardTap (off, "Prompt: ${(playerOf off).prompt}")
+        expect ((Drive::holding asked).promptBox.promptShown, true)
+        removed = cardTap (off, "Remove AI notes")
+        expect (savedPlayers place, [])
+        back = Drive::press (removed, "Undo")
+        expect (length (playersOf back), 1)
+        expect (savedPlayers place, ["${(playerOf dropped).model} ${source} false"]))

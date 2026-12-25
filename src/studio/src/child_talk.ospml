@@ -35,17 +35,26 @@ module ChildTalks
 
     run (ticket, script, arguments, patience) = Requests::ask (ticket, ui::Run(executable = "/bin/sh", arguments = listConcat ["-c", script] arguments, timeout = patience, outputLimit = 4096, plist = false, runSlice = ""))
 
-    // `$1` is the folder. Said words go in through a pipe, in order; the child's last status is the script's.
-    speaking = "d=$1; shift; umask 077; feed() { n=1; while :; do until [ -e \"$d/$n.ready\" ]; do sleep 0.05; done; cat \"$d/$n\"; rm -f \"$d/$n\" \"$d/$n.ready\"; n=$((n+1)); done; }; mkfifo \"$d/say\" || exit 1; feed > \"$d/say\" & f=$!; "
+    // `$1` is the folder. Said words go in through a pipe, in order; the child's last status is the script's. When whoever
+    // started the script is gone, however it went, the pipe closes: no microphone or connection outlives Studio.
+    feeding = "d=$1; shift; umask 077; feed() { n=1; while :; do until [ -e \"$d/$n.ready\" ]; do kill -0 $PPID 2>/dev/null || return; sleep 0.05; done; cat \"$d/$n\"; rm -f \"$d/$n\" \"$d/$n.ready\"; n=$((n+1)); done; }; "
+
+    (** The other way round: a process someone else starts, whose input Studio hears and whose output is what Studio says. *)
+    export bridge = "${feeding}feed & f=$!; cat >> \"$d/heard\"; kill $f"
+
+    speaking = "${feeding}mkfifo \"$d/say\" || exit 1; feed > \"$d/say\" & f=$!; "
 
     (** Start the child: `command` is shell text run with `arguments` as `$1`, `$2`… Its input is what is said. *)
     export start (talk, kind, command, arguments) = run (ticketOf (talk, kind, "line"), "${speaking}${command}; s=$?; kill $f; exit $s", listConcat ["perception", talk.talkFolder] arguments, 86400000)
 
     // Looks often at first and seldom once the child has been quiet for ten seconds.
-    waiting = "n=0; until [ \"$(wc -c < \"$1\")\" -gt \"$2\" ]; do n=$((n+1)); if [ $n -lt 200 ]; then sleep 0.05; else sleep 0.3; fi; done"
+    waiting = "n=0; until [ \"$(wc -c < \"$1\")\" -gt \"$2\" ]; do kill -0 $PPID 2>/dev/null || exit; n=$((n+1)); if [ $n -lt 200 ]; then sleep 0.05; else sleep 0.3; fi; done"
 
     (** Wait until the child has said more than was there. *)
     export listen (talk, kind) = run (ticketOf (talk, kind, "read"), waiting, ["perception", heardFile talk, "${talk.talkSize}"], 86400000)
+
+    (** Stop waiting for the child to speak. *)
+    export unheard (talk, kind) = Requests::ask (ticketOf (talk, kind, "stop"), ui::Cancel(cancelled = ticketOf (talk, kind, "read")))
 
     (** Stop the child and the wait for it. *)
     export stop (talk, kind) = mapList (["line", "read"], \step => Requests::ask (ticketOf (talk, kind, "stop"), ui::Cancel(cancelled = ticketOf (talk, kind, step))))

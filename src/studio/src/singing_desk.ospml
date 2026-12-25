@@ -1,0 +1,192 @@
+// [SINGING-DESK] The prompt box's singing target: what the words are sung with, and the one line being sung. The model runs as
+// its own process, so neither the window nor the audio device ever waits for it.
+namespace synth
+
+import ui::Doc
+import ui::Requests
+import ui::Runtime
+
+(** Chooses how a line is sung, hands it to the singing model and reads back the clip it made. *)
+module SingingDesk
+    (** What Studio was launched with: `--singer <program>`, else the adapter beside it. *)
+    export fitted arguments = SingingState(singModel = "own-voice", singVoice = daw::Singing::mine, singMelody = "", singProgram = ui::Lists::after (arguments, "--singer", ""), singTakes = [], singSerial = 0, singFile = "", singWords = "", singSong = "", singTempo = 0.0, singTempos = [], singPhase = SingingIdle)
+
+    changed (editor, change) = editor(singing = change editor.singing)
+
+    (** Whether a line is being sung. *)
+    export busy editor = match editor.singing.singPhase
+        SingingIdle => false
+        _ => true
+
+    (** Whether the prompt box sings its words instead of sending them to the agent. *)
+    export aimed editor = match editor.promptBox.promptAim.aimKind
+        SingingPrompt => true
+        _ => false
+
+    (** Sing with another model. *)
+    export modelled (editor, id) = changed (editor, \desk => desk(singModel = id))
+
+    (** Sing in another voice. *)
+    export voiced (editor, id) = changed (editor, \desk => desk(singVoice = id))
+
+    (** Sing another track's notes, or "" for a melody made up over the chords. *)
+    export tuned (editor, name) = changed (editor, \desk => desk(singMelody = name))
+
+    folderOf editor = "${DawSession::folder editor}/vocals"
+
+    // Every recording and vocal keeps its own file: an Undo brings back a song that still names the old one.
+    free (stem, n) = match fileSize "${stem}-${n}.wav"
+        Error _ => "${stem}-${n}.wav"
+        Success _ => free (stem, satAdd n 1)
+
+    (** [SINGING-TAKE] Where the microphone's next take is kept: beside the song, and only while the box is aimed at singing. *)
+    export takeFile editor = match aimed editor && editor.songPath != ""
+        false => ""
+        true =>
+            // Existing folders are fine; without them the listener says it cannot write.
+            _home = makeDir (DawSession::folder editor)
+            _made = makeDir (folderOf editor)
+            free ("${folderOf editor}/spoken", 1)
+
+    spoken doc =
+        words = Doc::items (Doc::field (doc, "words"))
+        first = listGet words 0 ?: JsonNull
+        last = listGet words (satSub (length words) 1) ?: JsonNull
+        SungTake(takeFile = Doc::text (doc, "wav"), takeWords = Doc::text (doc, "text"), takeFrom = Doc::real (Doc::field (first, "start")), takeUntil = Doc::real (Doc::field (last, "end")))
+
+    (** Keep what the listener just heard; nothing is kept when no take was asked for. *)
+    export heard (editor, doc) = match Doc::text (doc, "wav")
+        "" => editor
+        _ => changed (editor, \desk => desk(singTakes = listAppend desk.singTakes (spoken doc)))
+
+    said (takes: List<SungTake>) = join (mapList (takes, \take => take.takeWords)) " "
+
+    // Correcting a word the recogniser misheard keeps the recording; other words are not in it.
+    fits (takes: List<SungTake>, line) = length takes > 0 && length (daw::Singing::wordsOf (said takes)) == length (daw::Singing::wordsOf line)
+
+    // Words spoken in one go are one stretch of one file; the last file is the one still wanted.
+    stretch (takes: List<SungTake>, line) =
+        file = (listGet takes (satSub (length takes) 1) ?: SungTake(takeFile = "", takeWords = "", takeFrom = 0.0, takeUntil = 0.0)).takeFile
+        same = filterList (takes, \take => take.takeFile == file)
+        from = foldList (same, 1000000.0, \(least, take) => min least take.takeFrom)
+        until = foldList (same, 0.0, \(most, take) => max most take.takeUntil)
+        [Doc::str ("event", "voice"), Doc::str ("recording", file), Doc::str ("words", line), Doc::dec ("from", from), Doc::dec ("until", until)]
+
+    // Whoever spoke sings, when the line was spoken; a typed line needs a stock voice.
+    voice (desk, line) = match desk.singVoice == daw::Singing::mine
+        false => { event = [Doc::str ("event", "voice"), Doc::str ("id", desk.singVoice)], name = desk.singVoice }
+        true => match fits (desk.singTakes, line)
+            true => { event = stretch (desk.singTakes, line), name = desk.singVoice }
+            false => { event = [Doc::str ("event", "voice"), Doc::str ("id", daw::Singing::stock)], name = daw::Singing::stock }
+
+    named (offered, id) = match daw::Singing::chosen (offered, id, "choice")
+        Error _ => id
+        Success o => o.name
+
+    (** Who will sing the words in the box: a typed line cannot be sung in the user's own voice. *)
+    export singer (editor, line) = named (daw::Singing::voices, (voice (editor.singing, line)).name)
+
+    typed (editor, line) = editor.singing.singVoice == daw::Singing::mine && !(fits (editor.singing.singTakes, line))
+
+    (** What is about to be sung, and by whom, in words. *)
+    export under (editor, line) =
+        tune = ui::Pick::either (editor.singing.singMelody == "", "a melody made up over the chords", "${editor.singing.singMelody}'s notes")
+        reason = ui::Pick::either (typed (editor, line), " Speak the line to hear it in your own voice.", "")
+        "${singer (editor, line)} is singing it on ${tune}, with ${named (daw::Singing::models, editor.singing.singModel)}…${reason}"
+
+    event fields = Doc::write (JsonObject fields)
+
+    asContext (n: daw::Note) = daw::ContextNote(pitch = n.pitch, velocity = n.velocity, start = n.start, length = n.length)
+
+    // The adapter's whole order: the song around the line, its melody, the words and who sings.
+    script (editor, line) =
+        desk = editor.singing
+        use notes <- Outcomes::carried (daw::Singing::melody (editor.song, line, desk.singMelody, DawSession::rangeStart editor))
+        use context <- Outcomes::carried (daw::TrackContexts::of (editor.song, 0))
+        use told <- Outcomes::carried (daw::TrackContexts::event (context(notes = mapList (notes, asContext))))
+        Success(value = "${told}\n${event [Doc::str ("event", "lyrics"), Doc::str ("text", line)]}\n${event ((voice (desk, line)).event)}\n${event [Doc::str ("event", "prompt"), Doc::str ("text", ""), Doc::num ("seed", 1)]}\n")
+
+    ready (editor, line) = match busy editor
+        true => Error(message = "A line is still being sung. Wait for it, or stop it first.")
+        false => match editor.songPath == ""
+            true => Error(message = "Open a song first; the vocal is sung in its key, tempo and meter.")
+            false => match trim line
+                "" => Error(message = "Say what to sing.")
+                words => Success(value = words)
+
+    (** Take a line to sing; the model is started by the next `launched`. *)
+    export begun (editor, line) =
+        use words <- Outcomes::carried (ready (editor, line))
+        use _ <- Outcomes::carried (daw::Singing::chosen (daw::Singing::models, editor.singing.singModel, "singing model"))
+        use _ <- Outcomes::carried (daw::Singing::chosen (daw::Singing::voices, editor.singing.singVoice, "singing voice"))
+        use lines <- Outcomes::carried (script (editor, words))
+        Success(value = changed (editor, \desk => desk(singWords = words, singTakes = [], singSong = editor.songPath, singTempo = editor.song.tempo, singTempos = editor.song.tempos, singSerial = satAdd desk.singSerial 1, singPhase = SingingAsked(askedScript = lines))))
+
+    ticketOf desk = "singing:${desk.singSerial}"
+
+    // Ten minutes is far past the slowest line measured on a machine with no graphics card.
+    patience = 600000
+
+    clipSlice = "studio-vocal-clip"
+
+    program desk = match desk.singProgram
+        "" => signalflow::Repository::path "src/toolchain/models/singing/sing.sh"
+        path => path
+
+    run (desk, order, out) = Requests::ask (ticketOf desk, ui::Run(executable = "/bin/sh", arguments = [program desk, desk.singModel, order, out], timeout = patience, outputLimit = 65536, plist = false, runSlice = clipSlice))
+
+    rested editor = changed (editor, \desk => desk(singPhase = SingingIdle))
+
+    started (editor, order) =
+        _home = makeDir (DawSession::folder editor)
+        _made = makeDir (folderOf editor)
+        out = free ("${folderOf editor}/sung", 1)
+        file = "${folderOf editor}/order.jsonl"
+        match writeFile file order
+            Error why => { editor = rested editor, requests = [], fault = "Could not write ${file}: ${why}" }
+            Success _ =>
+                next = changed (editor, \desk => desk(singFile = out, singPhase = SingingNow))
+                { editor = next, requests = [run (next.singing, file, out)], fault = "" }
+
+    (** Start the model for a line that `begun` took: the editor, what to ask the host, and why it could not. *)
+    export launched editor = match editor.singing.singPhase
+        SingingAsked order => started (editor, order)
+        _ => { editor = editor, requests = [], fault = "" }
+
+    (** Forget the line being sung and end its process. *)
+    export stopped editor = match editor.singing.singPhase
+        SingingNow => Runtime::asking (rested editor, [Requests::ask ("singing-stop", ui::Cancel(cancelled = ticketOf editor.singing))])
+        _ => Runtime::step (rested editor)
+
+    (** Whether a finished ticket belongs to a line being sung, now or before. *)
+    export owns ticket = startsWith ticket "singing"
+
+    (** Whether it is the line still wanted. *)
+    export awaited (editor, ticket) = ticket == ticketOf editor.singing && busy editor
+
+    // The runtimes talk before the clip is ready; its line is the last.
+    lastLine text = foldList (split text "\n" ?: [], "", \(last, line) => ui::Pick::either (trim line == "", last, line))
+
+    current (editor, desk) = match editor.songPath == desk.singSong
+        false => Error(message = "Another song was opened while this line was being sung. It is kept as ${desk.singFile}.")
+        true => match editor.song.tempo == desk.singTempo && structuralEquals (editor.song.tempos, desk.singTempos)
+            false => Error(message = "The tempo changed while this line was being sung. Sing it again.")
+            true => Success(value = desk.singFile)
+
+    placing (file, clip) = match Doc::text (clip, "event") == "clip" && Doc::real (Doc::field (clip, "seconds")) > 0.0
+        false => Error(message = "The singing model did not say where its clip starts.")
+        true => Success(value = { file = file, beat = Doc::real (Doc::field (clip, "start")), seconds = Doc::real (Doc::field (clip, "seconds")) })
+
+    (** The song edit a finished line asks for, or why it asks for none. *)
+    export finished (editor, outcome) =
+        use _ <- Outcomes::carried (ProcessResults::checked outcome)
+        use file <- Outcomes::carried (current (editor, editor.singing))
+        use receipt <- Outcomes::carried outcome
+        use clip <- Outcomes::carried (placing (file, Doc::parse (lastLine (ProcessResults::printed (receipt, clipSlice)))))
+        // The model counts beats at the song's first tempo.
+        beat = daw::TempoMap::songBeat (editor.song, clip.beat)
+        closes = daw::TempoMap::songBeat (editor.song, clip.beat + floatDiv (clip.seconds * editor.song.tempo, 60.0))
+        Success(value = daw::PlaceVocal(editAsset = clip.file, editBeat = beat, editBeats = closes - beat))
+
+    (** The editor once its line is over. *)
+    export done editor = rested editor

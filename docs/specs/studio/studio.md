@@ -374,6 +374,7 @@ flowchart LR
 - Every beat reaches its frame through one map (`daw::TempoMap`): note starts and ends, the song's length, Play from any bar, the playhead, a note module's bars and an AI instrument's control moves. The frames are those the AI instrument's own clock gives (`events.frame` in `src/toolchain/models/events.py`).
 - A note held across a change keeps sounding and ends on its written beat.
 - A synced LFO keeps the tempo its note started at; an LFO that runs through the song starts each note at the song's place.
+- A sung line lands on the beat it starts at and lasts its own seconds, whatever the tempo around it. AI notes kept with **Record** are written on the beats they sounded on.
 - A recorded take is audio, so it does not follow a change made after it was recorded.
 - **BPM** in the header shows the tempo at the start marker, or the one sounding. Its dialog says which bar the tempo stands from: bar 1 sets the song's own tempo, `11` or `11.3` a change on that bar or beat, and **Remove tempo change** takes one away. Each change flies a flag over the ruler; pressing it opens the change.
 - A prompt uses `set_tempo_at` and `clear_tempo_at`.

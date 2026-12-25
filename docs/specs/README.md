@@ -15,9 +15,12 @@ What Perception is, who it is for and how it is described come from the [Percept
 ## Perception Studio
 
 - [Perception Studio](studio/studio.md) [DAW]. Read [what track, patch, channel and bus mean](studio/studio.md#-critical-a-track-is-not-a-channel-daw-terms-) first [DAW-TERMS]
+- [AI notes: a note model that plays a sound source live](studio/live-notes.md) [LIVE-NOTES]
 - [Patch editor and instrument builder](studio/patch-editor.md) [STUDIO-ROUTING-EDITOR] [STUDIO-INSTRUMENT]
 - [Perception Modular: one patch as a VST3 plug-in](studio/vst3-instrument.md) [STUDIO-VST]
 - [How Studio uses the synth package](studio/package.md) [PERCEPTION-SYNTH]
+- [Prompting: the prompt box, voice and any ACP agent](studio/prompting.md) [PROMPT-BOX] [PROMPT-TOOLS] [PROMPT-VOICE] [PROMPT-AGENT-ACP]
+- [Singing: say a line, hear it sung](studio/singing.md) [SINGING-DESK] [SINGING-MELODY] [SINGING-MODELS] [SINGING-ADAPTER]
 - [FerroUI host contract](studio/ferroui-host.md) [DAW-HOST-FERROUI] [DAW-HOST-FERROUI-CONTRACT]
 
 ## Perception device

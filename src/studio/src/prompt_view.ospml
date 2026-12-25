@@ -19,7 +19,7 @@ module PromptView
     (** What makes the box redraw. *)
     export stamp editor =
         box = editor.promptBox
-        "${box.promptShown} ${PromptTargets::named box.promptAim} ${box.promptWords} ${join (mapList (box.promptLines, lineStamp)) "|"} ${join (mapList (box.promptAsks, \ask => ask.askRpc)) ","} ${phaseWords editor} ${voiceStamp editor} ${editor.voiceEar.earHandsFree}"
+        "${box.promptShown} ${PromptTargets::named box.promptAim} ${box.promptWords} ${join (mapList (box.promptLines, lineStamp)) "|"} ${join (mapList (box.promptAsks, \ask => ask.askRpc)) ","} ${phaseWords editor} ${voiceStamp editor} ${editor.voiceEar.earHandsFree} ${PromptDesk::conversing editor} ${box.promptEarlier} ${box.promptSetup} ${editor.agentLink.linkAddress} ${editor.agentLink.linkTokenFile} ${editor.agentLink.linkHeader} ${editor.singing.singModel} ${editor.singing.singVoice} ${editor.singing.singMelody} ${SingingDesk::busy editor} ${editor.playStart}"
 
     // The window the box floats in: the song's own, not a patch's separate one.
     here editor = !(editor.page == PatchPage && EditorView::windowed editor)
@@ -43,24 +43,63 @@ module PromptView
 
     askNode ask = Ui::column [Ui::styled (ask.askTitle, ui::Body, ui::Caution), Ui::row (mapList (ask.askOptions, \o => Ui::action (o.optionName, "", ui::Pick::either (startsWith o.optionKind "allow", ui::Prominent, ui::Plain), true, AnswerPrompt(answeredRpc = ask.askRpc, chosenOption = o.optionId))))]
 
-    linesShown = 8
+    // A single prompt shows its own few lines; a conversation has room for more.
+    linesShown editor = ui::Pick::either (PromptDesk::conversing editor, 12, 8)
 
-    recent lines = ui::Lists::slice (lines, max (satSub (length lines) linesShown) 0, length lines)
+    turns editor =
+        lines = editor.promptBox.promptLines
+        hidden = max (satSub (length lines) (linesShown editor)) 0
+        recent = mapList (ui::Lists::slice (lines, hidden, length lines), lineNode)
+        match hidden > 0 && PromptDesk::conversing editor
+            false => recent
+            true => match editor.promptBox.promptEarlier
+                true => [Ui::action ("Show latest", "", ui::Plain, true, ShowEarlier), Ui::framed (history (), Ui::spaced (10, mapList (lines, lineNode)))]
+                false => listConcat [Ui::action ("Show earlier", "", ui::Plain, true, ShowEarlier)] recent
+
+    history () =
+        room = ui::Frames::inset (0, 8, 0, 0)
+        room(frameHeight = 380, frameScrollY = true)
+
+    // [SINGING-DESK] One box, three things its words can be: a prompt, a turn with an agent, or a line to sing.
+    modes editor =
+        sings = SingingDesk::aimed editor
+        talk = PromptDesk::conversing editor
+        offered = \(name, chosen, action) => Ui::action (name, "", ui::Pick::either (chosen, ui::Prominent, ui::Plain), !(PromptDesk::busy editor), action)
+        [offered ("Prompt", !talk && !sings, ChooseMode(mode = OnePrompt)), offered ("Agent", talk && !sings, ChooseMode(mode = Conversation)), offered ("Sing", sings, ShowPrompt(aim = PromptTargets::singing))]
+
+    // Any ACP agent is an address; a key, when it wants one, stays in a file of the user's.
+    setup editor = match editor.promptBox.promptSetup
+        false => []
+        true => [Ui::field ("Agent address", editor.agentLink.linkAddress, "ws://127.0.0.1:3284/acp", AgentAddress), Ui::field ("Key file, if the agent wants a key", editor.agentLink.linkTokenFile, "/path/to/a/file/holding/the/key", AgentKeyFile), Ui::field ("Header the key goes in, if it names one", editor.agentLink.linkHeader, "X-Secret-Key:", AgentKeyHeader), Ui::row [level (Ui::styled ("Your words and the open song go to this agent.", ui::Caption, ui::Secondary)), ui::Spacer, Ui::button ("Save agent", "", SaveAgent)]]
+
+    choices offered = mapList (offered, \o => Ui::choice (o.id, o.name))
+
+    melodies editor = listConcat [Ui::choice ("", "Made up over the chords")] (mapList (filterList (editor.song.tracks, \track => length track.notes > 0), \track => Ui::choice (track.name, track.name)))
+
+    // Who sings, on what, and with which model.
+    singingChoices editor = match SingingDesk::aimed editor
+        false => []
+        true => [Ui::row [Ui::picker ("Voice", choices daw::Singing::voices, editor.singing.singVoice, SingAs), Ui::picker ("Melody", melodies editor, editor.singing.singMelody, SingTo), Ui::picker ("Model", choices daw::Singing::models, editor.singing.singModel, SingWith)]]
+
+    // Singing starts at the song's start marker, so that is what its line says.
+    aimWords editor = match SingingDesk::aimed editor
+        true => "From bar ${satAdd editor.playStart 1}"
+        false => PromptTargets::named editor.promptBox.promptAim
 
     header editor =
         landed = editor.promptBox.promptMark >= 0 && editor.promptBox.promptMark == editor.revision
-        Ui::row (ui::Lists::flatten [[Ui::styled (PromptTargets::named editor.promptBox.promptAim, ui::Headline, ui::Accent), ui::Spacer], ui::Pick::either (landed, [Ui::button ("Undo", "", Undo)], []), [Ui::button ("Close", "", ClosePrompt)]])
+        Ui::row (ui::Lists::flatten [modes editor, [level (Ui::styled (aimWords editor, ui::Callout, ui::Accent)), ui::Spacer], ui::Pick::either (landed, [Ui::button ("Undo", "", Undo)], []), [Ui::button ("Connection", "settings", ShowAgent), Ui::button ("Close", "", ClosePrompt)]])
 
     sending editor = match PromptDesk::busy editor
         true => Ui::action ("Stop", "", ui::Destructive, true, StopPrompt)
-        false => Ui::action ("Send", "", ui::Prominent, trim editor.promptBox.promptWords != "", SendPrompt)
+        false => Ui::action (ui::Pick::either (SingingDesk::aimed editor, "Sing it", "Send"), "", ui::Prominent, trim editor.promptBox.promptWords != "", SendPrompt)
 
     // [PROMPT-VOICE] The button says what a press does; its colour says whether the microphone is open.
     talking editor = match editor.voiceEar.earPhase
         EarHearing => Ui::action ("Done talking", "", ui::Destructive, true, Talk)
         EarStarting => Ui::action ("Cancel", "", ui::Plain, true, Talk)
         EarFinishing => Ui::action ("Talk", "", ui::Plain, false, Talk)
-        _ => Ui::action ("Talk", "", ui::Plain, true, Talk)
+        _ => Ui::action ("Talk", "", ui::Prominent, true, Talk)
 
     handsFree editor = Ui::action (ui::Pick::either (editor.voiceEar.earHandsFree, "Hands-free on", "Hands-free"), "", ui::Pick::either (editor.voiceEar.earHandsFree, ui::Prominent, ui::Plain), true, HandsFree)
 
@@ -79,13 +118,23 @@ module PromptView
         EarFinishing => "finishing"
         EarFailed why => why
 
+    // The key to hold is named where people look.
+    placeholder editor =
+        wanted = ui::Pick::either (SingingDesk::aimed editor, "say the words to sing", "say what you want to hear")
+        match editor.voiceEar.earProgram == ""
+            true => ui::Pick::either (SingingDesk::aimed editor, "Type the words to sing", "Say what you want to hear")
+            false => "Type, or hold V and ${wanted}"
+
+    // Words beside buttons, level with what the buttons say.
+    level node = Ui::framed (ui::Frames::inset (7, 0, 0, 0), node)
+
     // The words take the whole width; what acts on them sits below, at the right.
-    entry editor = [Ui::field ("Prompt", editor.promptBox.promptWords, "Say what you want to hear", PromptText), Ui::row [talking editor, handsFree editor, status editor, ui::Spacer, sending editor]]
+    entry editor = [Ui::field (ui::Pick::either (SingingDesk::aimed editor, "Words to sing", "Your prompt"), editor.promptBox.promptWords, placeholder editor, PromptText), Ui::row [level (status editor), ui::Spacer, handsFree editor, talking editor, sending editor]]
 
     card editor =
         style = ui::Frames::inset (14, 18, 16, 18)
         box = editor.promptBox
-        body = ui::Lists::flatten [[header editor], mapList (recent box.promptLines, lineNode), mapList (box.promptAsks, askNode), entry editor]
+        body = ui::Lists::flatten [[header editor], setup editor, ui::Pick::either (box.promptSetup, [], turns editor), mapList (box.promptAsks, askNode), ui::Pick::either (box.promptSetup, [], singingChoices editor), entry editor]
         Ui::framed (style(frameWidth = 720, frameFill = "prompt", frameLine = "promptLine", frameRadius = 14, frameShadow = "floating", frameGap = 10), Ui::spaced (10, body))
 
     floating (bottom, box) =

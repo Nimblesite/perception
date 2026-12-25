@@ -85,12 +85,13 @@ module DawSession
 
     // Implements [DAW-TRANSPORT-LIVE]. One folder beside the song holds the snapshot being played, the
     // device's last receipt and the renderer's refusal, if any.
-    live editor = "${folder editor}/live"
+    export live editor = "${folder editor}/live"
 
     // Implements [DAW-RENDER]. The whole song renders into its own folder.
     whole editor = "${folder editor}/song"
 
-    snapshot place = "${place}/project.json"
+    (** The song as `place` plays it. *)
+    export snapshot place = "${place}/project.json"
 
     receipt place = "${place}/played.json"
 
@@ -208,15 +209,16 @@ module DawSession
 
     streaming editor =
         place = live editor
+        _notes = NoteDesk::cleared editor
         ticket = "${liveTicket}${place}"
         _cleared = writeFile (fault place) ""
         _levels = writeFile (levels place) ""
         _loop = daw::Loops::opened (controls editor, editor.looping)
-        Runtime::asking (editor(meters = daw::Meters::rewound editor.meters, songTicket = ticket, playBeat = rangeStart editor, playClock = 0.0, message = "${ui::Pick::either (editor.looping, "Looping", "Playing")} ${span editor} of ${editor.song.title}."), [Requests::ask (ticket, ui::Run(executable = "/bin/sh", arguments = ["-c", pipeline, editor.workerPath, editor.renderer, snapshot place, place, "${rangeStart editor}", "${rangeEnd editor - rangeStart editor}", ui::Pick::either (editor.looping, "loop", "live")], timeout = 7200000, outputLimit = 4096, plist = false, runSlice = "")), clock true])
+        Runtime::asking (editor(meters = daw::Meters::rewound editor.meters, songTicket = ticket, noteLive = NoteCards::idle, playBeat = rangeStart editor, playClock = 0.0, message = "${ui::Pick::either (editor.looping, "Looping", "Playing")} ${span editor} of ${editor.song.title}."), listConcat (NoteDesk::runs editor) [Requests::ask (ticket, ui::Run(executable = "/bin/sh", arguments = ["-c", pipeline, editor.workerPath, editor.renderer, snapshot place, place, "${rangeStart editor}", "${rangeEnd editor - rangeStart editor}", ui::Pick::either (editor.looping, "loop", "live")], timeout = 7200000, outputLimit = 4096, plist = false, runSlice = "")), clock true])
 
     rendering editor =
         ticket = "${renderTicket}${whole editor}"
-        Runtime::asking (editor(songTicket = ticket, message = "Rendering all of ${editor.song.title}."), [Requests::ask (ticket, ui::Run(executable = editor.renderer, arguments = [snapshot (whole editor), whole editor], timeout = 7200000, outputLimit = 65536, plist = false, runSlice = renderLog))])
+        Runtime::asking (editor(songTicket = ticket, message = "Rendering all of ${editor.song.title}.${NoteDesk::unrecorded editor}"), [Requests::ask (ticket, ui::Run(executable = editor.renderer, arguments = [snapshot (whole editor), whole editor], timeout = 7200000, outputLimit = 65536, plist = false, runSlice = renderLog))])
 
     (** What is sounding: "Rendering…" (Render song), "Playing" (the song, live) or "Stopped". The header never says Stopped while anything plays. *)
     export phase editor = match startsWith editor.songTicket renderTicket
@@ -228,14 +230,12 @@ module DawSession
     controls editor = "${live editor}/controls"
 
     // The beat sounding `seconds` into the play, as its renderer loops: a loop wraps to the start marker, the last pass stops at the end.
-    steady (song: daw::Arrangement, beat) = daw::TempoMap::steady (song.tempo, song.tempos, beat)
-
     // [DAW-TEMPO-CHANGES] The renderer's clock is steady, so its beat is found in steady beats and read back as written.
     sounding (editor, seconds) =
         song = editor.song
-        first = steady (song, rangeStart editor)
-        beat = TimelineGeometry::fatedBeat (readFile (daw::Loops::fate (controls editor)) ?: "", editor.looping, first, steady (song, rangeEnd editor) - first, seconds, song.tempo, toFloat song.sampleRate)
-        daw::TempoMap::written (song.tempo, song.tempos, beat)
+        first = daw::TempoMap::clockBeat (song, rangeStart editor)
+        beat = TimelineGeometry::fatedBeat (readFile (daw::Loops::fate (controls editor)) ?: "", editor.looping, first, daw::TempoMap::clockBeat (song, rangeEnd editor) - first, seconds, song.tempo, toFloat song.sampleRate)
+        daw::TempoMap::songBeat (song, beat)
 
     // The device's last receipt moves the clock; before the device runs, nothing has sounded.
     heard (editor, elapsed, doc) = match ui::Doc::flag (doc, "running")
@@ -248,7 +248,7 @@ module DawSession
         to the beat the device has sounded, the lanes keep it in view, and the meters show the renderer's levels. *)
     export framed (editor, elapsed) = match startsWith editor.songTicket liveTicket
         false => Runtime::step editor
-        true => Runtime::step (metered (heard (editor, elapsed, ui::Doc::parse (readFile (receipt (live editor)) ?: ""))))
+        true => Runtime::step (NoteDesk::refreshed (NoteDesk::received (metered (heard (editor, elapsed, ui::Doc::parse (readFile (receipt (live editor)) ?: ""))))))
 
     (** [DAW-TRANSPORT-LOOP] Turn Loop on or off. A song that is playing takes it at once: its renderer repeats
         the range from then on, or lets the pass in flight run past the end marker and ring out. *)
@@ -292,10 +292,7 @@ module DawSession
     reported outcome = match outcome
         Error why => why
         Success text =>
-            inline = trim (ui::Doc::text (ui::Doc::parse text, "stdout"))
-            report = match inline == ""
-                true => trim (perform ui::Slices.fetch renderLog)
-                false => inline
+            report = ProcessResults::printed (text, renderLog)
             match report == ""
                 true => "The renderer produced no audio."
                 false => foldList (lines report, report, \(_, line) => line)
@@ -315,7 +312,7 @@ module DawSession
     (** Stop the render or the playback in flight; the playhead returns to the start marker. *)
     export stop editor = match editor.songTicket == ""
         true => Runtime::step editor
-        false => Runtime::asking (editor(songTicket = "", playBeat = -1.0, playClock = 0.0, message = "Stopped."), [Requests::ask ("daw-song:stop", ui::Cancel(cancelled = editor.songTicket)), clock false])
+        false => Runtime::asking (editor(songTicket = "", playBeat = -1.0, playClock = 0.0, message = "Stopped."), listConcat [Requests::ask ("daw-song:stop", ui::Cancel(cancelled = editor.songTicket)), clock false] (NoteDesk::stops editor))
 
     (** Ask for a song project to open. *)
     export choose editor = Runtime::asking (editor, [Requests::ask ("daw-open", ui::ChooseFile(types = ["json"], chosenLimit = 0, chosenSlice = ""))])
@@ -435,14 +432,20 @@ module DawSession
             false => publish (before, after, Success(value = after.song))
 
     publish (before, after, result) = match result
-        Error why => before(message = why)
+        Error why => unheard (before, after, why)
         Success song => publishSong (before, after, song)
+
+    // [PROMPT-EDITS-LIVE] The player did not take the edit. A drag goes back; a prompt's edit is already saved, so it stays and the
+    // next Play has it. Either way the talk with the agent and the microphone goes on: it is never part of what goes back.
+    unheard (before, after, why) = match before.promptBox.promptMark == after.promptBox.promptMark
+        true => before(message = why, promptBox = after.promptBox, agentLink = after.agentLink, voiceEar = after.voiceEar)
+        false => after(message = "Saved. What is playing keeps its sound until the next Play. ${why}")
 
     publishSong (before, after, song) =
         handle static Signal<daw::Arrangement>
             read => song
         match daw::LiveControls::publish (controls after, focus after)
-            Error why => before(message = "Live controls: ${why}")
+            Error why => unheard (before, after, "Live controls: ${why}")
             Success _ => after
 
     // Undo from Patch may target a lane that was edited before it had ever been opened as a patch.

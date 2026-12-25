@@ -7,12 +7,12 @@ voice and accent. The time goes on finding the sounds, not on singing them.
 from __future__ import annotations
 
 import numpy as np
-
 import score
 import voices
 
 RATE = 24000
 HOP = 0.005
+GLIDE = 0.05  # a vowel moves away from the sound before it, and towards the one after, at the pace of speech
 Piece = tuple[float, float, float, float, bool]
 
 
@@ -36,6 +36,16 @@ def held(pitch: np.ndarray, rises: float, falls: float) -> tuple[float, float]:
     )
 
 
+def fill(opens: float, closes: float, rises: float, falls: float) -> list[Piece]:
+    """The vowel's middle fills the note, so the mouth's movements at its ends are never drawn out."""
+    move = min(GLIDE, (falls - rises) / 4, (closes - opens) / 4)
+    return [
+        (opens, opens + move, rises, rises + move, True),
+        (opens + move, closes - move, rises + move, falls - move, True),
+        (closes - move, closes, falls - move, falls, True),
+    ]
+
+
 def warp(
     sung: list[score.Sung], spoken: list[tuple[float, float, float, float]]
 ) -> list[Piece]:
@@ -48,7 +58,7 @@ def warp(
         closes = max(ends - (last - falls), beat + 0.5 * (ends - beat))
         pieces += [
             (opens, beat, rises - (beat - opens), rises, False),
-            (beat, closes, rises, falls, True),
+            *fill(beat, closes, rises, falls),
             (closes, ends, max(falls, last - (ends - closes)), last, False),
         ]
         floor = ends

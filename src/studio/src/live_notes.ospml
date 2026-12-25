@@ -22,7 +22,7 @@ module LiveNotes
     whole value = floatToInt value ?: 0
 
     (** The clock of a play from beat `from` for `beats` beats of `song`. *)
-    export clock (song, from, beats) = NoteClock(from = from, beats = beats, bar = floatDiv (4.0 * toFloat song.meterTop, toFloat song.meterBottom), tempo = song.tempo, tempos = song.tempos)
+    export clock (song, from, beats) = NoteClock(from = from, beats = beats, bar = ArrangeMath::beatsPerBar song, tempo = song.tempo, tempos = song.tempos)
 
     firstBar clock = whole (floor (floatDiv (clock.from, clock.bar) + hair))
 
@@ -60,7 +60,7 @@ module LiveNotes
     export songFrame (clock, songBar) = framesFrom (clock, 0.0, toFloat songBar * clock.bar)
 
     (** No phrase yet. *)
-    export fresh = Conducted(phrases = [], next = 0, made = 0, late = 0, took = 0)
+    export fresh = Conducted(phrases = [], next = 0, made = 0, late = 0, took = 0, last = 0)
 
     (** The slot to write next: the first one with no phrase that the model can still reach, going by its last bar. *)
     export wanted (clock, held, now) = max held.next (open (clock, satAdd now held.took))
@@ -72,11 +72,15 @@ module LiveNotes
             Success last => listConcat [last] (filterList (phrases, \p => p.slot >= before))
             Error _ => phrases
 
+    (** What the next bar should be expected to take: the quicker of the last two, so the bar that also read the prompt, or
+        one hiccup, never makes the model skip bars it could have written. *)
+    export paced (held, took) = held(took = ui::Pick::either (held.last == 0, 0, min held.last took), last = took)
+
     (** A phrase written for slot `aim`, placed no earlier than the first slot still open at `now`. *)
     export placed (clock, held, aim, now, took, notes, moves) =
         index = max (max aim held.next) (open (clock, now))
         lateBars = satSub index aim
-        Conducted(phrases = listAppend (kept (held.phrases, open (clock, now))) (Phrase(slot = index, notes = notes, moves = moves)), next = satAdd index 1, made = satAdd held.made 1, late = satAdd held.late (min 1 lateBars), took = took)
+        Conducted(phrases = listAppend (kept (held.phrases, open (clock, now))) (Phrase(slot = index, notes = notes, moves = moves)), next = satAdd index 1, made = satAdd held.made 1, late = satAdd held.late (min 1 lateBars), took = (paced (held, took)).took, last = took)
 
     (** Steered: phrases in slots the model can still rewrite are forgotten, the ones before them play. *)
     export steered (clock, held, now) =
@@ -129,6 +133,19 @@ module LiveNotes
         beat = floatDiv (toFloat rate * 60.0, tempo)
         Note(pitch = note.pitch, start = floatDiv (toFloat (satSub note.due passStart), beat), length = floatDiv (toFloat note.frames, beat), velocity = note.velocity)
 
+    // A played note where it falls in the song, whichever pass of the loop it was heard in.
+    landed (clock, note) =
+        pass = intDiv note.due (span clock)
+        held = noted (clock.tempo, satMul pass (span clock), note)
+        opens = TempoMap::steady (clock.tempo, clock.tempos, clock.from) + held.start
+        start = TempoMap::written (clock.tempo, clock.tempos, opens)
+        held(start = start, length = TempoMap::written (clock.tempo, clock.tempos, opens + held.length) - start)
+
+    (** [LIVE-NOTES-RECORD] The notes of the last pass that played any, as the clip would hold them. *)
+    export taken (clock, heard) =
+        last = foldList (heard, 0, \(pass, note) => max pass (intDiv note.due (span clock)))
+        mapList (filterList (heard, \note => intDiv note.due (span clock) == last), \note => landed (clock, note))
+
 (** The plan as text: its version on the first line, then a line for each note and move. Studio's conductor writes it
     beside the live controls and the renderer reads it between blocks. *)
 module NotePlans
@@ -137,6 +154,9 @@ module NotePlans
 
     (** Where the renderer says how far it has played, counted across every pass. *)
     export clockFile controls = "${controls}.at"
+
+    (** What the clock says once the play has ended. *)
+    export over = "-1"
 
     (** The notes the renderer really played for track `index`. *)
     export heardFile (controls, index) = "${file (controls, index)}.heard"
