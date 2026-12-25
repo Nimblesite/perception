@@ -9,47 +9,55 @@ from __future__ import annotations
 
 import numpy as np
 
-WINDOW, HOP = 2048, 120  # 43 ms analysed every 2.5 ms
-SPAN = 16  # an attack is the largest rise between the 40 ms before a moment and the 40 ms after it
+MARGIN = 2880  # 60 ms of sound on either side of where an attack is looked for, so its loudness is known there
 BEFORE, AFTER = (
     1440,
     5760,
-)  # how far round the usual delay an attack is looked for: 30 ms sooner, 120 ms later
-MARGIN = (
-    SPAN * HOP + WINDOW // 2
-)  # sound the first and last moments looked at still need on either side
+)  # looked for from 30 ms before the usual delay to 120 ms after it
+SMOOTH = 961  # frames, 20 ms: how fast a loudness may change
 FADE, GUARD = 384, 96  # an 8 ms crossfade that ends 2 ms before the attack
-CLEAR = 0.35  # a rise of this share of the loudest moment is an attack; below it the usual delay is trusted
+CLEAR = 1.6  # a note that grows by less than this is not an attack; the usual delay is trusted
 RATE = 48000
 
 
-def partials(pitches: list[int]) -> np.ndarray:
-    """Which spectrum bins hold the notes' first eight partials; every bin when a hit has no pitch."""
+def partials(pitches: list[int], hertz: np.ndarray) -> np.ndarray:
+    """Which spectrum bins hold the notes' first six partials; every bin when a hit has no pitch."""
     if not pitches:
-        return np.ones(WINDOW // 2 + 1, dtype=bool)
-    chosen = np.zeros(WINDOW // 2 + 1, dtype=bool)
-    for pitch in pitches:
-        for partial in range(1, 9):
-            middle = round(440 * 2 ** ((pitch - 69) / 12) * partial * WINDOW / RATE)
-            if 0 < middle < WINDOW // 2:
-                chosen[middle - 1 : middle + 2] = True
-    return chosen
+        return np.ones(len(hertz), dtype=bool)
+    tones = [
+        440 * 2 ** ((pitch - 69) / 12) * partial
+        for pitch in pitches
+        for partial in range(1, 7)
+    ]
+    near = [
+        (hertz > tone / 1.025) & (hertz < tone * 1.025) for tone in tones if tone < 9000
+    ]
+    return np.any(near, axis=0)
+
+
+def loudness(sound: np.ndarray, pitches: list[int]) -> np.ndarray:
+    """The level of the notes' own partials on every frame, with no delay."""
+    spectrum = np.fft.rfft(sound)
+    kept = partials(pitches, np.fft.rfftfreq(len(sound), 1 / RATE))
+    taper = np.hanning(SMOOTH)
+    return np.sqrt(
+        np.convolve(
+            np.fft.irfft(spectrum * kept, len(sound)) ** 2, taper / taper.sum(), "same"
+        )
+    )
 
 
 def attack(sound: np.ndarray, pitches: list[int]) -> int | None:
-    """The frame of a mono window where the notes' own partials rise most, or None when nothing stands out."""
-    if len(sound) < 2 * MARGIN + HOP:
+    """The frame of a mono window where the notes are half way up to their loudest, or None when nothing grows."""
+    if len(sound) <= 2 * MARGIN:
         return None
-    frames = np.lib.stride_tricks.sliding_window_view(sound, WINDOW)[
-        ::HOP
-    ] * np.hanning(WINDOW)
-    power = np.abs(np.fft.rfft(frames, axis=1))[:, partials(pitches)] ** 2
-    level = power.sum(axis=1) ** 0.25
-    total = np.concatenate([[0.0], np.cumsum(level / (level.max() + 1e-9))])
-    moments = np.arange(SPAN, len(level) - SPAN)
-    rise = (total[moments + SPAN] - 2 * total[moments] + total[moments - SPAN]) / SPAN
-    best = int(rise.argmax())
-    return int(moments[best]) * HOP + WINDOW // 2 if rise[best] >= CLEAR else None
+    level = loudness(sound, pitches)
+    top = MARGIN + int(level[MARGIN:-MARGIN].argmax())
+    floor = level[MARGIN - MARGIN // 3 : top + 1].min()
+    if level[top] < CLEAR * floor + 1e-9:
+        return None
+    below = np.flatnonzero(level[MARGIN:top] < (floor + level[top]) / 2)
+    return MARGIN + int(below[-1]) if len(below) else MARGIN
 
 
 class Aligner:
@@ -85,7 +93,7 @@ class Aligner:
         out, at = np.zeros((frames, 2), dtype=np.float32), 0
         while at < frames:
             turn = self.turns[0] if self.turns else None
-            start = turn[0] - GUARD - FADE - first if turn else frames
+            start = self.crossing(turn) - first if turn else frames
             until = min(max(start, at), frames)
             out[at:until] = self.taken(first + at + self.offset, until - at)
             at = until
@@ -102,6 +110,11 @@ class Aligner:
                 self.turns.pop(0)
         self.forget(first + frames)
         return out
+
+    def crossing(self, turn: tuple[int, int]) -> int:
+        """Where to start changing to a new offset. An attack that came sooner than the last one is already in what the
+        old offset plays before its frame, so the change comes that much earlier, inside the note before."""
+        return turn[0] - GUARD - FADE - max(self.offset - turn[1], 0)
 
     def taken(self, first: int, frames: int) -> np.ndarray:
         """`frames` of the recording from transport frame `first`; silence outside it."""
