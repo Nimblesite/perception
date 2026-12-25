@@ -14,8 +14,9 @@ The box names what the words act on: the whole song, or one track's patch, AI in
 
 - **Prompt**: each prompt stands alone and acts. The agent does not remember the one before.
 - **Agent**: a conversation. The agent keeps the whole exchange, and the box shows it.
+- **Sing**: no agent; the words are sung ([SINGING-DESK](singing.md)).
 
-Both show the agent's plan, what it is doing, what it said, and each change made.
+Prompt and Agent show the agent's plan, what it is doing, what it said, and each change made.
 
 ### Edits [PROMPT-EDITS]
 

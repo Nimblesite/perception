@@ -50,6 +50,15 @@ ditto "$here/skins" "$app/Contents/Resources/skins"
 # [LIVE-NOTES-CONDUCTOR] The note models' player and its adapters.
 mkdir -p "$app/Contents/Resources/notes"
 cp "$repo/src/toolchain/models/midi/"*.{sh,py} "$app/Contents/Resources/notes/"
+# [SINGING-ADAPTER] [PROMPT-VOICE-LISTENER] The singer and the listener, laid out as in the repository: they share events.py.
+# macOS opens the microphone only for an app that says why it wants it.
+for part in singing speech; do
+    mkdir -p "$app/Contents/Resources/models/$part"
+    cp "$repo/src/toolchain/models/$part/"*.{sh,py} "$app/Contents/Resources/models/$part/"
+done
+cp "$repo/src/toolchain/models/events.py" "$app/Contents/Resources/models/"
+cp "$repo/src/toolchain/models/singing/requirements.txt" "$app/Contents/Resources/models/singing/"
+plutil -replace NSMicrophoneUsageDescription -string "Perception Studio listens while you talk to its prompt box." "$app/Contents/Info.plist"
 bash "$here/launcher.sh" > "$app/Contents/MacOS/Perception Studio"
 if [ "${1:-}" = --bundle ]; then
     echo "$app"
