@@ -72,7 +72,9 @@ module Streams
     // [LIVE-NOTES-RENDER] A note module's control moves change the song between blocks, as a turned knob does.
     steered (stream, moves) = match listGet moves 0
         Error _ => stream
-        Success song => stream(controlScore = song, noteFolders = synth::Sequences::mapIndexed (stream.noteFolders, \(index, folder) => ui::Pick::either (Arrangements::sameVoice (listGet song.tracks index ?: silent, listGet stream.controlScore.tracks index ?: silent), folder, "")))
+        Success moved =>
+            song = ModelTakes::settled (stream.controlScore, moved)
+            stream(controlScore = song, noteFolders = synth::Sequences::mapIndexed (stream.noteFolders, \(index, folder) => ui::Pick::either (Arrangements::sameVoice (listGet song.tracks index ?: silent, listGet stream.controlScore.tracks index ?: silent), folder, "")))
 
     silent = Track(name = "", instrument = PluckInstrument(brightness = 0.0, decay = 0.0), gain = 0.0, pan = 0.0, bus = "", sends = [], positions = [], notes = [], players = [])
 
@@ -80,21 +82,21 @@ module Streams
         true => Playback::stepUnchanged (ready, frames)
         false => Playback::step (next.controlScore, ready, frames)
 
-    playBlock (prior, next, frames, same) =
+    playBlock (prior, next, begun, frames, same) =
         ready = match next.noteFolders
             [] => next.playing
             _ => seeded (next.noteFolders, next.playing, satAdd next.playing.cursor frames)
-        synth::Outcomes::carried (synth::Outcomes::carried (ModelTakes::turned (next.models, prior.controlScore, next.controlScore, ready.cursor), \models => ModelTakes::block (models, ready, frames)), \whole => stepped (prior, next, whole, frames, same))
+        synth::Outcomes::carried (synth::Outcomes::carried (ModelTakes::turned (next.models, prior.controlScore, next.controlScore, begun, ready.cursor), \models => ModelTakes::block (models, ready, begun, frames)), \whole => stepped (prior, next, whole, frames, same))
 
     made (path, span, stream, frames) =
         _fate = crossed (path, span, stream, frames)
         synth::Outcomes::carried (LiveControls::receive (path, stream), \received =>
             begun = satMul stream.pass span
-            told = changed (stream, received)
+            told = changed (stream, received(controlScore = ModelTakes::settled (stream.controlScore, received.controlScore)))
             moves = PlanPlayer::moved (told, begun, frames)
             next = PlanPlayer::cues (path, steered (told, moves), begun, frames, span)
             dip = SongDips::wanted (path, next.dip)
-            synth::Outcomes::carried (playBlock (stream, next, frames, length moves == 0), \played =>
+            synth::Outcomes::carried (playBlock (stream, next, begun, frames, length moves == 0), \played =>
                 synth::Outcomes::carried (sent (next.controlScore, played, next.dip, dip), \playing => acknowledged (path, metered (path, next(playing = playing, dip = dip), played.levels, frames, begun)))))
 
     // A tiny final packet would make the device wait for its larger queued packets to return
@@ -162,7 +164,7 @@ module Streams
             use last <- synth::Outcomes::carried (repeats (path, span, whole, passes, first))
             drained (path, last)
 
-    initial (arrangement, folder, withMakers, loop) = synth::Outcomes::carried (Playback::start arrangement, \playing =>
+    initial (arrangement, folder, withMakers, loop, longest) = synth::Outcomes::carried (Playback::start arrangement, \playing =>
         folders = match withMakers
             true => NoteCache::found (arrangement, folder)
             false => Success(value = [])
@@ -170,12 +172,18 @@ module Streams
             ready = match withMakers
                 true => NoteCache::opening (arrangement, playing, dirs)
                 false => playing
-            synth::Outcomes::carried (prepared (arrangement, folder), \models =>
+            synth::Outcomes::carried (prepared (arrangement, folder, longest), \models =>
                 Success(value = LiveStream(playing = ready, controlVersion = 0, controlScore = arrangement, noteFolders = dirs, meters = [], metered = 0, looping = loop, pass = 0, dip = 1.0, readers = [], models = models)))))
 
-    // [DAW-RENDER-CLOCK] The device's clock cannot wait, so a model too slow for it has its track made first.
-    prepared (arrangement, folder) = synth::Outcomes::carried (Arrangements::frames arrangement, \whole =>
-        synth::Outcomes::carried (ModelTakes::start (arrangement, folder, whole), \models => ModelTakes::ahead (models, folder, arrangement.sampleRate, whole)))
+    // [DAW-RENDER-CLOCK] The device's clock cannot wait, so a model too slow for it has its track made first, to the
+    // last frame that can be played: past its last note while a loop or another track runs on.
+    prepared (arrangement, folder, longest) = synth::Outcomes::carried (ModelTakes::start (arrangement, folder, longest), \models => ModelTakes::ahead (models, folder, arrangement.sampleRate, longest))
+
+    // Models are stopped however the play ended.
+    accompanied (opened, play) = synth::Outcomes::carried (opened, \stream =>
+        outcome = play stream
+        _stopped = ModelTakes::stop stream.models
+        outcome)
 
     // A track with a note module plays to the end marker and rings out, however few notes are written on it.
     ringing (arrangement, span, written) = match ui::Lists::any (arrangement.tracks, \track => length track.players > 0)
@@ -186,4 +194,6 @@ module Streams
     export played (request, arrangement, loop, path, withMakers) = match arrangement.sampleRate == 48000
         false => Error(message = "Live play needs a 48 kHz project; this one is ${arrangement.sampleRate} Hz.")
         true => synth::Outcomes::carried (Arrangements::frame (arrangement, request.beats), \span =>
-            synth::Outcomes::carried (Arrangements::frames arrangement, \written => ran (path, span, ringing (arrangement, span, written), loop, initial (arrangement, request.folder, withMakers, loop))))
+            synth::Outcomes::carried (Arrangements::frames arrangement, \written =>
+                whole = ringing (arrangement, span, written)
+                accompanied (initial (arrangement, request.folder, withMakers, loop, max whole span), \stream => ran (path, span, whole, loop, Success(value = stream)))))

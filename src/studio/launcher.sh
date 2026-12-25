@@ -10,6 +10,7 @@ set -euo pipefail
 export OSPREY_NATIVE_TITLE="$OSPREY_NATIVE_TITLE" OSPREY_NATIVE_WINDOW="$OSPREY_NATIVE_WINDOW" OSPREY_NATIVE_APPEARANCE="$OSPREY_NATIVE_APPEARANCE"
 macos=\$(cd "\$(dirname "\$0")" && pwd)
 resources=\$(cd "\$macos/../Resources" && pwd)
+export PERCEPTION_ADAPTERS="\$resources/models"
 support="\$HOME/Library/Application Support/Perception Studio"
 song="\$support/codex-version.json"
 mkdir -p "\$support"
