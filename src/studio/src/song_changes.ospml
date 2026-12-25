@@ -1,0 +1,241 @@
+// [DAW-STORE-GIT-MESSAGE] The difference between two states of a song, one musical sentence for each change.
+namespace daw
+
+(** Words for what changed, from the songs alone: whatever made an edit (a dial, an undo, a prompt, another program),
+    its commit reads the same way. Two different songs always have at least one sentence. *)
+module SongChanges
+    names () = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+
+    pitched pitch = "${listGet (names ()) (pitch % 12) ?: "?"}${satSub (intDiv pitch 12) 1}"
+
+    // Two decimals at most, and none when they are zero.
+    rounded (value, scale) =
+        text = toString (toFloat (floatToInt (floor (value * scale + 0.5)) ?: 0) / scale)
+        match endsWith text ".0"
+            true => substring text 0 (satSub (length text) 2) ?: text
+            false => text
+
+    tidy value = rounded (value, 100.0)
+
+    // A change too small for two decimals shows four, then every digit it has.
+    exact (value, other) = match tidy value == tidy other
+        false => tidy value
+        true => ui::Pick::either (rounded (value, 10000.0) == rounded (other, 10000.0), toString value, rounded (value, 10000.0))
+
+    pairOf (before, after, shown) = "${shown (before, after)} to ${shown (after, before)}"
+
+    hertz (value, other) = match abs value >= 1000.0
+        true => "${exact (value / 1000.0, other / 1000.0)} kHz"
+        false => "${exact (value, other)} Hz"
+
+    seconds (value, other) = match abs value < 1.0
+        true => "${exact (value * 1000.0, other * 1000.0)} ms"
+        false => "${exact (value, other)} s"
+
+    decibels (value, other) = "${exact (value, other)} dB"
+
+    loudness gain = synth::DynamicsMath::decibels gain
+
+    level (gain, other) = match gain <= 0.0
+        true => "off"
+        false => decibels (loudness gain, ui::Pick::either (other <= 0.0, 0.0 - 200.0, loudness other))
+
+    percent (value, other) = "${exact (value * 100.0, other * 100.0)}%"
+
+    side value = match value == 0.0
+        true => "centre"
+        false => "${tidy (abs value * 100.0)}% ${ui::Pick::either (value < 0.0, "left", "right")}"
+
+    placed (value, _other) = side value
+
+    beat value = "beat ${tidy (value + 1.0)}"
+
+    // One sentence when a number moved.
+    moved (what, before: float, after, shown) = noted (before == after, "${what} ${pairOf (before, after, shown)}")
+
+    noted (same, sentence) = match same
+        true => []
+        false => [sentence]
+
+    told (what, before: string, after) = noted (before == after, "${what} ${before} to ${after}")
+
+    all groups = ui::Lists::flatten groups
+
+    alike (before: List<Note>, at, after: List<Note>, to) = match listGet before at
+        Error _ => false
+        Success old => match listGet after to
+            Error _ => false
+            Success new => structuralEquals (old, new)
+
+    // Notes: what the two lists share at their start and end is unchanged; the stretch between is the edit.
+    shared (before: List<Note>, after: List<Note>, from, step, count, most) = match count < most && alike (before, (satAdd from.old (satMul step count)), after, (satAdd from.new (satMul step count)))
+        true => shared (before, after, from, step, satAdd count 1, most)
+        false => count
+
+    counted count = match count == 1
+        true => "1 note"
+        false => "${count} notes"
+
+    oneNote (name, old: Note, new: Note) =
+        which = "${name}: ${pitched old.pitch} at ${beat old.start}"
+        all [noted (old.pitch == new.pitch, "${which} to ${pitched new.pitch}"), noted (old.start == new.start, "${which} moved to ${beat new.start}"), moved ("${which} length", old.length, new.length, exact), moved ("${which} velocity", old.velocity, new.velocity, percent)]
+
+    notes (name, before: List<Note>, after: List<Note>) =
+        most = min (length before) (length after)
+        head = shared (before, after, { old = 0, new = 0 }, 1, 0, most)
+        tail = shared (before, after, { old = satSub (length before) 1, new = satSub (length after) 1 }, -1, 0, satSub most head)
+        gone = satSub (satSub (length before) head) tail
+        come = satSub (satSub (length after) head) tail
+        match gone == 0 && come == 0
+            true => []
+            false => match gone == 1 && come == 1
+                true => oneNote (name, listGet before head ?: Note(pitch = 0, start = 0.0, length = 0.0, velocity = 0.0), listGet after head ?: Note(pitch = 0, start = 0.0, length = 0.0, velocity = 0.0))
+                false => match gone == 0
+                    true => ["${name}: added ${counted come}"]
+                    false => match come == 0
+                        true => ["${name}: removed ${counted gone}"]
+                        false => ["${name}: replaced ${counted gone} with ${counted come}"]
+
+    // The same item in both lists, by the key that names it.
+    added (before, after, key) = filterList (after, \item => !ui::Lists::any (before, \old => key old == key item))
+
+    matched (before, after, key, say) = all (mapList (after, \item =>
+        match ui::Lists::find (before, \old => key old == key item)
+            Error _ => []
+            Success old => say (old, item)))
+
+    // One item gone and one new at the same place is a rename.
+    renamed (before, after, key) =
+        gone = added (after, before, key)
+        come = added (before, after, key)
+        match length gone == 1 && length come == 1 && length before == length after
+            false => []
+            true => mapList (come, \item => { old = key (listGet gone 0 ?: item), new = key item })
+
+    called (names, name) = match ui::Lists::find (names, \pair => pair.new == name)
+        Success pair => pair.old
+        Error _ => name
+
+    // A sound file only names itself here, so a missing one never hides the names of the modules.
+    silent routing = routing(nodes = mapList (routing.nodes, \n => ui::Pick::either (contains n.asset "{", n, n(asset = ""))))
+
+    // The patch as it is drawn, for its modules' titles and its dials' names and units.
+    drawn track = match TrackPatches::patch (track(instrument = PatchInstrument(routing = silent (TrackPatches::routing track.instrument))))
+        Success graph => graph
+        Error _ => synth::Graphs::empty
+
+    title (graph, item: PatchNode) = match synth::Graphs::node (graph, item.identity)
+        synth::Invalid _ => "${item.component} ${item.identity}"
+        synth::Valid n =>
+            name = synth::Descriptors::title n.processor
+            twins = filterList (graph.nodes, \other => synth::Descriptors::title other.processor == name)
+            ui::Pick::either (length twins > 1, "${name} ${item.identity}", name)
+
+    titled (graph, routing: Routing, identity) = match ui::Lists::find (routing.nodes, \item => item.identity == identity)
+        Success item => title (graph, item)
+        Error _ => "module ${identity}"
+
+    dial (graph, identity, key) = match synth::Graphs::node (graph, identity)
+        synth::Invalid _ => Error(message = "no module")
+        synth::Valid n => ui::Lists::find (n.parameters, \p => p.key == key)
+
+    united (unit, before, after) = match unit
+        synth::Hertz => pairOf (before, after, hertz)
+        synth::Seconds => pairOf (before, after, seconds)
+        _ => pairOf (before, after, exact)
+
+    // The drawn dial knows its unit and the pitch it plays; a patch that cannot be drawn still shows the stored numbers.
+    turned (old, new, identity, before: Setting, after: Setting) = match dial (new, identity, after.key)
+        Error _ => "${after.key} ${pairOf (before.value, after.value, exact)}"
+        Success p =>
+            was = match dial (old, identity, after.key)
+                Success prior => prior.initial
+                Error _ => before.value
+            match was == p.initial
+                true => "${toLowerCase p.label} now ${followed after.follow}"
+                false => "${toLowerCase p.label} ${united (p.unit, was, p.initial)}"
+
+    followed follow = match follow
+        Constant => "stays put"
+        Pitched => "follows the note's pitch"
+        Struck => "follows the note's velocity"
+
+    settings (name, old, new, before: PatchNode, after: PatchNode) =
+        who = "${name}: ${title (new, after)}"
+        changed = matched (before.settings, after.settings, \s => s.key, \(was, now) =>
+            match structuralEquals (was, now)
+                true => []
+                false => ["${who} ${turned (old, new, after.identity, was, now)}"])
+        fresh = mapList (added (before.settings, after.settings, \s => s.key), \s => "${who} ${s.key} set to ${tidy s.value}")
+        dropped = mapList (added (after.settings, before.settings, \s => s.key), \s => "${who} ${s.key} back to its default")
+        source = match before.asset == after.asset
+            true => []
+            false => ["${who} loads ${ui::Pick::either (contains after.asset "{", "a new plug-in state", ui::Pick::either (after.asset == "", "the built-in sound", PatchVoices::fileName after.asset))}"]
+        shape = match before.component == after.component && before.size == after.size && before.seed == after.seed
+            true => []
+            false => ["${who} was rebuilt"]
+        all [changed, fresh, dropped, source, shape]
+
+    wire (cable: PatchCable) = "${cable.source}:${cable.outlet}>${cable.destination}:${cable.inlet}"
+
+    drive (route: PatchModulation) = "${route.source}:${route.outlet}>${route.destination}:${route.key}"
+
+    routing (name, old, new, before: Routing, after: Routing) =
+        come = added (before.nodes, after.nodes, \n => n.identity)
+        gone = added (after.nodes, before.nodes, \n => n.identity)
+        // A cable that came or went with its module is part of that change.
+        kept = \identity => !ui::Lists::any (listConcat come gone, \n => n.identity == identity)
+        plugs = \(cables, graph, patch, verb, joint) => mapList (filterList (cables, \c => kept c.source && kept c.destination), \c => "${name}: ${verb} ${titled (graph, patch, c.source)} ${joint} ${titled (graph, patch, c.destination)}")
+        drives = \(routes, verb) => mapList (filterList (routes, \m => kept m.source && kept m.destination), \m => "${name}: ${titled (new, after, m.source)} ${verb} ${titled (new, after, m.destination)} ${m.key}")
+        all [mapList (come, \n => "${name}: added ${title (new, n)}"), mapList (gone, \n => "${name}: removed ${title (old, n)}"), matched (before.nodes, after.nodes, \n => n.identity, \(was, now) => settings (name, old, new, was, now)), plugs (added (before.cables, after.cables, wire), new, after, "cabled", "into"), plugs (added (after.cables, before.cables, wire), old, before, "unplugged", "from"), drives (added (before.modulations, after.modulations, drive), "now moves"), drives (added (after.modulations, before.modulations, drive), "no longer moves"), matched (before.modulations, after.modulations, drive, \(was, now) => moved ("${name}: ${titled (new, after, now.source)} on ${titled (new, after, now.destination)} ${now.key}, depth", was.depth, now.depth, exact)), moved ("${name}: patch attack", before.attack, after.attack, seconds), moved ("${name}: patch release", before.release, after.release, seconds), noted (structuralEquals (before.controls, after.controls), "${name}: changed the instrument's controls")]
+
+    instrument (name, before: Track, after: Track) = match structuralEquals (before.instrument, after.instrument)
+        true => []
+        false =>
+            said = routing (name, drawn before, drawn after, TrackPatches::routing before.instrument, TrackPatches::routing after.instrument)
+            ui::Pick::either (length said == 0, ["${name}: changed the instrument"], said)
+
+    track (before: Track, after: Track) =
+        name = after.name
+        all [moved ("${name}: gain", before.gain, after.gain, level), moved ("${name}: pan", before.pan, after.pan, placed), instrument (name, before, after), notes (name, before.notes, after.notes), noted (structuralEquals (before.sends, after.sends), "${name}: changed its sends"), noted (structuralEquals (before.positions, after.positions), "${name}: moved modules on the canvas")]
+
+    bus (before: Bus, after: Bus) =
+        name = "${after.name} bus:"
+        eq = after.equaliser
+        was = before.equaliser
+        squeeze = after.compressor
+        prior = before.compressor
+        all [moved ("${name} gain", before.gain, after.gain, level), moved ("${name} low EQ", was.low, eq.low, decibels), moved ("${name} mid EQ", was.mid, eq.mid, decibels), moved ("${name} high EQ", was.high, eq.high, decibels), moved ("${name} compressor threshold", prior.threshold, squeeze.threshold, decibels), moved ("${name} compressor ratio", prior.ratio, squeeze.ratio, exact), moved ("${name} compressor knee", prior.knee, squeeze.knee, decibels), moved ("${name} compressor attack", prior.attack, squeeze.attack, seconds), moved ("${name} compressor release", prior.release, squeeze.release, seconds), told ("${name} sidechain", ui::Pick::either (prior.sidechain == "", "none", prior.sidechain), ui::Pick::either (squeeze.sidechain == "", "none", squeeze.sidechain))]
+
+    // Every named part: renamed, added, removed or put in another order, then what changed inside it.
+    parts (what, before, after, key, named, say) =
+        names = renamed (before, after, key)
+        aligned = mapList (before, \old =>
+            match ui::Lists::find (names, \pair => pair.old == key old)
+                Success pair => named (old, pair.new)
+                Error _ => old)
+        come = added (aligned, after, key)
+        gone = added (after, aligned, key)
+        order = match length come == 0 && length gone == 0 && !structuralEquals (mapList (aligned, key), mapList (after, key))
+            true => ["Reordered the ${what} list"]
+            false => []
+        all [mapList (names, \pair => "Renamed ${what} ${pair.old} to ${pair.new}"), mapList (come, \item => "Added ${what} ${key item}"), mapList (gone, \item => "Removed ${what} ${key item}"), order, matched (aligned, after, key, say)]
+
+    cables (before: Arrangement, after: Arrangement) =
+        tracks = renamed (before.tracks, after.tracks, \t => t.name)
+        buses = renamed (before.buses, after.buses, \b => b.name)
+        // A cable is named by its two ends as they were called before any rename.
+        ends = \(cable: ChannelCable) => "${cable.fromBus}/${called (ui::Pick::either (cable.fromBus, buses, tracks), cable.source)}/${called (buses, cable.destination)}"
+        way = \(cable: ChannelCable, joint) => "${cable.source}${ui::Pick::either (cable.fromBus, " bus", "")} ${joint} ${ChannelCables::titled cable.destination}"
+        // A cable that left with its track or bus is part of that removal.
+        present = \(cable: ChannelCable) => ui::Lists::any (after.tracks, \t => !cable.fromBus && t.name == cable.source) || ui::Lists::any (after.buses, \b => cable.fromBus && b.name == cable.source)
+        all [mapList (added (before.cables, after.cables, ends), \c => "Cabled ${way (c, "into")}"), mapList (filterList (added (after.cables, before.cables, ends), present), \c => "Unplugged ${way (c, "from")}"), matched (before.cables, after.cables, ends, \(was, now) => moved ("${way (now, "into")} at", was.level, now.level, level))]
+
+    markers (before: Arrangement, after: Arrangement) = all [noted (before.playhead == after.playhead, "Start marker to ${beat after.playhead}"), noted (before.endBeat == after.endBeat, "End marker to ${ui::Pick::either (after.endBeat == 0.0, "the song's end", beat after.endBeat)}"), noted (before.loops == after.loops, ui::Pick::either (after.loops, "Loop on", "Loop off"))]
+
+    (** Every change from `before` to `after`, in the order a listener would look for them; none for the same song. *)
+    export between (before: Arrangement, after: Arrangement) =
+        said = all [told ("Title", before.title, after.title), mapList (moved ("Tempo", before.tempo, after.tempo, exact), \line => "${line} BPM"), told ("Meter", "${before.meterTop}/${before.meterBottom}", "${after.meterTop}/${after.meterBottom}"), told ("Sample rate", toString before.sampleRate, toString after.sampleRate), parts ("track", before.tracks, after.tracks, \t => t.name, \(t, name) => t(name = name), track), parts ("bus", before.buses, after.buses, \b => b.name, \(b, name) => b(name = name), bus), cables (before, after), markers (before, after)]
+        match length said == 0 && !structuralEquals (before, after)
+            true => ["Changed the project"]
+            false => said

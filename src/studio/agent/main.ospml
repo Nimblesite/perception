@@ -1,0 +1,134 @@
+// [PROMPT-AGENT-SCRIPTED] An ACP agent with no model behind it. It answers each prompt with the first turn of its script whose
+// `when` words are in the prompt, over stdin and stdout, one JSON-RPC message per line. serve.sh puts it on a WebSocket.
+import ui::Doc
+
+(** What the agent holds between messages: its script, its request count and how its last tool call went. *)
+type Agent =
+    turns : List<Json>
+    asked : int
+    listening : bool
+
+sent members = print (Doc::write (JsonObject (listConcat [Doc::str ("jsonrpc", "2.0")] members)))
+
+respond (id, result) = sent [JsonMember "id" id, JsonMember "result" (JsonObject result)]
+
+// What kind of session update a message is.
+sort name = Doc::str ("sessionUpdate", name)
+
+update members = sent [Doc::str ("method", "session/update"), JsonMember "params" (JsonObject [Doc::str ("sessionId", "scripted"), JsonMember "update" (JsonObject members)])]
+
+received () = match input ()
+    None => Error(message = "closed")
+    Some line => Success(value = Doc::parse line)
+
+said message = join (mapList (filterList (Doc::fieldItems (Doc::field (message, "params"), "prompt"), \b => Doc::text (b, "type") == "text"), \b => Doc::text (b, "text"))) " "
+
+fits (turn, words) = Doc::text (turn, "when") == "" || contains (toLowerCase words) (toLowerCase (Doc::text (turn, "when")))
+
+// "$PROMPT" in a script's argument stands for the words the person sent.
+filled (value, words) = match value
+    JsonString text => match text == "$PROMPT"
+        true => JsonString words
+        false => value
+    _ => value
+
+argument (args, key, words) = JsonMember key (filled (Doc::field (args, key), words))
+
+arguments (call, words) =
+    args = Doc::field (call, "arguments")
+    JsonObject (mapList (Doc::keys args, \key => argument (args, key, words)))
+
+progress (key, status, kind, title) = update [sort kind, Doc::str ("toolCallId", key), Doc::str ("title", title), Doc::str ("status", status)]
+
+// Wait for the answer to request `id`; a cancel that arrives first ends the turn.
+awaited id = match received ()
+    Error _ => "closed"
+    Success message => match Doc::text (message, "method")
+        "session/cancel" => "cancelled"
+        "" => match Doc::number (message, "id") == id
+            true => outcome message
+            false => awaited id
+        _ => awaited id
+
+// A tool's own failure, or no result at all, is a failed call.
+outcome message =
+    result = Doc::field (Doc::field (message, "result"), "result")
+    match Doc::kind result == "object" && !(Doc::flag (result, "isError"))
+        true => "completed"
+        false => "failed"
+
+call (id, item, words) =
+    key = "call-${id}"
+    title = Doc::text (item, "title")
+    progress (key, "in_progress", "tool_call", title)
+    inner = JsonObject [Doc::str ("name", Doc::text (item, "name")), JsonMember "arguments" (arguments (item, words))]
+    sent [Doc::num ("id", id), Doc::str ("method", "mcp/message"), JsonMember "params" (JsonObject [Doc::str ("serverId", "perception-studio"), Doc::str ("requestId", key), Doc::str ("sessionId", "scripted"), Doc::str ("toolCallId", key), Doc::str ("method", "tools/call"), JsonMember "params" inner])]
+    ended = awaited id
+    match ended
+        "cancelled" => ended
+        _ =>
+            progress (key, ended, "tool_call_update", title)
+            ended
+
+// The script's calls in order; a cancel or a closed connection stops them.
+calls (items, first, words) = match items
+    [] => "completed"
+    [item, ...rest] => match call (first, item, words)
+        "cancelled" => "cancelled"
+        "closed" => "closed"
+        _ => calls (rest, satAdd first 1, words)
+
+entry step = JsonObject [Doc::str ("content", step), Doc::str ("priority", "medium"), Doc::str ("status", "pending")]
+
+planning turn = match Doc::texts (turn, "plan")
+    [] => []
+    steps => [[sort "plan", JsonMember "entries" (JsonArray (mapList (steps, entry)))]]
+
+speaking turn = match Doc::text (turn, "say")
+    "" => []
+    text => [[sort "agent_message_chunk", JsonMember "content" (JsonObject [Doc::str ("type", "text"), Doc::str ("text", text)])]]
+
+played (agent, id, turn, words) =
+    _planned = mapList (planning turn, update)
+    items = Doc::fieldItems (turn, "calls")
+    how = calls (items, agent.asked, words)
+    match how
+        "cancelled" => respond (id, [Doc::str ("stopReason", "cancelled")])
+        _ =>
+            _spoken = mapList (speaking turn, update)
+            respond (id, [Doc::str ("stopReason", "end_turn")])
+    agent(asked = satAdd agent.asked (length items), listening = how != "closed")
+
+prompted (agent, message) =
+    words = said message
+    match listGet (filterList (agent.turns, \turn => fits (turn, words))) 0
+        Error _ => played (agent, Doc::field (message, "id"), JsonObject [Doc::str ("say", "My script has nothing for that.")], words)
+        Success turn => played (agent, Doc::field (message, "id"), turn, words)
+
+capable () = JsonMember "agentCapabilities" (JsonObject [JsonMember "mcpCapabilities" (JsonObject [Doc::bit ("acp", true)])])
+
+greet id = respond (id, [Doc::num ("protocolVersion", 1), capable (), JsonMember "agentInfo" (JsonObject [Doc::str ("name", "scripted-agent"), Doc::str ("title", "Scripted stand-in (no model)"), Doc::str ("version", "1")])])
+
+handled (agent, message) = match Doc::text (message, "method")
+    "initialize" =>
+        greet (Doc::field (message, "id"))
+        agent
+    "session/new" =>
+        respond (Doc::field (message, "id"), [Doc::str ("sessionId", "scripted")])
+        agent
+    "session/prompt" => prompted (agent, message)
+    _ => agent
+
+serve agent = match agent.listening
+    false => 0
+    true => match received ()
+        Error _ => 0
+        Success message => serve (handled (agent, message))
+
+begun path = match readFile path
+    Error why =>
+        print "scripted-agent: ${path}: ${why}"
+        1
+    Success text => serve (Agent(turns = Doc::fieldItems (Doc::parse text, "turns"), asked = 1000, listening = true))
+
+main () = begun (listGet (args ()) 0 ?: "script.json")
