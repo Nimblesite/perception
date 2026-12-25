@@ -41,7 +41,7 @@ A model is one adapter in `src/toolchain/models/midi`, talking lines of JSON; St
 
 `make _note-models` installs MIDI-LLM. A hosted model's key comes from the environment, never from a project or a log.
 
-**Held to the song.** The model chooses among the notes that fit: the project's key as its notes spell it, the module's range, its shortest note and how many may sound at once. MIDI-LLM may rest a whole bar, but not two running. The choice among them is the model's own.
+**Held to the song.** The model chooses among the notes that fit: the project's key as its notes spell it, the module's range, its shortest note and how many may sound at once. MIDI-LLM may rest a whole bar, but not two running, and a pitch it keeps repeating grows less likely, because a small model that starts repeating a note never stops by itself. The choice among them is the model's own.
 
 ## Control moves
 

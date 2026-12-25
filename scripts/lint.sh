@@ -46,6 +46,9 @@ echo "==> Python"
 tool ruff==0.17.7 ruff check "${python[@]}"
 tool ruff==0.17.7 ruff format --check "${python[@]}"
 
+echo "==> The singing adapter puts words on notes [SINGING-ADAPTER]"
+(cd src/toolchain/models/singing && uvx --quiet --with numpy==2.4.0 python -m unittest --quiet test_score)
+
 echo "==> C, C++ and Objective-C++"
 tool clang-format==23.1.5 clang-format --dry-run --Werror "${native[@]}"
 

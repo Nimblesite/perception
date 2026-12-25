@@ -58,6 +58,12 @@ for tool in renderer:daw vst-worker:osprey-vst-worker; do
 done
 [[ $(after --note-player "$work/first") == "$moved/Contents/Resources/notes/note-player.sh" && -r "$moved/Contents/Resources/notes/note_model.py" ]] ||
     fail "--note-player is not the bundle's own"
+for tool in singer:singing/sing.sh ear:speech/listen.sh; do
+    [[ $(after "--${tool%%:*}" "$work/first") == "$moved/Contents/Resources/models/${tool#*:}" && -r "$moved/Contents/Resources/models/${tool#*:}" ]] ||
+        fail "--${tool%%:*} is not the bundle's own ${tool#*:}"
+done
+[[ -r "$moved/Contents/Resources/models/events.py" ]] || fail "the singer's events.py is not in the bundle"
+[[ -n $(value NSMicrophoneUsageDescription) ]] || fail "the app does not say why it wants the microphone"
 # Every skin image the machine draws ({{assets}}/skins/...) is in the bundle beside it, and not empty.
 missing=$(grep -o '{{assets}}/[^"]*' "$moved/Contents/Resources/signal_flow.machine.json" | sort -u |
     while IFS= read -r asset; do [[ -s "$moved/Contents/Resources/${asset#'{{assets}}/'}" ]] || echo "$asset"; done)
