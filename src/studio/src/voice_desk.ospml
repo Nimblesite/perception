@@ -1,0 +1,193 @@
+// [PROMPT-VOICE] Talking to the prompt box. Words land in the same field typing does, as they are said. Speech is turned into
+// text by a listener program on this machine; Studio never sees the sound and sends it nowhere.
+namespace synth
+
+import ui::Doc
+import ui::Runtime
+
+(** The microphone's side of the prompt box: when it is open, what it heard, and which words are commands. *)
+module VoiceDesk
+    kind = "voice"
+
+    (** The microphone before anyone uses it. *)
+    export silent = VoiceEar(earPhase = EarOff, earHandsFree = false, earProgram = "", earTalk = ChildTalk(talkFolder = "", talkSerial = 0, talkSaid = 0, talkRead = 0, talkSize = 0), earBuffer = "", earBefore = "")
+
+    (** The listener Studio was launched with: `--ear <program>`. *)
+    export fitted arguments = silent(earProgram = ui::Lists::after (arguments, "--ear", ""))
+
+    eared (editor, change) = editor(voiceEar = change editor.voiceEar)
+
+    phased (editor, phase) = eared (editor, \ear => ear(earPhase = phase))
+
+    (** Whether the microphone is open, or about to be. *)
+    export hearing editor = match editor.voiceEar.earPhase
+        EarStarting => true
+        EarHearing => true
+        _ => false
+
+    // The child is there to be talked to.
+    live editor = match editor.voiceEar.earPhase
+        EarOff => false
+        EarFailed _ => false
+        _ => true
+
+    // Names the listener should expect: the song's own, then words of the trade.
+    expected song = ui::Lists::flatten [mapList (song.tracks, \track => track.name), ["reverb", "delay", "chorus", "low pass", "high pass", "cutoff", "resonance", "attack", "decay", "sustain", "release", "gain", "pan", "tempo", "BPM", "bus", "undo"]]
+
+    listenOrder editor = JsonObject [JsonMember "op" (JsonString "listen"), JsonMember "words" (JsonArray (mapList (expected editor.song, \name => JsonString name)))]
+
+    simple op = JsonObject [JsonMember "op" (JsonString op)]
+
+    failed (editor, why) = Runtime::asking (phased (editor, EarFailed(voiceFault = why)), ChildTalks::stop (editor.voiceEar.earTalk, kind))
+
+    ordered (editor, order, requests) = match ChildTalks::say (editor.voiceEar.earTalk, "${Doc::write order}\n")
+        Error why => failed (editor, "Could not reach the microphone: ${why}")
+        Success talk => Runtime::asking (eared (editor, \ear => ear(earTalk = talk)), requests)
+
+    // Start the listener with the microphone closed; `orders` is what to tell it at once.
+    started (editor, phase, orders) = match ChildTalks::prepared (editor.voiceEar.earTalk, DawSession::folder editor, kind)
+        Error why => failed (editor, "Could not start listening: ${why}")
+        Success talk =>
+            ready = eared (editor, \ear => ear(earTalk = talk, earBuffer = "", earPhase = phase))
+            asks = [ChildTalks::start (talk, kind, "\"$1\" < \"$d/say\" > \"$d/heard\"", [ready.voiceEar.earProgram]), ChildTalks::listen (talk, kind)]
+            match orders
+                [] => Runtime::asking (ready, asks)
+                [order, ..._rest] => ordered (ready, order, asks)
+
+    (** Load the listener ahead of the first word, with the microphone closed, so that talking starts at once. *)
+    export warmed editor = match live editor || editor.voiceEar.earProgram == ""
+        true => Runtime::step editor
+        false => started (editor, EarIdle, [])
+
+    listening editor =
+        kept = eared (editor, \ear => ear(earBefore = trim editor.promptBox.promptWords))
+        match live kept
+            true => ordered (phased (kept, EarStarting), listenOrder editor, [])
+            false => match kept.voiceEar.earProgram == ""
+                true => Runtime::step (phased (kept, EarFailed(voiceFault = "Speech to text is not set up on this machine.")))
+                false => started (kept, EarStarting, [listenOrder editor])
+
+    // [PROMPT-VOICE-HOLD] Let go before the microphone is open and it stays open until a pause: a tap works like the button.
+    released editor = match editor.voiceEar.earPhase
+        EarHearing => ui::Pick::either (editor.voiceEar.earHandsFree, Runtime::step editor, talked editor)
+        _ => Runtime::step editor
+
+    shown editor =
+        box = editor.promptBox
+        ui::Pick::either (box.promptShown, editor, editor(promptBox = box(promptShown = true, promptAim = PromptTargets::natural editor)))
+
+    (** The key held to talk, from any page: down opens the box and the microphone, up sends the words. *)
+    export held (editor, down) = match down
+        false => released editor
+        true => match hearing editor
+            true => Runtime::step editor
+            false => match editor.voiceEar.earPhase
+                EarFinishing => Runtime::step editor
+                _ => listening (shown editor)
+
+    (** The Talk button: open the microphone, or say that the words are complete. *)
+    export talked editor = match editor.voiceEar.earPhase
+        EarHearing => ordered (phased (editor, EarFinishing), simple "finish", [])
+        EarStarting => closed editor
+        EarFinishing => Runtime::step editor
+        _ => listening (shown editor)
+
+    (** Close the microphone and drop what was being said. *)
+    export closed editor = match live editor
+        true => ordered (eared (editor, \ear => ear(earPhase = EarIdle, earHandsFree = false)), simple "stop", [])
+        false => Runtime::step (eared (editor, \ear => ear(earHandsFree = false)))
+
+    (** Hands-free: the microphone stays open, and each pause sends what was said. *)
+    export freed editor =
+        turned = eared (editor, \ear => ear(earHandsFree = !ear.earHandsFree))
+        match turned.voiceEar.earHandsFree
+            false => closed turned
+            true => match hearing turned
+                true => Runtime::step turned
+                false => listening turned
+
+    worded (editor, text) =
+        before = editor.voiceEar.earBefore
+        box = editor.promptBox
+        editor(promptBox = box(promptWords = ui::Pick::either (before == "", text, "${before} ${text}")))
+
+    // [PROMPT-VOICE-COMMANDS] A whole utterance that is one of these is done at once, with no agent.
+    command (editor, text) = match toLowerCase (trim (replace text "." "" ?: text))
+        "undo" => [Undo]
+        "undo that" => [Undo]
+        "redo" => [Redo]
+        "play" => [PlaySong]
+        "stop" => [ui::Pick::either (PromptDesk::busy editor, StopPrompt, StopSong)]
+        _ => []
+
+    // The box remembers that these exact words were spoken; typing over them makes them typed.
+    spoken editor =
+        box = editor.promptBox
+        editor(promptBox = box(promptHeard = trim box.promptWords))
+
+    // Words said while the agent works wait in the box for the next pause after it is done.
+    uttered (editor, text) =
+        acts = command (editor, text)
+        match length acts > 0
+            true => { editor = worded (editor, ""), acts = acts }
+            false =>
+                whole = worded (editor, text)
+                match PromptDesk::busy editor
+                    true => { editor = eared (whole, \ear => ear(earBefore = whole.promptBox.promptWords)), acts = [] }
+                    false => { editor = eared (spoken whole, \ear => ear(earBefore = "")), acts = [SendPrompt] }
+
+    // One push of Talk is one prompt: a pause ends it too. Hands-free stays open.
+    ending editor = match editor.voiceEar.earPhase
+        EarHearing => ui::Pick::either (editor.voiceEar.earHandsFree, [], [HushVoice])
+        _ => []
+
+    opened editor = match editor.voiceEar.earPhase
+        EarStarting => phased (editor, EarHearing)
+        _ => editor
+
+    stopped editor = match editor.voiceEar.earPhase
+        EarFinishing => phased (editor, EarIdle)
+        EarHearing => phased (editor, EarIdle)
+        _ => editor
+
+    still editor = { editor = editor, acts = [] }
+
+    noted (editor, doc) = match Doc::text (doc, "event")
+        "listening" => still (opened editor)
+        "heard" => still (worded (editor, Doc::text (doc, "text")))
+        "said" => followed ({ editor = editor, acts = ending editor }, uttered (editor, Doc::text (doc, "text")))
+        "stopped" => still (stopped editor)
+        "fault" => still (phased (editor, EarFailed(voiceFault = Doc::text (doc, "why"))))
+        _ => still editor
+
+    // What was heard since the last look: the editor it leaves, and the actions the words ask for.
+    received editor =
+        news = ChildTalks::heard editor.voiceEar.earTalk
+        parts = AgentMessages::framed "${editor.voiceEar.earBuffer}${news.text}"
+        ready = eared (editor, \ear => ear(earTalk = news.talk, earBuffer = parts.rest))
+        foldList (parts.whole, still ready, \(held, text) => followed (held, noted (held.editor, Doc::parse text)))
+
+    followed (held, next) = next(acts = listConcat held.acts next.acts)
+
+    rested editor = match live editor
+        true => phased (editor, EarOff)
+        false => editor
+
+    ended (editor, outcome) = match ProcessResults::checked outcome
+        Error why => still (phased (editor, EarFailed(voiceFault = "Listening stopped. ${trim why}")))
+        Success _ => still (rested editor)
+
+    (** The host finished something for the microphone: the step it leaves and the actions the words ask for. *)
+    export completed (editor, ticket, outcome) = match ChildTalks::step (editor.voiceEar.earTalk, kind, ticket)
+        "read" =>
+            news = received editor
+            match live news.editor
+                true => { step = Runtime::asking (news.editor, [ChildTalks::listen (news.editor.voiceEar.earTalk, kind)]), acts = news.acts }
+                false => { step = Runtime::asking (news.editor, ChildTalks::stop (news.editor.voiceEar.earTalk, kind)), acts = [] }
+        "line" =>
+            news = ended ((received editor).editor, outcome)
+            { step = Runtime::asking (news.editor, ChildTalks::stop (news.editor.voiceEar.earTalk, kind)), acts = [] }
+        _ => { step = Runtime::step editor, acts = [] }
+
+    (** Whether a finished ticket is the microphone's. *)
+    export owns ticket = startsWith ticket "${kind}-"

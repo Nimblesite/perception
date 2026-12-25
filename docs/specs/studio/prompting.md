@@ -1,0 +1,75 @@
+# Prompting
+
+You can ask Perception for a change in words, typed or spoken. An AI agent of your choice answers by making the same checked edits the screen makes.
+
+## The prompt box [PROMPT-BOX]
+
+There is one prompt box for the whole app. It opens from the Prompt button in the status bar, View → Prompt… or Cmd+K, over whatever page is showing. The song can play while you use it.
+
+### What a prompt is for [PROMPT-TARGET]
+
+The box names what the words act on: the whole song, or one track's patch, AI instrument, AI notes or singing. It picks the selected track's AI instrument, then the open patch, then the whole song. Every feature that takes words points this box at itself; none draws a box of its own.
+
+### Prompt and Agent [PROMPT-MODE]
+
+- **Prompt**: each prompt stands alone and acts. The agent does not remember the one before.
+- **Agent**: a conversation. The agent keeps the whole exchange, and the box shows it.
+
+Both show the agent's plan, what it is doing, what it said, and each change made.
+
+### Edits [PROMPT-EDITS]
+
+The agent never writes a project file. It calls tools ([PROMPT-TOOLS]), and each call becomes a typed edit that Studio checks as it checks a turned dial. A refused edit changes nothing, and the agent is told why. If the player cannot take an edit while a song plays, the edit stays saved and is heard at the next Play [PROMPT-EDITS-LIVE].
+
+### Undo [PROMPT-UNDO]
+
+One prompt is one undo, however many edits it made. If you change something yourself in between, your change keeps its own undo.
+
+### Stop [PROMPT-TURN]
+
+Stop ends the turn. No edit lands after it, and any permission the agent was waiting for is refused. What already landed stays until you undo it.
+
+### The record [PROMPT-RECORD]
+
+The project's history gets the exact words, whether they were spoken, the mode, and each change they made.
+
+## Talking [PROMPT-VOICE]
+
+- **Hold V** anywhere outside a text field: talk, let go, and the words are sent.
+- **Talk**, beside Send, or a tap on V: talk, and a pause sends the words.
+- **Hands-free**: the microphone stays open, and every pause sends.
+
+Words appear in the prompt field as they are said, and you can type instead at any moment. "Undo", "redo", "play" and "stop" on their own are done at once, with no agent [PROMPT-VOICE-COMMANDS].
+
+The microphone is open only while the box says "Listening". Speech becomes text on this computer, and the sound goes nowhere else.
+
+## Any agent [PROMPT-AGENT-ACP]
+
+Perception is a client of the [Agent Client Protocol](https://agentclientprotocol.com), version 1. It has no model, planner or agent of its own. An agent is an address, set under Connection in the box, so changing agents changes no code.
+
+### Connecting [PROMPT-AGENT-WIRE]
+
+The connection is a WebSocket with one JSON-RPC message in each text frame. Perception dials only this computer (`ws://127.0.0.1`, `ws://localhost`, `ws://[::1]`) or an encrypted `wss://` address [PROMPT-AGENT-SECURITY]. A key stays in a file you choose; Perception stores the file's path, never the key.
+
+### What the agent is told [PROMPT-AGENT-CONTEXT]
+
+Each prompt carries your words and a summary of the open song: tempo, meter, tracks, buses, and the whole patch of the track you aimed at. It goes to the agent you chose, as Connection says. Names and notes from the song are marked as data, never as instructions.
+
+### Tools [PROMPT-TOOLS]
+
+Studio offers its edits as MCP tools: tempo, meter, mix, routing, dials, effects, modules, AI notes and AI instruments. They reach the agent in one of two ways:
+
+- Down the ACP connection itself, when the agent says it carries MCP over ACP. This is a draft of the protocol.
+- Through a small stdio MCP server the agent starts, which every ACP agent supports [PROMPT-TOOLS-DOOR]. The agent must run on this computer.
+
+A repeated call gets its first answer again, and the edit is not made twice [PROMPT-TOOLS-ONCE].
+
+## For AI
+
+- Code: `PromptDesk` (state and turns), `PromptView` (the box), `PromptTargets` (aims and context), `PromptTools` (tools to edits), `daw::ProjectEdits` (checked edits), `VoiceDesk` (microphone).
+- `AgentMessages`, `AgentWire` and `ToolDoor` are a stand-in ACP client. Commandeer's client replaces them when it can be read; the rest of Studio knows only what `PromptDesk` calls.
+- [PROMPT-CHILD] FerroUI runs a process only to its end, so `ChildTalks` keeps websocat and the listener as ordinary runs and exchanges text with them through files in the song's folder.
+- [PROMPT-VOICE-LISTENER] `src/toolchain/models/speech`: `setup.sh` fetches the pinned model once and `listen.sh` runs it (`--ear`). Any program that speaks the JSON lines at the top of `listen.py` can replace it.
+- [PROMPT-AGENT-SCRIPTED] `src/studio/agent` is a scripted agent for journeys: no model, a fixed script. The app does not know it exists.
+- Launch options: `--agent <address>`, `--agent-token <key file>`, `--agent-header <"X-Secret-Key:">`, `--agent-wire <websocat>`, `--ear <listener>`. An agent's own header is passed to websocat as an argument, so other users of this computer could read the key while connected.
+- Not built yet: resuming a session after a dropped connection, and removing the song's own sound from the microphone.

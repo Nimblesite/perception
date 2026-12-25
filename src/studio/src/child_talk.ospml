@@ -1,0 +1,63 @@
+// [PROMPT-CHILD] A child process that lives as long as its connection or its microphone. FerroUI runs a process only to its
+// end, so what is said to the child is a numbered file it picks up, and what it says is a file that only grows. The host waits
+// on both, never the audio or the UI thread.
+namespace synth
+
+import ui::Requests
+
+(** Files between Studio and one long-lived child process. *)
+module ChildTalks
+    ticketOf (talk, kind, step) = "${kind}-${step}:${talk.talkSerial}"
+
+    heardFile talk = "${talk.talkFolder}/heard"
+
+    (** An empty folder under `home` for the next child. *)
+    export prepared (talk, home, kind) =
+        next = ChildTalk(talkFolder = "${home}/${kind}", talkSerial = satAdd talk.talkSerial 1, talkSaid = 0, talkRead = 0, talkSize = 0)
+        // Neither has to succeed: the write below fails when the folder cannot be used.
+        _home = makeDir home
+        _old = removeTree next.talkFolder
+        _made = makeDir next.talkFolder
+        Outcomes::carried (writeFile (heardFile next) "", \_ => Success(value = next))
+
+    (** Say `text` to the child: the words first, then the mark that they are whole. *)
+    export say (talk, text) =
+        n = satAdd talk.talkSaid 1
+        Outcomes::carried (writeFile "${talk.talkFolder}/${n}" text, \_ => Outcomes::carried (writeFile "${talk.talkFolder}/${n}.ready" "", \_ => Success(value = talk(talkSaid = n))))
+
+    (** The text since the last look, and the talk that has read it. *)
+    export heard talk =
+        // Measured before the read, so words that come in between wake the next wait at once.
+        bytes = fileSize (heardFile talk) ?: 0
+        all = readFile (heardFile talk) ?: ""
+        size = length all
+        { text = substring all talk.talkRead size ?: "", talk = talk(talkRead = max size talk.talkRead, talkSize = bytes) }
+
+    run (ticket, script, arguments, patience) = Requests::ask (ticket, ui::Run(executable = "/bin/sh", arguments = listConcat ["-c", script] arguments, timeout = patience, outputLimit = 4096, plist = false, runSlice = ""))
+
+    // `$1` is the folder. Said words go in through a pipe, in order; the child's last status is the script's. When whoever
+    // started the script is gone, however it went, the pipe closes: no microphone or connection outlives Studio.
+    feeding = "d=$1; shift; umask 077; feed() { n=1; while :; do until [ -e \"$d/$n.ready\" ]; do kill -0 $PPID 2>/dev/null || return; sleep 0.05; done; cat \"$d/$n\"; rm -f \"$d/$n\" \"$d/$n.ready\"; n=$((n+1)); done; }; "
+
+    (** The other way round: a process someone else starts, whose input Studio hears and whose output is what Studio says. *)
+    export bridge = "${feeding}feed & f=$!; cat >> \"$d/heard\"; kill $f"
+
+    speaking = "${feeding}mkfifo \"$d/say\" || exit 1; feed > \"$d/say\" & f=$!; "
+
+    (** Start the child: `command` is shell text run with `arguments` as `$1`, `$2`… Its input is what is said. *)
+    export start (talk, kind, command, arguments) = run (ticketOf (talk, kind, "line"), "${speaking}${command}; s=$?; kill $f; exit $s", listConcat ["perception", talk.talkFolder] arguments, 86400000)
+
+    // Looks often at first and seldom once the child has been quiet for ten seconds.
+    waiting = "n=0; until [ \"$(wc -c < \"$1\")\" -gt \"$2\" ]; do kill -0 $PPID 2>/dev/null || exit; n=$((n+1)); if [ $n -lt 200 ]; then sleep 0.05; else sleep 0.3; fi; done"
+
+    (** Wait until the child has said more than was there. *)
+    export listen (talk, kind) = run (ticketOf (talk, kind, "read"), waiting, ["perception", heardFile talk, "${talk.talkSize}"], 86400000)
+
+    (** Stop waiting for the child to speak. *)
+    export unheard (talk, kind) = Requests::ask (ticketOf (talk, kind, "stop"), ui::Cancel(cancelled = ticketOf (talk, kind, "read")))
+
+    (** Stop the child and the wait for it. *)
+    export stop (talk, kind) = mapList (["line", "read"], \step => Requests::ask (ticketOf (talk, kind, "stop"), ui::Cancel(cancelled = ticketOf (talk, kind, step))))
+
+    (** Which of the child's two tickets this is: "line" when it ended, "read" when it spoke, "" for another's. *)
+    export step (talk, kind, done) = listGet (filterList (["line", "read"], \name => ticketOf (talk, kind, name) == done)) 0 ?: ""
