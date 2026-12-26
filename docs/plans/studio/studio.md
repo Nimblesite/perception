@@ -19,6 +19,14 @@ The patch palette has an LFO with seven shapes, wired only into Modulated gain a
 - [x] **More modulators**: an envelope follower (`synth::EnvelopeFollowers`), a step sequencer (`synth::StepSequencers`: 1–64 steps, exponential glide, all 18 tempo-synced note values, zero drift), a multi-segment envelope with loop points (`synth::MultiEnvelopes`: 1–32 curved segments, forward sustain loop, click-free mid-loop release, legato retrigger), and macro knobs as smoothed modulation sources (`synth::Macros::stream` and `Macros::curved`), each with its own E2E journey in `src/synth/tests/modulator_journeys.ospml` [DAW-MODULATORS].
 - [x] **Polyphonic modulation**: each note of a patch track builds its own voice, so it runs its own envelope and LFO phase. Journey: `src/studio/test/polyphonic_modulation.ospml`, four overlapping pairs (other pitches and the same pitch, the second note starting in the first's attack, decay or sustain) with a retriggered and a free-running LFO, each pair sample for sample the sum of its notes alone [DAW-MODULATORS].
 
+## Tempo changes [DAW-TEMPO-CHANGES]
+
+- [x] Step changes on any beat, saved with the song and followed by notes, bars, excerpts, the playhead, note modules and AI instruments. Journeys: `src/studio/test/tempo_changes.ospml`, `src/studio/test/loop_switch.ospml`
+- [x] The BPM dialog's **From bar**, the ruler's flags, and the prompt tools `set_tempo_at` and `clear_tempo_at`
+- [ ] A flag dragged along the ruler to another beat
+- [ ] Meter changes, and tempo ramps
+- [ ] `TempoMap::steady` and `written` proved inverse in the proof kernel
+
 ## Singing [SINGING-DESK]
 
 Requirements: [Singing](../../specs/studio/singing.md).
@@ -172,7 +180,11 @@ Spec: [DAW-COMMANDS], [DAW-KEYS], [DAW-ACCESS], [DAW-STORE] in [Perception](../.
 - [ ] Stacked commands: a named list of commands with its own parameters, one undo step, all or nothing, in an editable file; a shortcut runs a command or a stack with arguments from the keymap line [DAW-COMMANDS].
 - [ ] Commands for an AI agent: run a command by name with arguments from outside the window, one line in and one line out; list the commands and what can run now [DAW-COMMANDS].
 - [ ] Accessibility: focus and keyboard operation for every canvas control, role, name, value and state reported for each, contrast and colour independence checked, reduced motion and larger text followed [DAW-ACCESS].
-- [ ] Pluggable storage: one store interface with JSON (today), database and git (a commit per save, history, restore) behind it [DAW-STORE].
+- [x] Every edit logged to the song's own git history from a background process, with a journal, a debounce and musical commit messages; journeys in `src/studio/test/song_history.ospml`, playback in `make _daw-history-playback` [DAW-STORE-GIT].
+- [ ] Browse a song's git history in Studio and go back to a version [DAW-STORE-GIT].
+- [ ] Branch a song and merge two versions of it [DAW-STORE-GIT].
+- [ ] Log edits on Windows, and projects over 2 MB: both need the host to hand a process more input [DAW-STORE-GIT].
+- [ ] Pluggable storage: one store interface with JSON (today) and database behind it [DAW-STORE-ABSTRACT].
 - [ ] Design screenshots finished art at 2×: one type scale, one spacing grid, the Perception Studio palette only, real project content, no clipped or overlapping text; the lead signs each off before code follows [DAW-HUMAN].
 
 ## Project file [DAW-PROJECT]

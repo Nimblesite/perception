@@ -1,0 +1,89 @@
+// [DAW-STORE-GIT] Every git command the song's history runs, always against the history's own repository by name.
+namespace daw
+
+(** The song's private repository: bare, local, with no remote. Each command names it with `--git-dir`, so a repository
+    around the song is never read or changed. Objects are written directly and one reference moves, so there is no
+    index or working tree to lock or to overwrite. *)
+module SongGit
+    reference = "refs/heads/main"
+
+    file = "song.json"
+
+    // Homebrew's git is not on a Mac app's PATH. Apple's stand-in at /usr/bin/git opens an install dialog when its tools are missing.
+    places = ["/opt/homebrew/bin/git", "/usr/local/bin/git"]
+
+    installed path = (pathKind path ?: "missing") != "missing"
+
+    ready path = match osName () == "macos" && path == "/usr/bin/git"
+        false => true
+        true => match ran ("/usr/bin/xcode-select", ["-p"])
+            Error _ => false
+            Success _ => true
+
+    (** The git program to run, or why there is none. *)
+    export program () = match listGet (filterList (listAppend places (findOnPath "git" ?: ""), \path => path != "" && installed path && ready path)) 0
+        Error _ => Error(message = "git is not installed")
+        Success path => Success(value = path)
+
+    finished run =
+        status = runStatus run ?: -1
+        said = runStdout run ?: ""
+        why = trim (runStderr run ?: "")
+        _freed = runFree run
+        match status == 0
+            true => Success(value = said)
+            false => Error(message = ui::Pick::either (why == "", "exit ${status}", why))
+
+    ran (command, arguments) = match runArgv (command, arguments, "")
+        Error why => Error(message = "${command} could not start: ${why}")
+        Success run => finished run
+
+    // A person's global hooks and automatic housekeeping stay out of the song's history.
+    on (repository, arguments) = synth::Outcomes::carried (program (), \git =>
+        ran (git, listConcat ["-c", "core.hooksPath=${repository}/no-hooks", "-c", "gc.autoDetach=false", "-c", "gc.auto=400", "--git-dir=${repository}"] arguments))
+
+    word outcome = synth::Outcomes::carried (outcome, \text => Success(value = trim text))
+
+    // Commits carry the person's own git name when they have one.
+    named repository = match on (repository, ["config", "user.email"])
+        Success _ => Success(value = repository)
+        Error _ => synth::Outcomes::carried (on (repository, ["config", "user.name", "Perception Studio"]), \_ =>
+            synth::Outcomes::carried (on (repository, ["config", "user.email", "studio@perception.invalid"]), \_ => Success(value = repository)))
+
+    (** The repository, made on first use. *)
+    export opened repository = match pathKind "${repository}/HEAD" ?: "missing"
+        "file" => Success(value = repository)
+        _ => synth::Outcomes::carried (on (repository, ["init", "--quiet", "--bare", "--template=", "--initial-branch=main"]), \_ => named repository)
+
+    (** The newest commit, or an empty name before the first one. *)
+    export head repository = word (on (repository, ["for-each-ref", "--format=%(objectname)", reference]))
+
+    (** The message of `commit`. *)
+    export message (repository, commit) = word (on (repository, ["log", "-1", "--format=%B", commit]))
+
+    (** The project as `commit` holds it. *)
+    export song (repository, commit) = on (repository, ["cat-file", "blob", "${commit}:${file}"])
+
+    digit (text, at) = parseInt (substring text at (satAdd at 1) ?: "") ?: satAdd 10 (indexOf "abcdef" (substring text at (satAdd at 1) ?: "") ?: 0)
+
+    // A tree object: the file's mode and name, a zero byte, then its object name as twenty bytes.
+    tree blob = listConcat (mapList (toList (range (0, length "100644 ${file}")), \at => byteAt "100644 ${file}" at ?: 0)) (listConcat [0] (mapList (toList (range (0, 20)), \at => satAdd (satMul 16 (digit (blob, satMul at 2))) (digit (blob, satAdd (satMul at 2) 1)))))
+
+    written (place, name, text) = synth::Outcomes::carried (writeFile "${place}/${name}" text, \_ => Success(value = "${place}/${name}"))
+
+    stored (repository, place, text) = synth::Outcomes::carried (written (place, "song", text), \path =>
+        synth::Outcomes::carried (word (on (repository, ["hash-object", "-w", "--no-filters", path])), \blob =>
+            synth::Outcomes::carried (writeFileBytes "${place}/tree" (tree blob), \_ => word (on (repository, ["hash-object", "-t", "tree", "-w", "${place}/tree"])))))
+
+    unborn = "0000000000000000000000000000000000000000"
+
+    // The reference moves only from the commit this one was built on: a second writer is refused and tries again.
+    moved (repository, parent, commit) = synth::Outcomes::carried (on (repository, ["update-ref", reference, commit, ui::Pick::either (parent == "", unborn, parent)]), \_ => Success(value = commit))
+
+    (** Commit `text` as the song on top of `parent`, using `place` for its working files; the result is the new commit. *)
+    export commit (repository, place, parent, text, said) = synth::Outcomes::carried (stored (repository, place, text), \tree =>
+        synth::Outcomes::carried (written (place, "message", said), \note =>
+            synth::Outcomes::carried (word (on (repository, listConcat ["commit-tree", tree, "-F", note] (ui::Pick::either (parent == "", [], ["-p", parent])))), \made => moved (repository, parent, made))))
+
+    (** Pack loose objects once there are enough of them, so a long history stays small. *)
+    export packed repository = on (repository, ["gc", "--auto", "--quiet"])

@@ -30,14 +30,14 @@ module Arrangements
     export validMeter (top, bottom) = top >= 1 && top <= 32 && (bottom == 1 || bottom == 2 || bottom == 4 || bottom == 8 || bottom == 16 || bottom == 32)
 
     (** A tempo of 20 to 400 bpm and a rate of 8,000 to 192,000 Hz, which a project with no tracks states too. *)
-    export timed arrangement = arrangement.tempo >= 20.0 && arrangement.tempo <= 400.0 && arrangement.sampleRate >= 8000 && arrangement.sampleRate <= 192000
+    export timed arrangement = TempoMap::playable arrangement.tempo && TempoMap::valid arrangement.tempos && arrangement.sampleRate >= 8000 && arrangement.sampleRate <= 192000
 
     valid arrangement = validMeter (arrangement.meterTop, arrangement.meterBottom) && timed arrangement && length arrangement.tracks >= 1 && length arrangement.tracks <= 64
 
     (** Frames in the piece: its last note end plus two seconds; at most 28,800,000. *)
     export frames arrangement = match valid arrangement
         false => Error(message = "An arrangement needs a tempo of 20 to 400, a rate of 8000 to 192000 and 1 to 64 tracks.")
-        true => match floatToInt (ArrangeMath::pieceFrames (beats arrangement, arrangement.tempo, toFloat arrangement.sampleRate))
+        true => match floatToInt (ArrangeMath::pieceFrames (TempoMap::clockBeat (arrangement, beats arrangement), arrangement.tempo, toFloat arrangement.sampleRate))
             Error _ => Error(message = "The arrangement length is not finite.")
             Success count => Projects::limited (count, 1, 28800000, "An arrangement must last 1 to 28800000 frames.")
 
@@ -73,8 +73,8 @@ module Arrangements
         false => Error(message = "Gain must be 0 to 4, pan -1 to 1 and the offset not negative.")
         true => Success(value = buses(left = bused (buses.left, left, offset, ArrangeMath::scaled (gain, ArrangeMath::balanceLeft pan)), right = bused (buses.right, right, offset, ArrangeMath::scaled (gain, ArrangeMath::balanceRight pan))))
 
-    (** The frame at which `beat` starts. *)
-    export frame (arrangement, beat) = match floatToInt (ArrangeMath::beatFrames (beat, arrangement.tempo, toFloat arrangement.sampleRate))
+    (** The frame at which `beat` starts, through every tempo change before it. *)
+    export frame (arrangement, beat) = match floatToInt (ArrangeMath::beatFrames (TempoMap::clockBeat (arrangement, beat), arrangement.tempo, toFloat arrangement.sampleRate))
         Error _ => Error(message = "A start beat is not finite.")
         Success start => Success(value = start)
 
@@ -139,13 +139,28 @@ module Arrangements
     // module can still change as they come due.
     cued voice = match voice.instrument
         PromptInstrument _ _ _ _ _ _ => ui::Pick::either (length voice.players > 0, listSortBy (voice.notes, ordered), [])
-        _ => listSortBy (voice.notes, ordered)
+        _ => listSortBy ((AiTakes::performed voice).notes, ordered)
+
+    dialled (item: PatchNode, key, standing) = match ui::Lists::find (item.settings, \s => s.key == key)
+        Success s => s.value
+        Error _ => standing
+
+    // An LFO that runs on through the song, or keeps time in one whose tempo changes, sounds each note by its place.
+    wandering (song: Arrangement, item: PatchNode) = item.component == "lfo" && (dialled (item, "retrigger", 1.0) == 0.0 || dialled (item, "sync", 0.0) == 1.0 && length song.tempos > 0)
+
+    placeless (song, voice) = match voice.instrument
+        PatchInstrument routing => !ui::Lists::any (routing.nodes, \item => wandering (song, item))
+        _ => true
+
+    // [DAW-TEMPO-CHANGES] A cued note lasts steady beats, so it ends on its written beat whatever the tempo does while it
+    // sounds. It keeps its place in the song only when it sounds different there: equal cued notes share one sound.
+    placed (song: Arrangement, voice, note: Note) = note(start = ui::Pick::either (placeless (song, voice), 0.0, note.start), length = TempoMap::lasting (song.tempo, song.tempos, note.start, note.length))
 
     cue (song, voice, note) = match frame (song, note.start)
         Error _ => Error(message = "${voice.name}: a note start is not finite.")
         Success due => match due >= 0
             false => Error(message = "${voice.name}: a note starts before the piece.")
-            true => ok (Cue(due = due, note = note))
+            true => ok (Cue(due = due, note = placed (song, voice, note)))
 
     // Every outgoing cable of the track names a bus the song declares, or Master.
     reachableCable (song, cable: ChannelCable) = match cable.destination == ChannelCables::master
@@ -179,8 +194,8 @@ module Arrangements
         OperatorInstrument tone => SendRenders::operatorStarted (song, voice, sends, tone, due)
         _ => SendRenders::voiceStarted (song, voice, sends, due)
 
-    (** Whether two notes sound the same wherever they start: the same pitch, length and velocity. *)
-    export same (one, other) = one.pitch == other.pitch && one.length == other.length && one.velocity == other.velocity
+    (** Whether two cued notes sound the same: the same pitch, length, velocity and, where it is heard, place in the song. *)
+    export same (one: Note, other: Note) = one.start == other.start && one.pitch == other.pitch && one.length == other.length && one.velocity == other.velocity
 
     // [DAW-TRANSPORT-LIVE-SPEED] A note starts sounding at its frame; a note a maker has kept is read, not made.
     struck (song, voice, play, due) = match ui::Lists::find (play.made, \m => same (m.struck, due.note))
