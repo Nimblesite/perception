@@ -1,0 +1,371 @@
+// [DAW-STORE-GIT] The song's own git history, driven through the text Studio sends, real files and the real git.
+import uitest::Drive
+
+// A saver of its own would race these checks, so they start a program that does nothing and commit by hand.
+idleSaver = "/bin/true"
+
+historySong name =
+    room = madeRoom name
+    _old = removeTree room
+    "${madeRoom name}/My song é.json"
+
+// An editor on `path` with a renderer beside it, holding `score`.
+keeper (path, score) =
+    blank = synth::EditorState::initial ()
+    blank(songPath = path, renderer = "/opt/studio/daw", song = score)
+
+carried editor = synth::Handover::posted (ui::Runtime::step editor)
+
+// The lines Studio sends for these edits of one song, exactly as the window writes them.
+sentLines (path, edits) =
+    queued = foldList (edits, keeper (path, song ()), \(editor, edit) => synth::Handover::queued (synth::Handover::prompted (editor, edit.prompt), edit.how, edit.score))
+    waitingLines queued
+
+// What the window writes for the background saver, one edit a line.
+waitingLines editor =
+    body = join (mapList ((carried editor).writes, \w => w.sliceText)) ""
+    filterList (lines body, \row => row != "")
+
+// The saver takes every edit `editor` has waiting, those of a delivery it never heard back from included.
+saverTakes editor =
+    keeping = editor.keeping
+    owed = editor(keeping = keeping(ticket = "", queued = listConcat keeping.sent keeping.queued))
+    succeeds (daw::SongKeeper::taken (editor.songPath, idleSaver, waitingLines owed, 0, 0), \fault => expect (fault, ""))
+
+byHand score = { how = "", prompt = "", score = score }
+
+takenUp (path, edits, check) = succeeds (daw::SongKeeper::taken (path, idleSaver, sentLines (path, edits), 0, 0), check)
+
+committedNow path = succeeds (daw::SongKeeper::flush path, \_ => expect (daw::SongJournal::fault path, ""))
+
+// Log these edits and commit them.
+logged (path, edits) =
+    takenUp (path, edits, \fault => expect (fault, ""))
+    committedNow path
+
+gitSays (folder, arguments) = match runArgv ("git", listConcat ["-C", folder] arguments, "")
+    Error why => why
+    Success run =>
+        said = runStdout run ?: ""
+        _freed = runFree run
+        trim said
+
+inHistory (path, arguments) = gitSays (daw::SongJournal::repository path, arguments)
+
+subjects path = filterList (lines (inHistory (path, ["log", "--reverse", "--format=%s", "main"])), \row => row != "")
+
+newestBody path = inHistory (path, ["log", "-1", "--format=%b", "main"])
+
+songInGit path = inHistory (path, ["show", "main:song.json"])
+
+holdsSong (path, score) = succeeds (readFile path, \text => decoded (text, \back => alike (back, score)))
+
+kindIs (path, kind) = expect (pathKind path ?: "missing", kind)
+
+// Log the song as Studio found it on opening.
+foundAs (path, score) = logged (path, [{ how = "open", prompt = "", score = score }])
+
+// A new song with its first state in its history.
+begun name =
+    path = historySong name
+    logged (path, [byHand (song ())])
+    path
+
+waitingAre (path, numbers) = expect (daw::SongJournal::waiting path, numbers)
+
+commitsAre (path, count) = countOf (subjects path, count)
+
+// The test song with every track at `gain`, as one more edit.
+editAt gain = byHand (louder (song (), gain))
+
+queuedIn driven = (Drive::holding driven).keeping.queued
+
+// Git, the project file and the last edit all hold the same song, and nothing waits.
+agrees (path, score) =
+    countOf (daw::SongJournal::waiting path, 0)
+    holdsSong (path, score)
+    decoded (songInGit path, \back => alike (back, score))
+    expect (inHistory (path, ["fsck", "--strict", "--no-progress", "--no-dangling"]), "")
+
+louder (score, gain) = score(tracks = mapList (score.tracks, \t => t(gain = gain)))
+
+firstTrack (score, change) = score(tracks = listPrepend (listDrop score.tracks 1) change)
+
+// [DAW-STORE-GIT-DEBOUNCE] A run of edits is one commit; an undo joins it, while an opening and each prompt stand alone.
+historyJourney () =
+    path = historySong "history"
+    base = song ()
+    started = base(tempo = 100.0)
+    foundAs (path, started)
+    expect (subjects path, ["Started this song's history"])
+    kindIs (path, "missing")
+    faster = started(tempo = 101.0)
+    logged (path, [byHand (started(tempo = 120.5)), { how = "Undo", prompt = "", score = started }, byHand faster])
+    commitsAre (path, 2)
+    expect (listGet (subjects path) 1 ?: "", "Tempo 100 to 120.5 BPM, and 2 more")
+    body = newestBody path
+    expect (body, "- Tempo 100 to 120.5 BPM\n- Undo: Tempo 120.5 to 100 BPM\n- Tempo 100 to 101 BPM\n\nEdits: 2-4")
+    agrees (path, faster)
+    // One turned dial is one changed line.
+    expect (inHistory (path, ["show", "--numstat", "--format=", "main"]), "1\t1\tsong.json")
+    slower = faster(tempo = 64.0)
+    prompt = "slow it \"right\" down\nand keep $HOME `safe`"
+    logged (path, [byHand (faster(tempo = 90.0)), { how = "", prompt = prompt, score = faster(tempo = 70.0) }, { how = "", prompt = prompt, score = slower }])
+    expect (listDrop (subjects path) 2, ["Tempo 101 to 90 BPM", "Tempo 90 to 70 BPM, and 1 more"])
+    expect (contains (newestBody path) "Prompt:\n    slow it \"right\" down\n    and keep $HOME `safe`\n\nEdits: 6-7", true)
+    agrees (path, slower)
+    // Reopened as it was: nothing to log. Changed by another program: named as found.
+    foundAs (path, slower)
+    commitsAre (path, 4)
+    foundAs (path, slower(tempo = 65.0))
+    expect (listDrop (subjects path) 4, ["Found on opening: Tempo 64 to 65 BPM"])
+    expect (inHistory (path, ["remote"]), "")
+
+// [DAW-STORE-GIT] A repository around the song is never read, changed or shown anything.
+surroundedJourney () =
+    path = historySong "surrounded"
+    room = madeRoom "surrounded"
+    _init = gitSays (room, ["init", "--quiet"])
+    succeeds (writeFile "${room}/work.txt" "mine", \_ => expect (gitSays (room, ["add", "work.txt"]), ""))
+    index = readFileBytes "${room}/.git/index" 0 1000000 ?: []
+    logged (path, [byHand (song ()), editAt 0.25])
+    expect (gitSays (room, ["status", "--porcelain", "-uall"]), "A  work.txt\n?? \"My song \\303\\251.json\"")
+    expect (readFileBytes "${room}/.git/index" 0 1000000 ?: [], index)
+    agrees (path, louder (song (), 0.25))
+
+// Put one journalled edit back on disk under its number, as a crash leaves it.
+stranded (path, number, record) =
+    place = "${daw::SongJournal::home path}/pending/${(padStart (toString number) 12 "0") ?: ""}"
+    _made = makeDir place
+    succeeds (writeFile "${place}/edit.json" record, \_ => succeeds (writeFile "${place}/at" "1", \_ => expect (true, true)))
+
+// [DAW-STORE-GIT-JOURNAL] Killed before a commit, between the commit and its receipt, or while writing an edit:
+// the next saver finishes the work and logs nothing twice.
+crashJourney () =
+    path = begun "crash"
+    first = louder (song (), 0.5)
+    second = louder (song (), 0.6)
+    third = louder (song (), 0.7)
+    takenUp (path, [byHand first], \_ => waitingAre (path, [2]))
+    commitsAre (path, 1)
+    logged (path, [byHand second])
+    commitsAre (path, 2)
+    agrees (path, second)
+    // The commit landed; its receipt and the clearing of the journal did not.
+    stranded (path, 3, listGet (sentLines (path, [byHand second])) 0 ?: "")
+    succeeds (writeFile "${daw::SongJournal::home path}/kept" "2", \_ => committedNow path)
+    commitsAre (path, 2)
+    // The receipt is gone as well: numbering goes on from what git itself holds.
+    succeeds (removeTree "${daw::SongJournal::home path}/kept", \_ => takenUp (path, [byHand third], \_ => waitingAre (path, [4])))
+    // One edit is damaged; the whole one after it still carries the song.
+    stranded (path, 4, "{\"how\":\"\",\"song\":{\"tit")
+    logged (path, [byHand first])
+    commitsAre (path, 3)
+    expect (endsWith (newestBody path) "Edits: 5-5", true)
+    agrees (path, first)
+
+// [DAW-STORE-GIT-FAULT] While git cannot commit, the song still saves, the edits wait on disk and the reason is told once.
+lockedJourney () =
+    path = begun "locked"
+    lock = "${daw::SongJournal::repository path}/refs/heads/main.lock"
+    succeeds (writeFile lock "", \_ => takenUp (path, [editAt 0.4], \_ => succeeds (daw::SongKeeper::flush path, \_ => expect (contains (daw::SongJournal::fault path) "main.lock", true))))
+    commitsAre (path, 1)
+    waitingAre (path, [2])
+    takenUp (path, [editAt 0.3], \fault => expect (fault != "", true))
+    holdsSong (path, louder (song (), 0.3))
+    succeeds (removeTree lock, \_ => committedNow path)
+    commitsAre (path, 2)
+    agrees (path, louder (song (), 0.3))
+
+// A song that is a link stays one, and text that is not a song is refused before it touches the project.
+savedFileJourney () =
+    path = historySong "linked"
+    real = "${madeRoom "linked"}/real.json"
+    succeeds (writeFile real "{}", \_ => expect (gitSays (madeRoom "linked", ["version"]) != "", true))
+    match runArgv ("ln", ["-s", "real.json", path], "")
+        Error why => expect (why, "")
+        Success run => expect (runStatus run ?: -1, 0)
+    logged (path, [editAt 0.2])
+    kindIs (path, "symlink")
+    holdsSong (real, louder (song (), 0.2))
+    before = readFile real ?: ""
+    errs (daw::SongKeeper::taken (path, idleSaver, ["not json"], 0, 0))
+    errs (daw::SongKeeper::taken (path, idleSaver, [], 0, 0))
+    expect (readFile real ?: "", before)
+    countOf (daw::SongJournal::waiting path, 0)
+
+// [DAW-STORE-GIT-DEBOUNCE] A saver commits when its edit is the newest, or once the oldest has waited long enough.
+debounceJourney () =
+    readings (\w => daw::SongKeeper::due (w.mine, w.newest, w.waited, 10000), [{ mine = 4, newest = 4, waited = 0 }, { mine = 4, newest = 5, waited = 0 }, { mine = 4, newest = 5, waited = 9999 }, { mine = 4, newest = 5, waited = 10000 }, { mine = 5, newest = 4, waited = 0 }], [true, false, false, true, true])
+    path = historySong "debounce"
+    takenUp (path, [byHand (song ()), editAt 0.9], \_ => waitingAre (path, [1, 2]))
+    succeeds (daw::SongKeeper::settle (path, 1, 0, 600000), \_ => waitingAre (path, [1, 2]))
+    succeeds (daw::SongKeeper::settle (path, 2, 0, 600000), \_ => agrees (path, louder (song (), 0.9)))
+
+// [DAW-STORE-GIT-TEXT] The history's layout changes no value of any song that ships.
+textJourney () =
+    forEachList (["airlock-09", "silt-relay", "violet-static", "elise-motif"], \name =>
+        source = readFile (signalflow::App::fromRepository "src/studio/tracks/${name}.json") ?: ""
+        succeeds (daw::SongText::lined source, \text =>
+            expect (length (lines text) > 100, true)
+            match { whole = jsonDecode source, again = jsonDecode text }
+                pair => expect (jsonEncode (pair.again ?: JsonNull) ?: "lined", jsonEncode (pair.whole ?: JsonNull) ?: "source")))
+    errs (daw::SongText::lined "{")
+
+// [DAW-STORE-GIT-MESSAGE] What each kind of edit is called.
+wordingJourney () =
+    base = song ()
+    track = listGet base.tracks 0 ?: keysTrack ()
+    name = track.name
+    alone = base(tracks = [track(gain = 1.0, pan = 0.0, notes = [struck (60, 0.0, 1.0, 1.0), struck (64, 1.0, 1.0, 0.5)])], cables = [], tempo = 120.0)
+    only = listGet alone.tracks 0 ?: track
+    noted = \notes => firstTrack (alone, only(notes = notes))
+    one = struck (60, 0.0, 1.0, 1.0)
+    two = struck (64, 1.0, 1.0, 0.5)
+    writer = daw::NotePlayer(model = "midi-llm", prompt = "slow bells", seed = 1, steps = 4, low = 48, high = 72, voices = 2, controls = [], enabled = true, target = 1)
+    played = \players => firstTrack (alone, only(players = players))
+    choirAt = \(strength, moves) => daw::PromptInstrument(maker = "magenta", prompt = "warm choir", seed = 1, drums = false, settings = [daw::ModelValue(key = "strength", value = strength)], moves = moves)
+    choir = choirAt (1.0, [])
+    sung = \instrument => firstTrack (alone, only(instrument = instrument))
+    rows = [
+    { after = alone, said = [] },
+    { after = alone(tempo = 128.5), said = ["Tempo 120 to 128.5 BPM"] },
+    { after = alone(title = "Dawn"), said = ["Title ${alone.title} to Dawn"] },
+    { after = firstTrack (alone, only(gain = 0.5)), said = ["${name}: gain 0 dB to -6.02 dB"] },
+    { after = firstTrack (alone, only(gain = 0.0)), said = ["${name}: gain 0 dB to off"] },
+    { after = firstTrack (alone, only(pan = -0.3)), said = ["${name}: pan centre to 30% left"] },
+    { after = firstTrack (alone, only(name = "lead")), said = ["Renamed track ${name} to lead"] },
+    { after = alone(tracks = []), said = ["Removed track ${name}"] },
+    { after = noted [one, two(pitch = 65)], said = ["${name}: E4 at beat 2 to F4"] },
+    { after = noted [one(start = 0.5), two], said = ["${name}: C4 at beat 1 moved to beat 1.5"] },
+    { after = noted [one, two(length = 2.0, velocity = 0.75)], said = ["${name}: E4 at beat 2 length 1 to 2", "${name}: E4 at beat 2 velocity 50% to 75%"] },
+    { after = noted [two], said = ["${name}: removed 1 note"] },
+    { after = noted [one, two, one(start = 4.0), two(start = 5.0)], said = ["${name}: added 2 notes"] },
+    { after = played [writer], said = ["${name}: added AI notes from midi-llm, prompted “slow bells”"] },
+    { after = firstTrack (alone, only(instrument = choir)), said = ["${name}: AI instrument magenta, prompted “warm choir”"] },
+    { after = alone(playhead = 8.0, loops = !alone.loops), said = ["Start marker to beat 9", ui::Pick::either (alone.loops, "Loop off", "Loop on")] }]
+    forEachList (rows, \row => expect (daw::SongChanges::between (alone, row.after), row.said))
+    turned = choirAt (0.5, [daw::ModelMove(beat = 4.0, key = "strength", value = 0.9)])
+    expect (daw::SongChanges::between (sung choir, sung turned), ["${name}: AI instrument strength 1 to 0.5", "${name}: changed how the AI instrument's dials move"])
+    expect (daw::SongChanges::between (sung choir, alone), ["${name}: a patch instead of AI instrument magenta, prompted “warm choir”"])
+    rewritten = [
+    { after = [], said = ["${name}: removed AI notes from midi-llm"] },
+    { after = [writer(prompt = "fast\nbells")], said = ["${name}: AI notes prompt “slow bells” to “fast bells”"] },
+    { after = [writer(enabled = false, model = "other")], said = ["${name}: AI notes model midi-llm to other", "${name}: AI notes off"] },
+    { after = [writer(seed = 2)], said = ["${name}: AI notes settings changed"] }]
+    forEachList (rewritten, \row => expect (daw::SongChanges::between (played [writer], played row.after), row.said))
+
+// The requests a step makes of the host for the background saver.
+deliveries step = length (filterList (step.requests, \r => synth::Handover::answers r.ticket))
+
+// [DAW-STORE-GIT-HAND-OVER] One delivery at a time, in order, nothing twice, and a failed one still saves the song.
+handoverJourney () =
+    path = historySong "handover"
+    base = song ()
+    editor = keeper (path, base)
+    countOf ((carried editor).requests, 0)
+    handed = \(from, gain) => synth::Handover::queued (from, "", louder (base, gain))
+    first = carried (handed (editor, 0.1))
+    expect (deliveries first, 1)
+    held = first.stepStore
+    again = carried (handed (held, 0.1))
+    countOf (again.stepStore.keeping.queued, 0)
+    waiting = carried (synth::Handover::queued (handed (held, 0.2), "Undo", louder (base, 0.3)))
+    expect (deliveries waiting, 0)
+    countOf (waiting.stepStore.keeping.queued, 2)
+    kindIs (path, "missing")
+    stale = synth::Handover::completed (waiting.stepStore, "studio-keep:99", Success(value = ""))
+    expect (stale.keeping.ticket, held.keeping.ticket)
+    receipt = \status => Success(value = "{\"status\":${status},\"stderr\":\"the disk is full\"}")
+    moved = carried (synth::Handover::completed (waiting.stepStore, held.keeping.ticket, receipt 0))
+    expect (deliveries moved, 1)
+    countOf (moved.stepStore.keeping.queued, 0)
+    countOf (moved.stepStore.keeping.sent, 2)
+    lost = synth::Handover::completed (moved.stepStore, moved.stepStore.keeping.ticket, receipt 1)
+    expect (contains lost.message "not in the song's git history", true)
+    holdsSong (path, louder (base, 0.3))
+    expect (lost.keeping.ticket, "")
+    // Without the renderer beside it Studio has no background saver, and keeps nothing waiting.
+    countOf ((handed (editor(renderer = ""), 0.1)).keeping.queued, 0)
+
+// `work` with a saver that reported git's trouble but did take the edits.
+unwell work =
+    handle ui::Slices
+        fetch _ => "git is not installed"
+    work ()
+
+troubleJourney () =
+    path = historySong "trouble"
+    held = (carried (synth::Handover::queued (keeper (path, song ()), "", louder (song (), 0.1)))).stepStore
+    done = unwell (\() => synth::Handover::completed (held, held.keeping.ticket, Success(value = "{\"status\":0,\"stderr\":\"\"}")))
+    expect (done.message, "Saved. The song's git history is waiting: git is not installed")
+    expect (done.keeping.trouble, "git is not installed")
+
+// Real edits in the real editor: the window never writes the project itself, and undo, redo and patch edits all go.
+studioJourney () =
+    path = historySong "studio"
+    songSaved path
+    opened = editorLaunched ["--song", path, "--renderer", "${madeRoom "studio"}/daw"]
+    before = readFile path ?: ""
+    heldIs (opened, \held => held.keeping.ticket, "studio-keep:1")
+    changed = Drive::press (Drive::choose (studioTap (opened, "Edit BPM"), "BPM", "96.5"), "Apply timing")
+    heldIs (changed, \held => held.song.tempo, 96.5)
+    undone = Drive::press (changed, "Undo")
+    expect (mapList (queuedIn undone, \kept => kept.keptHow), ["", "Undo"])
+    expect (readFile path ?: "", before)
+    delivered = Drive::completed (undone, "studio-keep:1", true, "{\"status\":0,\"stderr\":\"\"}")
+    heldIs (delivered, \held => held.keeping.ticket, "studio-keep:2")
+    countOf (queuedIn delivered, 0)
+    // The history's own messages never hide a real one.
+    expect (contains (Drive::holding delivered).message "git", false)
+
+// [DAW-STORE-GIT-PROMPT] Every prompt is in the history word for word, those that changed nothing too.
+promptJourney () =
+    path = historySong "prompts"
+    words = "make the \"verse\" darker, 100% é\n  then stop"
+    base = song ()
+    logged (path, [byHand base, { how = "", prompt = words, score = base }])
+    expect (subjects path, ["Started this song's history", "No change from the prompt: make the \"verse\" darker, 100% é   then stop"])
+    expect (contains (newestBody path) "Prompt:\n    make the \"verse\" darker, 100% é\n      then stop\n\nEdits: 2-2", true)
+    // The same prompt again is another prompt; an edit it makes is told instead.
+    logged (path, [{ how = "", prompt = words, score = base }])
+    logged (path, [{ how = "", prompt = words, score = base }, { how = "", prompt = words, score = base(tempo = 90.0) }])
+    expect (listDrop (subjects path) 3, ["Tempo 120 to 90 BPM"])
+    agrees (path, base(tempo = 90.0))
+
+// A prompt whose agent never answers is still handed over, with the words as they were sent.
+unansweredJourney () =
+    path = historySong "unanswered"
+    songSaved path
+    opened = editorLaunched ["--song", path, "--renderer", "${madeRoom "unanswered"}/daw", "--agent", "ws://127.0.0.1:9"]
+    asked = Drive::press (Drive::choose (Drive::press (opened, "Prompt"), "Your prompt", "make it darker"), "Send")
+    heldIs (asked, synth::PromptDesk::busy, true)
+    // Another song opened meanwhile: the prompt stays with the song it was about, and the new one never hears of it.
+    other = historySong "unanswered-other"
+    songSaved other
+    turned = Drive::chosen (asked, "daw-open", other)
+    expect (mapList (filterList (queuedIn turned, \kept => kept.keptPrompt != ""), \kept => "${kept.keptPrompt}|${kept.keptPath}"), ["make it darker|${path}"])
+    late = Drive::completed (turned, "agent-line:1", false, "no such program")
+    countOf (filterList (queuedIn late, \kept => kept.keptPrompt != ""), 1)
+    countOf (queuedIn asked, 0)
+    failed = Drive::completed (asked, "agent-line:1", false, "no such program")
+    heldIs (failed, synth::PromptDesk::busy, false)
+    expect (mapList (queuedIn failed, \kept => kept.keptPrompt), ["make it darker"])
+    alike (mapList (queuedIn failed, \kept => kept.keptSong), [(Drive::holding opened).song])
+    refusedAtOnce opened
+
+// A line too long to sing is refused before anything runs, and is still in the history; words typed and deleted are not.
+refusedAtOnce opened =
+    long = trim (join (mapList (toList (range (0, 200)), \_ => "la")) " ")
+    aimed = Drive::choose (Drive::press (opened, "Sing…"), "Words to sing", long)
+    refused = Drive::press (aimed, "Sing it")
+    heldIs (refused, synth::PromptDesk::busy, false)
+    expect (mapList (queuedIn refused, \kept => kept.keptPrompt), [long])
+    countOf (queuedIn (Drive::choose (aimed, "Words to sing", "")), 0)
+
+songHistoryJourney () =
+    forEachList ([historyJourney, surroundedJourney, crashJourney, lockedJourney, savedFileJourney, debounceJourney, textJourney, wordingJourney, promptJourney], \journey => journey ())
+    hosted handoverJourney
+    hosted troubleJourney
+    hosted studioJourney
+    hosted unansweredJourney

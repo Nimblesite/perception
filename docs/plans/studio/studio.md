@@ -180,7 +180,11 @@ Spec: [DAW-COMMANDS], [DAW-KEYS], [DAW-ACCESS], [DAW-STORE] in [Perception](../.
 - [ ] Stacked commands: a named list of commands with its own parameters, one undo step, all or nothing, in an editable file; a shortcut runs a command or a stack with arguments from the keymap line [DAW-COMMANDS].
 - [ ] Commands for an AI agent: run a command by name with arguments from outside the window, one line in and one line out; list the commands and what can run now [DAW-COMMANDS].
 - [ ] Accessibility: focus and keyboard operation for every canvas control, role, name, value and state reported for each, contrast and colour independence checked, reduced motion and larger text followed [DAW-ACCESS].
-- [ ] Pluggable storage: one store interface with JSON (today), database and git (a commit per save, history, restore) behind it [DAW-STORE].
+- [x] Every edit logged to the song's own git history from a background process, with a journal, a debounce and musical commit messages; journeys in `src/studio/test/song_history.ospml`, playback in `make _daw-history-playback` [DAW-STORE-GIT].
+- [ ] Browse a song's git history in Studio and go back to a version [DAW-STORE-GIT].
+- [ ] Branch a song and merge two versions of it [DAW-STORE-GIT].
+- [ ] Log edits on Windows, and projects over 2 MB: both need the host to hand a process more input [DAW-STORE-GIT].
+- [ ] Pluggable storage: one store interface with JSON (today) and database behind it [DAW-STORE-ABSTRACT].
 - [ ] Design screenshots finished art at 2×: one type scale, one spacing grid, the Perception Studio palette only, real project content, no clipped or overlapping text; the lead signs each off before code follows [DAW-HUMAN].
 
 ## Project file [DAW-PROJECT]
