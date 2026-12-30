@@ -39,7 +39,7 @@ Envelopes ship as better than the others only when every row passes in a journey
 - **Every curve visible ([DAW-MIDI-ENVELOPES-OVERLAY]).** The clip's other envelopes and its notes are drawn faintly behind the lane being edited. Click a faint curve to edit it.
 
 ### Wobble
-- **Wobble segments ([DAW-MIDI-ENVELOPES-WOBBLE]).** A segment can be a wave with a shape, a depth, a start rate and an end rate, in note lengths. The line between its two points is the top of the wave, and the wave dips below it by the depth. The rate glides from one to the other without a jump in phase: after `d` beats of a segment `L` beats long it has turned `d(r0 + (r1 - r0)d / 2L)` cycles. So a wobble can speed up from quarters to sixteenth triplets as one object with two handles. It stays editable; it is never turned into hundreds of points.
+- **Wobble segments ([DAW-MIDI-ENVELOPES-WOBBLE]).** A segment can be a wave with a shape, a depth, a start rate and an end rate, in note lengths. The line between its two points is the top of the wave, and the wave dips below it by the depth. The rate glides from one to the other without a jump in phase: after `d` beats of a segment `L` beats long it has turned `d(r0 + (r1 - r0)d / 2L)` cycles. A wobble stores the phase it starts at, so adding a point inside one leaves the curve on both sides as it was. So a wobble can speed up from quarters to sixteenth triplets as one object with two handles. It stays editable; it is never turned into hundreds of points.
 
 ### Matching
 - **Match a reference ([DAW-MIDI-ENVELOPES-MATCH]).** Select a range of a clip and choose a reference track. Perception measures the reference's level or brightness over that range and proposes the envelope with the fewest points and wobbles that follows it, showing the error in dB or Hz. Nothing changes until it is accepted, as one undo step. It measures the whole mix, so other sounds in the same band affect the result, and it says so.
@@ -52,7 +52,7 @@ Envelopes ship as better than the others only when every row passes in a journey
 - **No steps, no clicks ([DAW-MIDI-ENVELOPES-SMOOTH]).** Level moves every sample. A patch control moves every 64 samples, on a grid fixed to the note's start, so block size never changes the sound; a control that still clicks is ramped between those steps. Play and Render give the same samples.
 
 ### Proved, not only tested
-In the proof kernel [DAW-MIDI-ENVELOPES-PROOFS]: every segment stays between its limits, meets its end points exactly, and a line, bend or S never turns back on itself; a wobble's phase never jumps inside its segment; cutting a clip at any beat leaves the rest of the curve unchanged.
+In the proof kernel [DAW-MIDI-ENVELOPES-PROOFS]: every segment stays between its limits; a line, bend or S meets both its points and never turns back on itself; a hold keeps its first value until the next point; a wobble's phase never jumps, inside its segment or where a point is added to it; cutting a clip at any beat leaves the rest of the curve unchanged. These hold in exact arithmetic; the compiled code rounds, and its error is measured. A wobble meets its second point only when it ends on a whole cycle.
 
 ## Where this goes further
 Gliding wobble rates as one editable segment, matching a reference, and proofs of the curves did not appear in any source above. That is not evidence that no DAW has them: check each claim before the website makes it.
