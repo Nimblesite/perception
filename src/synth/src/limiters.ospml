@@ -41,7 +41,7 @@ module Limiters
     loudest (rows, channels, index) = foldList (channels, 0.0, \(peak, side) => around (rows, side, index, peak))
 
     channelPeaks (side, rBuf, idxs) =
-        use sBuf <- GpuLaunch::chain (toGpu (mapList (side, toFloat32)))
+        use sBuf <- Outcomes::carried (toGpu (mapList (side, toFloat32)))
         GpuLaunch::chainArith (gpuMap (idxs, \idx =>
             base = GpuLaunch::abs32 (gpuGet (sBuf, idx) ?: toFloat32 0.0)
             fold (range (0, 16), base, \(hi, p) =>
@@ -53,23 +53,18 @@ module Limiters
     mergedPeaks (channels, rBuf, idxs) = match channels
         [] => Error(message = "empty channels")
         [first, ...rest] =>
-            use init <- GpuLaunch::chain (channelPeaks (first, rBuf, idxs))
+            use init <- Outcomes::carried (channelPeaks (first, rBuf, idxs))
             foldList (rest, Success(value = init), \(acc, ch) =>
-                GpuLaunch::chain (acc, \cur => GpuLaunch::chain (channelPeaks (ch, rBuf, idxs), \nxt => GpuLaunch::chainArith (gpuZipWith (cur, nxt, GpuLaunch::max32), \m => Success(value = m)))))
+                Outcomes::carried (acc, \cur => Outcomes::carried (channelPeaks (ch, rBuf, idxs), \nxt => GpuLaunch::chainArith (gpuZipWith (cur, nxt, GpuLaunch::max32), \m => Success(value = m)))))
 
-    gpuPeaksBuffer (channels, count) =
-        use rBuf <- GpuLaunch::chain (toGpu (flatPrototype ()))
+    withGpuPeaks (channels, count, next) =
+        use rBuf <- Outcomes::carried (toGpu (flatPrototype ()))
         use idxs <- GpuLaunch::chainArith (gpuIota count)
-        mergedPeaks (channels, rBuf, idxs)
+        Outcomes::carried (mergedPeaks (channels, rBuf, idxs), next)
 
-    gpuPeak (channels, count) =
-        use buf <- GpuLaunch::chain (gpuPeaksBuffer (channels, count))
-        GpuLaunch::chainArith (gpuFold (buf, toFloat32 0.0, GpuLaunch::max32), \pk => Success(value = toFloat pk))
+    gpuPeak (channels, count) = withGpuPeaks (channels, count, \buf => GpuLaunch::chainArith (gpuFold (buf, toFloat32 0.0, GpuLaunch::max32), \pk => Success(value = toFloat pk)))
 
-    gpuNeeds (channels, ceiling, count) =
-        use buf <- GpuLaunch::chain (gpuPeaksBuffer (channels, count))
-        use peaks <- GpuLaunch::chain (fromGpu buf)
-        Success(value = mapList (peaks, \pk => DynamicsMath::required (toFloat pk, ceiling)))
+    gpuNeeds (channels, ceiling, count) = withGpuPeaks (channels, count, \buf => Outcomes::carried (fromGpu buf, \peaks => Success(value = mapList (peaks, \pk => DynamicsMath::required (toFloat pk, ceiling)))))
 
     cpuPeak channels =
         rows = prototype ()

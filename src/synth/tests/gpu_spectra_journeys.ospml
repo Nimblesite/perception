@@ -1,17 +1,20 @@
 // [SYNTH-GPU] [SYNTH-GPU-RULES] [DAW-ANALYSIS-SPECTRUM] End-to-end journeys for GpuLaunch fallback,
-// device-legal float32 trig bounds and batched GPU Spectra parity against shipped CPU radix-2 FFT.
+// device-legal float32 trig bounds and batched GPU Spectra + Limiters parity against shipped CPU code.
 
 gpuTrigChecks () =
     scale64 = toFloat32 (floatDiv (6.283185307179586, 64.0))
+    checkTurn = \(got, want) => near (toFloat got, want, 0.000001)
     forEachList (toList (range (0, 128)), \step =>
         angle = floatDiv (6.283185307179586 * toFloat (step % 64), 64.0)
-        near (toFloat (synth::GpuLaunch::cosTurn (step, 63, 4, scale64)), cos angle, 0.000001)
-        near (toFloat (synth::GpuLaunch::sinTurn (step, 63, 4, scale64)), sin angle, 0.000001))
-    near (toFloat (synth::GpuLaunch::power32 (toFloat32 3.0, toFloat32 (-4.0))), 25.0, 0.0001)
-    near (toFloat (synth::GpuLaunch::abs32 (toFloat32 (-3.25))), 3.25, 0.0001)
-    near (toFloat (synth::GpuLaunch::abs32 (toFloat32 2.5)), 2.5, 0.0001)
-    near (toFloat (synth::GpuLaunch::max32 (toFloat32 (-1.0), toFloat32 4.5)), 4.5, 0.0001)
-    near (toFloat (synth::GpuLaunch::max32 (toFloat32 7.0, toFloat32 4.5)), 7.0, 0.0001)
+        checkTurn (synth::GpuLaunch::cosTurn (step, 63, 4, scale64), cos angle)
+        checkTurn (synth::GpuLaunch::sinTurn (step, 63, 4, scale64), sin angle))
+    forEachList ([
+    { got = synth::GpuLaunch::power32 (toFloat32 3.0, toFloat32 (-4.0)), want = 25.0 },
+    { got = synth::GpuLaunch::abs32 (toFloat32 (-3.25)), want = 3.25 },
+    { got = synth::GpuLaunch::abs32 (toFloat32 2.5), want = 2.5 },
+    { got = synth::GpuLaunch::max32 (toFloat32 (-1.0), toFloat32 4.5), want = 4.5 },
+    { got = synth::GpuLaunch::max32 (toFloat32 7.0, toFloat32 4.5), want = 7.0 }
+    ], \row => near (toFloat row.got, row.want, 0.0001))
 
 loggedFallbackCheck () =
     handle synth::GpuFallback
@@ -20,112 +23,75 @@ loggedFallbackCheck () =
             1
     synth::GpuLaunch::runLogged ("mat", true, \() => Error(message = "declined"), \() => 5)
 
-checkLaunch (out, wantValue, wantGpu) =
+checkLaunch (out, wantValue, wantGpu, wantEmpty) =
     expect (out.value, wantValue)
     expect (out.usedGpu, wantGpu)
+    expect (out.fallback == "", wantEmpty)
 
 gpuLauncherChecks () =
-    expect (synth::GpuLaunch::isDeviceMode "metal", true)
-    expect (synth::GpuLaunch::isDeviceMode "auto", true)
-    expect (synth::GpuLaunch::isDeviceMode "opencl", true)
-    expect (synth::GpuLaunch::isDeviceMode "host", false)
-    expect (synth::GpuLaunch::isDeviceMode "", false)
-    cpuOnly = synth::GpuLaunch::run ("op", false, \() => Success(value = 99), \() => 11)
-    checkLaunch (cpuOnly, 11, false)
-    expect (cpuOnly.fallback, "")
-    onGpu = synth::GpuLaunch::run ("op", true, \() => Success(value = 42), \() => 11)
-    checkLaunch (onGpu, 42, true)
-    expect (onGpu.fallback, "")
+    forEachList ([{ m = "metal", ok = true }, { m = "auto", ok = true }, { m = "opencl", ok = true }, { m = "host", ok = false }, { m = "", ok = false }], \r => expect (synth::GpuLaunch::isDeviceMode r.m, r.ok))
+    checkLaunch (synth::GpuLaunch::run ("op", false, \() => Success(value = 99), \() => 11), 11, false, true)
+    checkLaunch (synth::GpuLaunch::run ("op", true, \() => Success(value = 42), \() => 11), 42, true, true)
     fell = synth::GpuLaunch::run ("spectra", true, \() => Error(message = "no device"), \() => 7)
-    checkLaunch (fell, 7, false)
+    checkLaunch (fell, 7, false, false)
     expect (contains fell.fallback "spectra: no device", true)
-    logged = loggedFallbackCheck ()
-    checkLaunch (logged, 5, false)
+    checkLaunch (loggedFallbackCheck (), 5, false, false)
 
-gpuBandAt (bands, idx) = listGet bands idx ?: synth::SpectrumBand(centre = 0.0, level = -120.0, peak = -120.0)
+expectGpuMode (used, fb, wantGpu) =
+    expect (used, wantGpu)
+    expect (fb, "")
 
-compareGpuCpu (samples, size, hop) =
-    succeeds (synth::Spectra::bandsDetailed (samples, rate, size, hop, false), \cpu =>
+compareDetailed (run, verify) =
+    succeeds (run false, \cpu =>
         expect (cpu.usedGpu, false)
-        succeeds (synth::Spectra::bandsDetailed (samples, rate, size, hop, true), \gpu =>
-            expect (gpu.usedGpu, true)
-            expect (gpu.fallback, "")
-            expect (length gpu.bands, 10)
-            forEachList (toList (range (0, 10)), \i =>
-                cb = gpuBandAt (cpu.bands, i)
-                gb = gpuBandAt (gpu.bands, i)
-                expect (gb.centre, cb.centre)
-                match cb.level > -60.0
-                    true =>
-                        near (gb.level, cb.level, 0.01)
-                        near (gb.peak, cb.peak, 0.01)
-                    false => expect (gb.level < -60.0, true))))
+        succeeds (run true, \gpu =>
+            expectGpuMode (gpu.usedGpu, gpu.fallback, true)
+            verify (cpu, gpu)))
 
-halfToneSample i = match i < 4096
-    true => 0.5 * sineWave (2000.0, i)
-    false => 0.0
+expectCpuFallback result = succeeds (result, \r => expectGpuMode (r.usedGpu, r.fallback, false))
+
+compareGpuCpu (samples, size, hop) = compareDetailed (\gpu => synth::Spectra::bandsDetailed (samples, rate, size, hop, gpu), \(cpu, gpu) =>
+    expect (length gpu.bands, 10)
+    forEachList (toList (range (0, 10)), \i =>
+        empty = synth::SpectrumBand(centre = 0.0, level = -120.0, peak = -120.0)
+        cb = listGet cpu.bands i ?: empty
+        gb = listGet gpu.bands i ?: empty
+        expect (gb.centre, cb.centre)
+        match cb.level > -60.0
+            true =>
+                near (gb.level, cb.level, 0.01)
+                near (gb.peak, cb.peak, 0.01)
+            false => expect (gb.level < -60.0, true)))
 
 gpuSpectraParityChecks () =
-    // 64 frames of 256-sample hann windows (hop 128 -> 8320 samples) exercises the GPU path (>= gpuMinFrames).
-    sig = mapList (toList (range (0, 8320)), \i =>
-        0.5 * sineWave (1000.0, i) + 0.25 * sineWave (4000.0, i) + 0.125 * sineWave (8000.0, i))
+    sig = mapList (toList (range (0, 8320)), \i => 0.5 * sineWave (1000.0, i) + 0.25 * sineWave (4000.0, i) + 0.125 * sineWave (8000.0, i))
     compareGpuCpu (sig, 256, 128)
-    // Half-active signal verifies peak vs mean tracking across frames on GPU vs CPU.
-    halfSig = mapList (toList (range (0, 8320)), halfToneSample)
+    halfSig = listConcat (sines (4096, 0.5, 2000.0)) (copies (4224, 0.0))
     compareGpuCpu (halfSig, 256, 128)
-    // Below gpuMinFrames stays on CPU even when useGpu is true.
-    succeeds (synth::Spectra::bandsDetailed (mapList (toList (range (0, 512)), \i => sineWave (1000.0, i)), rate, 256, 256, true), \small =>
-        expect (small.usedGpu, false)
-        expect (small.fallback, ""))
+    expectCpuFallback (synth::Spectra::bandsDetailed (sines (512, 1.0, 1000.0), rate, 256, 256, true))
     refusedWith (synth::Spectra::bandsDetailed ([0.0], rate, 100, 32, true), spectrumWhy)
 
-compareLimiterPeak channels =
-    succeeds (synth::Limiters::peakDetailed (channels, false), \cpu =>
-        expect (cpu.usedGpu, false)
-        succeeds (synth::Limiters::peakDetailed (channels, true), \gpu =>
-            expect (gpu.usedGpu, true)
-            expect (gpu.fallback, "")
-            near (gpu.peak, cpu.peak, 0.00001)))
+compareLimiterPeak channels = compareDetailed (\gpu => synth::Limiters::peakDetailed (channels, gpu), \(cpu, gpu) => near (gpu.peak, cpu.peak, 0.00001))
 
-compareLimiterGains (channels, ceiling) =
-    succeeds (synth::Limiters::gainsDetailed (channels, rate, ceiling, 2.0, 0.05, false), \cpu =>
-        expect (cpu.usedGpu, false)
-        succeeds (synth::Limiters::gainsDetailed (channels, rate, ceiling, 2.0, 0.05, true), \gpu =>
-            expect (gpu.usedGpu, true)
-            expect (gpu.fallback, "")
-            expect (length gpu.gains, length cpu.gains)
-            forEachList (toList (range (0, length cpu.gains)), \i =>
-                near (listGet gpu.gains i ?: 0.0, listGet cpu.gains i ?: 1.0, 0.00001))
-            forEachList (channels, \side => succeeds (synth::Limiters::applied (side, gpu.gains, ceiling), \out =>
-                forEachList (out, \x => expect (abs x <= ceiling, true))))))
+compareLimiterGains (channels, ceiling) = compareDetailed (\gpu => synth::Limiters::gainsDetailed (channels, rate, ceiling, 2.0, 0.05, gpu), \(cpu, gpu) =>
+    expect (length gpu.gains, length cpu.gains)
+    forEachList (toList (range (0, length cpu.gains)), \i => near (listGet gpu.gains i ?: 0.0, listGet cpu.gains i ?: 1.0, 0.00001))
+    forEachList (channels, \side => succeeds (synth::Limiters::applied (side, gpu.gains, ceiling), \out => forEachList (out, \x => expect (abs x <= ceiling, true)))))
 
 gpuLimiterParityChecks () =
     n = synth::Limiters::gpuMinFrames
     bright = mapList (toList (range (0, n)), \i => 0.7 * sineWave (440.0, i) + 0.55 * sineWave (12000.0, i))
-    neg = mapList (toList (range (0, n)), \i => -0.9 * sineWave (18000.0, i))
-    low = mapList (toList (range (0, n)), \i => 0.4 * sineWave (120.0, i))
+    neg = sines (n, -0.9, 18000.0)
+    low = sines (n, 0.4, 120.0)
     silent = copies (n, 0.0)
-    // Mono, stereo, 3-channel and silent parity at or above gpuMinFrames (4096).
-    compareLimiterPeak [bright]
-    compareLimiterPeak [bright, neg]
-    compareLimiterPeak [bright, neg, low]
-    compareLimiterPeak [silent, silent]
-    // Full lookahead limiter gain curve parity and strict ceiling enforcement.
+    forEachList ([[bright], [bright, neg], [bright, neg, low], [silent, silent]], compareLimiterPeak)
     compareLimiterGains ([bright, neg], 0.75)
     compareLimiterGains ([silent, silent], 0.9)
-    // Loudness::truePeakDb routes through Limiters::peak and agrees within 0.001 dBTP.
     succeeds (synth::Limiters::peakDetailed ([bright, neg], false), \cpu =>
-        succeeds (synth::Loudness::truePeakDb [bright, neg], \dbtp =>
-            near (dbtp, synth::DynamicsMath::decibels cpu.peak, 0.001)))
-    // Below gpuMinFrames stays on CPU even when useGpu is true.
-    small = mapList (toList (range (0, 512)), \i => sineWave (1000.0, i))
-    succeeds (synth::Limiters::peakDetailed ([small], true), \r =>
-        expect (r.usedGpu, false)
-        expect (r.fallback, ""))
-    succeeds (synth::Limiters::gainsDetailed ([small], rate, 0.8, 2.0, 0.05, true), \r =>
-        expect (r.usedGpu, false)
-        expect (r.fallback, ""))
-    // Invalid inputs refused identically.
+        succeeds (synth::Loudness::truePeakDb [bright, neg], \dbtp => near (dbtp, synth::DynamicsMath::decibels cpu.peak, 0.001)))
+    small = sines (512, 1.0, 1000.0)
+    expectCpuFallback (synth::Limiters::peakDetailed ([small], true))
+    expectCpuFallback (synth::Limiters::gainsDetailed ([small], rate, 0.8, 2.0, 0.05, true))
     refusedWith (synth::Limiters::peakDetailed ([[0.0], []], true), "True peak requires at least one channel, every channel the same length.")
     refusedWith (synth::Limiters::gainsDetailed ([bright], rate, 0.0, 2.0, 0.05, true), "A limiter needs at least one channel, every channel the same length, a rate of 8 to 384 kHz, a ceiling above 0 up to 1, a lookahead of 0.1 to 20 ms and a release of 1 ms to 2 s.")
 

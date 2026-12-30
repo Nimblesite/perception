@@ -88,31 +88,31 @@ module Spectra
             { sum = st.sum + v, peak = max st.peak v })
         SpectrumBand(centre = centre, level = SpectralMath::bandLevel (acc.sum, toFloat frames, toFloat size), peak = SpectralMath::bandLevel (acc.peak, 1.0, toFloat size))
 
-    gpuDft (xBuf, wCos, wSin, bMask, frames, size, bins) =
-        use re <- GpuLaunch::chain (gpuMatMul (xBuf, wCos, frames, size, bins))
-        use im <- GpuLaunch::chain (gpuMatMul (xBuf, wSin, frames, size, bins))
-        use pwr <- GpuLaunch::chainArith (gpuZipWith (re, im, GpuLaunch::power32))
-        use bandBuf <- GpuLaunch::chain (gpuMatMul (pwr, bMask, frames, bins, 10))
-        fromGpu bandBuf
+    dftProj (xBuf, matIdx, frames, size, bins, bitMask, qshift, scale, imag) =
+        half = toFloat32 0.5
+        use weights <- GpuLaunch::chainArith (gpuMap (matIdx, \idx =>
+            n = intDiv idx bins
+            win = half - half * GpuLaunch::cosTurn (n, bitMask, qshift, scale)
+            phase = wrapMul n (idx % bins)
+            trig = match imag
+                false => GpuLaunch::cosTurn (phase, bitMask, qshift, scale)
+                true => toFloat32 0.0 - GpuLaunch::sinTurn (phase, bitMask, qshift, scale)
+            win * trig))
+        gpuMatMul (xBuf, weights, frames, size, bins)
 
     gpuCollect (samples, rate, size, hop, frames) =
         bins = satAdd (intDiv size 2) 1
         bitMask = satSub size 1
         qshift = satSub (log2Size size) 2
         scale = toFloat32 (floatDiv (6.283185307179586, toFloat size))
-        half = toFloat32 0.5
-        cosElem = \idx =>
-            n = intDiv idx bins
-            (half - half * GpuLaunch::cosTurn (n, bitMask, qshift, scale)) * GpuLaunch::cosTurn (wrapMul n (idx % bins), bitMask, qshift, scale)
-        sinElem = \idx =>
-            n = intDiv idx bins
-            (half - half * GpuLaunch::cosTurn (n, bitMask, qshift, scale)) * (toFloat32 0.0 - GpuLaunch::sinTurn (wrapMul n (idx % bins), bitMask, qshift, scale))
-        use xBuf <- GpuLaunch::chain (toGpu (packFrames (samples, frames, size, hop)))
-        use matIdx <- GpuLaunch::chain (toGpu (range (0, satMul size bins)))
-        use wCos <- GpuLaunch::chainArith (gpuMap (matIdx, cosElem))
-        use wSin <- GpuLaunch::chainArith (gpuMap (matIdx, sinElem))
-        use bMask <- GpuLaunch::chain (toGpu (packBandMask (rate, size, bins)))
-        use flat <- GpuLaunch::chain (gpuDft (xBuf, wCos, wSin, bMask, frames, size, bins))
+        use xBuf <- Outcomes::carried (toGpu (packFrames (samples, frames, size, hop)))
+        use matIdx <- Outcomes::carried (toGpu (range (0, satMul size bins)))
+        use re <- Outcomes::carried (dftProj (xBuf, matIdx, frames, size, bins, bitMask, qshift, scale, false))
+        use im <- Outcomes::carried (dftProj (xBuf, matIdx, frames, size, bins, bitMask, qshift, scale, true))
+        use pwr <- GpuLaunch::chainArith (gpuZipWith (re, im, GpuLaunch::power32))
+        use bMask <- Outcomes::carried (toGpu (packBandMask (rate, size, bins)))
+        use bandBuf <- Outcomes::carried (gpuMatMul (pwr, bMask, frames, bins, 10))
+        use flat <- Outcomes::carried (fromGpu bandBuf)
         Success(value = Sequences::mapIndexed (centres, \(band, centre) => summarizeFlat (flat, frames, size, band, centre)))
 
     valid (rate, size, hop) = Ffts::valid size && hop >= 1 && Ranges::audioRate rate
