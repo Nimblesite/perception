@@ -26,7 +26,7 @@ canary:
 	$(BIN) test src/synth/tests$(if $(PERCEPTION_COVERAGE), --coverage-json $(basename $(PERCEPTION_COVERAGE))-synth.json)
 	$(BIN) test src/studio/test$(if $(PERCEPTION_COVERAGE), --coverage-json $(PERCEPTION_COVERAGE))
 	$(BIN) test src/osprey/examples/pocket_orchestra/test
-	$(BIN) build src/studio/render --memory=arc --quiet -o target/daw/daw
+	$(DAW_MAKE) _daw-renderer
 	$(if $(filter Windows_NT,$(OS)),,node scripts/make/daw-loop-switch.mjs target/daw/daw src/studio/tracks/elise-motif.$(PROJECT_EXTENSION) 0 2)
 	$(if $(filter Windows_NT,$(OS)),,node scripts/make/daw-history-playback.mjs target/daw/daw src/studio/tracks/elise-motif.$(PROJECT_EXTENSION) 4 untimed)
 	$(if $(filter Windows_NT,$(OS)),,bash scripts/make/render-clock.sh target/daw/daw)
@@ -184,7 +184,9 @@ STUDIO_APP = src/studio/build/Perception Studio.app
 
 ## studio-bundle: Build "Perception Studio.app" in src/studio/build with the released FerroUI kit and prove it whole
 ##                (src/studio/bundle-check.sh): its name, launcher, Dock logo, VST worker and arguments. CI's Studio job runs this [DAW-HOST-FERROUI].
-studio-bundle: _daw-renderer
+# The renderer and the app are separate programs, so they compile at the same time.
+studio-bundle:
+	$(DAW_MAKE) -j2 _daw-renderer _studio-host-app
 	set -o pipefail; app=$$(OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --bundle | tail -1) && \
 	  test "$$app" = "$(CURDIR)/$(STUDIO_APP)" || { echo "studio-bundle: no bundle built (got '$$app')" >&2; exit 1; }
 	bash src/studio/bundle-check.sh "$(STUDIO_APP)"
@@ -207,7 +209,13 @@ daw-render: _daw-renderer
 .PHONY: _daw-renderer
 _daw-renderer:
 	mkdir -p target/daw
-	$(BIN) build src/studio/render --memory=$(DAW_MEMORY) -o target/daw/daw
+	scripts/unless-unchanged.sh renderer target/daw/daw "$(BIN) $(DAW_MEMORY)" src/studio/render/osprey.toml -- \
+	  $(BIN) build src/studio/render --memory=$(DAW_MEMORY) -o target/daw/daw
+
+# Perception Studio compiled into its host, with nothing beside it yet.
+.PHONY: _studio-host-app
+_studio-host-app:
+	OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --app
 
 ## daw-play: Play SONG's rendered WAV with afplay; it never renders (run daw-render first).
 daw-play:
