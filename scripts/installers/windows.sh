@@ -13,11 +13,15 @@ rm -rf "$out"
 mkdir -p "$app"
 exec 3>&1 1>&2
 
-osprey-native hosts add ferroui
-kit=$(cygpath -u "${OSPREY_NATIVE_HOME:-$USERPROFILE/.osprey}")/hosts/ferroui/$(osprey-native --version | tr -d '\r' | awk '{print $2}')
-# A kit serves one compiler version, and its kit.json names it.
-kit_osprey=$(tr -d '\r' < "$kit/kit.json" | sed -n 's/^  "osprey": "\(.*\)",*$/\1/p')
+# A kit serves one compiler version, the same one src/studio/run.sh names, and its kit.json says which.
+kit_osprey=0.46.3
 compiler=$(OSPREY_TAG="v$kit_osprey" bash scripts/osprey-compiler.sh)
+OSPREY_BIN=$(cygpath -m "$compiler.exe")
+OSPREY_NATIVE_HOME=$(cygpath -m "$HOME/.osprey")
+export OSPREY_BIN OSPREY_NATIVE_HOME
+osprey-native hosts add ferroui
+kit=$(cygpath -u "$OSPREY_NATIVE_HOME")/hosts/ferroui/$(osprey-native --version | tr -d '\r' | awk '{print $2}')
+grep -q "\"osprey\": \"$kit_osprey\"" "$kit/kit.json" || { echo "the FerroUI kit is not for osprey $kit_osprey: $(cat "$kit/kit.json")" >&2; exit 1; }
 "$compiler" build src/studio/.osprey/build --target=windows-x64 --no-warnings -o "$(cygpath -m "$PWD/$app/app.dll")"
 "$(bash scripts/osprey-compiler.sh)" build src/studio/render --memory=arc --quiet -o "$(cygpath -m "$PWD/$app/daw.exe")"
 cp "$kit/bin/ferroui_capi.dll" "$app/"
