@@ -207,7 +207,7 @@ Spec: [DAW-COMMANDS], [DAW-KEYS], [DAW-ACCESS], [DAW-STORE] in [Perception](../.
 - [ ] Match a reference track's level or brightness [DAW-MIDI-ENVELOPES-MATCH]
 - [ ] Real units, and the other curves and notes behind the lane [DAW-MIDI-ENVELOPES-UNITS] [DAW-MIDI-ENVELOPES-OVERLAY]
 - [ ] Several points boxed, moved, copied and pasted [DAW-MIDI-ENVELOPES-SELECT]
-- [ ] Listen for steps on fast filter sweeps at 64 samples, and ramp the controls that need it [DAW-MIDI-ENVELOPES-SMOOTH]
+- [ ] Every jump in value ramped over 1 ms, a finer control step for fast wobbles, and an ear check of fast filter sweeps [DAW-MIDI-ENVELOPES-SMOOTH]
 - [ ] Set, scale or add; the on/off switch [DAW-MIDI-ENVELOPES-MODE] [DAW-MIDI-ENVELOPES-BYPASS]
 - [ ] Stretch, scale and tilt a range [DAW-MIDI-ENVELOPES-RESHAPE]
 - [ ] Envelopes in clips, with their own loop and points tied to notes; needs the clip store [DAW-CLIPS-STORE] [DAW-MIDI-ENVELOPES-LOOP] [DAW-MIDI-ENVELOPES-ANCHOR]
