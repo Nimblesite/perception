@@ -1,0 +1,165 @@
+// [DAW-MIDI-ENVELOPES-CURVES] [DAW-MIDI-ENVELOPES-WOBBLE] [DAW-MIDI-ENVELOPES-UNITS] The envelope lane's shapes: the tools
+// that choose one, the handle that bends it, the beats it is drawn at and the units it reads in.
+namespace synth
+
+import ui::Scenes
+
+(** What the envelope lane shows and changes about one segment. *)
+module SectionShapes
+    // ---- units ----
+
+    percent = Error(message = "This target has no unit of its own.")
+
+    parameterOf (graph, target) = match Graphs::node (graph, target.node)
+        Invalid _ => percent
+        Valid n => Outcomes::carried (ui::Lists::find (n.parameters, \p => p.key == target.key), \p => Success(value = { parameter = p, target = target }))
+
+    scaled (graph, control) = match control.macro.targets
+        [] => percent
+        [lead, ..._] => Outcomes::carried (parameterOf (graph, lead), \found => Success(value = { parameter = found.parameter, target = found.target, steps = control.steps }))
+
+    (** What control `slot` of the track turns, or an error for one that reads as a percentage. *)
+    export scale (voice, slot) = match slot < 0
+        true => percent
+        false => Outcomes::carried (daw::TrackPatches::patch voice, \graph =>
+            Outcomes::carried (ui::Lists::find (Instruments::controls ((daw::TrackPatches::routing voice.instrument).controls, graph), \c => c.slot == slot), \control => scaled (graph, control)))
+
+    (** An amount as its control reads it: decibels for the level, and the control's own unit for a knob. *)
+    export reading (scale, slot, amount) = match slot == -1
+        true => RoutingCanvas::decibels amount
+        false => match scale
+            Error _ => TimelineView::percent amount
+            Success s => Dials::standing (s.parameter, FitMath::macroValue (Instruments::stepped (s.steps, amount), s.target.minimum, s.target.maximum, s.target.exponent))
+
+    // ---- choosing a shape ----
+
+    (** The rates a wobble can run at, in cycles a beat, by note length. *)
+    export rates = [{ words = "1/1", rate = 0.25 }, { words = "1/2", rate = 0.5 }, { words = "1/4", rate = 1.0 }, { words = "1/4T", rate = 1.5 }, { words = "1/8", rate = 2.0 }, { words = "1/8T", rate = 3.0 }, { words = "1/16", rate = 4.0 }, { words = "1/16T", rate = 6.0 }, { words = "1/32", rate = 8.0 }, { words = "1/32T", rate = 12.0 }]
+
+    // The nearest listed rate to one left between two by a split.
+    rateIndex rate = foldList (toList (range (0, length rates)), 0, \(best, i) => ui::Pick::either (away (i, rate) < away (best, rate), i, best))
+
+    away (i, rate) = abs ((listGet rates i ?: { words = "", rate = 1000.0 }).rate - rate)
+
+    rateWords rate = (listGet rates (rateIndex rate) ?: { words = "", rate = 0.0 }).words
+
+    faster (rate, by) = (listGet rates (min (satSub (length rates) 1) (max 0 (satAdd (rateIndex rate) by))) ?: { words = "", rate = rate }).rate
+
+    shapeWords shape = match shape
+        daw::ShapeLine => "Line"
+        daw::ShapeBend _ => "Bend"
+        daw::ShapeEase _ _ => "S curve"
+        daw::ShapeHold => "Hold"
+        daw::ShapeWobble _ _ _ _ _ _ => "Wobble"
+
+    // A tap on the shape goes to the next one.
+    nextShape shape = match shape
+        daw::ShapeLine => daw::ShapeBend(bend = 0.6)
+        daw::ShapeBend _ => daw::ShapeEase(easeFrom = 0.0, easeUntil = 1.0)
+        daw::ShapeEase _ _ => daw::ShapeHold
+        daw::ShapeHold => daw::ShapeWobble(wave = daw::WobbleSine, depth = 0.5, fromRate = 1.0, toRate = 1.0, phase = 0.0, carries = true)
+        daw::ShapeWobble _ _ _ _ _ _ => daw::ShapeLine
+
+    waveWords wave = match wave
+        daw::WobbleSine => "Sine"
+        daw::WobbleTriangle => "Triangle"
+        daw::WobbleFall => "Fall"
+        daw::WobbleRise => "Rise"
+
+    nextWave wave = match wave
+        daw::WobbleSine => daw::WobbleTriangle
+        daw::WobbleTriangle => daw::WobbleFall
+        daw::WobbleFall => daw::WobbleRise
+        daw::WobbleRise => daw::WobbleSine
+
+    tool (name, words, left, width) = { name = name, words = words, left = left, width = width }
+
+    (** The buttons for the segment that starts at the selected point, from `left`. *)
+    export tools (shape, left) =
+        first = tool ("Envelope shape", shapeWords shape, left, 62.0)
+        match shape
+            daw::ShapeWobble wave _ fromRate toRate _ _ => [first, tool ("Wobble wave", waveWords wave, left + 66.0, 58.0), tool ("Slower wobble start", "‹", left + 128.0, 16.0), tool ("Faster wobble start", "${rateWords fromRate} ›", left + 144.0, 50.0), tool ("Slower wobble end", "‹", left + 198.0, 16.0), tool ("Faster wobble end", "${rateWords toRate} ›", left + 214.0, 50.0)]
+            _ => [first]
+
+    (** The shape after the tool called `name` is pressed. *)
+    export pressed (shape, name) = match name
+        "Envelope shape" => nextShape shape
+        _ => match shape
+            daw::ShapeWobble wave depth fromRate toRate phase carries => match name
+                "Wobble wave" => daw::ShapeWobble(wave = nextWave wave, depth = depth, fromRate = fromRate, toRate = toRate, phase = phase, carries = carries)
+                "Slower wobble start" => daw::ShapeWobble(wave = wave, depth = depth, fromRate = faster (fromRate, -1), toRate = toRate, phase = phase, carries = carries)
+                "Faster wobble start" => daw::ShapeWobble(wave = wave, depth = depth, fromRate = faster (fromRate, 1), toRate = toRate, phase = phase, carries = carries)
+                "Slower wobble end" => daw::ShapeWobble(wave = wave, depth = depth, fromRate = fromRate, toRate = faster (toRate, -1), phase = phase, carries = carries)
+                _ => daw::ShapeWobble(wave = wave, depth = depth, fromRate = fromRate, toRate = faster (toRate, 1), phase = phase, carries = carries)
+            _ => shape
+
+    // ---- the handle ----
+
+    // A bend is turned by its middle, so it needs its ends at two heights; a wobble by the foot of its waves.
+    middle (a: daw::SectionPoint, b: daw::SectionPoint) =
+        across = daw::Segments::top (a, b, 0.5)
+        match a.shape
+            daw::ShapeWobble _ depth _ _ _ _ => Success(value = FitMath::clip (across - depth, 0.0, 1.0))
+            daw::ShapeLine => ui::Pick::either (abs (b.amount - a.amount) > 0.02, Success(value = across), Error(message = "A level line has no bend."))
+            daw::ShapeBend _ => Success(value = across)
+            _ => Error(message = "This shape has no handle.")
+
+    (** Where the handle of the segment from `a` to `b` stands, if it has one. *)
+    export grab (a: daw::SectionPoint, b: daw::SectionPoint) = Outcomes::carried (middle (a, b), \amount => Success(value = { beat = (a.beat + b.beat) / 2.0, amount = amount }))
+
+    bentTo share = match abs (share - 0.5) < 0.02
+        true => daw::ShapeLine
+        false => daw::ShapeBend(bend = daw::Segments::through share)
+
+    tilted (a: daw::SectionPoint, b: daw::SectionPoint, bend, lift) = match abs (b.amount - a.amount) < 0.0001
+        true => a.shape
+        false => bentTo ((1.0 + bend) / 2.0 + floatDiv (lift, b.amount - a.amount))
+
+    (** The segment's shape once its handle has moved up by `lift` of the lane. *)
+    export lifted (a: daw::SectionPoint, b: daw::SectionPoint, lift) = match a.shape
+        daw::ShapeLine => tilted (a, b, 0.0, lift)
+        daw::ShapeBend bend => tilted (a, b, bend, lift)
+        daw::ShapeWobble wave depth fromRate toRate phase carries => daw::ShapeWobble(wave = wave, depth = FitMath::clip (depth - lift, 0.0, 1.0), fromRate = fromRate, toRate = toRate, phase = phase, carries = carries)
+        _ => a.shape
+
+    // ---- drawing ----
+
+    // A piece for every three units across, and at least 16 for each turn of a wobble.
+    pieces (a: daw::SectionPoint, b: daw::SectionPoint, width) =
+        across = floatToInt (FitMath::clip (width / 3.0, 8.0, 600.0)) ?: 8
+        match a.shape
+            daw::ShapeLine => 1
+            daw::ShapeHold => 1
+            daw::ShapeWobble _ _ fromRate toRate _ _ => max across (floatToInt (FitMath::clip (16.0 * daw::Segments::turned (b.beat - a.beat, b.beat - a.beat, fromRate, toRate), 8.0, 1200.0)) ?: 1200)
+            _ => across
+
+    (** The beats to draw the segment from `a` to `b` at, `width` units across: its first point, those between, and the
+        last moment before `b`, where a hold or a wobble may leap to it. *)
+    export beats (a: daw::SectionPoint, b: daw::SectionPoint, width) =
+        count = pieces (a, b, width)
+        span = b.beat - a.beat
+        listAppend (mapList (toList (range (0, count)), \i => a.beat + span * floatDiv (toFloat i, toFloat count))) (b.beat - span * 0.00001)
+
+    (** Screen places as a path's corners. *)
+    export cornersOf coords = foldList (coords, [], \(all, p) => listConcat all [p.x, p.y])
+
+    (** A curve through screen places. *)
+    export stroked (coords, width, tint, depth) = Scenes::path ([ui::Polygon(corners = cornersOf coords, closed = false)], ui::Line(width = width, dashes = [], bevel = false), ui::Solid(tint = tint), depth)
+
+    (** A segment's handle. *)
+    export diamond (x, y) = Scenes::path ([ui::Polygon(corners = [x - 4.5, y, x, y - 4.5, x + 4.5, y, x, y + 4.5], closed = true)], ui::Fill, ui::Solid(tint = Scenes::hex (15789311, 1.0)), 9)
+
+    (** A tool's plate and words. *)
+    export plated (m, words, left, width, colour) = [TimelineView::box (left, m.velLabelY - 4.0, width, 23.0, Scenes::rgb (46, 39, 72), 6), TimelineView::label (words, left + width / 2.0, m.velLabelY, 11.0, colour, 1, 7)]
+
+    (** What the lane's top and foot stand for. *)
+    export axis (m, scale, slot) = [TimelineView::label (reading (scale, slot, 1.0), 70.0, m.velBase - m.velSpan - 4.0, 10.0, TimelineView::dim (), 2, 7), TimelineView::label (reading (scale, slot, 0.0), 70.0, m.velBase - 10.0, 10.0, TimelineView::dim (), 2, 7)]
+
+    (** To two places. *)
+    export hundredth value = floor (value * 100.0 + 0.5) / 100.0
+
+    (** Where a point stands in the song and what it reads as. *)
+    export told (editor, scale, p: daw::SectionPoint) =
+        size = DawSession::measure editor.song
+        bar = floor (floatDiv (p.beat, size))
+        "Bar ${satAdd (floatToInt bar ?: 0) 1} · beat ${hundredth (floatDiv (p.beat - bar * size, DawSession::unit editor.song) + 1.0)} · ${reading (scale, editor.sectionSlot, p.amount)}"

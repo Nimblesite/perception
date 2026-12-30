@@ -65,7 +65,7 @@ Track 1 and track 2 are joined on the first bus. Track 2 is split between two bu
 - A patch's inner outlets can feed buses directly ([DAW-MIX-BUS-TAP]).
 - The Routing page is labelled **Mix** and draws one selected track's path instead of every channel.
 - Some tracks play a built-in instrument that is not a patch.
-- There are no MIDI clips ([DAW-CLIPS]): each track stores its notes and envelopes itself, at beats of the song.
+- A clip ([DAW-CLIPS]) cannot be moved to another track, resized by its edge or renamed in Studio, and Make Unique is missing. An older project opens with one clip for each track; Split Clip divides it.
 - The patch editor offers two Audio Output modules, mono and stereo, and does not refuse a second one. There is no MIDI Output module.
 
 ## 🚨 CRITICAL: FERROUI ONLY, FROM RELEASED OSPREY BINARIES [DAW-HOST-FERROUI] 🚨
@@ -287,6 +287,29 @@ A MIDI clip is copied in one of two ways, and the user always chooses which:
 - **Commands ([DAW-CLIPS-COMMANDS]).** Duplicate Clip, Reuse Clip and Make Unique are separate commands in the clip's menu, the palette ([DAW-COMMANDS]) and every keymap ([DAW-KEYS]). Duplicate and Reuse place the copy straight after the original. No command silently picks one for the other.
 - **Other tracks ([DAW-CLIPS-TRACKS]).** A clip can be reused on another track and plays through that track's patch. An envelope for a control that patch does not have stays in the clip, changes nothing on that track and is marked there as unassigned.
 - **Checked ([DAW-CLIPS-CHECKED]).** A project is refused, with the reason, if two clips share an identity, a placement names a clip that is not in the store, a stored clip has no placement, or two placements on one track overlap.
+
+### Clips in the project file [DAW-CLIPS-FORMAT]
+
+`clips` sits at the root and each track has `placements`. A track no longer has `notes` or `envelopes`. All beats in a clip count from the clip's own start.
+
+```json
+{
+  "clips": [
+    { "clipId": 1, "clipName": "Growl A", "clipBeats": 16,
+      "clipNotes": [{ "pitch": 36, "start": 0, "length": 4, "velocity": 0.9 }],
+      "clipEnvelopes": [
+        { "slot": -1, "off": false, "points": [
+          { "beat": 0, "amount": 1, "shape": { "kind": "ShapeWobble", "wave": "WobbleSine", "depth": 0.6, "fromRate": 1, "toRate": 6, "phase": 0, "carries": true } },
+          { "beat": 16, "amount": 1 } ] } ] }
+  ],
+  "tracks": [{ "name": "Growl", "placements": [{ "placedClip": 1, "placedAt": 208 }, { "placedClip": 1, "placedAt": 224 }] }]
+}
+```
+
+- `slot` is -1 for the track's level, or the number of one of its instrument's controls. `amount` runs from 0 to 1.
+- `shape` is `ShapeLine` (the default), `ShapeBend` (`bend`, -0.98 to 0.98), `ShapeEase` (`easeFrom`, `easeUntil`), `ShapeHold` or `ShapeWobble`. A wobble's rates are cycles for each beat, from 0.125 to 16, and glide from `fromRate` to `toRate`.
+- Placing one clip twice reuses it: an edit to either changes both. A copy with its own `clipId` changes on its own.
+- A project from before clips still opens: each track's notes and envelopes become one clip, saved that way from then on.
 
 ## Timeline transport [DAW-TRANSPORT-TIMELINE]
 

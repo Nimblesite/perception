@@ -101,4 +101,4 @@ Three other agents and one other model attacked this design on 30 December 2026.
 | A long wobble was drawn with too few pieces | Pieces follow the visible width |
 
 ## Today
-Level and patch controls have straight-line envelopes, snapped to a grid. One lane shows at a time. A point can be added or moved up and down, but not sideways, and only all visible envelopes can be cleared, not one point. Patch controls already move every 64 samples, and level every sample. Envelopes belong to the track, not to a clip.
+Envelopes belong to a clip: moving, splitting, duplicating or reusing the clip takes them with it, and a drag in the lane stops at the clip's ends. Segments are lines, bends, S curves, holds or wobbles with a gliding rate. Points move both ways, the lane reads in the control's own unit, faint curves can be picked, and an envelope can be switched off. Patch controls move every 64 samples and level every sample, with level jumps ramped over 1 ms. Not built: recording, freehand, matching, boxing several points, scale and add, an envelope's own loop, points tied to notes, and controls found by name.

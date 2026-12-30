@@ -202,28 +202,30 @@ Spec: [DAW-COMMANDS], [DAW-KEYS], [DAW-ACCESS], [DAW-STORE] in [Perception](../.
 - [x] Starting on a point or midway keeps every curve, also when a knob moves (journey `midwayJourney` in `src/studio/test/section_envelopes.ospml`) [DAW-MIDI-ENVELOPES-SEEK]
 - [ ] The whole file format, before any new shape is saved, with controls found by name [DAW-MIDI-ENVELOPES-FORMAT] [DAW-MIDI-ENVELOPES-CONTROL]
 - [x] Points move both ways, nudge by key and delete one at a time, from a target list, with one undo step per drag (journeys `envelopePointsJourney` and `envelopeTargetsJourney`) [DAW-MIDI-ENVELOPES-POINTS] [DAW-MIDI-ENVELOPES-SELECT] [DAW-MIDI-ENVELOPES-TARGET] [DAW-MIDI-ENVELOPES-UNDO]
-- [ ] Line, bend, S and hold segments, stored in the project and played [DAW-MIDI-ENVELOPES-CURVES]
+- [x] Line, bend, S and hold segments, stored in the project and played (journeys `envelopeCurvesJourney`, `envelopeFileJourney` and `envelopeToolsJourney`) [DAW-MIDI-ENVELOPES-CURVES]
 - [ ] Recording a knob and freehand drawing, with one fitter that matching reuses [DAW-MIDI-ENVELOPES-RECORD] [DAW-MIDI-ENVELOPES-FREEHAND] [DAW-MIDI-ENVELOPES-FIT]
-- [ ] Wobble segments with a gliding rate [DAW-MIDI-ENVELOPES-WOBBLE]
+- [x] Wobble segments with a gliding rate (same journeys) [DAW-MIDI-ENVELOPES-WOBBLE]
 - [ ] Match a reference track's level or brightness [DAW-MIDI-ENVELOPES-MATCH]
 - [ ] Real units, and the other curves and notes behind the lane [DAW-MIDI-ENVELOPES-UNITS] [DAW-MIDI-ENVELOPES-OVERLAY]
 - [ ] Several points boxed, moved, copied and pasted [DAW-MIDI-ENVELOPES-SELECT]
 - [ ] Every jump in value ramped over 1 ms, a finer control step for fast wobbles, and an ear check of fast filter sweeps [DAW-MIDI-ENVELOPES-SMOOTH]
-- [ ] Set, scale or add; the on/off switch [DAW-MIDI-ENVELOPES-MODE] [DAW-MIDI-ENVELOPES-BYPASS]
+- [x] The on/off switch (`envelopeToolsJourney`, `envelopeSoundJourney`) [DAW-MIDI-ENVELOPES-BYPASS]
+- [ ] Set, scale or add [DAW-MIDI-ENVELOPES-MODE]
 - [ ] Stretch and scale a range [DAW-MIDI-ENVELOPES-RESHAPE]
-- [ ] Envelopes in clips, with their own loop and points tied to notes; needs the clip store [DAW-CLIPS-STORE] [DAW-MIDI-ENVELOPES-LOOP] [DAW-MIDI-ENVELOPES-ANCHOR]
+- [x] Envelopes belong to clips and move, split, copy, save and play with them (journeys `clipEnvelopesJourney`, `clipSoundJourney` and `clipDragJourney` in `src/studio/test/clips.ospml`) [DAW-CLIPS-STORE]
+- [ ] An envelope's own loop, and points tied to notes [DAW-MIDI-ENVELOPES-LOOP] [DAW-MIDI-ENVELOPES-ANCHOR]
 - [ ] Curves on single notes: pitch, pressure and brightness
 - [ ] Every row of the bar measured, against a real copy of each rival where one is available [DAW-MIDI-ENVELOPES-BAR]
 - [ ] Proofs of the curves, and journeys over many shapes, rates, cuts and tempos [DAW-MIDI-ENVELOPES-PROOFS]
 
 ## MIDI clips [DAW-CLIPS]
 
-Nothing is built: a track stores one flat list of notes and envelopes at beats of the song. [Requirements](../../specs/studio/studio.md#midi-clips-daw-clips).
+A clip owns its notes and envelopes; a track's own lists are worked out from its clips and never saved (`daw::Clips` in `src/studio/src/sections.ospml`). [Requirements](../../specs/studio/studio.md#midi-clips-daw-clips).
 
 - [ ] **The central clip store**: a clip (identity, name, length, notes, envelopes) and a placement (clip identity, start beat) in `daw.td`, `clips` at the project root and placements on each track in place of its `notes` and `envelopes`. Every project in `src/studio/tracks/` is migrated with the same notes at the same beats, and the old fields are deleted. Play and Render resolve placements to song beats and give the same samples as before [DAW-CLIPS-STORE].
-- [ ] Projects with a repeated clip identity, a missing clip, an unplaced clip or overlapping placements are refused with the reason [DAW-CLIPS-CHECKED].
+- [x] Projects with a repeated clip identity, a missing clip, an unplaced clip or overlapping placements are refused with the reason [DAW-CLIPS-CHECKED].
 - [ ] **Clips on the Timeline**: drawn on their track, selected, moved and deleted by pointer and keyboard; opening one shows it in the piano roll [DAW-CLIPS-PLACE].
-- [ ] **Duplicate Clip**: copies all the notes and envelopes into a new, independent clip [DAW-CLIPS-DUPLICATE] [DAW-CLIPS-COMMANDS].
+- [x] **Duplicate Clip** (journeys `clipCommandsJourney` and `clipEnvelopesJourney`): copies all the notes and envelopes into a new, independent clip [DAW-CLIPS-DUPLICATE] [DAW-CLIPS-COMMANDS].
 - [ ] **Reuse Clip**: another placement of the same stored clip, on the same track or another [DAW-CLIPS-REUSE] [DAW-CLIPS-TRACKS] [DAW-CLIPS-COMMANDS].
 - [ ] Note, velocity, envelope, name and length edits go to the stored clip, so every reused copy changes in one undo step [DAW-CLIPS-EDIT].
 - [ ] **Make Unique** separates one placement from the shared clip without changing the sound [DAW-CLIPS-UNIQUE].
