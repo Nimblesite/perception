@@ -77,7 +77,8 @@ type Phrase { slot: Int notes: List<PlannedNote> moves: List<PlannedMove> }
 # [LIVE-NOTES-CONDUCTOR] What a conductor has placed so far: the next open slot, bars made and late, and how long the last one took in frames.
 type Conducted { phrases: List<Phrase> next: Int made: Int late: Int took: Int last: Int }
 # [PROMPT-VOICE-DIP] dip is the gain the last block ended at: 1 at full level, less while the microphone is open.
-type LiveStream { playing: Playing controlVersion: Int controlScore: Arrangement noteFolders: List<String> meters: List<Meter> metered: Int looping: Bool pass: Int dip: Float readers: List<PlanReader> models: List<ModelTake> }
+# startBeat is where in the song Play began: what the editor sends counts beats from the song's start, the playing excerpt from its own.
+type LiveStream { playing: Playing startBeat: Float controlVersion: Int controlScore: Arrangement noteFolders: List<String> meters: List<Meter> metered: Int looping: Bool pass: Int dip: Float readers: List<PlanReader> models: List<ModelTake> }
 type Played { playing: Playing left: List<Float> right: List<Float> levels: List<Level> }
 # [DAW-TRANSPORT-OVERLOAD] A block's peak on one track, bus or Master, and the meter that shows it: its loudest block since it was last written, the blocks past full scale so far, and whether it is held red.
 type Level { name: String peak: Float }
