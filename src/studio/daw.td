@@ -29,7 +29,7 @@ type NotePlayer { model: String prompt: String seed: Int steps: Int low: Int hig
 union WobbleWave { WobbleSine {} WobbleTriangle {} WobbleFall {} WobbleRise {} }
 union SectionShape { ShapeLine {} ShapeBend { bend: Float } ShapeEase { easeFrom: Float easeUntil: Float } ShapeHold {} ShapeWobble { wave: WobbleWave depth: Float fromRate: Float toRate: Float phase: Float carries: Bool } }
 type SectionPoint { beat: Float amount: Float shape: SectionShape }
-type SectionEnvelope { slot: Int off: Bool points: List<SectionPoint> }
+type SectionEnvelope { slot: Int control: String off: Bool points: List<SectionPoint> }
 type SectionClock { tempo: Float tempos: List<TempoChange> onset: Float curves: List<SectionEnvelope> controls: List<PatchControl> }
 # [DAW-CLIPS-STORE] A clip owns its notes and envelopes, timed from its own start. A placement is a clip on a track, at a beat of the song. A track's own notes and envelopes are its clips laid out, never saved.
 type MidiClip { clipId: Int clipName: String clipBeats: Float clipNotes: List<Note> clipEnvelopes: List<SectionEnvelope> }

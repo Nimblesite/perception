@@ -306,7 +306,7 @@ A MIDI clip is copied in one of two ways, and the user always chooses which:
 }
 ```
 
-- `slot` is -1 for the track's level, or the number of one of its instrument's controls. `amount` runs from 0 to 1.
+- `slot` is -1 for the track's level, or the number of one of its instrument's controls. `control` is that control's label and decides which one it is; a file with only a `slot` gets the label when it opens [DAW-MIDI-ENVELOPES-CONTROL]. `amount` runs from 0 to 1.
 - `shape` is `ShapeLine` (the default), `ShapeBend` (`bend`, -0.98 to 0.98), `ShapeEase` (`easeFrom`, `easeUntil`), `ShapeHold` or `ShapeWobble`. A wobble's rates are cycles for each beat, from 0.125 to 16, and glide from `fromRate` to `toRate`.
 - Placing one clip twice reuses it: an edit to either changes both. A copy with its own `clipId` changes on its own.
 - A project from before clips still opens: each track's notes and envelopes become one clip, saved that way from then on.

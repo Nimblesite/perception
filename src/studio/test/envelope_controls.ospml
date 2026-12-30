@@ -1,0 +1,77 @@
+// [DAW-MIDI-ENVELOPES-CONTROL] An envelope stays with the control it names, whatever happens to the patch around it.
+import uitest::Drive
+
+// One control for the gain and one for the pitch, on the numbers given.
+twoKnobs (colour, drive) = [onGain (colour, "Colour", 0), aimedAt (drive, "Drive", 0, [daw::ControlTarget(identity = 1, key = "frequency", low = 100.0, high = 900.0, curve = 1.0)])]
+
+knobbed (instrument, controls) =
+    routing = daw::TrackPatches::routing instrument
+    daw::PatchInstrument(routing = routing(controls = controls))
+
+// The song with every track's patch given `controls`, as an edit to the patch leaves it.
+recontrolled (song, controls) = daw::Clips::settled (song(tracks = mapList (song.tracks, \t => t(instrument = knobbed (t.instrument, controls)))))
+
+// A swelling gain and a rising pitch over a held note, from an older file: known by number alone.
+numberedSong () =
+    song = controlled (twoKnobs (1, 2))
+    curves = [curveOf (1, [ramp (0.0, 0.2), ramp (1.0, 0.9)]), curveOf (2, [ramp (0.0, 0.1), ramp (1.0, 0.8)])]
+    song(clips = [daw::MidiClip(clipId = 1, clipName = "Held", clipBeats = 4.0, clipNotes = [struck (60, 0.0, 1.0, 0.8)], clipEnvelopes = curves)], tracks = mapList (song.tracks, \t => t(notes = [], envelopes = [], placements = [daw::Placement(placedClip = 1, placedAt = 0.0)])))
+
+aims (song, index) = match listGet song.tracks index
+    Success voice => mapList (voice.envelopes, \(c: daw::SectionEnvelope) => "${c.control} ${c.slot}")
+    Error _ => []
+
+asNumbered () = ["Colour 1", "Drive 2"]
+
+// Renumbered, removed and put back, each curve keeps its name, its points and its sound.
+envelopeControlsJourney () = succeeds (daw::Clips::opened (numberedSong ()), \song =>
+    expect (aims (song, 0), asNumbered ())
+    succeeds (daw::SongFiles::encode song, \text => expect ([contains text "\"control\":\"Colour\"", contains text "\"control\":\"Drive\""], [true, true]))
+    heardFrom (song, 0.0, \first =>
+        expect (loudest first > 0.001, true)
+        // The two controls trade numbers, then move off to others.
+        forEachList ([{ colour = 2, drive = 1 }, { colour = 6, drive = 40 }], \to =>
+            next = recontrolled (song, twoKnobs (to.colour, to.drive))
+            expect (aims (next, 0), ["Colour ${to.colour}", "Drive ${to.drive}"])
+            heardFrom (next, 0.0, \again => expect (matches (again, first), true))
+            succeeds (reopened next, \back => expect (back, next)))
+        goneJourney (song, first)
+        sharedJourney (song, first)))
+
+// With its control gone an envelope stays in the file and plays nothing, even when another control takes its number.
+goneJourney (song, first) =
+    others = [onGain (1, "Air", 0)]
+    gone = recontrolled (song, others)
+    bare = gone(clips = mapList (gone.clips, \c => c(clipEnvelopes = [])), tracks = mapList (gone.tracks, \t => t(envelopes = [])))
+    expect (mapList (aims (gone, 0), \words => listGet (split words " " ?: []) 0 ?: ""), ["Colour", "Drive"])
+    expect (listContains (aims (gone, 0)) "Colour 1", false)
+    expect (length (filterList (aims (gone, 0), \words => endsWith words (listGet (split (listGet (aims (gone, 0)) 0 ?: "") " " ?: []) 1 ?: "none"))), 1)
+    heardFrom (gone, 0.0, \silent => heardFrom (bare, 0.0, \plain => expect ([matches (silent, plain), matches (silent, first)], [true, false])))
+    succeeds (reopened gone, \back =>
+        expect (back, gone)
+        restored = recontrolled (back, twoKnobs (1, 2))
+        expect (aims (restored, 0), asNumbered ())
+        heardFrom (restored, 0.0, \again => expect (matches (again, first), true)))
+    // An edit to one use of a clip still reaches its other use while a control is missing.
+    succeeds (daw::Clips::copied (gone, 0, 0, true), \pair => trackAt (daw::Clips::settled (halved pair), 0, \voice =>
+        expect (mapList (filterList (voice.envelopes, \(c: daw::SectionEnvelope) => c.control == "Colour"), \c => valueAt (c, firstBeat c)), [0.5, 0.5])))
+
+// One clip on two tracks turns the control of that name on each, whatever its number there.
+sharedJourney (song, first) =
+    twins = mapList ([{ name = "keys", knobs = twoKnobs (1, 2) }, { name = "echo", knobs = twoKnobs (2, 1) }], \to => mapList (song.tracks, \t => t(name = to.name, notes = [], envelopes = [], instrument = knobbed (t.instrument, to.knobs))))
+    succeeds (daw::Clips::opened (song(tracks = ui::Lists::flatten twins)), \both =>
+        expect ([aims (both, 0), aims (both, 1)], [asNumbered (), ["Colour 2", "Drive 1"]])
+        trackAt (both(tracks = filterList (both.tracks, \t => t.name == "echo")), 0, \echo => succeeds (trackPart (both, echo, 5200), \again => expect (matches (again, first), true)))
+        expect (daw::Clips::settled both, both)
+        succeeds (reopened both, \back => expect (back, both)))
+
+// The lane names a missing control, lets its envelope be edited, and takes it up again under the same name.
+envelopeMissingJourney () = succeeds (daw::Clips::opened (numberedSong ()), \song =>
+    lane = laneOpened ("missing-control", recontrolled (song, [onGain (1, "Air", 0)]), "Missing · Colour")
+    expect (length (envelopesOf lane.lane), 2)
+    longer = swept (lane.lane, at (2.0, 0.3), at (3.0, 0.6))
+    expect (mapList (envelopesOf longer, \c => c.control), ["Colour", "Drive", "Colour"])
+    air = aimedOn (longer, "Missing · Colour", "Air")
+    expect ((Drive::holding air).sectionSlot, 1)
+    named = swept (air, at (0.0, 0.3), at (3.0, 0.6))
+    expect (mapList (envelopesOf named, \c => c.control), ["Colour", "Drive", "Colour", "Air"]))

@@ -92,7 +92,7 @@ Three other agents and one other model attacked this design on 30 December 2026.
 | "Meets its end points", "never turns back" and "Play equals Render" were too broad | Narrowed |
 | "Copy from a reference" and "set, scale or add" were claimed as new; FL has a form of both. Real units and curves shown together were claimed as better; Bitwig has them | The bar is split into must beat and must match |
 | No recording of knobs and no freehand drawing | [DAW-MIDI-ENVELOPES-RECORD], [DAW-MIDI-ENVELOPES-FREEHAND], sharing [DAW-MIDI-ENVELOPES-FIT] |
-| Today an envelope finds its control by a number that can be its place in a list, and playback fails when that control is gone | [DAW-MIDI-ENVELOPES-CONTROL] |
+| An envelope found its control by a number that can be its place in a list, and playback failed when that control was gone (fixed) | [DAW-MIDI-ENVELOPES-CONTROL] |
 | Curves on single notes were neither in nor out | Planned later, with a place in the format |
 | Two notes tied to one beat leave a segment of no length, which divides zero by zero | Points on one beat play as a jump to the later one |
 | Notes of a chord step their controls on separate grids, so a fast wobble differs between them | Open: measure it against one grid for the whole track |
@@ -101,4 +101,4 @@ Three other agents and one other model attacked this design on 30 December 2026.
 | A long wobble was drawn with too few pieces | Pieces follow the visible width |
 
 ## Today
-Envelopes belong to a clip: moving, splitting, duplicating or reusing the clip takes them with it, and a drag in the lane stops at the clip's ends. Segments are lines, bends, S curves, holds or wobbles with a gliding rate. Points move both ways, the lane reads in the control's own unit, faint curves can be picked, and an envelope can be switched off. Patch controls move every 64 samples and level every sample, with level jumps ramped over 1 ms. Not built: recording, freehand, matching, boxing several points, scale and add, an envelope's own loop, points tied to notes, and controls found by name.
+Envelopes belong to a clip: moving, splitting, duplicating or reusing the clip takes them with it, and a drag in the lane stops at the clip's ends. Segments are lines, bends, S curves, holds or wobbles with a gliding rate. Points move both ways, the lane reads in the control's own unit, faint curves can be picked, and an envelope can be switched off. An envelope finds its control by name on whatever track its clip is on, and one whose control is missing is listed as missing, kept and silent; the app has no way to rename a control yet. Patch controls move every 64 samples and level every sample, with level jumps ramped over 1 ms. Not built: recording, freehand, matching, boxing several points, scale and add, an envelope's own loop, and points tied to notes.

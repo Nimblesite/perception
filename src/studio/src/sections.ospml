@@ -120,8 +120,13 @@ module Sections
 
     last (curve: SectionEnvelope) = (listGet curve.points (satSub (length curve.points) 1) ?: blank).beat
 
+    // [DAW-MIDI-ENVELOPES-CONTROL] A name says which control; a number does only for an envelope without one.
+    together (a: SectionEnvelope, b: SectionEnvelope) = match a.control == "" || b.control == ""
+        true => a.slot == b.slot
+        false => a.control == b.control
+
     (** Two sections on one parameter may meet but never overlap. *)
-    export overlaps (a, b) = a.slot == b.slot && first a < last b && first b < last a
+    export overlaps (a, b) = together (a, b) && first a < last b && first b < last a
 
     ordered (points, prior) = match points
         [] => true
@@ -171,7 +176,7 @@ module Sections
         curves = filterList (voice.envelopes, \c => c.slot >= 0 && !c.off)
         SectionClock(tempo = song.tempo, tempos = song.tempos, onset = TempoMap::clockBeat (song, cue.note.start), curves = curves, controls = routing.controls)
 
-    turn (graph, controls, curve, beat) = match ui::Lists::find (controls, \c => c.slot == curve.slot)
+    turn (graph, controls, curve, beat) = match ui::Lists::find (controls, \c => c.slot == curve.slot && (curve.control == "" || c.macro.name == curve.control))
         // [DAW-MIDI-ENVELOPES-CONTROL] A control the patch no longer has plays nothing; the song plays on.
         Error _ => Success(value = graph)
         Success control => synth::Instruments::moved (graph, control, value (curve, beat))
@@ -238,11 +243,48 @@ module Clips
         Success c => read c
         Error _ => []
 
+    // ---- the control an envelope names [DAW-MIDI-ENVELOPES-CONTROL] ----
+
+    // The controls of a track's patch: those it stores, or the ones its modules suggest.
+    knobs (track: Track) = match (TrackPatches::routing track.instrument).controls
+        [] => match TrackPatches::patch track
+            Success graph => mapList (synth::Instruments::suggested graph, \c => { slot = c.slot, label = c.macro.name })
+            Error _ => []
+        kept => mapList (kept, \c => { slot = c.slot, label = c.label })
+
+    played (song: Arrangement, track: Track) = filterList (ui::Lists::flatten (mapList (track.placements, \(p: Placement) => placed (song, p, \(c: MidiClip) => c.clipEnvelopes))), \(e: SectionEnvelope) => e.slot >= 0)
+
+    // Every control the track's envelopes may name. One the patch lacks gets a number past any a control can have.
+    known (song: Arrangement, track: Track) = match played (song, track)
+        [] => []
+        curves => foldList (curves, knobs track, \(all, e: SectionEnvelope) => ui::Pick::either (e.control == "" || ui::Lists::any (all, \k => k.label == e.control), all, listAppend all { slot = satAdd 256 (length all), label = e.control }))
+
+    // The envelope with its control's number on this track.
+    aimed (all, e: SectionEnvelope) = match ui::Lists::find (all, \k => e.control != "" && k.label == e.control)
+        Success k => e(slot = k.slot)
+        Error _ => e
+
+    called (all, e: SectionEnvelope) = match ui::Lists::find (all, \k => e.slot >= 0 && e.control == "" && k.slot == e.slot)
+        Success k => e(control = k.label)
+        Error _ => e
+
+    // An envelope known only by a number, new or from an older file, takes the name of the control it turns.
+    named (song: Arrangement) = foldList (song.tracks, song, \(held: Arrangement, t: Track) =>
+        match ui::Lists::any (played (held, t), \(e: SectionEnvelope) => e.control == "")
+            false => held
+            true =>
+                all = knobs t
+                held(clips = mapList (held.clips, \(c: MidiClip) => ui::Pick::either (ui::Lists::any (t.placements, \(p: Placement) => p.placedClip == c.clipId), c(clipEnvelopes = mapList (c.clipEnvelopes, \(e: SectionEnvelope) => called (all, e))), c))))
+
+    // ---- clips laid out in the song ----
+
     notesAt (song: Arrangement, p: Placement) = placed (song, p, \(c: MidiClip) => mapList (c.clipNotes, \(n: Note) => noteBy (n, p.placedAt)))
 
-    curvesAt (song: Arrangement, p: Placement) = placed (song, p, \(c: MidiClip) => mapList (c.clipEnvelopes, \(e: SectionEnvelope) => curveBy (e, p.placedAt)))
+    curvesAt (song: Arrangement, all, p: Placement) = placed (song, p, \(c: MidiClip) => mapList (c.clipEnvelopes, \(e: SectionEnvelope) => curveBy (aimed (all, e), p.placedAt)))
 
-    laidTrack (song: Arrangement, track: Track) = track(notes = ui::Lists::flatten (mapList (track.placements, \(p: Placement) => notesAt (song, p))), envelopes = ui::Lists::flatten (mapList (track.placements, \(p: Placement) => curvesAt (song, p))))
+    laidTrack (song: Arrangement, track: Track) =
+        all = known (song, track)
+        track(notes = ui::Lists::flatten (mapList (track.placements, \(p: Placement) => notesAt (song, p))), envelopes = ui::Lists::flatten (mapList (track.placements, \(p: Placement) => curvesAt (song, all, p))))
 
     // Every track's clips laid out in the song.
     laid (song: Arrangement) = song(tracks = mapList (song.tracks, \(t: Track) => laidTrack (song, t)))
@@ -254,7 +296,7 @@ module Clips
 
     (** [DAW-CLIPS-EDIT] The song with each edit to a track's notes or envelopes written into the clip under it, and so
         heard at every placement of that clip. Notes and envelopes under no clip get one of their own. *)
-    export settled (song: Arrangement) = laid (used (foldList (song.tracks, song(tracks = []), \(held: Arrangement, t: Track) => taken (song, held, t))))
+    export settled (song: Arrangement) = laid (named (used (foldList (song.tracks, song(tracks = []), \(held: Arrangement, t: Track) => taken (song, held, t)))))
 
     used (song: Arrangement) = song(clips = filterList (song.clips, \(c: MidiClip) => uses (song, c.clipId) > 0))
 
@@ -273,7 +315,7 @@ module Clips
         until = ending (before, p)
         notes = filterList (track.notes, \(n: Note) => n.start >= p.placedAt && n.start < until)
         curves = filterList (track.envelopes, \(e: SectionEnvelope) => opens e >= p.placedAt && opens e < until)
-        match structuralEquals (notes, notesAt (before, p)) && structuralEquals (curves, curvesAt (before, p))
+        match structuralEquals (notes, notesAt (before, p)) && structuralEquals (curves, curvesAt (before, known (before, track), p))
             true => held
             false => held(clips = mapList (held.clips, \(c: MidiClip) => ui::Pick::either (c.clipId == p.placedClip, c(clipNotes = mapList (notes, \(n: Note) => noteBy (n, 0.0 - p.placedAt)), clipEnvelopes = mapList (curves, \(e: SectionEnvelope) => curveBy (e, 0.0 - p.placedAt))), c)))
 
