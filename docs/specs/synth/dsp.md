@@ -94,6 +94,23 @@ The synthesis CI gate parses the shipped `ranges.ospml`, `delay_lines.ospml`, `w
 
 These proofs quantify over scalar operations, including scalar arithmetic and trigonometric primitives. They check the same sequence of calls even when those operations round. The recursive schedule is checked for supported sizes. The compiled [FFT journey](../../../src/synth/tests/fft_journeys.ospml) also compares each forward bin against the direct Fourier sum of three impulses and checks every inverse sample, with absolute tolerance 1e-12 on that frame at each of the seven sizes. A complete end-to-end numerical error bound, equivalence of every output to the direct DFT, and correctness of native code generation remain separate obligations. CI checks every production certificate under native GC, native ARC and WebAssembly. It regenerates the body after one hundred and thirty production-source mutations and requires the corresponding theorem to fail. It also replays the original butterfly certificate against a well-typed addition substituted for subtraction in the exported environment. All three Osprey kernels must reject that stale certificate with a type mismatch. Compiled LLVM IR proofs (`make _ir-lean-proofs` [IR-LEAN]) additionally verify the emitted machine-level LLVM IR of eighteen production functions across `src/synth` and `src/osc` (`Renderer::sooner`, `Graphs::channelCount`, `Ranges::validSeed`, `Ranges::smallerInt`, `Ranges::within`, `GrainCapture::config`, `GrainCapture::retainedFrames`, `OscInputs::isPatternByte`, `Osc::stamp`, `LinearPhaseEqs::designSize`, `LinearPhaseEqs::convolveSize`, `HostResponses::count`, `HostResponses::sameNotes`, `Hosted::later`, `BeatSlicers::clampUpper`, `SpectralPeaks::atMost`, `Formulas::digit`, and `Formulas::letter`) across GC, ARC and WebAssembly with zero axioms and eighteen LLVM IR mutation rejections. [Smith, radix-two butterfly](https://www.dsprelated.com/freebooks/mdft/Radix_2_FFT.html)
 
+#### Proofs are attacked with Mutant Kit [SYNTH-DSP-PROOFS-MUTANTS]
+
+A proof can check and still say nothing. [Mutant Kit](https://github.com/Nimblesite/mutantkit) changes the proven code in small ways and asks whether the proof notices. This is mandatory for every proven module; the hand-picked mutations in the gate cover only the edits someone thought of.
+
+| Mutant | Meaning |
+| --- | --- |
+| The named theorem fails and an input shows the statement is now false | Killed: the proof guards that code |
+| The proof still passes | Survivor: strengthen the theorem, or write down that the line is not proven |
+| The proof stops checking and nobody can show an input | Undecided, never counted as a kill |
+
+Mutant Kit's own README says some planted fake proofs still get past it, so a clean run is evidence, not certainty. List a module's mutants with:
+
+```sh
+mutantkit list "$PWD" osprey-ml .ospml --source src/synth/src/interpolation.ospml \
+  --generator mutantkit-ospreyast --compiler "$(bash scripts/osprey-compiler.sh)"
+```
+
 #### Compile-time integer range guarantees [SYNTH-GUARANTEES]
 
 `make _guarantees` (`scripts/proof/guarantees.sh`, wired into CI) checks every `// @bound param in lo..hi` promise across `src/synth/src` and `src/osc/src` against every call, both inside and between modules, using ospreylang's proved `bounded` interval-arithmetic checker. Unread `@bound` comments, undecodable AST JSON lines, and out-of-range calls fail the build, a planted out-of-range call must be refused, and the counts of promises, of promises with a real upper limit (`finite`) and of proved cross-module calls may never drop below `src/proofs/guarantees/floor`.

@@ -64,6 +64,26 @@ The sample-backed Grain Cloud slice is delivered before another family expands [
 - [ ] The Combined module's Texture, Material, Body memory, Interaction and Energy controls, contact map, timeline, energy inspector, numeric and keyboard alternatives and controller selection, compared under matched loudness and latency with routed grains, open-loop contacts, analytic feedback and learned control without energy features; negative results retained [STUDIO-ADVANCED-HYBRID].
 - [ ] Resampling quality thresholds, membrane and tube reference models, runtime and redistributable model selection, platform memory and performance limits and the hybrid training dataset resolved by their named experiments [STUDIO-ADVANCED-DELIVERY].
 
+## GPU synthesis [SYNTH-GPU]
+
+The [rules and the measurements so far](../../specs/synth/gpu.md). An item is done when it beats the CPU code it replaces and its output is judged.
+
+- [ ] One shared launcher: handles `GpuBackend`, falls back to the CPU path and logs it; Studio and the renderer choose the device [SYNTH-GPU-RULES].
+- [ ] Pitch tracking lag sums in `PitchTrackers` [SYNTH-GPU-OPPORTUNITIES].
+- [ ] Spectra for mix and track analysis, every frame at once.
+- [ ] `Convolvers` and `LinearPhaseEqs`, measured against their FFT versions.
+- [ ] `Fitting` and envelope matching candidates scored together.
+- [ ] `PartialBanks` and `Wavetables`, with a sine whose error is bounded.
+- [ ] `Oversamplers` and true-peak filters over whole blocks.
+- [ ] Offline voices and tracks rendered side by side.
+
+## Proofs attacked with Mutant Kit [SYNTH-DSP-PROOFS-MUTANTS]
+
+- [x] Mutant Kit 0.5.1 generates mutants for our modules: 5 in `interpolation`, 116 in `spectral_math`, 211 in `eq_math`.
+- [ ] A `make _proof-mutants` recipe runs each mutant through the proof gate, with a refuter that finds the input that breaks the statement.
+- [ ] Every survivor in the proven modules killed by a stronger theorem or listed as not proven.
+- [ ] CI runs it on changed proven modules, and the kill score only goes up.
+
 ## Advanced synthesis delivery plan [STUDIO-ADVANCED-PLAN]
 
 Acceptance ([SYNTH-ADVANCED-VERIFY], the [acceptance matrix](../../specs/synth/advanced.md#acceptance-contract-synth-advanced-verify)) and handoff ([SYNTH-ADVANCED-DELIVERY]). Results are recorded for the stated workload, backend and host; a module is marked production only with measured evidence.

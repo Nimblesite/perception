@@ -5,15 +5,16 @@
 ## 📐 Formal verification first
 - ✅ **Prove it** in [Osprey's proof kernel](https://www.ospreylang.dev/docs/proofs/formal-verification/) (`make _synth-proofs`, no axioms); compiled code via [IR→Lean](https://www.ospreylang.dev/spec/irtolean/) (`make _ir-lean-proofs`). Tests cover only what proofs can't
 - 🎯 **Goldens are change detectors, not oracles**, until proven. Judge changed output against the exact signal (spectral analysis, exact arithmetic, proofs); keep the more correct, regenerate the golden. ❌ revert code to match a golden
+- 🧬 **Use [Mutant Kit](https://github.com/Nimblesite/mutantkit) to check that the proofs are NOT BULLSHIT** [SYNTH-DSP-PROOFS-MUTANTS]. A proof counts only if breaking the code it speaks about breaks the proof. Every survivor = a hole: strengthen the theorem or stop claiming it. ❌ a new or changed proof without its mutants run
 
 ## 🎛️ Project
-- 🎼🚫 **Music is hand-written.** ❌ generate notes, patterns, arrangements or project files with a script, loop or generator; every note of a song in `src/studio/tracks/` is composed and written by hand. use music models with ollama that are good at writing music
-- 🧵 **A track is not a channel** [DAW-TERMS] (`docs/specs/studio/studio.md`): one track = one patch; a patch has at most one audio output, an optional MIDI output, and also works alone as a self-contained VST3; a channel is an audio stream (stereo or more inside); a bus is a channel with no track
-- 🎚️ `@osprey/synth` lives here (`src/synth`); `@osprey/signal-flow` is osprey-native's, fetched from the registry (`scripts/packages/osprey.lock`)
-- 🧪 `make ci` = compiler, canary, website. `make test` = the canary: Studio's host-free journeys, ARC song renderer
-- 🚫 **GPUI is banned. FerroUI is the only legal UI host** [DAW-HOST-FERROUI]: no GPUI host, build, test, script or fallback, ever. FerroUI comes from osprey-native's release (`brew trust --formula nimblesite/tap/osprey nimblesite/tap/osprey-pkg nimblesite/tap/osprey-native`, then `brew install nimblesite/tap/osprey-native` / `scoop install osprey-native`, then `osprey-native run --host ferroui`): hosts are kits, never packages
-- 🖥️ Apps run headless or windowed, screenshot vs committed goldens. Windows = WinUI, sandboxed (MSIX AppContainer)
-- 📜 Logging = an effect via the standard Osprey package. ❌ logs in the repo root
+- 🎼🚫 **Music is hand-written.** ❌ scripted or generated notes, patterns, arrangements or project files; every note in `src/studio/tracks/` is composed by hand. Use ollama models good at writing music
+- 🧵 **A track is not a channel** [DAW-TERMS] (`docs/specs/studio/studio.md`): track = one patch: at most one audio output, optional MIDI output, also works alone as a self-contained VST3; channel = audio stream (stereo or more inside); bus = channel with no track
+- 🎚️ `@osprey/synth` lives in `src/synth`; `@osprey/signal-flow` comes from the registry (`scripts/packages/osprey.lock`)
+- 🧪 `make ci` = compiler, canary, website. `make test` = canary: Studio's host-free journeys, ARC song renderer
+- 🚫 **GPUI is banned. FerroUI is the only legal UI host** [DAW-HOST-FERROUI]: no GPUI host, build, test, script or fallback, ever. Get it: `brew trust --formula nimblesite/tap/{osprey,osprey-pkg,osprey-native}`, `brew install nimblesite/tap/osprey-native` / `scoop install osprey-native`; run `osprey-native run --host ferroui`. Hosts = kits, never packages
+- 🖥️ Apps run headless or windowed, screenshot vs goldens. Windows = WinUI in an MSIX AppContainer
+- 📜 Log via the standard Osprey effect package. ❌ logs in the repo root
 
 ## 📦 A release is installers [RELEASE-INSTALLERS]
 - 🚨 **RELEASE = INSTALLERS: one for Mac, one for Windows.** Nobody using Perception Studio builds it. ❌ a release without both. ❌ ever upload source code, a source archive or a bundle of the repository to a release
@@ -22,7 +23,7 @@
 
 ## 🐦 Osprey
 - 🚫 C++ banned: new code is Osprey only. ❌ write or grow C/C++ (the legacy VST3 worker included)
-- 🚀 Synthesis MUST move to the GPU wherever it makes sense: seize every opportunity to use Osprey's GPU capabilities
+- 🚀 Synthesis MUST move to the GPU wherever it makes sense: seize every opportunity to use Osprey's GPU capabilities ([docs](https://www.ospreylang.dev/spec/0034-gpucomputation/)). Measure against the CPU and judge the sound [SYNTH-GPU] (`docs/specs/synth/gpu.md`)
 - ⏱️ Live playback must get faster (device cadence, queue latency) [DAW-TRANSPORT-LIVE-LATENCY], but not now: deferred. ❌ tune it unasked
 - 🛠️ Compiler: use what's installed. 1️⃣ the VS Code extension's bundled one (`~/.vscode/extensions/nimblesite.osprey-<version>-<platform>/bin/<platform>/osprey`), 2️⃣ `brew install nimblesite/tap/osprey` (macOS/Linux) or `scoop install osprey` (Windows, [bucket](https://github.com/Nimblesite/scoop-bucket)). ❌ build ospreylang just to run a program. [Install](https://www.ospreylang.dev/docs/installation/)
 - 📖 Learn it: [docs](https://www.ospreylang.dev/docs/) · [first app](https://www.ospreylang.dev/docs/my-first-app/) · [types](https://www.ospreylang.dev/docs/types/) · [functions](https://www.ospreylang.dev/docs/functions/) · [operators](https://www.ospreylang.dev/docs/operators/) · [keywords](https://www.ospreylang.dev/docs/keywords/) · [stdlib](https://www.ospreylang.dev/docs/stdlib/)
