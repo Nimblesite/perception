@@ -62,7 +62,7 @@ module BusMix
             Error _ => Error(message = "Bus ${bus.name}: sidechain ${bus.compressor.sidechain} is not a track in the song.")
 
     // A bus's EQ and compressor state as the last block left it, or at rest before its first.
-    stateOf (states, name) = ui::Lists::find (states, \s => s.name == name) ?: BusState(name = name, leftBand = rest, rightBand = rest, level = 0.0)
+    stateOf (states, name) = ui::Lists::find (states, \s => s.name == name) ?: BusState(limiterGain = 1.0, name = name, leftBand = rest, rightBand = rest, level = 0.0)
 
     feedCable (buses, left, right, busGain, cable: ChannelCable) =
         scale = ArrangeMath::scaled (busGain, cable.level)
@@ -72,6 +72,27 @@ module BusMix
 
     destined (buses, cables, bus, left, right) =
         foldList (ChannelCables::outgoing (cables, true, bus.name), buses, \(acc, cable) => feedCable (acc, left, right, bus.gain, cable))
+
+    // [DAW-MASTER-LIMITER] No delay on the grid. One gain for both sides, carried across blocks.
+    limited (mix, drive, ceiling, release, gain, i, left, right) = match i < length mix.left
+        false => { left = left, right = right, gain = gain }
+        true =>
+            l = drive * (listGet mix.left i ?: 0.0)
+            r = drive * (listGet mix.right i ?: 0.0)
+            peak = synth::DynamicsMath::truePeak (abs l, r)
+            target = synth::DynamicsMath::required (peak, ceiling)
+            next = synth::DynamicsMath::smoothed (gain, target, 0.0, release)
+            a = synth::DynamicsMath::limitedSample (l, next, ceiling)
+            b = synth::DynamicsMath::limitedSample (r, next, ceiling)
+            limited (mix, drive, ceiling, release, next, satAdd i 1, listAppend left a, listAppend right b)
+
+    sent (rate, bus, prior, left, right) = match bus.limiterCeiling == 0.0
+        true => { left = left.samples, right = right.samples, gain = 1.0, peak = synth::TableMath::larger (left.peak, right.peak) * bus.gain, scale = bus.gain }
+        false =>
+            release = synth::DynamicsMath::coefficient (bus.compressor.release, rate)
+            pair = limited ({ left = left.samples, right = right.samples }, bus.gain, bus.limiterCeiling, release, prior, 0, [], [])
+            peak = foldList (pair.right, foldList (pair.left, 0.0, synth::DynamicsMath::truePeak), synth::DynamicsMath::truePeak)
+            { left = pair.left, right = pair.right, gain = pair.gain, peak = peak, scale = 1.0 }
 
     // EQ, then the compressor's gain on both sides, then into every outgoing cable at bus gain * cable level.
     joined (rate, cables, mastering, bus, group, key) =
@@ -85,9 +106,10 @@ module BusMix
         treble = exp (bus.equaliser.high * 0.1151292546497023)
         left = eqGainLoop (lowPole, highPole, bass, mid, treble, group.left, gain.samples, 0, count, held.leftBand.low, held.leftBand.band, 0.0, [])
         right = eqGainLoop (lowPole, highPole, bass, mid, treble, group.right, gain.samples, 0, length group.right, held.rightBand.low, held.rightBand.band, 0.0, [])
-        next = BusState(name = bus.name, leftBand = left.held, rightBand = right.held, level = gain.level)
-        heard = [Level(name = Meters::busName bus.name, peak = synth::TableMath::larger (left.peak, right.peak) * bus.gain), Level(name = Meters::reductionName bus.name, peak = 1.0 - synth::DynamicsMath::linear next.level)]
-        Mastering(buses = destined (mastering.buses, cables, bus, left.samples, right.samples), states = listAppend (filterList (mastering.states, \s => s.name != bus.name)) next, levels = listConcat mastering.levels heard)
+        audio = sent (rate, bus, held.limiterGain, left, right)
+        next = BusState(limiterGain = audio.gain, name = bus.name, leftBand = left.held, rightBand = right.held, level = gain.level)
+        heard = [Level(name = Meters::busName bus.name, peak = audio.peak), Level(name = Meters::reductionName bus.name, peak = 1.0 - audio.gain * synth::DynamicsMath::linear next.level)]
+        Mastering(buses = destined (mastering.buses, cables, bus(gain = audio.scale), audio.left, audio.right), states = listAppend (filterList (mastering.states, \s => s.name != bus.name)) next, levels = listConcat mastering.levels heard)
 
     processed (rate, cables, mastering, bus) = match listGet (filterList (mastering.buses.groups, \g => g.name == bus.name)) 0
         Error _ => Success(value = mastering)

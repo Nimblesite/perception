@@ -31,7 +31,8 @@ type SectionClock { tempo: Float tempos: List<TempoChange> onset: Float curves: 
 type Track { name: String instrument: Instrument gain: Float pan: Float bus: String sends: List<AudioSend> positions: List<NodePosition> notes: List<Note> players: List<NotePlayer> envelopes: List<SectionEnvelope> audioFile: String audioOffset: Int }
 type Equaliser { low: Float mid: Float high: Float }
 type Compressor { threshold: Float ratio: Float knee: Float attack: Float release: Float sidechain: String }
-type Bus { name: String output: String gain: Float equaliser: Equaliser compressor: Compressor }
+# [DAW-MASTER-LIMITER] A positive ceiling inserts a stereo-linked peak limiter after the bus fader.
+type Bus { name: String limiterCeiling: Float output: String gain: Float equaliser: Equaliser compressor: Compressor }
 # [DAW-MIX-CABLES] [DESIGN-CRITIQUE-CABLES] One cable carrying a channel's single audio output into a bus or Master input at its own linear level (0 to 4; 1 = unity).
 type ChannelCable { fromBus: Bool source: String destination: String level: Float }
 # [DAW-TEMPO-CHANGES] From `beat` on the song runs at `tempo`, until the next change.
@@ -60,7 +61,7 @@ type NoteJob { track: Int due: Int note: Note }
 type TrackPlay { pending: List<Cue> sounding: List<Sounding> sends: List<AudioSend> made: List<Made> shapes: List<Graph> }
 type Advanced { play: TrackPlay buses: Buses peak: Float }
 type Heard { plays: List<TrackPlay> buses: Buses peaks: List<Float> }
-type BusState { name: String leftBand: BandState rightBand: BandState level: Float }
+type BusState { name: String limiterGain: Float leftBand: BandState rightBand: BandState level: Float }
 type Mastering { buses: Buses states: List<BusState> levels: List<Level> }
 type Playing { score: Arrangement cursor: Int tracks: List<TrackPlay> states: List<BusState> }
 # [LIVE-NOTES-CONDUCTOR] What a note module has written ahead of the playhead. Frames count from Play across every pass of a loop. A held note repeats the last phrase because the model is late.
