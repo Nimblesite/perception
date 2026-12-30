@@ -3,7 +3,8 @@
   osc_bridge.py <controls>
 
 In: UDP on this machine only (NOTES_OSC_PORT, 9000 unset). The newest message for every address waits in <controls>.osc
-for Studio, which checks it as it checks any edit; nothing here changes the song.
+for Studio, which checks it as it checks any edit; nothing here changes the song. What stops OSC from working waits there
+too, after a "!", and Studio says it.
 Out: with NOTES_OSC_TO=host:port, every note and control move the AI notes modules play, as a bundle sent before it is
 due and stamped with the time it sounds: /track/<n>/note pitch velocity seconds, /track/<n>/instrument/<control> value.
 """
@@ -86,18 +87,29 @@ def clocked(path):
 
 
 class Inbox:
+    way = "input"
+
     def __init__(self, controls):
         self.path, self.serial, self.waiting = controls + ".osc", 0, {}
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.socket.setblocking(False)
         self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
         whole_write(self.path, ".")
+        port = os.environ.get("NOTES_OSC_PORT") or "9000"
         try:
-            self.socket.bind(
-                ("127.0.0.1", int(os.environ.get("NOTES_OSC_PORT") or 9000))
-            )
-        except OSError as why:
-            print(f"OSC input is off: {why}", file=sys.stderr)
+            self.socket.bind(("127.0.0.1", int(port)))
+        except (OSError, OverflowError, ValueError) as why:
+            self.trouble(f"OSC input is off, port {port}: {why}")
+
+    def trouble(self, words):
+        self.serial += 1
+        plain = " ".join(words.encode("ascii", "replace").decode().split())
+        self.waiting[words] = (self.serial, f"!{plain}")
+        self.write()
+
+    def write(self):
+        rows = [f"{serial} {row}" for serial, row in sorted(self.waiting.values())]
+        whole_write(self.path, "\n".join([*rows, "."]))
 
     def read(self):
         before = self.serial
@@ -110,24 +122,26 @@ class Inbox:
                 address = one[: one.find(b"\0")]
                 if address in self.waiting or len(self.waiting) < ADDRESSES:
                     self.serial += 1
-                    self.waiting[address] = (self.serial, one)
+                    self.waiting[address] = (self.serial, " ".join(map(str, one)))
         if self.serial != before:
-            rows = sorted(self.waiting.values())
-            whole_write(
-                self.path,
-                "\n".join(
-                    [f"{serial} {' '.join(map(str, one))}" for serial, one in rows]
-                    + ["."]
-                ),
-            )
+            self.write()
+
+
+def located(peer):
+    """The IPv4 address of host:port, or why there is none."""
+    host, _, port = peer.rpartition(":")
+    if not host or not port.isdigit() or not 0 < int(port) < 65536:
+        raise ValueError("it must be host:port")
+    return socket.getaddrinfo(host, int(port), socket.AF_INET)[0][4]
 
 
 class Outbox:
+    way = "output"
+
     def __init__(self, controls, peer):
-        host, _, port = peer.rpartition(":")
         self.controls, self.peer, self.sent, self.began, self.clock = (
             controls,
-            (host or "127.0.0.1", int(port)),
+            located(peer),
             {},
             None,
             -1,
@@ -183,11 +197,20 @@ class Outbox:
 
 def main(controls):
     peer = os.environ.get("NOTES_OSC_TO", "")
-    boxes = [Inbox(controls)] + ([Outbox(controls, peer)] if peer else [])
+    inbox = Inbox(controls)
+    boxes = [inbox]
+    try:
+        boxes += [Outbox(controls, peer)] if peer else []
+    except (OSError, ValueError) as why:
+        inbox.trouble(f"OSC output is off, NOTES_OSC_TO {peer}: {why}")
     parent = os.getppid()
     while text(controls + ".at").strip() != "-1" and os.getppid() == parent:
-        for box in boxes:
-            box.read()
+        for box in list(boxes):
+            try:
+                box.read()
+            except OSError as why:
+                boxes.remove(box)
+                inbox.trouble(f"OSC {box.way} stopped: {why}")
         time.sleep(0.01)
 
 

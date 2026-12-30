@@ -359,6 +359,45 @@ class Bridge(unittest.TestCase):
             rows, [f"1 {' '.join(map(str, pan))}", "."], "only the shallow one"
         )
 
+    def test_osc_that_cannot_work_says_so_and_the_other_direction_goes_on(self):
+        note = "n 9600 3000 61 0.5"
+        # The test holds this port itself: the other bridge may not have bound its own yet.
+        taken = str(self.peer.getsockname()[1])
+        for inward, outward, told in (
+            (taken, "", ["OSC input is off"]),
+            ("70000", "", ["OSC input is off"]),
+            ("nine", "", ["OSC input is off"]),
+            ("0", "10.0.0.5", ["OSC output is off"]),
+            ("0", "127.0.0.1:70000", ["OSC output is off"]),
+            ("0", "nowhere.invalid:9", ["OSC output is off"]),
+            (taken, "10.0.0.5", ["OSC input is off", "OSC output is off"]),
+        ):
+            heard = len(told)
+            with (
+                self.subTest(inward=inward, outward=outward),
+                tempfile.TemporaryDirectory() as folder,
+            ):
+                controls = str(Path(folder) / "controls")
+                Path(controls + ".notes.0").write_text(f"1\n{note}\n.")
+                osc_bridge.whole_write(controls + ".at", "960\n")
+                bridge = subprocess.Popen(
+                    [sys.executable, HERE / "osc_bridge.py", controls],
+                    env={**os.environ, "NOTES_OSC_PORT": inward}
+                    | {"NOTES_OSC_TO": outward},
+                )
+
+                def words(heard=controls + ".osc"):
+                    rows = osc_bridge.text(heard).split("\n")[:-1]
+                    return [row.partition("!")[2] for row in rows if "!" in row]
+
+                self.assertTrue(until(lambda n=heard: len(words()) == n), words())
+                time.sleep(0.3)
+                self.assertIsNone(bridge.poll(), "the bridge goes on")
+                for said, start in zip(words(), told, strict=True):
+                    self.assertTrue(said.startswith(start), said)
+                Path(controls + ".at").write_text("-1\n")
+                self.assertEqual(bridge.wait(5), 0)
+
 
 def alive(pid):
     try:
@@ -423,7 +462,7 @@ class Player(unittest.TestCase):
         self.server.server_close()
         self.folder.cleanup()
 
-    def start(self):
+    def start(self, daw=DAW):
         environment = {
             **os.environ,
             "NOTE_PYTHON": sys.executable,
@@ -433,7 +472,7 @@ class Player(unittest.TestCase):
             "NOTES_OSC_TO": "",
         }
         return subprocess.Popen(
-            ["/bin/sh", HERE / "note-player.sh", DAW, self.live / "project.json"]
+            ["/bin/sh", HERE / "note-player.sh", daw, self.live / "project.json"]
             + [self.live, "0", "32", self.controls],
             env=environment,
         )
@@ -502,6 +541,25 @@ class Player(unittest.TestCase):
         old.mkdir()
         self.player = self.start()
         self.assertTrue(until(lambda: not old.exists()))
+
+    def test_a_conductor_that_cannot_start_says_so_and_is_not_started_again(self):
+        self.assertTrue(until(lambda: self.state().get("made", 0) >= 1))
+        self.player.kill()
+        self.player.wait()
+        self.assertTrue(until(lambda: not self.left()))
+        # A renderer that lists the module, then fails as its conductor.
+        tries = self.live / "tries"
+        broken = self.live / "daw"
+        broken.write_text(
+            '#!/bin/sh\n[ "$5" = modules ] && { echo "0 chat"; exit; }\n'
+            f'echo try >> "{tries}"\nexit 3\n'
+        )
+        broken.chmod(0o755)
+        self.player = self.start(broken)
+        self.assertTrue(until(lambda: self.state().get("state") == "fault"))
+        self.assertIn("conductor", self.state()["fault"])
+        time.sleep(2)
+        self.assertEqual(tries.read_text(), "try\n")
 
     def test_a_song_that_stands_still_once_started_ends_the_notes_and_says_so(self):
         self.assertTrue(until(lambda: self.state().get("made", 0) >= 1))

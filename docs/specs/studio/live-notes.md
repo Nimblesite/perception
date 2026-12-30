@@ -63,6 +63,7 @@ While the song plays, a small process beside the conductor holds the UDP sockets
 
 - **In**, on this computer only, port 9000: the project addresses, and `/track/<n>/notes/prompt <words>` and `/track/<n>/notes/on <0 or 1>`. The newest message for each address is applied once a display frame; a run of messages is one undo step.
 - **Out**, to `NOTES_OSC_TO`: `/track/<n>/note <pitch> <velocity> <seconds>` and `/track/<n>/instrument/<control> <value>`, in bundles sent a quarter of a second early and stamped with the time they sound.
+- A port in use, an address that cannot be reached or a conductor that fails is said in Studio, once; the other direction goes on.
 
 ## Measuring [LIVE-NOTES-MEASURE]
 

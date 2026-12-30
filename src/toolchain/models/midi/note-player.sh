@@ -50,12 +50,18 @@ conduct() {
   conductor=$!
   printf '%s\n%s\n' "$writer" "$conductor" >> "$started"
   wait "$conductor"
-  wait "$writer" || refused "$track" "$id" "$(tail -n 1 "$pipe/errors" | tr -d '\042\134')"
+  conducted=$?
+  wait "$writer"
+  wrote=$?
+  # The one that failed first says why: 141 is a conductor whose model had gone.
+  if [ "$conducted" != 0 ] && [ "$conducted" != 141 ]; then refused "$track" "$id" "The notes' conductor stopped with status $conducted."
+  elif [ "$wrote" != 0 ]; then refused "$track" "$id" "$(tail -n 1 "$pipe/errors" | tr -d '\042\134')"
+  elif [ "$conducted" != 0 ]; then refused "$track" "$id" "The note model stopped."; fi
   rm -rf "$pipe"
 }
 
 # [DAW-OSC-PEERS] Other apps talk to the play for as long as it lasts.
-"${NOTE_PYTHON:-python3}" "$here/osc_bridge.py" "$controls" 2>/dev/null &
+"${NOTE_PYTHON:-python3}" "$here/osc_bridge.py" "$controls" &
 bridge=$!
 echo "$bridge" >> "$started"
 running=" " told=
