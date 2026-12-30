@@ -245,6 +245,16 @@ Nothing is built: a track stores one flat list of notes and envelopes at beats o
 - [ ] EQ settings in daw.td round-tripping through the project, and Lean proofs of the EqMath bodies once ospreylang reflects them (osprey#463) [DAW-MIX-BUS-EQ].
 - [ ] Natively heard on the full codex render [DAW-MIX-BUS].
 
+## Reference mix checks [DAW-REFERENCE]
+
+Use the local Source session to check progress against the [reference track](../../specs/studio/studio.md#reference-audio-daw-reference). Keep the original recording and both projects private. Measure **Source Master** alone. Use **Source Together** to hear the two versions on the same clock.
+
+- [x] **Playback** [DAW-PROJECT] [DAW-TRANSPORT-REFUSAL]. The [Finder regression](../../../scripts/make/render-clock.sh) renders bar 24 from outside the checkout. At bar 77 the installed Studio renderer and audio device returned all 360,166 frames with zero empty callbacks in a two-beat test including release.
+- [x] **Alignment** [DAW-REFERENCE] [DAW-TEMPO-CHANGES]. At 48 kHz, bar 77 starts at frame 6,085,914 after the 145 → 90.5 → 145 BPM changes. In an eight-beat excerpt, subtracting 80% of Master and 24% of the aligned reference from Together left a peak below 0.00000008. The [tempo journey](../../../src/studio/test/tempo_changes.ospml) also covers successive seeks.
+- [x] **Project routing** [DAW-MIX-BUS-SIDECHAIN]. The kick and snare feed Drums. All 23 other tracks pass through Kick duck and then Snare duck, including the hats, ride, shaker and crash. Both paths feed the [final bus limiter](../../specs/studio/studio.md#final-bus-peak-limiter-daw-master-limiter).
+- [ ] **Mix controls** [DAW-DYNAMICS-METER] [DAW-DYNAMICS-LIMITER]. Show both key names and their live gain reduction on the routing canvas. Verify the Master strip and measure inter-sample peaks at the output. The bus sample ceiling alone cannot establish this.
+- [ ] **Sound match** [DAW-ANALYSIS-TRACK] [DAW-ANALYSIS-SPECTRUM] [DAW-MIDI-ENVELOPES-MATCH]. Compare the growl vowels from bar 53 and piano attacks and decay from bar 77. Check isolated synthesized tracks on the analyzer. The stereo reference only supports whole-mix comparisons over the same windows. Test the [clip matching workflow](../../specs/studio/envelopes.md) independently.
+
 ## Analysis and mix advice [DAW-ANALYSIS]
 
 - [ ] **Track scope on the main view**: selecting a track on the Timeline shows its waveform and band spectrum in the track panel with no Scope module needed; the panel states the verdict in words (the range its notes ask for, where the energy is, what is wrong, for example "bass: most energy above 2 kHz"); the patch's Audio Output card stops drawing an empty trace [DAW-ANALYSIS-TRACK].

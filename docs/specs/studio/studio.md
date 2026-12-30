@@ -215,6 +215,14 @@ A song is one JSON file, and nothing about a song lives anywhere else. Its root 
 - **Checked edits ([DAW-PROJECT-EDIT]).** Gain must be 0–4 and pan −1 (left) to 1 (right). A refused edit, or an edit to a track that does not exist, leaves the project unchanged and says why.
 - **Saving ([DAW-PROJECT-SAVE]).** Save writes the project at once and says "Saved" only when the file holds it; every other edit is left to the background saver. Save reads its own encoded text back before writing. A project that would not reopen is never written over the old file. A path containing a quote is refused. Studio's background saver ([DAW-STORE-GIT-HAND-OVER]) writes a new file beside the old one and swaps it in, so a crash leaves one whole project or the other. A link, or a file with its own permissions, is written in place.
 
+### Reference audio [DAW-REFERENCE]
+
+A comparison track stores a local WAV path in `audioFile` and a nonnegative starting frame in `audioOffset`. It has no MIDI notes or sends. The reader accepts stereo PCM16 at the project rate with a 44-byte WAV header. A missing file or rejected format stops playback with a reason [DAW-TRANSPORT-REFUSAL].
+
+Seeking adds the frames elapsed through the tempo map to the stored offset [DAW-TEMPO-CHANGES]. The track keeps its own fader and routing. Compare a reconstruction with this track muted or absent. A mix that includes the reference measures both signals together.
+
+The [tempo journey](../../../src/studio/test/tempo_changes.ospml) checks two successive seeks and a nonzero trim. The [Studio plan](../../plans/studio/studio.md#reference-mix-checks-daw-reference) records a comparison with the source audio.
+
 ## Transport [DAW-TRANSPORT]
 
 **Play is real time ([DAW-TRANSPORT-LIVE]).** This is the daw's first requirement: an app that makes the user wait for a render before hearing the song is not usable. Play makes sound at once and keeps making it at the speed the music is written, and the playhead moves with what is heard. Play never renders the range to a file first and plays the file afterwards.
@@ -310,6 +318,12 @@ The compressor and the limiter are modules the user adds to a track's patch, a b
 - **Pitch effects ([DAW-PITCH-EFFECTS]).** The FFT pitch shifter ([SYNTH-SPECTRAL-PITCH-EFFECT], semitones ±12 and cents ±100) and autotune ([SYNTH-SPECTRAL-AUTOTUNE]) are effects on a track's audio, in its patch or on a bus. Autotune can follow the key and scale or the timeline's notes. The engine compensates each one's declared latency, so a shifted or corrected track stays in time with the rest of the song.
 - **Meters ([DAW-DYNAMICS-METER]).** Both report gain reduction in dB, and the limiter reports true peak, in the Mix page. A bus's own compressor ([DAW-MIX-BUS]) reports too: while the song plays, the bus inspector says how many decibels the compressor is holding the selected track's bus down, to a tenth, read as each block ends from the same levels the renderer writes for the level meters ([DAW-TRANSPORT-OVERLOAD]). A reduction is never an overload and never turns a meter red.
 - **Proof ([DAW-DYNAMICS-PROOF]).** Tests hold a sine above the threshold to the curve within 0.01 dB, and hold full-scale inter-sample peaks under the ceiling.
+
+### Final bus peak limiter [DAW-MASTER-LIMITER]
+
+The user can route the mix through a bus with a visible limiter drive. A positive `limiterCeiling` up to 1 sets the sample ceiling after bus gain. Zero bypasses the insert. Both channels share the same gain reduction, which carries across blocks and recovers over the bus release time. A track routed straight to Master bypasses this bus.
+
+The [playback journey](../../../src/studio/test/room.ospml) checks persistence, the sample ceiling and identical output across unequal block sizes. Inter-sample peaks require a separate oversampled check [DAW-DYNAMICS-LIMITER].
 
 ## Buses and sidechain [DAW-MIX-BUS]
 
