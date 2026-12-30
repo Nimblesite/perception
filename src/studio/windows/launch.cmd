@@ -1,0 +1,15 @@
+@echo off
+rem [DAW-WINDOWS-INSTALL] Opens the installed Perception Studio, as launcher.sh does on macOS: everything it runs is beside
+rem this file, and the first launch copies the example song to the user's own folder, where later launches keep the edits.
+setlocal
+set "here=%~dp0"
+set "mine=%LOCALAPPDATA%\Perception Studio Songs"
+if not exist "%mine%" mkdir "%mine%"
+if not exist "%mine%\codex-version.json" copy "%here%codex-version.json" "%mine%\" >nul
+rem Studio reads paths with forward slashes.
+set "mine=%mine:\=/%"
+set "app=%here:\=/%"
+set "OSPREY_NATIVE_TITLE=Perception Studio"
+set "OSPREY_NATIVE_WINDOW=1152x756"
+set "OSPREY_NATIVE_APPEARANCE=dark"
+start "" "%here%Perception Studio.exe" %* --song "%mine%/codex-version.json" --renderer "%app%daw.exe" --machine "%app%signal_flow.machine.json" --window 1152x756

@@ -1,0 +1,128 @@
+name: Installers
+
+# [RELEASE-INSTALLERS] The two things a release is: Perception Studio's Mac installer and its Windows installer, each built,
+# installed and proven on its own system. CI builds them for every change; release.yml builds them for a tag and publishes them.
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: The version the installers carry, such as 1.2.3
+        required: true
+        type: string
+  push:
+    branches: [try-installers]
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ inputs.version || '0.0.0' }}
+
+jobs:
+  # osprey-pkg cannot prepare a project on Windows (osprey-packages#127), so Linux derives Studio's.
+  project:
+    name: Studio's project
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - &checkout
+        uses: actions/checkout@v7
+        with:
+          lfs: true
+      - &packages
+        name: Cached registry packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/perception/packages
+          key: osprey-packages-${{ hashFiles('scripts/packages/osprey.lock') }}
+          enableCrossOsArchive: true
+      - &lay
+        name: Lay the registry packages
+        run: bash scripts/osprey-packages.sh
+      - &studio-packages
+        name: Cached Studio packages
+        uses: actions/cache@v6
+        with:
+          path: src/studio/.osprey/packages
+          key: studio-packages-${{ hashFiles('src/studio/osprey.local.lock') }}
+          enableCrossOsArchive: true
+      - name: Derive Studio's project
+        run: make -f scripts/make/perception.mk _studio-app
+      - uses: actions/upload-artifact@v7
+        with:
+          name: studio-project
+          path: |
+            src/studio/.osprey/build/osprey.toml
+            src/studio/.osprey/packages
+            src/osprey/packages
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  windows:
+    name: Windows installer
+    needs: project
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      # Osprey sources and scripts keep their line endings.
+      - run: git config --global core.autocrlf false
+      - *checkout
+      - uses: actions/download-artifact@v8
+        with:
+          name: studio-project
+          path: src
+      # The compiler links with MinGW's clang, not the runner's own.
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          path-type: inherit
+          update: true
+          install: >-
+            dos2unix
+            vim
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-clang
+            mingw-w64-ucrt-x86_64-llvm
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-sqlite3
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-imagemagick
+            mingw-w64-ucrt-x86_64-nsis
+      # From scoop, as a user gets it [DAW-HOST-FERROUI]. The bucket stays at the commit whose osprey-native is ci.yml's 0.14.1.
+      - name: Install osprey-native (the FerroUI kit)
+        shell: pwsh
+        env:
+          BUCKET_COMMIT: b0bc2e9
+        run: |
+          Invoke-RestMethod https://get.scoop.sh -OutFile "$env:RUNNER_TEMP\scoop.ps1"
+          & "$env:RUNNER_TEMP\scoop.ps1" -RunAsAdmin
+          $env:PATH = "$env:USERPROFILE\scoop\shims;$env:PATH"
+          git clone -q https://github.com/Nimblesite/scoop-bucket "$env:RUNNER_TEMP\bucket"
+          git -C "$env:RUNNER_TEMP\bucket" checkout -q $env:BUCKET_COMMIT
+          scoop install --independent "$env:RUNNER_TEMP\bucket\bucket\osprey-native.json"
+          "$env:USERPROFILE\scoop\shims" >> $env:GITHUB_PATH
+          osprey-native --version
+      - name: Build the installer
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          OSPREY_CC=$(cygpath -m /ucrt64/bin/clang.exe); export OSPREY_CC
+          OSPREY_AR=$(cygpath -m /ucrt64/bin/llvm-ar.exe); export OSPREY_AR
+          bash scripts/installers/windows.sh "$VERSION"
+      - name: Install it, open it, render a song and uninstall it
+        shell: pwsh
+        run: scripts/installers/windows-check.ps1 (Get-Item target/installers/windows/*-setup.exe).FullName "$env:RUNNER_TEMP\studio.png"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-window
+          path: ${{ runner.temp }}/studio.png
+          if-no-files-found: ignore
+          retention-days: 3
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer-windows
+          path: target/installers/windows/*-setup.exe
+          if-no-files-found: error
+          retention-days: 3
