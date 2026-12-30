@@ -193,6 +193,20 @@ Spec: [DAW-COMMANDS], [DAW-KEYS], [DAW-ACCESS], [DAW-STORE] in [Perception](../.
 - [ ] **Built-in instruments become patches**: every built-in (Pluck, Bow, Bell, Mallet, Operator, Drum) expressed as a patch of synth modules that renders the same samples (a test compares the two renders), `tracks/*.json` migrated, the built-in variants and their renderers deleted; the first edit no longer silently saves a fixed approximation [DAW-PROJECT-PATCH].
 - [ ] Every new control, size or limit lands with a test at its edges, at every size it takes [DAW-REVIEW-OPEN].
 
+## MIDI clip envelopes [DAW-MIDI-ENVELOPES]
+
+[Spec](../../specs/studio/envelopes.md). In this order; the first four are what the Source track needs.
+
+- [ ] Points move both ways and delete one at a time; line, bend, S and hold segments [DAW-MIDI-ENVELOPES-POINTS] [DAW-MIDI-ENVELOPES-CURVES]
+- [ ] Moving controls without steps, the same in Play and Render [DAW-MIDI-ENVELOPES-SMOOTH]
+- [ ] Wobble segments with a gliding rate [DAW-MIDI-ENVELOPES-WOBBLE]
+- [ ] Match a reference track's level or brightness [DAW-MIDI-ENVELOPES-MATCH]
+- [ ] Real units, and the other curves and notes behind the lane [DAW-MIDI-ENVELOPES-UNITS] [DAW-MIDI-ENVELOPES-OVERLAY]
+- [ ] Set, scale or add; the on/off switch [DAW-MIDI-ENVELOPES-MODE] [DAW-MIDI-ENVELOPES-BYPASS]
+- [ ] Stretch, scale and tilt a range [DAW-MIDI-ENVELOPES-RESHAPE]
+- [ ] Envelopes in clips, with their own loop and points tied to notes; needs the clip store [DAW-CLIPS-STORE] [DAW-MIDI-ENVELOPES-LOOP] [DAW-MIDI-ENVELOPES-ANCHOR]
+- [ ] Proofs of the curves, and journeys over many shapes, rates, cuts and tempos [DAW-MIDI-ENVELOPES-PROOFS]
+
 ## MIDI clips [DAW-CLIPS]
 
 Nothing is built: a track stores one flat list of notes and envelopes at beats of the song. [Requirements](../../specs/studio/studio.md#midi-clips-daw-clips).
