@@ -11,19 +11,21 @@ mapfile -t python < <(tracked '*.py')
 mapfile -t native < <(tracked '*.c' '*.cpp' '*.h' '*.mm')
 mapfile -t scripts < <(tracked '*.mjs' ':!src/studio/website')
 
-# The guarantees judge needs a newer compiler than the pin: scripts/proof/guarantees.sh checks it with its own.
+# Two manifests are not projects of their own: scripts/packages only pins the registry lock, and src/studio is checked as
+# the project osprey-pkg writes from it, src/studio/.osprey/build.
 echo "==> Every Osprey project is checked with warnings as errors (LINT_PROJECTS in scripts/make/perception.mk)"
 listed=" $(printf "include scripts/make/perception.mk\nlisted:\n\t@echo \$(LINT_PROJECTS)\n" | make -s -f - BIN=: listed) "
-unchecked=$(tracked '*osprey.toml' ':!scripts/packages' ':!src/studio/osprey.toml' ':!src/proofs/guarantees/osprey.toml' | xargs -n1 dirname | while read -r project; do
+unchecked=$(tracked '*osprey.toml' ':!scripts/packages' ':!src/studio/osprey.toml' | xargs -n1 dirname | while read -r project; do
   [[ "$listed" == *" $project "* ]] || echo "$project"
 done)
 [ -z "$unchecked" ] || { echo "never checked by perception-lint:"; echo "$unchecked"; exit 1; }
 echo "==> No build reads an ospreylang checkout: packages from the registry, hosts from brew and scoop [REPO-SPLIT-DISTRIBUTION]"
-coupled=$(git grep -n -E 'cache/perception/workspace|src/toolchain/compiler/|packages/ferroui|target/(debug|release)/osprey|github\.com/Nimblesite/osprey(\.git)?["[:space:]]' -- . ':!scripts/lint.sh' ':!docs' ':!*.md' ':!scripts/proof/proof-kernel.sh' ':!scripts/proof/ir-lean.sh' ':!scripts/proof/guarantees.sh' ':!src/proofs/synth/reflect/Cargo.toml' || true)
+coupled=$(git grep -n -E 'cache/perception/workspace|src/toolchain/compiler/|packages/ferroui|target/(debug|release)/osprey|github\.com/Nimblesite/osprey(\.git)?["[:space:]]' -- . ':!scripts/lint.sh' ':!docs' ':!*.md' ':!scripts/proof/proof-kernel.sh' ':!scripts/proof/ir-lean.sh' ':!scripts/proof/guarantees.sh' ':!src/proofs/synth/reflect/Cargo.toml' || [ $? = 1 ])
 [ -z "$coupled" ] || { echo "reads ospreylang's tree:"; echo "$coupled"; exit 1; }
 
 echo "==> FerroUI is the only UI host: GPUI appears only where it is banned [DAW-HOST-FERROUI]"
-gpui=$(git grep -n -i gpui -- . ':!scripts/lint.sh' | grep -v -i banned || true)
+gpui=$(git grep -n -i gpui -- . ':!scripts/lint.sh' || [ $? = 1 ])
+gpui=$(grep -v -i banned <<<"$gpui" || [ $? = 1 ])
 [ -z "$gpui" ] || { echo "GPUI is banned; use FerroUI:"; echo "$gpui"; exit 1; }
 
 echo "==> Every action a workflow uses resolves to a published tag or branch"
@@ -54,7 +56,7 @@ tool clang-format==23.1.5 clang-format --dry-run --Werror "${native[@]}"
 
 echo "==> JavaScript"
 for file in "${scripts[@]}"; do node --check "$file"; done
-node --test scripts/devcontainer.test.mjs
+node --test scripts/devcontainer.test.mjs scripts/release.test.mjs
 
 echo "==> Duplication (.deslop.toml gate)"
 [ "$(target/bin/deslop --version 2>/dev/null)" = "deslop $(sed -n 's/^version=//p' scripts/install-deslop.sh)" ] || scripts/install-deslop.sh target/bin

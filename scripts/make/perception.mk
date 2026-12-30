@@ -44,8 +44,9 @@ studio-goldens:
 HUNT_DRIVERS := src/synth/hunt/wave:24 src/synth/hunt/worker:16 src/studio/hunt/project:3 src/studio/hunt/plugin:8 src/osc/hunt/packet:16 src/studio/hunt/osc:12
 # Heaviest first, so the longest checks start at once and the slowest bounds the step, not the last one queued.
 LINT_JOBS ?= $(if $(GITHUB_ACTIONS),$(shell getconf _NPROCESSORS_ONLN),1)
-LINT_PROJECTS := src/studio/test src/studio/agent src/studio/.osprey/build $(foreach driver,$(HUNT_DRIVERS),$(firstword $(subst :, ,$(driver)))) src/studio/render src/synth/tests src/synth src/osc/tests src/osc src/osprey/examples/pocket_orchestra/test src/osprey/examples/pocket_orchestra/kernel scripts/proof/spectral src/proofs/ir/drive
+LINT_PROJECTS := src/studio/test src/studio/agent src/studio/.osprey/build $(foreach driver,$(HUNT_DRIVERS),$(firstword $(subst :, ,$(driver)))) src/studio/render src/synth/tests src/synth src/osc/tests src/osc src/osprey/examples/pocket_orchestra/test src/osprey/examples/pocket_orchestra/kernel scripts/proof/spectral src/proofs/ir/drive src/proofs/guarantees
 perception-lint: _studio-app
+	bash scripts/proof/guarantees.sh --lay
 	printf '%s\n' $(LINT_PROJECTS) | xargs -P $(LINT_JOBS) -I{} nice $(BIN) --check --warnings-as-errors {}
 	$(BIN) fmt --check src/osc src/synth $(STUDIO_SOURCES) src/osprey/examples/pocket_orchestra
 
@@ -58,6 +59,8 @@ OSPREY_PKG = $(shell bash scripts/osprey-pkg.sh)
 .PHONY: _studio-app
 _studio-app:
 	cd src/studio && export PATH="$(dir $(abspath $(BIN))):$$PATH" && $(OSPREY_PKG) fetch && nice $(OSPREY_PKG) build
+	@# The editor reads only osprey.lock, and refuses a package with two fetched releases that nothing there pins.
+	cp src/studio/osprey.local.lock src/studio/osprey.lock
 
 ## perception-hunt: [CI-HUNT] KLEE symbolic execution (`osprey hunt`) of every driver in HUNT_DRIVERS (<project>:<symbolic
 ##                  input bytes>): untrusted WAV files, VST3 worker replies, song projects, plug-in documents and OSC packets. A

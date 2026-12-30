@@ -27,7 +27,7 @@ flowchart LR
 - **Bars land on bar lines.** Each phrase is placed by frame from the project's own tempo and meter, across loop passes and a play that begins inside a bar.
 - **Two bars ahead.** The conductor keeps two bars written beyond the one sounding. Before the first phrase arrives the track's own clip plays; from then on it rests.
 - **Late.** A bar that misses its line goes into the next open one, and the gap repeats the last phrase, shown hollow and counted as late. Nothing is ever filled in by a rule and shown as the model's. Only two slow bars running make the conductor aim further ahead.
-- **A slow start.** The clock reads 0 until the song starts, however long an instrument takes to be made. The model writes on, OSC is heard, and both end with Studio. Once the song has started, a clock that stands still for 20 seconds ends the play, and the card says so.
+- **A slow start.** The clock reads 0 until the song starts, however long an instrument takes to be made. The model writes on, OSC is heard, and both end with Studio. Once the song has started, a clock that stands still for 20 seconds ends the play, and the card says so. A model that has not answered five seconds after the play ends is stopped.
 - **A wrong bar.** A chat model's answer is checked whole against the bar that was asked for. One that is nearly right costs that bar, never the model.
 - **Failed.** A model that stops says why on the card, and is started again at the next change or Play.
 - **Steering.** The card's prompt opens Studio's one prompt box. With no agent chosen, the words go to the note model as they are. A new prompt, range or density takes effect at the first bar the model can still reach; the bars before it play as planned.
@@ -63,6 +63,7 @@ While the song plays, a small process beside the conductor holds the UDP sockets
 
 - **In**, on this computer only, port 9000: the project addresses, and `/track/<n>/notes/prompt <words>` and `/track/<n>/notes/on <0 or 1>`. The newest message for each address is applied once a display frame; a run of messages is one undo step.
 - **Out**, to `NOTES_OSC_TO`: `/track/<n>/note <pitch> <velocity> <seconds>` and `/track/<n>/instrument/<control> <value>`, in bundles sent a quarter of a second early and stamped with the time they sound.
+- A port in use, an address that cannot be reached or a conductor that fails is said in Studio, once; the other direction goes on.
 
 ## Measuring [LIVE-NOTES-MEASURE]
 

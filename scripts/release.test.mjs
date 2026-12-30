@@ -1,0 +1,76 @@
+// [RELEASE-DISPATCH] Runs the release workflow's own checks against a stand-in for `gh`: only a whole version on a commit of main that CI passed is released.
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+
+const workflow = readFileSync('.github/workflows/release.yml', 'utf8')
+
+// The shell of the step called `name`.
+const script = (name) => {
+  const lines = workflow.split('\n')
+  const start = lines.findIndex((line) => line.trim() === `- name: ${name}`)
+  assert.notEqual(start, -1, name)
+  const run = lines.findIndex((line, at) => at > start && line.trim() === 'run: |')
+  const end = lines.findIndex((line, at) => at > run && /^ {6}- /.test(line))
+  return lines.slice(run + 1, end).join('\n')
+}
+
+// `answers` pairs a part of the request with what `gh` prints for it; null is a request that fails.
+const passes = (name, answers, env = {}) => {
+  const bin = mkdtempSync(join(tmpdir(), 'release-gate-'))
+  try {
+    const cases = answers.map(([part, said]) => `*${JSON.stringify(part)}*) ${said === null ? 'echo unreachable >&2; exit 1' : `echo ${JSON.stringify(said)}`} ;;`)
+    writeFileSync(join(bin, 'gh'), `#!/bin/sh\ncase "$*" in\n${cases.join('\n')}\n*) echo "unexpected: $*" >&2; exit 1 ;;\nesac\n`)
+    chmodSync(join(bin, 'gh'), 0o755)
+    const ran = spawnSync('bash', ['-c', script(name)], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_REPOSITORY: 'o/r', GITHUB_REF: 'refs/heads/main', COMMIT: 'c0de', TAG: 'v1.2.3', ...env },
+    })
+    return ran.status === 0
+  } finally {
+    rmSync(bin, { recursive: true })
+  }
+}
+
+test('a commit is released only once CI is known to have passed on it or on its merged pull request', () => {
+  const gate = 'The commit is on main and CI passed'
+  const runs = (sha) => `head_sha=${sha}&`
+  const cases = [
+    [true, 'identical', '0', '', 'null'],
+    [true, 'ahead', '2', '', 'null'],
+    [true, 'identical', 'null', 'beef', '0'],
+    [false, 'identical', 'null', 'beef', 'null'],
+    [false, 'identical', 'null', '', 'null'],
+    [false, 'behind', '0', '', '0'],
+    [false, 'diverged', '0', '', '0'],
+    [false, null, '0', '', '0'],
+    // What cannot be read has not passed.
+    [false, 'identical', null, 'beef', '0'],
+    [false, 'identical', '', '', '0'],
+    [false, 'identical', 'null', 'beef', null],
+    [false, 'identical', 'null', 'beef', ''],
+    [false, 'identical', 'null', null, '0'],
+  ]
+  for (const [want, compared, own, head, merged] of cases) {
+    const answers = [['/compare/', compared], [runs('c0de'), own], ['/pulls', head], [runs('beef'), merged]]
+    assert.equal(passes(gate, answers), want, JSON.stringify([compared, own, head, merged]))
+  }
+})
+
+test('a tag is a whole version, however the release was started', () => {
+  for (const TAG of ['v1.2.3', 'v0.9.0', 'v10.20.30']) assert.ok(passes('The tag is a version', [], { TAG }), TAG)
+  for (const TAG of ['', 'v1.2', '1.2.3', 'v1.2.3-rc.1', 'v1/2/3.4.5', 'v1.2.3 ', 'v1.2.3\nv1.2.4', 'v$(id).1.1']) {
+    assert.ok(!passes('The tag is a version', [], { TAG }), JSON.stringify(TAG))
+  }
+})
+
+test('a manual start needs a new tag, on main', () => {
+  const name = 'A manual start names a new tag'
+  assert.ok(passes(name, [['/matching-refs/', 'refs/tags/v1.2.30']]))
+  assert.ok(!passes(name, [['/matching-refs/', 'refs/tags/v1.2.3']]))
+  assert.ok(!passes(name, [['/matching-refs/', null]]))
+  assert.ok(!passes(name, [['/matching-refs/', '']], { GITHUB_REF: 'refs/heads/topic' }))
+})

@@ -33,9 +33,10 @@ ci: packages
 website:
 	$(RUN) perception-website
 
-## packages: Lay the Osprey packages scripts/packages/osprey.lock pins into src/osprey/packages (gitignored) from the registry with osprey-pkg, so the editor resolves them.
+## packages: Lay the Osprey packages scripts/packages/osprey.lock pins into src/osprey/packages (gitignored) from the registry with osprey-pkg, and the guarantees checker beside them, so the editor resolves them.
 packages:
 	scripts/osprey-packages.sh
+	scripts/proof/guarantees.sh --lay
 
 ## _<recipe>: Run any other recipe in scripts/make/perception.mk, e.g. `make _synth-vst` or `make _perception-hunt`.
 $(addprefix _,$(RARE)): packages
