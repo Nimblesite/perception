@@ -99,10 +99,10 @@ module SendRenders
             true => ok (MultichannelNote(clock = synth::GraphClips::origin rate))
         false => Outcomes::carried (PatchVoices::told (synth::Renderer::start graph), \audio => ok (ScalarNote(audio = audio)))
 
-    preparedNote (graph, rate, ports, span, routing, cue) = match synth::Graphs::prepare graph
+    preparedNote (graph, rate, ports, span, routing, cue, clock) = match synth::Graphs::prepare graph
         synth::Invalid why => Error(message = "The live patch cannot be scheduled: ${why}.")
         synth::Valid plan => Outcomes::carried (memory (graph, rate), \held =>
-            ok (Sounding(cue = cue, at = cue.due, lanes = [], driver = PerformingNote(patch = ActivePatch(plan = plan, ports = ports, span = span, attack = routing.attack, release = routing.release, memory = held)))))
+            ok (Sounding(cue = cue, at = cue.due, lanes = [], driver = PerformingNote(patch = ActivePatch(plan = plan, ports = ports, span = span, attack = routing.attack, release = routing.release, memory = held, clock = clock)))))
 
     (** Prepare a routed note for the blocks the playhead actually reaches. *)
     export started (song, voice, sends, routing, cue, sounding, shapes) = match ui::Lists::find (sounding, \sound => performing sound)
@@ -122,7 +122,7 @@ module SendRenders
     starting (song, voice, sends, routing, cue, built) = Outcomes::carried (NoteRenders::checkedSpan (cue.note, song.tempo, toFloat song.sampleRate, voice.instrument), \span =>
         Outcomes::carried (built, \graph => Outcomes::carried (outputs (graph, sends), \ports =>
             Outcomes::carried (PatchVoices::grounded (clocked (graph, song, cue.note.start)), \whole => Outcomes::carried (PatchVoices::audible (whole, mapList (sends, \s => s.source)), \heard =>
-                preparedNote (heard, toFloat song.sampleRate, ports, span, routing, cue))))))
+                preparedNote (heard, toFloat song.sampleRate, ports, span, routing, cue, Sections::clock (song, voice, routing, cue)))))))
 
     // [DAW-MODULATORS] Every LFO in a note's patch keeps the tempo sounding at the note's `beat` and knows the note's
     // place in the song, in seconds, so a free-running one continues the song's cycle. [DAW-TEMPO-CHANGES] A synced
@@ -211,7 +211,21 @@ module SendRenders
             true => capturedBlock (patch, patch.memory, count, rate)
             false => foldList (PatchVoices::counts (count, 2048), ok (silence patch), \(result, size) => Outcomes::carried (result, \prior => accumulated (patch, rate, prior, size)))
 
-    portion (sound, patch, first, count, rate) = Outcomes::carried (renderedPortion (patch, count, rate), \played =>
+    // [DAW-MIDI-ENVELOPES] A fixed control clock relative to note onset also survives device block splits.
+    swept (patch, offset, count, rate, prior) = match count <= 0
+        true => ok prior
+        false =>
+            age = satSub offset (offset % 64)
+            size = min count (satSub 64 (offset % 64))
+            Outcomes::carried (Sections::adjusted (patch, age, rate), \timed =>
+                Outcomes::carried (accumulated (timed, rate, prior, size), \next =>
+                    swept (patch, satAdd offset size, satSub count size, rate, next)))
+
+    performance (patch, offset, count, rate) = match patch.clock.curves
+        [] => renderedPortion (patch, count, rate)
+        _ => swept (patch, offset, count, rate, silence patch)
+
+    portion (sound, patch, first, count, rate) = Outcomes::carried (performance (patch, satSub first sound.cue.due, count, rate), \played =>
         Outcomes::carried (shapedAll (patch, played.captureLanes, satSub first sound.cue.due, rate), \lanes =>
             ok (sound(at = first, lanes = lanes, driver = PerformingNote(patch = patch(memory = played.captureState))))))
 

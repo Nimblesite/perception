@@ -149,7 +149,7 @@ module Arrangements
     wandering (song: Arrangement, item: PatchNode) = item.component == "lfo" && (dialled (item, "retrigger", 1.0) == 0.0 || dialled (item, "sync", 0.0) == 1.0 && length song.tempos > 0)
 
     placeless (song, voice) = match voice.instrument
-        PatchInstrument routing => !ui::Lists::any (routing.nodes, \item => wandering (song, item))
+        PatchInstrument routing => !Sections::automated voice && !ui::Lists::any (routing.nodes, \item => wandering (song, item))
         _ => true
 
     // [DAW-TEMPO-CHANGES] A cued note lasts steady beats, so it ends on its written beat whatever the tempo does while it
@@ -175,7 +175,7 @@ module Arrangements
 
     (** A track before it plays: every note cued at its start frame in start order, with its live sends. A
         note start that is not finite or before the piece, or a bus the song lacks, fails here. *)
-    export opened (song, voice) = Outcomes::carried (reachable (song, voice), \_ => Outcomes::carried (live (song, voice), \sends =>
+    export opened (song, voice) = Outcomes::carried (Outcomes::carried (Backing::checked (song, voice), \v => reachable (song, v)), \_ => Outcomes::carried (live (song, voice), \sends =>
         Outcomes::carried (SendRenders::collect (cued voice, \note => cue (song, voice, note)), \cues => ok (TrackPlay(pending = cues, sounding = [], sends = sends, made = [], shapes = shaped voice)))))
 
     // [DAW-TRANSPORT-LIVE-SPEED] The track's patch, made once with its samples loaded: a note that starts with
@@ -203,7 +203,7 @@ module Arrangements
         Error _ => Outcomes::carried (started (song, voice, play.sends, due, play.sounding, play.shapes), \sound => ok (play(sounding = listAppend play.sounding sound)))
 
     (** Only the instrument and its sends decide how a sounding note continues. *)
-    export sameVoice (voice, prior) = structuralEquals (voice.instrument, prior.instrument) && structuralEquals (voice.sends, prior.sends)
+    export sameVoice (voice, prior) = structuralEquals (voice.instrument, prior.instrument) && structuralEquals (voice.sends, prior.sends) && structuralEquals (voice.envelopes, prior.envelopes)
 
     (** When the instrument or sends change, every sounding note continues at its own age under the new voice. *)
     export refreshed (song, voice, prior, play, from) = match sameVoice (voice, prior)
@@ -293,11 +293,13 @@ module Arrangements
 
     mixedWindow (song, buses, voice, next, from, until) =
         filled = length buses.left >= satSub until from && length buses.right >= satSub until from
-        match filled && length next.sounding == 0
+        match filled && length next.sounding == 0 && voice.audioFile == ""
             true => silentWindow (song, buses, voice, next)
             false =>
                 lanes = toList (map (range (0, satAdd 2 (satMul 2 (length next.sends))), \lane => activeLane (next.sounding, lane, from, until, filled)))
-                Outcomes::carried (fed (song, buses, voice, next.sends, lanes), \into => ok (Advanced(play = next(sounding = filterList (next.sounding, \v => lasting (until, v))), buses = into, peak = level (voice, lanes))))
+                Outcomes::carried (Backing::read (voice, from, until, lanes), \mixed =>
+                    shaped = Sections::shaped (song, voice, from, until, mixed)
+                    Outcomes::carried (fed (song, buses, voice, next.sends, shaped), \into => ok (Advanced(play = next(sounding = filterList (next.sounding, \v => lasting (until, v))), buses = into, peak = level (voice, shaped)))))
 
     // [DAW-TRANSPORT-OVERLOAD] The track's level after its fader and pan: the louder side's peak in this window.
     level (voice, lanes) = synth::TableMath::larger (Meters::peak (listGet lanes 0 ?: []) * ArrangeMath::scaled (voice.gain, ArrangeMath::balanceLeft voice.pan), Meters::peak (listGet lanes 1 ?: []) * ArrangeMath::scaled (voice.gain, ArrangeMath::balanceRight voice.pan))

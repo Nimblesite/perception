@@ -1,0 +1,126 @@
+// [DAW-MIDI-ENVELOPES] A section follows written time, independently of retriggers and polyphony.
+namespace daw
+
+import synth::Outcomes
+
+(** Store only the breakpoints, in beats. A section owns its first beat through (but excluding)
+    its last, so two adjacent sections have an unambiguous handoff. *)
+module Sections
+    first (curve: SectionEnvelope) = (listGet curve.points 0 ?: SectionPoint(beat = 0.0, amount = 0.0)).beat
+
+    last (curve: SectionEnvelope) = (listGet curve.points (satSub (length curve.points) 1) ?: SectionPoint(beat = 0.0, amount = 0.0)).beat
+
+    (** Two sections on one parameter may meet but never overlap. *)
+    export overlaps (a, b) = a.slot == b.slot && first a < last b && first b < last a
+
+    ordered (points, prior) = match points
+        [] => true
+        [p, ...rest] => p.beat > prior && p.amount >= 0.0 && p.amount <= 1.0 && ordered (rest, p.beat)
+
+    (** Check every section before a project or edit can reach playback. *)
+    export checked curves = foldList (curves, Success(value = []), \(result, curve) =>
+        Outcomes::carried (result, \prior =>
+            match curve.slot >= -1 && length curve.points >= 2 && ordered (curve.points, -1.0) && first curve >= 0.0
+                false => Error(message = "An envelope needs a target and at least two increasing beats with amounts from 0 to 1.")
+                true => match ui::Lists::any (prior, \other => overlaps (curve, other))
+                    true => Error(message = "Envelopes on the same control cannot overlap.")
+                    false => Success(value = listAppend prior curve)))
+
+    between (points, beat, a: SectionPoint) = match points
+        [] => a.amount
+        [b, ...rest] => match beat <= b.beat
+            true => a.amount + (b.amount - a.amount) * floatDiv (beat - a.beat, b.beat - a.beat)
+            false => between (rest, beat, b)
+
+    (** Interpolate a curve at a written beat inside it. *)
+    export value (curve, beat) = match curve.points
+        [a, ...rest] => between (rest, beat, a)
+        [] => 0.0
+
+    (** The region touching the beat, including the right handle for editing. *)
+    export containsBeat (curve, beat) = beat >= first curve && beat <= last curve
+
+    active (curve, beat) = beat >= first curve && beat < last curve
+
+    (** An envelope multiplies the track level. Outside all regions the fader stands alone. *)
+    export level (curves, beat) = match ui::Lists::find (curves, \c => c.slot == -1 && active (c, beat))
+        Error _ => 1.0
+        Success c => value (c, beat)
+
+    clipped (curve: SectionEnvelope, start: float) =
+        after = mapList (filterList (curve.points, \p => p.beat >= start), \p => p(beat = p.beat - start))
+        match first curve < start
+            true => curve(points = listPrepend after (SectionPoint(beat = 0.0, amount = value (curve, start))))
+            false => curve(points = after)
+
+    (** Seek through a sweep without changing its slope or resetting it to the first point. *)
+    export after (curves, start: float) = mapList (filterList (curves, \c => last c > start), \c => clipped (c, start))
+
+    (** Keep the written position for each voice of a patch with moving controls. *)
+    export automated voice = ui::Lists::any (voice.envelopes, \c => c.slot >= 0)
+
+    (** Lock every voice of a chord to the same song clock. *)
+    export clock (song: Arrangement, voice, routing, cue) =
+        curves = filterList (voice.envelopes, \c => c.slot >= 0)
+        SectionClock(tempo = song.tempo, tempos = song.tempos, onset = TempoMap::clockBeat (song, cue.note.start), curves = curves, controls = routing.controls)
+
+    turn (graph, controls, curve, beat) = match ui::Lists::find (controls, \c => c.slot == curve.slot)
+        Error _ => Error(message = "Missing instrument control for envelope slot ${curve.slot}.")
+        Success control => synth::Instruments::moved (graph, control, value (curve, beat))
+
+    (** Apply moving controls to the original graph without touching the voice's oscillator or filter state. *)
+    export adjusted (patch, age, rate) =
+        clock = patch.clock
+        beat = TempoMap::written (clock.tempo, clock.tempos, clock.onset + floatDiv (toFloat age * clock.tempo, rate * 60.0))
+        match filterList (clock.curves, \curve => active (curve, beat))
+            [] => Success(value = patch)
+            curves =>
+                graph = patch.plan.graph
+                controls = synth::Instruments::controls (clock.controls, graph)
+                Outcomes::carried (foldList (curves, Success(value = graph), \(held, c) =>
+                    Outcomes::carried (held, \g => turn (g, controls, c, beat))), \updated => Success(value = patch(plan = patch.plan(graph = updated))))
+
+    atFrame (song: Arrangement, frame) = TempoMap::songBeat (song, floatDiv (toFloat frame * song.tempo, 60.0 * toFloat song.sampleRate))
+
+    (** Apply level sample by sample to both outputs and all sends, including cached notes. *)
+    export shaped (song, voice, from, until, lanes) = match filterList (voice.envelopes, \curve => curve.slot == -1)
+        [] => lanes
+        curves =>
+            gains = toList (map (range (from, until), \frame => level (curves, atFrame (song, frame))))
+            mapList (lanes, \lane => synth::Sequences::mapIndexed (lane, \(i, sample) => sample * (listGet gains i ?: 1.0)))
+
+(** [DAW-REFERENCE] Read stereo PCM16 in device-sized windows, including on a mid-song seek. *)
+module Backing
+    word (bytes, at) = satAdd (listGet bytes at ?: 0) (satMul 256 (listGet bytes (satAdd at 1) ?: 0))
+
+    field (bytes, at) = satAdd (word (bytes, at)) (satMul 65536 (word (bytes, satAdd at 2)))
+
+    header (bytes, rate) = length bytes == 44 && field (bytes, 0) == 1179011410 && field (bytes, 8) == 1163280727 && field (bytes, 12) == 544501094 && field (bytes, 16) == 16 && word (bytes, 20) == 1 && word (bytes, 22) == 2 && field (bytes, 24) == rate && word (bytes, 32) == 4 && word (bytes, 34) == 16 && field (bytes, 36) == 1635017060
+
+    (** Validate the asset and its format before streaming. *)
+    export checked (song, voice) = match voice.audioFile == ""
+        true => Success(value = voice)
+        false => Outcomes::carried (readFileBytes (PatchVoices::located voice.audioFile, 0, 44), \bytes =>
+            match header (bytes, song.sampleRate) && voice.audioOffset >= 0 && length voice.notes == 0 && length voice.sends == 0
+                false => Error(message = "A reference track needs a stereo PCM16 WAV at the project rate, no notes or sends and a nonnegative offset.")
+                true => Success(value = voice))
+
+    side (bytes, index, at, stop, acc) = match at < stop
+        false => acc
+        true =>
+            position = satAdd (satMul 4 at) index
+            sample = synth::WaveMath::pcm (toFloat (word (bytes, position)), 16.0)
+            side (bytes, index, satAdd at 1, stop, listAppend acc sample)
+
+    (** The file is dry, so the track's fader, routing, metering and envelopes remain independent. *)
+    export read (voice, from, until, lanes) = match voice.audioFile
+        "" => Success(value = lanes)
+        path =>
+            at = satAdd 44 (satMul 4 (satAdd voice.audioOffset from))
+            count = satSub until from
+            file = PatchVoices::located path
+            Outcomes::carried (fileSize file, \size =>
+                match at >= size
+                    true => Success(value = [[], []])
+                    false => Outcomes::carried (readFileBytes (file, at, min (satSub size at) (satMul count 4)), \bytes =>
+                        Success(value = [side (bytes, 0, 0, count, []), side (bytes, 2, 0, count, [])])))
