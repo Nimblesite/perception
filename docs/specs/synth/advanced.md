@@ -166,6 +166,52 @@ Codec import/export retains codebook version, quantizer count, sample rate, fram
 
 Text generation takes prompt, seed, duration, model revision and model-specific guidance. Initial duration is 1–30 seconds, default 5, capped by backend capability. Track Idle, Queued, Running, Cancelling, Ready and Failed by stable job ID. Cancellation and timeout invalidate late results. Ready enables separate Preview and Insert sample actions. Save exact audio and generation metadata because backends can differ for a given seed. External services require explicit configuration and visible upload scope.
 
+### Prompt-driven instruments [SYNTH-ADVANCED-NEURAL-INSTRUMENT]
+
+A `PromptInstrument` track plays its MIDI with a sound described in words. The model is the instrument: it streams audio and hears each note as it comes. No model is built in or preferred.
+
+**One process a model.** An adapter `src/toolchain/models/<maker>.py` wraps a ready-made model behind one line protocol, so adding a model changes no Osprey code. Its manifest (`ModelManifest` in `src/studio/models.td`) is `<maker>.json` beside it, read by Studio and the adapter alike. It then reads one JSON event a line:
+
+| Event | Fields |
+|---|---|
+| `context` | the whole `TrackContext`: title, tempo, meter, timing spans, sample rate, key with its confidence, a chord a bar, the track's notes |
+| `prompt` | `text`, `seed`, `settings` (the value each setting starts on), `drums` (every note is a hit), `live` (notes come as they are played) |
+| `note` | `pitch`, `velocity`, `on`, `frame` |
+| `control` | `address` (a setting's key), `value`, `frame` |
+| `lyrics` | `text`, `words` of `text`, `start`, `end` |
+| `voice` | `id`, or `recording`, a path |
+| `render` | `frames` |
+| `stop` | |
+
+`frame` is the transport's 48 kHz frame, or -1 for now. An audio model answers `render` with exactly that many frames of interleaved stereo little-endian float32 on standard output; a note model answers with `note` events at or after the window's start. A note that arrives after its frame is dropped and counted, never played late. News (`ready`, measured `speed`) goes to standard error.
+
+**The context is the song's.** A project names no key, so the key is the best fit of the pitched tracks' note lengths to the Krumhansl-Kessler profiles, and carries its correlation as `confidence`. Each bar's chord is the triad its notes spell, or `none`.
+
+**On the MIDI clock.** Notes are placed on transport frames, never by a timer. A model answers a note late and hears it on a coarse step, so the adapter runs it ahead of the transport, finds where each attack came out and reads the sound from the offset that puts the attack on its frame. Keys played live cannot be heard ahead, so they keep the model's own delay.
+
+**No pretending.** The manifest's `uses` says how each part reaches the model: `input` (a real model input), `words` (added to the prompt), `applied` (done to the audio afterwards) or `ignored`. Studio shows that beside the model's name, licence and needs, with the speed measured on this computer.
+
+### The model and its settings are patch parameters [SYNTH-ADVANCED-NEURAL-SETTINGS]
+
+An AI instrument's patch is one module wired to the output. Its first dial picks the provider and model. The others are the numbers that model says it takes: Magenta RealTime 2 has temperature, top-k and how strongly it is held to the prompt, the notes and the drum hits, whether the bar's chord tones may join its notes, and its output gain. They are turned like any dial, by hand or by a prompt, and are saved with the project.
+
+- A manifest's `settings` gives each one a key, label, range, starting value and when a change is heard: `playing` (from the frame it changes on) or `start` (from the next Play).
+- Changing the model keeps the prompt and every setting both models have, held to the new model's range. The rest start where the new model starts them. A track that is given a model, loses it or changes it while the song plays keeps the sound it has, and the new one is heard from the next Play.
+- `moves` change a setting at a beat, so a render and a play hear the same automation.
+- A value past the range, a setting the model does not have or a model that is not listed is refused.
+- A track made ahead of the play keeps the sound it has; a dial turned meanwhile is heard on the next Play. A loop of written notes is made in its first pass and repeats it exactly ([DAW-TRANSPORT-LOOP]), so a dial turned in a later pass is heard on the next Play too. A track with a note module hears new notes and dials in every pass.
+- Effects go on the bus the instrument plays into, not in its patch. A send carries the instrument's sound to a second bus at the send's level.
+
+### The render clock waits [DAW-RENDER-CLOCK]
+
+A song is played in blocks of frames. Its clock is the count of frames made, never the wall's, so rendering stretches time to fit the computer: a block is mixed only when every track has made its part, and a slower computer takes longer and writes the same bytes. Every track, note, control and model reads that one clock.
+
+- Rendering prints how far the song has come and its speed beside real time, such as `played 3 of 22 s at 0.14x real time`.
+- A model's sound is kept in `<folder>/models/<key>/take.raw`, keyed by the track context, prompt and settings, so an unchanged track is read back instead of made again.
+- An audio device cannot wait. Before live playing, a model is timed: at 1.5 times real time or faster it plays live, otherwise its whole track is made first, to the last frame the play can reach, and `<folder>/progress.txt` says how far it has come.
+- A model ends with its play: when the song is over, when another track is refused, and within a second when the renderer is stopped or killed.
+- `src/toolchain/models/install.sh` installs Magenta RealTime 2 for the app and for a checkout. The installed app carries the adapters and their manifests, and its launcher names their folder in `PERCEPTION_ADAPTERS`.
+
 ### Combined grain and body method [SYNTH-ADVANCED-HYBRID]
 
 The hypothesis is that body-state-dependent grain contacts give the player control over attack texture and resonant memory within one evolving instrument. Neural granular synthesis, differentiable modal synthesis, integrated granular/modal haptics and neural event-driven instruments constrain originality claims. [Prior-art comparison](research.md#combining-the-methods-and-assessing-originality-synth-research-hybrid)

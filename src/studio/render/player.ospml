@@ -74,21 +74,36 @@ module Player
         Error why => print "  Master spectrum: ${why}"
         Success bands => print "  Master spectrum (mean / loudest dB): ${join (mapList (bands, \band => "${hertz band.centre} ${decibel band.level}/${decibel band.peak}")) " · "}"
 
-    // Progress through the song in time, every 64 blocks.
-    reported (arrangement, count, played) = match played.playing.cursor % (Playback::block * 64) == 0
+    // Progress through the song in time, every 64 blocks; every 6, about a second, while a model sets the pace.
+    pace models = match models
+        [] => 64
+        _ => 6
+
+    // [DAW-RENDER-CLOCK] How far the song's own clock has come, and how fast it runs beside the wall's.
+    reported (arrangement, count, models, began, played) = match played.playing.cursor % (Playback::block * pace models) == 0
         true =>
-            print "  played ${intDiv played.playing.cursor arrangement.sampleRate} of ${intDiv count arrangement.sampleRate} s"
+            print "  played ${intDiv played.playing.cursor arrangement.sampleRate} of ${intDiv count arrangement.sampleRate} s at ${ModelTakes::speed (played.playing.cursor, arrangement.sampleRate, began)}x real time"
             played
         false => played
 
     kept (take, played) = Take(playing = played.playing, lefts = listPrepend take.lefts played.left, rights = listPrepend take.rights played.right)
 
-    taken (arrangement, count, outcome) = synth::Outcomes::carried (outcome, \take =>
-        synth::Outcomes::carried (Playback::step (arrangement, take.playing, min Playback::block (satSub count take.playing.cursor)), \played => Success(value = kept (take, reported (arrangement, count, played)))))
+    taken (arrangement, count, models, began, outcome) = synth::Outcomes::carried (outcome, \take =>
+        frames = min Playback::block (satSub count take.playing.cursor)
+        synth::Outcomes::carried (ModelTakes::block (models, take.playing, 0, frames), \ready =>
+            synth::Outcomes::carried (Playback::step (arrangement, ready, frames), \played => Success(value = kept (take, reported (arrangement, count, models, began, played))))))
 
     // [DAW-RENDER-PLAY] The whole graph played once, block by block, keeping only Master.
-    played (arrangement, count) = synth::Outcomes::carried (Playback::start arrangement, \playing =>
-        foldList (toList (range (0, intDiv (satAdd count (satSub Playback::block 1)) Playback::block)), Success(value = Take(playing = playing, lefts = [], rights = [])), \(outcome, _) => taken (arrangement, count, outcome)))
+    played (arrangement, count, models) =
+        began = monotonicMillis ()
+        synth::Outcomes::carried (Playback::start arrangement, \playing =>
+            foldList (toList (range (0, intDiv (satAdd count (satSub Playback::block 1)) Playback::block)), Success(value = Take(playing = playing, lefts = [], rights = [])), \(outcome, _) => taken (arrangement, count, models, began, outcome)))
+
+    // Models are stopped whether or not the song was played.
+    accompanied (request, arrangement, count) = synth::Outcomes::carried (ModelTakes::start (arrangement, request.folder, count), \models =>
+        song = played (arrangement, count, models)
+        _stopped = ModelTakes::stop models
+        song)
 
     loudest (high, value) = synth::TableMath::larger (high, synth::TableMath::magnitude value)
 
@@ -107,4 +122,4 @@ module Player
     (** Render the song into the request's folder; the result is the finished WAV's path. *)
     export rendered (request, arrangement) = match Arrangements::frames arrangement
         Error why => Error(message = why)
-        Success count => synth::Outcomes::carried (played (arrangement, count), \take => mixed (request, arrangement, take))
+        Success count => synth::Outcomes::carried (accompanied (request, arrangement, count), \take => mixed (request, arrangement, take))

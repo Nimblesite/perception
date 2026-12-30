@@ -1,0 +1,94 @@
+#!/bin/sh
+# [LIVE-NOTES-CONDUCTOR] Keep every note module of a playing project supplied: a model and its conductor for each track,
+# started when a track gets its module, even while the song plays, and again when it asks for another model.
+#   note-player.sh <daw> <project.json> <folder> <from-beat> <beats> <controls>
+# NOTE_PYTHON names the Python that has the models' runtimes; what the environment leaves out comes from setup.sh's settings. Each model is one adapter beside this file, by its id.
+daw=$1 project=$2 folder=$3 from=$4 beats=$5 controls=$6
+here=$(cd "$(dirname "$0")" && pwd)
+settings=$HOME/.perception/notes/settings
+# shellcheck source=/dev/null
+[ -n "${NOTE_PYTHON:-}" ] || [ ! -r "$settings" ] || . "$settings"
+# The models end with this process, however it ends.
+NOTE_PLAYER=$$
+export NOTE_PLAYER NOTES_OSC_PORT NOTES_OSC_TO NOTE_PYTHON MIDI_LLM_GGUF NOTES_CHAT_URL NOTES_CHAT_MODEL NOTES_CHAT_KEY
+
+adapter() {
+  case $1 in
+    midi-llm) echo midi_llm.py ;;
+    chat) echo chat_notes.py ;;
+    *) return 1 ;;
+  esac
+}
+
+refused() {
+  printf '{"state":"fault","model":"%s","fault":"%s","ahead":0,"made":0,"late":0,"speed":0}' "$2" "$3" > "$controls.notes.$1.state"
+}
+
+# A stopped play may have been cut off before it could end what it started: end it here, and drop what it wrote.
+started=$controls.started
+if [ -s "$started" ]; then
+  while read -r pid; do
+    case "$(ps -o args= -p "$pid" 2>/dev/null)" in *"$controls"* | *"$here"*) kill "$pid" ;; esac
+  done < "$started"
+  for plan in "$controls".notes.*; do : > "$plan"; done
+fi
+rm -rf "$folder"/notes.??????/
+: > "$started"
+
+# One model for one track, until its conductor ends it. A model that stopped by itself says why on the card.
+conduct() {
+  track=$1 id=$2
+  file=$(adapter "$id") || { refused "$track" "$id" "No model is called $id."; return; }
+  pipe=$(mktemp -d "$folder/notes.XXXXXX") || return
+  trap 'kill "$conductor" "$writer" 2>/dev/null; rm -rf "$pipe"; exit' TERM
+  mkfifo "$pipe/events" "$pipe/orders"
+  # The sound and the screen come before the model.
+  nice -n 10 "${NOTE_PYTHON:-python3}" "$here/$file" < "$pipe/orders" > "$pipe/events" 2> "$pipe/errors" &
+  writer=$!
+  # Each side opens the orders first: a pipe opens only once both its ends do.
+  "$daw" "$project" "$folder" "$from" "$beats" notes "$track" "$controls" > "$pipe/orders" < "$pipe/events" &
+  conductor=$!
+  printf '%s\n%s\n' "$writer" "$conductor" >> "$started"
+  wait "$conductor"
+  wait "$writer" || refused "$track" "$id" "$(tail -n 1 "$pipe/errors" | tr -d '\042\134')"
+  rm -rf "$pipe"
+}
+
+# [DAW-OSC-PEERS] Other apps talk to the play for as long as it lasts.
+"${NOTE_PYTHON:-python3}" "$here/osc_bridge.py" "$controls" 2>/dev/null &
+bridge=$!
+echo "$bridge" >> "$started"
+running=" " told=
+trap 'kill "$bridge" 2>/dev/null; for one in $running; do kill "${one#*:}" 2>/dev/null; done; exit' TERM INT
+still=0 clock="" parent=$(ps -o ppid= -p $$)
+# The play is over when its clock says so, or has stood still for twenty seconds. It reads 0 until the song starts, which
+# may take minutes when an instrument is made first: until then the play lasts as long as whoever started it.
+while [ "$still" -lt 40 ]; do
+  now=$(cat "$controls.at" 2>/dev/null)
+  [ "$now" = -1 ] && break
+  if [ "$now" = 0 ]; then
+    [ "$(ps -o ppid= -p $$)" = "$parent" ] || break
+  elif [ "$now" = "$clock" ]; then still=$((still + 1)); else still=0 clock=$now; fi
+  revision=$(cat "$controls" 2>/dev/null)
+  left=" "
+  for one in $running; do kill -0 "${one#*:}" 2>/dev/null && left="$left$one "; done
+  if [ "$revision" != "$told" ] || [ "$left" != "$running" ]; then
+    [ "$revision" = "$told" ] && changed=no || changed=yes
+    running=$left
+    if wanted=$("$daw" "$project" "$folder" "$from" "$beats" modules "$controls"); then told=$revision; else wanted=; fi
+    while read -r track id; do
+      case "$running" in *" $track:"*) continue ;; esac
+      [ -n "$id" ] || continue
+      # One that failed is tried again once something was changed, not over and over.
+      [ "$changed" = no ] && grep -q '"state":"fault"' "$controls.notes.$track.state" 2>/dev/null && continue
+      conduct "$track" "$id" &
+      running="$running$track:$! "
+    done <<EOF
+$wanted
+EOF
+  fi
+  sleep 0.5
+done
+kill "$bridge" 2>/dev/null
+wait
+rm -f "$started"

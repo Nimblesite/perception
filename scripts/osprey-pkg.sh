@@ -22,7 +22,7 @@ if [ -z "$(find "$dir" -type f -name "$binary" "${runnable[@]}" 2>/dev/null)" ];
     [ -n "$want" ] || { echo "$archive has no SHA-256 in scripts/osprey-pkg-version.sha256" >&2; exit 1; }
     fetch=$(mktemp -d)
     trap 'rm -rf "$fetch"' EXIT
-    curl -fsSL -o "$fetch/$archive" "https://github.com/Nimblesite/osprey-packages/releases/download/$tag/$archive"
+    curl -fsSL --retry 3 -o "$fetch/$archive" "https://github.com/Nimblesite/osprey-packages/releases/download/$tag/$archive"
     if command -v sha256sum >/dev/null; then sum=(sha256sum); else sum=(shasum -a 256); fi
     got=$("${sum[@]}" "$fetch/$archive" | cut -d' ' -f1)
     [ "$got" = "$want" ] || { echo "$archive SHA-256 is $got, not the pinned $want" >&2; exit 1; }

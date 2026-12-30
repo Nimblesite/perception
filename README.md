@@ -47,11 +47,14 @@
 
 ## Build and test
 
+Work on it from any device: [the dev container](.devcontainer/README.md) is the Linux machine CI runs on, and [CLOUD-SETUP.md](CLOUD-SETUP.md) sets the repository up in Claude's cloud.
+
 Everything builds from this checkout with released Osprey only: the compiler at `scripts/osprey-version` (`scripts/osprey-compiler.sh`), the locked packages fetched by the released `osprey-pkg` into the gitignored `src/osprey/packages` (`make packages`), and the FerroUI host from brew or scoop. Until ospreylang ships a released proof kit, `make _synth-proofs` and `make _ir-lean-proofs` alone fetch the pinned proof kernel, `osprey-syntax` and IR to Lean.
 
 | Command | What it does |
 |---|---|
 | `make studio` | Installs Perception Studio.app in /Applications (macOS); `SONG=<project.json>` opens a project |
+| `make _daw-history-playback` | Plays a song alone, then while it is edited and logged to git, and fails on any missed block or changed sample |
 | `make test` | The canary: OSC, synth, Studio and Light Orchestra journeys, the ARC song renderer and, on macOS, the FerroUI smoke and golden replays |
 | `make lint` | Every check but the tests: warnings as errors, formatting, duplication |
 | `make ci` | Fetches the released compiler at `scripts/osprey-version`, lints, runs the canary, then builds the website |

@@ -10,10 +10,13 @@ set -euo pipefail
 export OSPREY_NATIVE_TITLE="$OSPREY_NATIVE_TITLE" OSPREY_NATIVE_WINDOW="$OSPREY_NATIVE_WINDOW" OSPREY_NATIVE_APPEARANCE="$OSPREY_NATIVE_APPEARANCE"
 macos=\$(cd "\$(dirname "\$0")" && pwd)
 resources=\$(cd "\$macos/../Resources" && pwd)
+export PERCEPTION_ADAPTERS="\$resources/models"
 support="\$HOME/Library/Application Support/Perception Studio"
 song="\$support/codex-version.json"
 mkdir -p "\$support"
 [ -e "\$song" ] || cp "\$resources/codex-version.json" "\$song"
 exec "\$macos/ferroui-osprey-native" "\$@" --song "\$song" --renderer "\$macos/daw" --vst-worker "\$macos/osprey-vst-worker" \\
+    --note-player "\$resources/notes/note-player.sh" \\
+    --singer "\$resources/models/singing/sing.sh" --ear "\$resources/models/speech/listen.sh" \\
     --machine "\$resources/signal_flow.machine.json" --window "$OSPREY_NATIVE_WINDOW"
 LAUNCHER

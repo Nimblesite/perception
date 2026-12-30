@@ -1,48 +1,18 @@
 // [DAW-TRANSPORT-LOOP] Switch Loop while the production live renderer plays, standing in for the audio device:
 // every looped pass and the last pass with its ring-out must equal a single play, sample for sample.
-import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { createInterface } from 'node:readline';
+import { readFile, writeFile } from 'node:fs/promises';
+import { live, said } from './daw-live.mjs';
 
 const [renderer, song, from = '0', beats = '2'] = process.argv.slice(2);
-const said = (looping) => (looping ? 'loop\n' : 'once\n');
 
 // One play started in `mode`; each switch writes its text once `frames` have been delivered.
 async function play(mode, switches) {
-  const folder = await mkdtemp(join(tmpdir(), 'daw-loop-switch-'));
-  const controls = join(folder, 'controls');
-  try {
-    await writeFile(controls + '.1', '1\n0\n');
-    await writeFile(controls, '1\n');
-    await writeFile(controls + '.loop', said(mode === 'loop'));
-    await writeFile(controls + '.pass', said(mode === 'loop'));
-    const player = spawn(renderer, [song, folder, from, beats, mode, controls], {
-      stdio: ['pipe', 'pipe', 'inherit'], timeout: 300_000,
-    });
-    const exited = new Promise((resolve) => player.once('close', (code, signal) => resolve(signal ?? code)));
-    const pending = [...switches], fates = [], blocks = [];
-    let frames = 0;
-    for await (const line of createInterface({ input: player.stdout })) {
-      if (line !== '!drain') {
-        const wav = Buffer.from(line, 'hex');
-        const data = wav.indexOf('data', 36);
-        blocks.push(wav.subarray(data + 8));
-        frames += (wav.length - data - 8) / 8;
-        while (pending.length && frames >= pending[0][0]) await writeFile(controls + '.loop', pending.shift()[1]);
-        const fate = await readFile(controls + '.pass', 'utf8');
-        if (fates.at(-1) !== fate) fates.push(fate);
-      }
-      player.stdin.write('next\n');
-    }
-    player.stdin.end();
-    const code = await exited;
-    if (code !== 0) throw Error('Renderer stopped (' + code + '): ' + await readFile(join(folder, 'fault.txt'), 'utf8').catch(() => ''));
-    return { frames, fates, pcm: Buffer.concat(blocks) };
-  } finally {
-    await rm(folder, { recursive: true, force: true });
-  }
+  const pending = [...switches];
+  const heard = await live({ renderer, project: song, from, beats, mode, onBlock: async (frames, controls) => {
+    while (pending.length && frames >= pending[0][0]) await writeFile(controls + '.loop', pending.shift()[1]);
+  } });
+  if (heard.code !== 0) throw Error('Renderer stopped (' + heard.code + '): ' + heard.fault);
+  return heard;
 }
 
 const range = Math.round(Number(beats) * 60 / JSON.parse(await readFile(song, 'utf8')).tempo * 48_000);

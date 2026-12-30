@@ -23,6 +23,10 @@ export function projectCodec(model, root) {
     emit(ref.name)
     return 'write' + ref.name
   }
+  // A JSON variant is a constructor, not a function, so a list of plain values wraps it.
+  function itemWriter(ref) {
+    return scalars[ref.name] ? `\\held => ${scalars[ref.name]} held` : writer(ref)
+  }
   function scalarMember(type, name, value) {
     usedMembers.add(type)
     return `${readers[type]}Member ("${name}", ${value})`
@@ -31,7 +35,7 @@ export function projectCodec(model, root) {
     const ref = field.type
     if (scalars[ref.name]) return scalarMember(ref.name, field.name, variable)
     const val = ref.name === 'List'
-      ? `JsonArray (mapList (${variable}, ${writer(ref.args[0])}))`
+      ? `JsonArray (mapList (${variable}, ${itemWriter(ref.args[0])}))`
       : `${writer(ref)} ${variable}`
     return `JsonMember "${field.name}" (${val})`
   }

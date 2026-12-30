@@ -1,0 +1,60 @@
+// [PROMPT-AGENT-WIRE] How ACP text reaches the agent: one WebSocket, held by a `websocat` child process because Osprey's own
+// client cannot receive. Whatever replaces this keeps these functions.
+namespace synth
+
+(** The connection to an ACP agent at a ws:// or wss:// address, one JSON-RPC message per text frame. *)
+module AgentWire
+    kind = "agent"
+
+    // The largest message either way: a whole song goes with each prompt.
+    messageLimit = 8388608
+
+    // A port in plain digits and nothing else: "8765@evil.example" names another machine to a URL parser.
+    portly text = match parseInt text
+        Error _ => false
+        Success port => port > 0 && port <= 65535 && "${port}" == text
+
+    // What follows `prefix`, up to the path.
+    authority (address, prefix) = listGet (split (substring address (length prefix) (length address) ?: "") "/" ?: []) 0 ?: ""
+
+    loopback address = ui::Lists::any (["ws://127.0.0.1:", "ws://localhost:", "ws://[::1]:"], \prefix => startsWith address prefix && portly (authority (address, prefix)))
+
+    // A machine's name with no user before it, which could pass for the machine.
+    encrypted address =
+        host = authority (address, "wss://")
+        startsWith address "wss://" && host != "" && !ui::Lists::any (["@", "?", "#"], \mark => contains host mark)
+
+    // Characters that URL parsers drop or read as another one.
+    misread address = ui::Lists::any ([" ", "\t", "\n", "\r", "\\"], \mark => contains address mark)
+
+    (** [PROMPT-AGENT-SECURITY] An address Studio will dial: this machine in the clear, any other only over TLS. *)
+    export allowed address = !(misread address) && (encrypted address || loopback address)
+
+    retalked (link, outcome) = Outcomes::carried (outcome, \talk => Success(value = link(linkTalk = talk)))
+
+    (** Ready a new connection's files in the song's folder. *)
+    export prepared (link, home) = retalked (link, ChildTalks::prepared (link.linkTalk, home, kind))
+
+    // [PROMPT-AGENT-SECURITY] A key with no header of its own goes in the child's environment. An agent that wants it in a named
+    // header gets it as an argument, the one way websocat takes one: this machine's other users could read it there.
+    command = "p=$1 a=$2 k=$3 h=$4; shift 4; if [ -n \"$k\" ]; then key=$(cat \"$k\" 2>/dev/null) || { echo \"Could not read the key file $k.\" >&2; exit 1; }; if [ -n \"$h\" ]; then set -- \"-H=$h $key\"; else export WEBSOCAT_BASIC_AUTH=\"$key\"; fi; fi; \"$p\" --text --exit-on-eof -B ${messageLimit} \"$@\" \"$a\" < \"$d/say\" > \"$d/heard\""
+
+    (** Start the connection. *)
+    export dial link = ChildTalks::start (link.linkTalk, kind, command, [link.linkProgram, trim link.linkAddress, trim link.linkTokenFile, trim link.linkHeader])
+
+    (** Send whole lines. *)
+    export say (link, lines) = retalked (link(linkOutbox = []), ChildTalks::say (link.linkTalk, lines))
+
+    (** Wait for the agent's next words. *)
+    export listen link = ChildTalks::listen (link.linkTalk, kind)
+
+    (** Drop the connection. *)
+    export hangUp link = ChildTalks::stop (link.linkTalk, kind)
+
+    (** What a finished ticket means: "line" the connection ended, "read" the agent spoke, "" another connection's. *)
+    export step (link, done) = ChildTalks::step (link.linkTalk, kind, done)
+
+    (** What the agent said since the last look. *)
+    export heard link =
+        news = ChildTalks::heard link.linkTalk
+        { text = news.text, link = link(linkTalk = news.talk) }

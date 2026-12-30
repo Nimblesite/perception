@@ -11,11 +11,19 @@ module Shell
         true => print text
         false => print ""
 
-    ended (command, process, code) =
-        _released = cleanupProcess process
-        match code == 0
+    unheard (_process, _kind, _text) = forEachList ([], print)
+
+    (** How `command` ended: exit code 0, or an error that names the command and says what went wrong. *)
+    export verdict : (string, Result<int, string>) -> Result<int, string>
+    verdict (command, exit) = match exit
+        Error why => Error(message = "${why}: ${command}")
+        Success code => match code == 0
             true => Success(value = code)
             false => Error(message = "Exit ${code}: ${command}")
+
+    ended (process, outcome) =
+        _released = cleanupProcess process
+        outcome
 
     character (text, index) = synth::PcmWords::byte (byteAt text index ?: 32)
 
@@ -25,12 +33,18 @@ module Shell
     // Stock macOS ships no GNU `timeout`; fall back to `gtimeout` or `/usr/bin/perl` alarm+process-group kill.
     perlFallback (seconds, command) = "perl -e '$s=shift;$p=fork;if(!$p){setpgrp(0,0);exec \"/bin/sh\",\"-c\",pack(\"H*\",shift)}$SIG{ALRM}=sub{kill TERM=>-$p;exit 124};alarm $s;waitpid($p,0);exit($?&127?128+($?&127):$?>>8)' ${seconds} ${hex command}"
 
-    bounded (seconds, command) = "if command -v timeout >/dev/null 2>&1; then timeout ${seconds} ${command}; elif command -v gtimeout >/dev/null 2>&1; then gtimeout ${seconds} ${command}; else ${perlFallback (seconds, command)}; fi"
+    // CALLER_PID is this program, for a command that starts something which must not outlive it.
+    bounded (seconds, command) = "export CALLER_PID=$PPID; if command -v timeout >/dev/null 2>&1; then timeout ${seconds} ${command}; elif command -v gtimeout >/dev/null 2>&1; then gtimeout ${seconds} ${command}; else ${perlFallback (seconds, command)}; fi"
 
     (** Run `command` bounded by `seconds` (`timeout`, `gtimeout`, or POSIX perl fallback); a non-zero exit is an error naming the command. *)
-    export ran (seconds, command) = match spawnProcess (perform HostShell.line (bounded (seconds, command))) reported
+    export ran (seconds, command) = spawned (seconds, command, reported)
+
+    (** `ran`, printing nothing: live playing's standard output carries only audio. *)
+    export quietly (seconds, command) = spawned (seconds, command, unheard)
+
+    spawned (seconds, command, report) = match spawnProcess (perform HostShell.line (bounded (seconds, command))) report
         Error _ => Error(message = "Could not start: ${command}")
-        Success process => ended (command, process, awaitProcess process)
+        Success process => ended (process, verdict (command, awaitProcess process))
 
     (** A safe path in single quotes. *)
     export quoted path = "'${path}'"
