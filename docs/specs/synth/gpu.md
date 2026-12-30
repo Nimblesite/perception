@@ -46,6 +46,20 @@ The additive rows gave the same printed samples on both devices. The first launc
 
 `floor` on `float32` has no device form either. The kernel counts phase in whole steps, 2^32 to a turn, which wraps exactly and does not drift. Its trial sine is off by about 0.1%, too coarse to ship: use a polynomial with a stated error bound.
 
+### Measured against shipped CPU code (`Spectra::bands`, Osprey 0.51.2 ARC, Apple M4 Max)
+
+`Spectra::bands` (`src/synth/src/spectra.ospml` + `GpuLaunch` in `src/synth/src/gpu_launch.ospml`) batches all frames through `gpuMap` (degree-10/11 Taylor `cosTurn`/`sinTurn`, max error `< 6e-7` against 64-bit trig) + `gpuMatMul` (`X × W_cos`, `X × W_sin`, `power × bandMask`) + `gpuZipWith` (`re² + im²`), reusing `SpectralMath::binFrequency`, `SpectralMath::inOctave` and `SpectralMath::bandLevel`. Measured end-to-end (host upload + Metal dispatch + readback) against the shipped CPU radix-2 `Ffts::forward` (`size = 2048`, `hop = 1024`, 48 kHz multi-tone signal):
+
+| Frames | Shipped CPU radix-2 FFT | Metal GPU (`OSPREY_GPU=metal`) | Warm speedup | Max band diff (audible) |
+| --- | --- | --- | --- | --- |
+| 64 | 18.7 ms warm (26.0 ms cold) | 18.5 ms warm (89.9 ms cold) | 1.0× (crossover) | 0.00001 dB |
+| 200 | 62.5 ms warm (71.6 ms cold) | 26.9 ms warm (102.2 ms cold) | 2.3× | 0.00001 dB |
+| 500 | 145.4 ms warm (223.1 ms cold) | 27.4 ms warm (122.9 ms cold) | 5.3× | 0.00001 dB |
+| 1,000 | 379.0 ms warm (368.8 ms cold) | 60.7 ms warm (158.0 ms cold) | 6.2× | 0.00001 dB |
+| 2,000 | 662.5 ms warm (718.9 ms cold) | 118.6 ms warm (203.2 ms cold) | 5.6× | 0.00001 dB |
+
+Crossover threshold `Spectra::gpuMinFrames = 64`: shorter signals stay on CPU radix-2 FFT; `>= 64` frames dispatch to GPU when `OSPREY_GPU` is `auto`, `metal` or `opencl`, with `GpuBackend` faults caught and reported via `GpuFallback` before running the CPU path.
+
 ## Opportunities [SYNTH-GPU-OPPORTUNITIES]
 
 | Code | Parallel work |

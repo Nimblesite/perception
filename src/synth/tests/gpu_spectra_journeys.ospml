@@ -1,0 +1,81 @@
+// [SYNTH-GPU] [SYNTH-GPU-RULES] [DAW-ANALYSIS-SPECTRUM] End-to-end journeys for GpuLaunch fallback,
+// device-legal float32 trig bounds and batched GPU Spectra parity against shipped CPU radix-2 FFT.
+
+gpuTrigChecks () =
+    scale64 = toFloat32 (floatDiv (6.283185307179586, 64.0))
+    forEachList (toList (range (0, 128)), \step =>
+        angle = floatDiv (6.283185307179586 * toFloat (step % 64), 64.0)
+        near (toFloat (synth::GpuLaunch::cosTurn (step, 63, 4, scale64)), cos angle, 0.000001)
+        near (toFloat (synth::GpuLaunch::sinTurn (step, 63, 4, scale64)), sin angle, 0.000001))
+    near (toFloat (synth::GpuLaunch::power32 (toFloat32 3.0, toFloat32 (-4.0))), 25.0, 0.0001)
+
+loggedFallbackCheck () =
+    handle synth::GpuFallback
+        fellBack msg =>
+            expect (contains msg "mat: declined", true)
+            1
+    synth::GpuLaunch::runLogged ("mat", true, \() => Error(message = "declined"), \() => 5)
+
+checkLaunch (out, wantValue, wantGpu) =
+    expect (out.value, wantValue)
+    expect (out.usedGpu, wantGpu)
+
+gpuLauncherChecks () =
+    expect (synth::GpuLaunch::isDeviceMode "metal", true)
+    expect (synth::GpuLaunch::isDeviceMode "auto", true)
+    expect (synth::GpuLaunch::isDeviceMode "opencl", true)
+    expect (synth::GpuLaunch::isDeviceMode "host", false)
+    expect (synth::GpuLaunch::isDeviceMode "", false)
+    cpuOnly = synth::GpuLaunch::run ("op", false, \() => Success(value = 99), \() => 11)
+    checkLaunch (cpuOnly, 11, false)
+    expect (cpuOnly.fallback, "")
+    onGpu = synth::GpuLaunch::run ("op", true, \() => Success(value = 42), \() => 11)
+    checkLaunch (onGpu, 42, true)
+    expect (onGpu.fallback, "")
+    fell = synth::GpuLaunch::run ("spectra", true, \() => Error(message = "no device"), \() => 7)
+    checkLaunch (fell, 7, false)
+    expect (contains fell.fallback "spectra: no device", true)
+    logged = loggedFallbackCheck ()
+    checkLaunch (logged, 5, false)
+
+gpuBandAt (bands, idx) = listGet bands idx ?: synth::SpectrumBand(centre = 0.0, level = -120.0, peak = -120.0)
+
+compareGpuCpu (samples, size, hop) =
+    succeeds (synth::Spectra::bandsDetailed (samples, rate, size, hop, false), \cpu =>
+        expect (cpu.usedGpu, false)
+        succeeds (synth::Spectra::bandsDetailed (samples, rate, size, hop, true), \gpu =>
+            expect (gpu.usedGpu, true)
+            expect (gpu.fallback, "")
+            expect (length gpu.bands, 10)
+            forEachList (toList (range (0, 10)), \i =>
+                cb = gpuBandAt (cpu.bands, i)
+                gb = gpuBandAt (gpu.bands, i)
+                expect (gb.centre, cb.centre)
+                match cb.level > -60.0
+                    true =>
+                        near (gb.level, cb.level, 0.01)
+                        near (gb.peak, cb.peak, 0.01)
+                    false => expect (gb.level < -60.0, true))))
+
+halfToneSample i = match i < 4096
+    true => 0.5 * sineWave (2000.0, i)
+    false => 0.0
+
+gpuSpectraParityChecks () =
+    // 64 frames of 256-sample hann windows (hop 128 -> 8320 samples) exercises the GPU path (>= gpuMinFrames).
+    sig = mapList (toList (range (0, 8320)), \i =>
+        0.5 * sineWave (1000.0, i) + 0.25 * sineWave (4000.0, i) + 0.125 * sineWave (8000.0, i))
+    compareGpuCpu (sig, 256, 128)
+    // Half-active signal verifies peak vs mean tracking across frames on GPU vs CPU.
+    halfSig = mapList (toList (range (0, 8320)), halfToneSample)
+    compareGpuCpu (halfSig, 256, 128)
+    // Below gpuMinFrames stays on CPU even when useGpu is true.
+    succeeds (synth::Spectra::bandsDetailed (mapList (toList (range (0, 512)), \i => sineWave (1000.0, i)), rate, 256, 256, true), \small =>
+        expect (small.usedGpu, false)
+        expect (small.fallback, ""))
+    refusedWith (synth::Spectra::bandsDetailed ([0.0], rate, 100, 32, true), spectrumWhy)
+
+gpuSpectraJourney () =
+    gpuTrigChecks ()
+    gpuLauncherChecks ()
+    gpuSpectraParityChecks ()

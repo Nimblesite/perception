@@ -68,9 +68,9 @@ The sample-backed Grain Cloud slice is delivered before another family expands [
 
 The [rules and the measurements so far](../../specs/synth/gpu.md). An item is done when it beats the CPU code it replaces and its output is judged.
 
-- [ ] One shared launcher: handles `GpuBackend`, falls back to the CPU path and logs it; Studio and the renderer choose the device [SYNTH-GPU-RULES].
+- [ ] One shared launcher: `synth::GpuLaunch` (`src/synth/src/gpu_launch.ospml`) handles `GpuBackend`, falls back to the CPU path and reports via `GpuFallback` effect + `fallback` diagnostic (journey: `gpuSpectraJourney` in `src/synth/tests/gpu_spectra_journeys.ospml`); still owed: Studio and the renderer setting `OSPREY_GPU=auto` at launch [SYNTH-GPU-RULES].
 - [ ] Pitch tracking lag sums in `PitchTrackers` [SYNTH-GPU-OPPORTUNITIES].
-- [ ] Spectra for mix and track analysis, every frame at once.
+- [x] Spectra for mix and track analysis, every frame at once: `Spectra::bands` / `bandsDetailed` (`src/synth/src/spectra.ospml`) batches all frames (`>= 64`, measured crossover on Apple M4 Max Metal: 2.3×–6.2× faster warm and up to 3.5× faster cold than shipped CPU radix-2 FFT over 200–2,000 frames of 2,048 samples, within `0.00001 dB` on audible bands; journey `gpuSpectraJourney` in `src/synth/tests/gpu_spectra_journeys.ospml`) [SYNTH-GPU] [DAW-ANALYSIS-SPECTRUM].
 - [ ] `Convolvers` and `LinearPhaseEqs`, measured against their FFT versions.
 - [ ] `Fitting` and envelope matching candidates scored together.
 - [ ] `PartialBanks` and `Wavetables`, with a sine whose error is bounded.
