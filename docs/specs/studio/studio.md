@@ -65,7 +65,7 @@ Track 1 and track 2 are joined on the first bus. Track 2 is split between two bu
 - A patch's inner outlets can feed buses directly ([DAW-MIX-BUS-TAP]).
 - The Routing page is labelled **Mix** and draws one selected track's path instead of every channel.
 - Some tracks play a built-in instrument that is not a patch.
-- A clip ([DAW-CLIPS]) cannot be moved to another track, resized by its edge or renamed in Studio, and Make Unique is missing. An older project opens with one clip for each track; Split Clip divides it.
+- A clip ([DAW-CLIPS]) cannot be selected, copied and pasted, dragged to another track, resized by its edge or renamed in Studio, and Make Unique and the clip bar are missing. An older project opens with one clip for each track; Split Clip divides it.
 - The patch editor offers two Audio Output modules, mono and stereo, and does not refuse a second one. There is no MIDI Output module.
 
 ## 🚨 CRITICAL: FERROUI ONLY, FROM RELEASED OSPREY BINARIES [DAW-HOST-FERROUI] 🚨
@@ -271,21 +271,24 @@ Outside the app, `make _daw-render SONG=<project.pcp>` renders the same Master t
 
 ## MIDI clips [DAW-CLIPS]
 
-A MIDI clip is copied in one of two ways, and the user always chooses which:
+A copy of a MIDI clip is either a **duplicate** or **shared**. The user always chooses which, and can always see which it is:
 
-| | **Duplicate** ([DAW-CLIPS-DUPLICATE]) | **Reuse** ([DAW-CLIPS-REUSE]) |
+| | **Duplicate** ([DAW-CLIPS-DUPLICATE]) | **Shared** ([DAW-CLIPS-SHARED]) |
 | --- | --- | --- |
-| What is made | A new clip holding a copy of all the notes and envelopes | Another placement of the same clip |
-| Where the notes live | In the new clip | In the one stored clip that every reused copy shares |
-| Editing one copy | Changes that copy only | Changes every reused copy at once |
+| What is made | A new clip holding a copy of all the notes and envelopes | Another instance of the same clip |
+| Where the notes and envelopes live | In the new clip | In the one stored clip that every instance feeds from |
+| Editing one copy | Changes that copy only | Changes every instance at once |
 
-- **One central store ([DAW-CLIPS-STORE]).** The project holds every clip once, in `clips` at its root: an identity, a name, a length in beats, its notes and its envelopes, all timed from the clip's own start. A track holds only placements: a clip's identity and the beat it starts on. Notes are never written into a placement, so reused copies cannot drift apart.
-- **Every edit reaches every reused copy ([DAW-CLIPS-EDIT]).** Moving, adding or deleting a note, changing a velocity, drawing an envelope, renaming the clip or changing its length edits the stored clip. Every placement shows and plays the change, whichever copy was open. It is one edit and one undo step.
-- **A placement owns only where it is ([DAW-CLIPS-PLACE]).** Moving or deleting one placement leaves the others alone. Deleting a clip's last placement removes the clip from the store, and Undo brings both back.
-- **Make Unique ([DAW-CLIPS-UNIQUE]).** Turns one reused placement into a duplicate: it gets its own clip with the same contents, in the same place, and the other copies stay shared. The song sounds the same before and after.
-- **Reuse is visible ([DAW-CLIPS-SHOWN]).** A reused clip carries a link mark and its number of uses, and selecting one placement outlines the others. The piano roll says how many places an edit will change. The mark never relies on colour alone ([DAW-ACCESS]).
-- **Commands ([DAW-CLIPS-COMMANDS]).** Duplicate Clip, Reuse Clip and Make Unique are separate commands in the clip's menu, the palette ([DAW-COMMANDS]) and every keymap ([DAW-KEYS]). Duplicate and Reuse place the copy straight after the original. No command silently picks one for the other.
-- **Other tracks ([DAW-CLIPS-TRACKS]).** A clip can be reused on another track and plays through that track's patch. An envelope for a control that patch does not have stays in the clip, changes nothing on that track and is marked there as unassigned.
+- **One central store ([DAW-CLIPS-STORE]).** The project holds every clip once, in `clips` at its root: an identity, a name, a length in beats, its notes and its envelopes, all timed from the clip's own start. A track holds only placements: a clip's identity and the beat it starts on. Notes and envelopes are never written into a placement, so shared instances cannot drift apart.
+- **Every edit reaches every instance ([DAW-CLIPS-EDIT]).** Moving, adding or deleting a note, changing a velocity, drawing an envelope, renaming the clip or changing its length edits the stored clip. Every instance shows and plays the change, whichever one was open. It is one edit and one undo step.
+- **A placement owns only where it is ([DAW-CLIPS-PLACE]).** Moving or deleting one instance leaves the others alone. Deleting a clip's last placement removes the clip from the store, and Undo brings both back.
+- **Select a clip ([DAW-CLIPS-SELECT]).** A click on a clip selects it, outlines it and opens it in the piano roll and envelope lane. Clip commands act on the selected clip, or with none selected on the selected track's clip at the start marker.
+- **Copy and paste whole clips ([DAW-CLIPS-COPY]).** Copy (Cmd+C) and Cut (Cmd+X) take the whole clip: name, length, notes and every envelope. **Paste (Cmd+V)** makes a duplicate. **Paste Shared (Cmd+Shift+V)** makes a shared instance. Both paste on the selected track, which may be a different one, at the start marker, or in the first gap after it that the clip fits. So pasting again fills the next gap, and nothing is ever overwritten. The pasted clip is selected. A shared paste of a clip that has since been cut or deleted everywhere puts it back in the store. In a text field these keys keep their usual meaning.
+- **Make Unique ([DAW-CLIPS-UNIQUE]).** Turns one shared instance into a duplicate: it gets its own clip with the same contents, in the same place, and the others stay shared. The song sounds the same before and after.
+- **Shared is visible ([DAW-CLIPS-SHOWN]).** On the Timeline every clip shows its name and its envelopes' curves. A shared clip also carries a link mark and its number of instances, and selecting one instance outlines all the others. The mark never relies on colour alone ([DAW-ACCESS]).
+- **The clip bar ([DAW-CLIPS-BAR]).** A bar above the piano roll always answers "what am I editing, and what else will change?": the clip's name, its bars, and either "Shared · edits all 3 instances" with a **Make Unique** button, or "Only this clip changes".
+- **Commands ([DAW-CLIPS-COMMANDS]).** Copy, Cut, Paste, Paste Shared, Duplicate (Cmd+D), Duplicate Shared (Cmd+Shift+D), Make Unique, Split and Delete are in the Edit menu, the palette ([DAW-COMMANDS]) and every keymap ([DAW-KEYS]). Both Duplicates land straight after the original, or in the first gap after it that fits. No command silently picks one kind for the other.
+- **Other tracks ([DAW-CLIPS-TRACKS]).** A clip can be placed on another track and plays through that track's patch. An envelope for a control that patch does not have stays in the clip, changes nothing on that track and is marked there as missing.
 - **Checked ([DAW-CLIPS-CHECKED]).** A project is refused, with the reason, if two clips share an identity, a placement names a clip that is not in the store, a stored clip has no placement, or two placements on one track overlap.
 
 ### Clips in the project file [DAW-CLIPS-FORMAT]
@@ -308,7 +311,7 @@ A MIDI clip is copied in one of two ways, and the user always chooses which:
 
 - `slot` is -1 for the track's level, or the number of one of its instrument's controls. `control` is that control's label and decides which one it is; a file with only a `slot` gets the label when it opens [DAW-MIDI-ENVELOPES-CONTROL]. `amount` runs from 0 to 1.
 - `shape` is `ShapeLine` (the default), `ShapeBend` (`bend`, -0.98 to 0.98), `ShapeEase` (`easeFrom`, `easeUntil`), `ShapeHold` or `ShapeWobble`. A wobble's rates are cycles for each beat, from 0.125 to 16, and glide from `fromRate` to `toRate`.
-- Placing one clip twice reuses it: an edit to either changes both. A copy with its own `clipId` changes on its own.
+- Placing one clip twice shares it: an edit to either instance changes both. A copy with its own `clipId` changes on its own.
 - A project from before clips still opens: each track's notes and envelopes become one clip, saved that way from then on.
 
 ## Timeline transport [DAW-TRANSPORT-TIMELINE]
