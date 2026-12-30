@@ -216,10 +216,13 @@ module DawSession
         ticket = "${renderTicket}${whole editor}"
         Runtime::asking (editor(songTicket = ticket, message = "Rendering all of ${editor.song.title}.${NoteDesk::unrecorded editor}"), [Requests::ask (ticket, ui::Run(executable = editor.renderer, arguments = [snapshot (whole editor), whole editor], timeout = 7200000, outputLimit = 65536, plist = false, runSlice = renderLog))])
 
+    (** Whether the song is playing live. *)
+    export playing editor = startsWith editor.songTicket liveTicket
+
     (** What is sounding: "Rendering…" (Render song), "Playing" (the song, live) or "Stopped". The header never says Stopped while anything plays. *)
     export phase editor = match startsWith editor.songTicket renderTicket
         true => "Rendering…"
-        false => match startsWith editor.songTicket liveTicket
+        false => match playing editor
             true => "Playing"
             false => "Stopped"
 
@@ -242,7 +245,7 @@ module DawSession
 
     (** [DAW-TRANSPORT-FOLLOW] [DAW-TRANSPORT-OVERLOAD] A display frame while the song plays: the playhead moves
         to the beat the device has sounded, the lanes keep it in view, and the meters show the renderer's levels. *)
-    export framed (editor, elapsed) = match startsWith editor.songTicket liveTicket
+    export framed (editor, elapsed) = match playing editor
         false => Runtime::step editor
         true => Runtime::step (NoteDesk::refreshed (NoteDesk::received (metered (heard (editor, elapsed, ui::Doc::parse (readFile (receipt (live editor)) ?: ""))))))
 
@@ -250,7 +253,7 @@ module DawSession
         the range from then on, or lets the pass in flight run past the end marker and ring out. *)
     export looped editor =
         next = editor(looping = editor.looping == false)
-        match startsWith editor.songTicket liveTicket
+        match playing editor
             false => Runtime::step (next(message = ui::Pick::either (next.looping, "Loop on: Play repeats from the start marker to the end marker.", "Loop off: Play runs once to the end marker.")))
             true => match daw::Loops::switched (controls editor, next.looping)
                 Error why => couldNot (editor, "change Loop", why)
@@ -269,15 +272,23 @@ module DawSession
         step = started (editor, bar)
         step(stepStore = TimelineView::following step.stepStore)
 
-    marked (editor, bar, start) = match editor.songTicket == ""
-        false =>
-            boundary = ui::Pick::either (start, "start", "end")
-            Runtime::step (editor(message = "Stop first to move the ${boundary} marker."))
+    // The range is cut when Play starts, so a song that is playing stops here and `resumed` plays the new one.
+    marked (editor, bar, start) =
+        halted = match playing editor
+            true => stop editor
+            false => Runtime::step editor
+        ready = halted.stepStore
+        next = match start
+            true => ready(playStart = bar, rollBar = bar)
+            false => ready(playEnd = bar)
+        halted(stepStore = next(message = "Play runs ${span next}."))
+
+    (** [DAW-TRANSPORT-RANGE] `step`, then Play over its range when a marker's move had stopped the song. *)
+    export resumed (sounded, step) = match sounded
+        false => step
         true =>
-            next = match start
-                true => editor(playStart = bar, rollBar = bar)
-                false => editor(playEnd = bar)
-            Runtime::step (next(message = "Play runs ${span next}."))
+            next = saving (step.stepStore, play)
+            next(requests = listConcat step.requests next.requests)
 
     exported (editor, place, outcome) = match completeWave (mastered place)
         true => Runtime::step (editor(songTicket = "", message = "Rendered ${mastered place}."))
@@ -432,7 +443,7 @@ module DawSession
         false => Success(value = editor.song)
 
     (** Publish accepted drags, typed edits and history changes through the same song-control Signal. *)
-    export liveEdit (before, after) = match startsWith after.songTicket liveTicket && before.songTicket == after.songTicket
+    export liveEdit (before, after) = match playing after && before.songTicket == after.songTicket
         false => after
         true => match before.revision != after.revision || focus before != focus after
             true => projectEdit (before, after)
