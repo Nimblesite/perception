@@ -7,6 +7,11 @@ extension=$(bash scripts/project-extension.sh)
 daw=$1 song=src/studio/test/render-clock.$extension out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 fail() { echo "render-clock: $1 [DAW-RENDER-CLOCK]" >&2; exit 1; }
+# [DAW-PROJECT] Finder starts outside the checkout. Open Song still has to find both drum WAVs.
+renderer="$(cd "$(dirname "$daw")" && pwd)/$(basename "$daw")"
+project="$PWD/src/studio/tracks/source.$extension"
+(cd / && "$renderer" "$project" "$out/finder" 92 4) || fail "bar 24 could not play outside the checkout"
+test -s "$out/finder/piece.wav" || fail "bar 24 produced no audio"
 render() { TONE_DELAY_MS=$1 "$daw" "$2" "$out/$3" >"$out/$3.log" || { cat "$out/$3.log"; fail "the $3 render failed"; }; }
 render 0 "$song" fast & fast=$!
 render 400 "$song" slow & slow=$!
