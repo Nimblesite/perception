@@ -22,6 +22,7 @@
 These words mean exactly this in the app, the specs, the designs and the code. Never use one for another.
 
 - **Track ([DAW-TERMS-TRACK]).** A row on the Timeline, holding its notes if it has any. Tracks run **top to bottom**, and each track's roll runs **left to right** in time.
+- **MIDI clip ([DAW-TERMS-CLIP]).** A named stretch of notes and envelopes. A track places clips along its row, and one clip can be placed many times ([DAW-CLIPS]).
 - **Patch ([DAW-TERMS-PATCH]).** What makes a track's sound. **A track and a patch are one to one:** every track has exactly one patch, and every patch in a project belongs to exactly one track. The patch generates the sound on its track and sends the audio out of its output, the **Audio Output**. **A patch never has more than one audio output. It can also have one MIDI output**, the **MIDI Output**, which is optional and which most patches leave out ([STUDIO-PATCH-OUTPUT]). A patch that makes only MIDI has no audio output, so its track has no channel.
 - **A patch is also a plug-in ([DAW-TERMS-PLUGIN]).** **The same patch works by itself as a self-contained VST3** in another DAW, with no track, bus, song or Studio around it ([STUDIO-VST](vst3-instrument.md)). So nothing in a patch may depend on the project it sits in.
 - **Channel ([DAW-TERMS-CHANNEL]).** **An audio stream.** Inside, one channel holds two **signals**, left and right, or more: stereo is one channel, not two. A track's audio output is a channel, a bus is a channel and Master is a channel. The synth library and audio file formats count the signals and call that number a channel count: a "two-channel" WAV is one stereo channel here ([SYNTH-GRAPH-CHANNELS]).
@@ -64,6 +65,7 @@ Track 1 and track 2 are joined on the first bus. Track 2 is split between two bu
 - A patch's inner outlets can feed buses directly ([DAW-MIX-BUS-TAP]).
 - The Routing page is labelled **Mix** and draws one selected track's path instead of every channel.
 - Some tracks play a built-in instrument that is not a patch.
+- There are no MIDI clips ([DAW-CLIPS]): each track stores its notes and envelopes itself, at beats of the song.
 - The patch editor offers two Audio Output modules, mono and stereo, and does not refuse a second one. There is no MIDI Output module.
 
 ## 🚨 CRITICAL: FERROUI ONLY, FROM RELEASED OSPREY BINARIES [DAW-HOST-FERROUI] 🚨
@@ -204,7 +206,7 @@ A **keymap** assigns the shortcuts. The daw ships three: **Perception**, **Ablet
 
 ## One project file [DAW-PROJECT]
 
-A song is one JSON file, and nothing about a song lives anywhere else. Its root holds exactly these ([DAW-PROJECT-ROOT]): `title`, `tempo`, its changes (`tempos`, [DAW-TEMPO-CHANGES]), the time signature (`meterTop`, `meterBottom`), `sampleRate`, the markers (`playhead`, `endBeat`, `loops`, [DAW-TRANSPORT-PLAYHEAD]), `buses` and `tracks`. Nothing else belongs at the root: there is no master drive, no shared reverb, no intro recording and no sustains. Drive and reverb are modules a user puts in a patch or on a bus. Each track stores its notes, gain, pan, the cables from its output and the complete patch it plays. Today those cables are a `bus` name and a `sends` list ([DAW-TERMS-GAPS]). The JSON file is the project; its git history ([DAW-STORE-GIT]) is a record beside it, and deleting that history loses nothing of the song. The project reaches it through the persistence abstraction ([DAW-STORE-ABSTRACT]).
+A song is one JSON file, and nothing about a song lives anywhere else. Its root holds exactly these ([DAW-PROJECT-ROOT]): `title`, `tempo`, its changes (`tempos`, [DAW-TEMPO-CHANGES]), the time signature (`meterTop`, `meterBottom`), `sampleRate`, the markers (`playhead`, `endBeat`, `loops`, [DAW-TRANSPORT-PLAYHEAD]), `buses`, `tracks` and the shared MIDI clips (`clips`, [DAW-CLIPS-STORE]). Nothing else belongs at the root: there is no master drive, no shared reverb, no intro recording and no sustains. Drive and reverb are modules a user puts in a patch or on a bus. Each track stores its clip placements, gain, pan, the cables from its output and the complete patch it plays. Today those cables are a `bus` name and a `sends` list, and each track stores its own notes instead of placements ([DAW-TERMS-GAPS]). The JSON file is the project; its git history ([DAW-STORE-GIT]) is a record beside it, and deleting that history loses nothing of the song. The project reaches it through the persistence abstraction ([DAW-STORE-ABSTRACT]).
 
 - **Refused project ([DAW-PROJECT]).** A project that cannot be read or fails validation keeps the previous song and is named with its path and validation error in an accessible dialog with **Open Song…** (choose another project) and **Dismiss** recovery action; it never falls back silently to the empty studio patch.
 - **One model ([DAW-PROJECT-MODEL]).** [daw.td](https://perceptionsynth.studio/) declares the project. The Osprey types are generated from it. The JSON keys are the typeDiagram field names. The editor and the file both follow this model; neither keeps a parallel format.
@@ -258,6 +260,25 @@ Outside the app, `make _daw-render SONG=<project.pcp>` renders the same Master t
 **Rendering exports Master and nothing else ([DAW-RENDER-MASTER]).** To render is to run the entire project graph and write the output of the Master channel to the export file. Render song and `daw-render` render. Play does not ([DAW-TRANSPORT-LIVE]). A render produces exactly one audio result: Master, in the project's channel layout (stereo by default). **Exporting anything other than Master is banned.** No note, track, patch, bus or cable is ever rendered or exported on its own, whether whole, ahead of the playhead, into a cache, as a stem, to memory or to a file. Each one only produces the current block inside the running graph, and that block is summed toward Master. Every file a render writes holds only Master frames. The `part-N.wav`, `piece.wav` and `tail.wav` files beside `song.wav` are consecutive stretches of that one Master, joined into it. There are no stems, there is no stem export, and no option asks for one. Code or a document that renders or exports anything except Master is a defect. The code gets fixed, and this rule is never relaxed.
 
 **Playing and rendering run the same graph ([DAW-RENDER-PLAY]).** Playing and rendering are different jobs that run the graph the same way: the whole graph forward in time, one block of frames at a time. Each block, every source produces that block, every cable carries it, every node (every patch module, and every EQ, compressor, reverb and other effect on a bus or Master) processes it and keeps its state for the next block, and Master receives the sum. Only Master's output leaves the graph. Playing sends it to the speakers. Rendering writes it to the export file. Nothing runs track by track: no note and no track is made whole on its own or ahead of its block, and nothing is mixed afterwards. Master's output is the same for any block size and any track order. The engine reports progress through the song in time, never per track.
+
+## MIDI clips [DAW-CLIPS]
+
+A MIDI clip is copied in one of two ways, and the user always chooses which:
+
+| | **Duplicate** ([DAW-CLIPS-DUPLICATE]) | **Reuse** ([DAW-CLIPS-REUSE]) |
+| --- | --- | --- |
+| What is made | A new clip holding a copy of all the notes and envelopes | Another placement of the same clip |
+| Where the notes live | In the new clip | In the one stored clip that every reused copy shares |
+| Editing one copy | Changes that copy only | Changes every reused copy at once |
+
+- **One central store ([DAW-CLIPS-STORE]).** The project holds every clip once, in `clips` at its root: an identity, a name, a length in beats, its notes and its envelopes, all timed from the clip's own start. A track holds only placements: a clip's identity and the beat it starts on. Notes are never written into a placement, so reused copies cannot drift apart.
+- **Every edit reaches every reused copy ([DAW-CLIPS-EDIT]).** Moving, adding or deleting a note, changing a velocity, drawing an envelope, renaming the clip or changing its length edits the stored clip. Every placement shows and plays the change, whichever copy was open. It is one edit and one undo step.
+- **A placement owns only where it is ([DAW-CLIPS-PLACE]).** Moving or deleting one placement leaves the others alone. Deleting a clip's last placement removes the clip from the store, and Undo brings both back.
+- **Make Unique ([DAW-CLIPS-UNIQUE]).** Turns one reused placement into a duplicate: it gets its own clip with the same contents, in the same place, and the other copies stay shared. The song sounds the same before and after.
+- **Reuse is visible ([DAW-CLIPS-SHOWN]).** A reused clip carries a link mark and its number of uses, and selecting one placement outlines the others. The piano roll says how many places an edit will change. The mark never relies on colour alone ([DAW-ACCESS]).
+- **Commands ([DAW-CLIPS-COMMANDS]).** Duplicate Clip, Reuse Clip and Make Unique are separate commands in the clip's menu, the palette ([DAW-COMMANDS]) and every keymap ([DAW-KEYS]). Duplicate and Reuse place the copy straight after the original. No command silently picks one for the other.
+- **Other tracks ([DAW-CLIPS-TRACKS]).** A clip can be reused on another track and plays through that track's patch. An envelope for a control that patch does not have stays in the clip, changes nothing on that track and is marked there as unassigned.
+- **Checked ([DAW-CLIPS-CHECKED]).** A project is refused, with the reason, if two clips share an identity, a placement names a clip that is not in the store, a stored clip has no placement, or two placements on one track overlap.
 
 ## Timeline transport [DAW-TRANSPORT-TIMELINE]
 

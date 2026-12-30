@@ -193,6 +193,21 @@ Spec: [DAW-COMMANDS], [DAW-KEYS], [DAW-ACCESS], [DAW-STORE] in [Perception](../.
 - [ ] **Built-in instruments become patches**: every built-in (Pluck, Bow, Bell, Mallet, Operator, Drum) expressed as a patch of synth modules that renders the same samples (a test compares the two renders), `tracks/*.json` migrated, the built-in variants and their renderers deleted; the first edit no longer silently saves a fixed approximation [DAW-PROJECT-PATCH].
 - [ ] Every new control, size or limit lands with a test at its edges, at every size it takes [DAW-REVIEW-OPEN].
 
+## MIDI clips [DAW-CLIPS]
+
+Nothing is built: a track stores one flat list of notes and envelopes at beats of the song. [Requirements](../../specs/studio/studio.md#midi-clips-daw-clips).
+
+- [ ] **The central clip store**: a clip (identity, name, length, notes, envelopes) and a placement (clip identity, start beat) in `daw.td`, `clips` at the project root and placements on each track in place of its `notes` and `envelopes`. Every project in `src/studio/tracks/` is migrated with the same notes at the same beats, and the old fields are deleted. Play and Render resolve placements to song beats and give the same samples as before [DAW-CLIPS-STORE].
+- [ ] Projects with a repeated clip identity, a missing clip, an unplaced clip or overlapping placements are refused with the reason [DAW-CLIPS-CHECKED].
+- [ ] **Clips on the Timeline**: drawn on their track, selected, moved and deleted by pointer and keyboard; opening one shows it in the piano roll [DAW-CLIPS-PLACE].
+- [ ] **Duplicate Clip**: copies all the notes and envelopes into a new, independent clip [DAW-CLIPS-DUPLICATE] [DAW-CLIPS-COMMANDS].
+- [ ] **Reuse Clip**: another placement of the same stored clip, on the same track or another [DAW-CLIPS-REUSE] [DAW-CLIPS-TRACKS] [DAW-CLIPS-COMMANDS].
+- [ ] Note, velocity, envelope, name and length edits go to the stored clip, so every reused copy changes in one undo step [DAW-CLIPS-EDIT].
+- [ ] **Make Unique** separates one placement from the shared clip without changing the sound [DAW-CLIPS-UNIQUE].
+- [ ] The link mark, the number of uses, the outlined copies and the piano roll's count of places an edit changes [DAW-CLIPS-SHOWN].
+- [ ] Journey: duplicate a clip and reuse it three times across two tracks; edit notes and an envelope from different copies; check that every reused copy changed and the duplicate did not; move, delete and make unique; undo and redo each step; save and reopen; compare Play with Render [DAW-CLIPS].
+- [ ] Proofs that an edit through any placement gives the same project, and that Make Unique leaves the resolved notes unchanged (`make _synth-proofs`) [DAW-CLIPS-EDIT] [DAW-CLIPS-UNIQUE].
+
 ## Dynamics, buses and EQ [DAW-DYNAMICS] [DAW-MIX-BUS] [DAW-MIX-BUS-EQ]
 
 - [x] Compressor and limiter gain laws in `@osprey/synth` over whole buffers, any channel count, linked (`synth::Compressors`, `synth::Limiters`: peak/RMS detector, program-dependent release, 16× true peak, non-finite refused); tests: sine against the curve within 0.01 dB, inter-sample peaks under the ceiling [DAW-DYNAMICS].
