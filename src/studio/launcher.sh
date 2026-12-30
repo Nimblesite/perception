@@ -9,6 +9,8 @@ cat <<LAUNCHER
 #!/usr/bin/env bash
 set -euo pipefail
 export OSPREY_NATIVE_TITLE="$OSPREY_NATIVE_TITLE" OSPREY_NATIVE_WINDOW="$OSPREY_NATIVE_WINDOW" OSPREY_NATIVE_APPEARANCE="$OSPREY_NATIVE_APPEARANCE"
+# [SYNTH-GPU-RULES] Enable GPU synthesis/analysis by default while preserving explicit OSPREY_GPU overrides.
+export OSPREY_GPU="\${OSPREY_GPU:-auto}"
 macos=\$(cd "\$(dirname "\$0")" && pwd)
 resources=\$(cd "\$macos/../Resources" && pwd)
 export PERCEPTION_ADAPTERS="\$resources/models"

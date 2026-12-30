@@ -9,4 +9,6 @@ cd "$(dirname "$0")"
 compiler=$(bash ../../scripts/osprey-compiler.sh)
 repo="$(cd ../.. && pwd)"
 export OSPREY_REAL="$compiler" OSPREY_BIN="$repo/scripts/osprey-once.sh" PATH="${compiler%/*}:$PATH"
+# [SYNTH-GPU-RULES] Enable GPU synthesis/analysis by default while preserving explicit OSPREY_GPU overrides.
+export OSPREY_GPU="${OSPREY_GPU:-auto}"
 exec osprey-native run --host ferroui -- "$@"

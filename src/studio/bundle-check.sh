@@ -33,7 +33,7 @@ moved="$work/Applications/Perception Studio.app"
 mkdir -p "$work/Applications" && ditto "$bundle" "$moved"
 cat > "$moved/Contents/MacOS/ferroui-osprey-native" <<'HOST'
 #!/usr/bin/env bash
-printf '%s\n' "$@" "title=$OSPREY_NATIVE_TITLE" "window=$OSPREY_NATIVE_WINDOW" "appearance=$OSPREY_NATIVE_APPEARANCE" "adapters=$PERCEPTION_ADAPTERS"
+printf '%s\n' "$@" "title=$OSPREY_NATIVE_TITLE" "window=$OSPREY_NATIVE_WINDOW" "appearance=$OSPREY_NATIVE_APPEARANCE" "adapters=$PERCEPTION_ADAPTERS" "gpu=$OSPREY_GPU"
 HOST
 launcher=$(value CFBundleExecutable)
 # One launch of the copy, from /, with a home of its own; a launch that runs a real host is stopped after 30 s and fails.
@@ -75,10 +75,12 @@ done
 missing=$(grep -o '{{assets}}/[^"]*' "$moved/Contents/Resources/signal_flow.machine.json" | sort -u |
     while IFS= read -r asset; do [[ -s "$moved/Contents/Resources/${asset#'{{assets}}/'}" ]] || echo "$asset"; done)
 [[ -z $missing ]] || fail "the bundle lacks the machine's skin images: ${missing//$'\n'/ }"
-# [DAW-HOST-FERROUI] The window is titled Perception Studio, at the design's size, in the dark appearance.
-for setting in "title=Perception Studio" window=1152x756 appearance=dark; do
+# [DAW-HOST-FERROUI] [SYNTH-GPU-RULES] The window is titled Perception Studio, at the design's size, dark, GPU auto.
+for setting in "title=Perception Studio" window=1152x756 appearance=dark gpu=auto; do
     grep -qxF "$setting" "$work/first" || fail "the host was not launched with $setting"
 done
+OSPREY_GPU=host launched > "$work/host-gpu"
+grep -qxF "gpu=host" "$work/host-gpu" || fail "explicit OSPREY_GPU=host was overwritten"
 outside=$(grep '^/' "$work/first" | grep -v -F -e "$moved/" -e "$song" || true)
 [[ -z $outside ]] || fail "the launcher runs files outside its bundle: $outside"
 printf 'kept\n' > "$song"
