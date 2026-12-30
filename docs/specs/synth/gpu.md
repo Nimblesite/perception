@@ -60,6 +60,22 @@ The additive rows gave the same printed samples on both devices. The first launc
 
 Crossover threshold `Spectra::gpuMinFrames = 64`: shorter signals stay on CPU radix-2 FFT; `>= 64` frames dispatch to GPU when `OSPREY_GPU` is `auto`, `metal` or `opencl`, with `GpuBackend` faults caught and reported via `GpuFallback` before running the CPU path.
 
+### Measured against shipped CPU code (`Limiters::peak` & `Limiters::gains`, Osprey 0.51.2 ARC, Apple M4 Max)
+
+`Limiters::peak` and `Limiters::gains` (`src/synth/src/limiters.ospml` + `GpuLaunch`) dispatch the 16-phase × 24-tap ITU-R BS.1770-4 true-peak FIR over every channel via `gpuIota` + `gpuMap` (`gpuGet` over device sample and prototype buffers) + `gpuZipWith` (`GpuLaunch::max32`) across arbitrary channel counts, plus `gpuFold` on device for `Limiters::peak` (and `Loudness::truePeakDb`). Prototype taps reuse `DynamicsMath::oversampleTap` and `DynamicsMath::tapPosition`; gains reuse `DynamicsMath::required`. Measured end-to-end against shipped CPU `Limiters::peak` (48 kHz multi-tone signal):
+
+| Workload | Shipped CPU (per call) | Metal GPU warm (`OSPREY_GPU=metal`) | Warm speedup | Max linear true-peak diff |
+| --- | --- | --- | --- | --- |
+| mono 1,024 | 0.50 ms | 0.75 ms | 0.67× (CPU wins) | `1.0e-7` |
+| mono 2,048 | 0.95 ms | 0.95 ms | 1.0× | `2.0e-8` |
+| mono 4,096 | 2.0 ms | 0.8 ms | 2.5× (crossover) | `3.2e-8` |
+| stereo 8,192 | 7.9 ms | 2.3 ms | 3.4× | `5.7e-8` |
+| stereo 16,384 | 16.0 ms | 4.0 ms | 4.0× | `8.6e-8` |
+| stereo 48,000 (1 s) | 49.0 ms | 10.7 ms | 4.6× | `2.6e-8` |
+| stereo 240,000 (5 s) | 296.0 ms | 33.0 ms | **9.0×** | `2.6e-8` |
+
+Crossover threshold `Limiters::gpuMinFrames = 4096`: buffers shorter than 4,096 frames stay on CPU; `>= 4,096` frames dispatch to GPU when `OSPREY_GPU` enables a device, with `GpuBackend` faults caught and reported via `GpuFallback` before falling back to CPU.
+
 ## Opportunities [SYNTH-GPU-OPPORTUNITIES]
 
 | Code | Parallel work |

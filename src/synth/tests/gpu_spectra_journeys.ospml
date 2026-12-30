@@ -8,6 +8,10 @@ gpuTrigChecks () =
         near (toFloat (synth::GpuLaunch::cosTurn (step, 63, 4, scale64)), cos angle, 0.000001)
         near (toFloat (synth::GpuLaunch::sinTurn (step, 63, 4, scale64)), sin angle, 0.000001))
     near (toFloat (synth::GpuLaunch::power32 (toFloat32 3.0, toFloat32 (-4.0))), 25.0, 0.0001)
+    near (toFloat (synth::GpuLaunch::abs32 (toFloat32 (-3.25))), 3.25, 0.0001)
+    near (toFloat (synth::GpuLaunch::abs32 (toFloat32 2.5)), 2.5, 0.0001)
+    near (toFloat (synth::GpuLaunch::max32 (toFloat32 (-1.0), toFloat32 4.5)), 4.5, 0.0001)
+    near (toFloat (synth::GpuLaunch::max32 (toFloat32 7.0, toFloat32 4.5)), 7.0, 0.0001)
 
 loggedFallbackCheck () =
     handle synth::GpuFallback
@@ -75,7 +79,58 @@ gpuSpectraParityChecks () =
         expect (small.fallback, ""))
     refusedWith (synth::Spectra::bandsDetailed ([0.0], rate, 100, 32, true), spectrumWhy)
 
+compareLimiterPeak channels =
+    succeeds (synth::Limiters::peakDetailed (channels, false), \cpu =>
+        expect (cpu.usedGpu, false)
+        succeeds (synth::Limiters::peakDetailed (channels, true), \gpu =>
+            expect (gpu.usedGpu, true)
+            expect (gpu.fallback, "")
+            near (gpu.peak, cpu.peak, 0.00001)))
+
+compareLimiterGains (channels, ceiling) =
+    succeeds (synth::Limiters::gainsDetailed (channels, rate, ceiling, 2.0, 0.05, false), \cpu =>
+        expect (cpu.usedGpu, false)
+        succeeds (synth::Limiters::gainsDetailed (channels, rate, ceiling, 2.0, 0.05, true), \gpu =>
+            expect (gpu.usedGpu, true)
+            expect (gpu.fallback, "")
+            expect (length gpu.gains, length cpu.gains)
+            forEachList (toList (range (0, length cpu.gains)), \i =>
+                near (listGet gpu.gains i ?: 0.0, listGet cpu.gains i ?: 1.0, 0.00001))
+            forEachList (channels, \side => succeeds (synth::Limiters::applied (side, gpu.gains, ceiling), \out =>
+                forEachList (out, \x => expect (abs x <= ceiling, true))))))
+
+gpuLimiterParityChecks () =
+    n = synth::Limiters::gpuMinFrames
+    bright = mapList (toList (range (0, n)), \i => 0.7 * sineWave (440.0, i) + 0.55 * sineWave (12000.0, i))
+    neg = mapList (toList (range (0, n)), \i => -0.9 * sineWave (18000.0, i))
+    low = mapList (toList (range (0, n)), \i => 0.4 * sineWave (120.0, i))
+    silent = copies (n, 0.0)
+    // Mono, stereo, 3-channel and silent parity at or above gpuMinFrames (4096).
+    compareLimiterPeak [bright]
+    compareLimiterPeak [bright, neg]
+    compareLimiterPeak [bright, neg, low]
+    compareLimiterPeak [silent, silent]
+    // Full lookahead limiter gain curve parity and strict ceiling enforcement.
+    compareLimiterGains ([bright, neg], 0.75)
+    compareLimiterGains ([silent, silent], 0.9)
+    // Loudness::truePeakDb routes through Limiters::peak and agrees within 0.001 dBTP.
+    succeeds (synth::Limiters::peakDetailed ([bright, neg], false), \cpu =>
+        succeeds (synth::Loudness::truePeakDb [bright, neg], \dbtp =>
+            near (dbtp, synth::DynamicsMath::decibels cpu.peak, 0.001)))
+    // Below gpuMinFrames stays on CPU even when useGpu is true.
+    small = mapList (toList (range (0, 512)), \i => sineWave (1000.0, i))
+    succeeds (synth::Limiters::peakDetailed ([small], true), \r =>
+        expect (r.usedGpu, false)
+        expect (r.fallback, ""))
+    succeeds (synth::Limiters::gainsDetailed ([small], rate, 0.8, 2.0, 0.05, true), \r =>
+        expect (r.usedGpu, false)
+        expect (r.fallback, ""))
+    // Invalid inputs refused identically.
+    refusedWith (synth::Limiters::peakDetailed ([[0.0], []], true), "True peak requires at least one channel, every channel the same length.")
+    refusedWith (synth::Limiters::gainsDetailed ([bright], rate, 0.0, 2.0, 0.05, true), "A limiter needs at least one channel, every channel the same length, a rate of 8 to 384 kHz, a ceiling above 0 up to 1, a lookahead of 0.1 to 20 ms and a release of 1 ms to 2 s.")
+
 gpuSpectraJourney () =
     gpuTrigChecks ()
     gpuLauncherChecks ()
     gpuSpectraParityChecks ()
+    gpuLimiterParityChecks ()

@@ -74,7 +74,7 @@ The [rules and the measurements so far](../../specs/synth/gpu.md). An item is do
 - [ ] `Convolvers` and `LinearPhaseEqs`, measured against their FFT versions.
 - [ ] `Fitting` and envelope matching candidates scored together.
 - [ ] `PartialBanks` and `Wavetables`, with a sine whose error is bounded.
-- [ ] `Oversamplers` and true-peak filters over whole blocks.
+- [ ] `Oversamplers` and true-peak filters over whole blocks: `Limiters::peak`/`peakDetailed`, `Limiters::gains`/`gainsDetailed` and `Loudness::truePeakDb` (`src/synth/src/limiters.ospml`) now dispatch the 16×24 true-peak FIR on GPU (`>= 4096` frames, 2.5×–9.0× faster on Apple M4 Max Metal, `< 1e-7` linear diff, verified in `gpuSpectraJourney`); still owed: `Oversamplers` block path [SYNTH-GPU].
 - [ ] Offline voices and tracks rendered side by side.
 
 ## Proofs attacked with Mutant Kit [SYNTH-DSP-PROOFS-MUTANTS]

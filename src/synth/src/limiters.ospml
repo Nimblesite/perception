@@ -1,5 +1,5 @@
-// [SYNTH-DYNAMICS-LIMITER] [DAW-DYNAMICS] Brick-wall lookahead limiter over a whole buffer of any channel count, every
-// channel linked.
+// [SYNTH-DYNAMICS-LIMITER] [DAW-DYNAMICS] [SYNTH-GPU] Brick-wall lookahead limiter over a whole buffer of
+// any channel count, every channel linked, with GPU 16× true-peak FIR dispatch at or above `gpuMinFrames`.
 namespace synth
 
 (** Each frame needs the gain that brings its loudest channel to `ceiling`. The lowest need across the next `lookahead`
@@ -12,8 +12,22 @@ module Limiters
 
     taps = 24
 
+    (** Measured crossover on Apple M4 Max Metal: below 4,096 frames CPU true-peak FIR is faster or equal; at
+        or above 4,096 frames Metal reaches 2.5x–9.0x faster with < 1e-6 linear difference [SYNTH-GPU].
+    # Examples
+    ```osprey
+    print "${Limiters::gpuMinFrames}"
+    ```
+    ```output
+    4096
+    ```
+    *)
+    export gpuMinFrames = 4096
+
     // The oversampling prototype: one row of `taps` coefficients per phase.
     prototype () = mapList (toList (range (0, phases)), \phase => mapList (toList (range (0, taps)), \i => DynamicsMath::oversampleTap (DynamicsMath::tapPosition (toFloat i, toFloat phase, toFloat phases), toFloat taps, toFloat phases)))
+
+    flatPrototype () = foldList (prototype (), [], \(acc, row) => listConcat acc (mapList (row, toFloat32)))
 
     // One phase's value near frame `index`, from the taps centred on it.
     // Outside the buffer is silence: a buffer that stops mid-wave really does overshoot as it falls to zero, so
@@ -26,7 +40,60 @@ module Limiters
     // The loudest true peak across every channel at frame `index`: one gain serves them all, so the image holds.
     loudest (rows, channels, index) = foldList (channels, 0.0, \(peak, side) => around (rows, side, index, peak))
 
-    (** Highest 16× oversampled linear true peak across all aligned channels [DAW-ANALYSIS] [SYNTH-DYNAMICS-LIMITER].
+    channelPeaks (side, rBuf, idxs) =
+        use sBuf <- GpuLaunch::chain (toGpu (mapList (side, toFloat32)))
+        GpuLaunch::chainArith (gpuMap (idxs, \idx =>
+            base = GpuLaunch::abs32 (gpuGet (sBuf, idx) ?: toFloat32 0.0)
+            fold (range (0, 16), base, \(hi, p) =>
+                off = wrapMul p 24
+                s = fold (range (0, 24), toFloat32 0.0, \(acc, i) =>
+                    acc + (gpuGet (rBuf, wrapAdd off i) ?: toFloat32 0.0) * (gpuGet (sBuf, wrapSub (wrapAdd idx 12) i) ?: toFloat32 0.0))
+                GpuLaunch::max32 (hi, GpuLaunch::abs32 s))), \p => Success(value = p))
+
+    mergedPeaks (channels, rBuf, idxs) = match channels
+        [] => Error(message = "empty channels")
+        [first, ...rest] =>
+            use init <- GpuLaunch::chain (channelPeaks (first, rBuf, idxs))
+            foldList (rest, Success(value = init), \(acc, ch) =>
+                GpuLaunch::chain (acc, \cur => GpuLaunch::chain (channelPeaks (ch, rBuf, idxs), \nxt => GpuLaunch::chainArith (gpuZipWith (cur, nxt, GpuLaunch::max32), \m => Success(value = m)))))
+
+    gpuPeaksBuffer (channels, count) =
+        use rBuf <- GpuLaunch::chain (toGpu (flatPrototype ()))
+        use idxs <- GpuLaunch::chainArith (gpuIota count)
+        mergedPeaks (channels, rBuf, idxs)
+
+    gpuPeak (channels, count) =
+        use buf <- GpuLaunch::chain (gpuPeaksBuffer (channels, count))
+        GpuLaunch::chainArith (gpuFold (buf, toFloat32 0.0, GpuLaunch::max32), \pk => Success(value = toFloat pk))
+
+    gpuNeeds (channels, ceiling, count) =
+        use buf <- GpuLaunch::chain (gpuPeaksBuffer (channels, count))
+        use peaks <- GpuLaunch::chain (fromGpu buf)
+        Success(value = mapList (peaks, \pk => DynamicsMath::required (toFloat pk, ceiling)))
+
+    cpuPeak channels =
+        rows = prototype ()
+        foldList (Sequences::indices (Channels::frames channels), 0.0, \(high, i) => DynamicsMath::truePeak (high, loudest (rows, channels, i)))
+
+    (** Highest 16× oversampled linear true peak across all aligned channels alongside whether GPU ran and any
+        fallback message [DAW-ANALYSIS] [SYNTH-DYNAMICS-LIMITER] [SYNTH-GPU].
+    # Examples
+    ```osprey
+    print (try "${Outcomes::carried (Limiters::peakDetailed ([[0.0, 0.5, 0.0]], false), \r => Success(value = r.peak))}" ?: "arithmetic fault")
+    ```
+    ```output
+    Success(0.5)
+    ```
+    *)
+    export peakDetailed (channels, useGpu) = match Channels::aligned channels
+        false => Error(message = InvalidConfiguration(detail = "True peak requires at least one channel, every channel the same length."))
+        true => Channels::finite (channels, \() =>
+            count = Channels::frames channels
+            ran = GpuLaunch::run ("Limiters::peak", useGpu && count >= gpuMinFrames, \() => gpuPeak (channels, count), \() => cpuPeak channels)
+            Success(value = { peak = ran.value, usedGpu = ran.usedGpu, fallback = ran.fallback }))
+
+    (** Highest 16× oversampled linear true peak across all aligned channels; dispatches to GPU when
+        `OSPREY_GPU` enables a device and frame count is at least `gpuMinFrames` [DAW-ANALYSIS] [SYNTH-GPU].
     # Examples
     ```osprey
     print (try "${Limiters::peak [[0.0, 0.5, 0.0]]}" ?: "arithmetic fault")
@@ -35,13 +102,9 @@ module Limiters
     Success(0.5)
     ```
     *)
-    export peak channels = match Channels::aligned channels
-        false => Error(message = InvalidConfiguration(detail = "True peak requires at least one channel, every channel the same length."))
-        true => Channels::finite (channels, \() =>
-            rows = prototype ()
-            Success(value = foldList (Sequences::indices (Channels::frames channels), 0.0, \(high, i) => DynamicsMath::truePeak (high, loudest (rows, channels, i)))))
+    export peak channels = Outcomes::carried (peakDetailed (channels, GpuLaunch::deviceRequested ()), \r => Success(value = r.peak))
 
-    needs (channels, ceiling) =
+    cpuNeeds (channels, ceiling) =
         rows = prototype ()
         mapList (Sequences::indices (Channels::frames channels), \index => DynamicsMath::required (loudest (rows, channels, index), ceiling))
 
@@ -97,9 +160,11 @@ module Limiters
         late = followed (wanted, release, slow)
         mapList (toList (range (0, length fast)), \index => DynamicsMath::programmed (listGet fast index ?: 1.0, listGet late index ?: 1.0))
 
-    shaped (channels, ceiling, block, release, slow) =
-        curve = programmed (needs (channels, ceiling), block, release, slow)
-        averaged (curve, block, Channels::frames channels)
+    shaped (channels, ceiling, block, release, slow, useGpu) =
+        count = Channels::frames channels
+        ran = GpuLaunch::run ("Limiters::gains", useGpu && count >= gpuMinFrames, \() => gpuNeeds (channels, ceiling, count), \() => cpuNeeds (channels, ceiling))
+        curve = programmed (ran.value, block, release, slow)
+        { gains = averaged (curve, block, count), usedGpu = ran.usedGpu, fallback = ran.fallback }
 
     validRateLookahead (rate, milliseconds) = Ranges::audioRate rate && Ranges::within (milliseconds, 0.1, 20.0)
 
@@ -107,8 +172,22 @@ module Limiters
 
     valid (channels, rate, ceiling, milliseconds, release) = Channels::aligned channels && validParams (rate, ceiling, milliseconds, release)
 
+    (** Linked per-frame gains for `channels` alongside whether GPU ran and any fallback message [SYNTH-GPU].
+    # Examples
+    ```osprey
+    print (try "${Outcomes::carried (Limiters::gainsDetailed ([[1.0], [2.0], [0.5]], 48000.0, 1.0, 5.0, 0.1, false), \r => Success(value = r.gains))}" ?: "arithmetic fault")
+    ```
+    ```output
+    Success([0.5])
+    ```
+    *)
+    export gainsDetailed (channels, rate, ceiling, milliseconds, release, useGpu) = match valid (channels, rate, ceiling, milliseconds, release)
+        true => Channels::finite (channels, \() => Outcomes::whole ((DynamicsMath::lookahead (milliseconds, rate)), \block => Success(value = shaped (channels, ceiling, block, DynamicsMath::coefficient (release, rate), DynamicsMath::coefficient (release * 10.0, rate), useGpu))))
+        false => Error(message = InvalidConfiguration(detail = "A limiter needs at least one channel, every channel the same length, a rate of 8 to 384 kHz, a ceiling above 0 up to 1, a lookahead of 0.1 to 20 ms and a release of 1 ms to 2 s."))
+
     (** One linked gain per frame for `channels` (one list of samples per channel, any count) at `rate`: `ceiling`
-        0–1 linear, lookahead 0.1–20 ms, release 1 ms–2 s.
+        0–1 linear, lookahead 0.1–20 ms, release 1 ms–2 s. Dispatches 16× true-peak detection to GPU when
+        `OSPREY_GPU` enables a device and frame count is at least `gpuMinFrames` [SYNTH-GPU].
     # Examples
     ```osprey
     print (try "${Limiters::gains ([[1.0], [2.0], [0.5]], 48000.0, 1.0, 5.0, 0.1)} ${Limiters::gains ([[1.0], []], 48000.0, 1.0, 5.0, 0.1)}" ?: "arithmetic fault")
@@ -117,9 +196,7 @@ module Limiters
     Success([0.5]) Error(InvalidConfiguration { detail: "A limiter needs at least one channel, every channel the same length, a rate of 8 to 384 kHz, a ceiling above 0 up to 1, a lookahead of 0.1 to 20 ms and a release of 1 ms to 2 s." })
     ```
     *)
-    export gains (channels, rate, ceiling, milliseconds, release) = match valid (channels, rate, ceiling, milliseconds, release)
-        true => Channels::finite (channels, \() => Outcomes::whole ((DynamicsMath::lookahead (milliseconds, rate)), \block => Success(value = shaped (channels, ceiling, block, DynamicsMath::coefficient (release, rate), DynamicsMath::coefficient (release * 10.0, rate)))))
-        false => Error(message = InvalidConfiguration(detail = "A limiter needs at least one channel, every channel the same length, a rate of 8 to 384 kHz, a ceiling above 0 up to 1, a lookahead of 0.1 to 20 ms and a release of 1 ms to 2 s."))
+    export gains (channels, rate, ceiling, milliseconds, release) = Outcomes::carried (gainsDetailed (channels, rate, ceiling, milliseconds, release, GpuLaunch::deviceRequested ()), \r => Success(value = r.gains))
 
     (** One side through the gains, clamped to `ceiling`; refused unless there is one gain per sample and the ceiling
         is above 0 up to 1.
