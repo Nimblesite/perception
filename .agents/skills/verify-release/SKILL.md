@@ -14,10 +14,10 @@ V=$(gh release view --json tagName -q .tagName | sed 's/^v//')
 mkdir -p /tmp/perception-$V && cd /tmp/perception-$V
 gh release download v$V --repo Nimblesite/perception --archive tar.gz
 tar -xzf *.tar.gz --strip-components 1
-brew trust --formula nimblesite/tap/osprey && { brew upgrade nimblesite/tap/osprey || brew install nimblesite/tap/osprey; }
+BIN=$(scripts/osprey-compiler.sh) && "$BIN" --version
 ```
 
-The release is the tagged source ([REPO-SPLIT]), built with the released Osprey compiler that `scripts/osprey-version` pins. **Prove what you're testing:** `$(brew --prefix)/bin/osprey --version` must match `scripts/osprey-version` in the extracted tree. Every `make` run happens in `/tmp/perception-$V`, never in this checkout. On a mismatch, 🛑 stop and report.
+The release is the tagged source ([REPO-SPLIT]), built with the released Osprey compiler that `scripts/osprey-version` pins. **Prove what you're testing:** `scripts/osprey-compiler.sh`, run in the extracted tree, is what CI and `make` build with: it checks the download's SHA-256 and the binary's version against the pin, and fails on a mismatch. Paste its version line. If it fails, 🛑 stop and report. The Osprey that Homebrew or the VS Code extension installed is not part of the release: ❌ test with it or compare it to the pin. Every `make` run happens in `/tmp/perception-$V`, never in this checkout.
 
 ## 2. Collect candidates
 
