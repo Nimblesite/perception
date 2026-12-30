@@ -10,5 +10,6 @@ cd "$(dirname "$0")"
 kit_tag=""
 [ "$(osprey-native --version | awk '{print $2}')" = "0.14.1" ] && kit_tag="v0.46.3"
 compiler=$(OSPREY_TAG="$kit_tag" bash ../../scripts/osprey-compiler.sh)
-export OSPREY_REAL="$compiler" OSPREY_BIN="$(cd ../.. && pwd)/scripts/osprey-once.sh" PATH="${compiler%/*}:$PATH"
+repo="$(cd ../.. && pwd)"
+export OSPREY_REAL="$compiler" OSPREY_BIN="$repo/scripts/osprey-once.sh" PATH="${compiler%/*}:$PATH"
 exec osprey-native run --host ferroui -- "$@"
