@@ -4,10 +4,19 @@ namespace synth
 import ui::Runtime
 import ui::Scenes
 
-(** The lane below the notes switches between velocity, track level and the instrument's knobs.
-    A horizontal drag sets the section. Inside it, a press adds a point or moves one vertically. *)
+(** The lane below the notes shows velocity, or the envelope of the track's level or one of its instrument's knobs.
+    A drag over empty lane draws an envelope. A press on a point takes hold of it and moves it both ways; a press
+    elsewhere on an envelope adds a point there and holds that. One release is one project edit. *)
 module SectionLane
     velocity = -2
+
+    // Two points of one envelope are never closer than this many beats.
+    closest = 0.01
+
+    // How near a press must be to a point to take hold of it, and how tall a row of the target list is.
+    reach = 8.0
+
+    rowHeight = 22.0
 
     targets voice =
         base = [{ slot = velocity, label = "Velocity" }, { slot = -1, label = "Level" }]
@@ -19,111 +28,343 @@ module SectionLane
         Success t => t.label
         Error _ => "Velocity"
 
-    cycle (editor, voice) =
-        all = targets voice
-        index = ui::Lists::position (all, \t => t.slot == editor.sectionSlot)
-        match listGet all ((satAdd index 1) % (length all))
-            Error _ => Runtime::step editor
-            Success next => Runtime::step (editor(sectionSlot = next.slot, sectionDrag = [], message = "Piano roll · ${next.label}"))
+    free editor = editor(sectionHold = SectionFree)
+
+    unpicked editor = editor(sectionHold = SectionFree, sectionCurve = -1, sectionAt = -1)
 
     visible (editor, curve) = curve.slot == editor.sectionSlot
 
-    point (editor, m, x, y) =
-        span = 2.0 * DawSession::measure editor.song
-        distance = TimelineGeometry::fader (x, 76.0, m.rollSpan, 0.0, span)
-        grid = DawSession::unit editor.song / 8.0
-        beat = TimelineView::rollStart editor + floor (floatDiv (distance, grid) + 0.5) * grid
-        daw::SectionPoint(beat = beat, amount = TimelineGeometry::stemVelocityAt (y, m.velBase))
+    pageStart editor = TimelineView::rollStart editor
 
-    inserted (curve, point: daw::SectionPoint) =
-        before = filterList (curve.points, \p => p.beat < point.beat)
-        after = filterList (curve.points, \p => p.beat > point.beat)
-        curve(points = listConcat (listAppend before point) after)
+    pageEnd editor = TimelineView::rollStart editor + 2.0 * DawSession::measure editor.song
 
-    drawn (editor, voice, anchor: daw::SectionPoint, finish: daw::SectionPoint) =
-        holding = \c => visible (editor, c) && daw::Sections::containsBeat (c, anchor.beat)
-        match ui::Lists::find (voice.envelopes, holding)
-            Success hit => mapList (voice.envelopes, \c => ui::Pick::either (structuralEquals (c, hit), inserted (c, anchor(amount = finish.amount)), c))
-            Error _ => match anchor.beat == finish.beat
-                true => voice.envelopes
+    firstOf (points: List<daw::SectionPoint>) = (listGet points 0 ?: daw::SectionPoint(beat = 0.0, amount = 0.0)).beat
+
+    lastOf (points: List<daw::SectionPoint>) = (listGet points (satSub (length points) 1) ?: daw::SectionPoint(beat = 0.0, amount = 0.0)).beat
+
+    // ---- where the pointer is ----
+
+    grid editor = DawSession::unit editor.song / 8.0
+
+    hundredth value = floor (value * 100.0 + 0.5) / 100.0
+
+    // Beats land on the thirty-second grid, or on hundredths of a beat while Shift is held.
+    snapped (editor, beat) = match editor.fineHeld
+        true => hundredth beat
+        false => floor (floatDiv (beat, grid editor) + 0.5) * grid editor
+
+    beatsAcross (editor, m, width) = floatDiv (width, m.rollSpan) * 2.0 * DawSession::measure editor.song
+
+    beatUnder (editor, m, x) = pageStart editor + beatsAcross (editor, m, FitMath::clip (x - 76.0, 0.0, m.rollSpan))
+
+    amountUnder (m, y) = hundredth (FitMath::clip (floatDiv (m.velBase - y, m.velSpan), 0.0, 1.0))
+
+    pointUnder (editor, m, x, y) = daw::SectionPoint(beat = snapped (editor, beatUnder (editor, m, x)), amount = amountUnder (m, y))
+
+    position (editor, m, p: daw::SectionPoint) = { x = TimelineView::beatX (editor, m, p.beat), y = m.velBase - p.amount * m.velSpan }
+
+    // ---- which point or envelope that is ----
+
+    // Every point of the lane's envelopes on this page: its envelope, its place there and where it is drawn.
+    handlesOf (editor, m, voice) = ui::Lists::flatten (synth::Sequences::mapIndexed (voice.envelopes, \(curve, c) => dotsOn (editor, m, curve, c)))
+
+    dotsOn (editor, m, curve, c: daw::SectionEnvelope) = match visible (editor, c)
+        false => []
+        true => filterList (synth::Sequences::mapIndexed (c.points, \(at, p) => { curve = curve, at = at, point = p, spot = position (editor, m, p) }), \h => h.point.beat >= pageStart editor && h.point.beat <= pageEnd editor)
+
+    apart (dot, x, y) = (dot.spot.x - x) * (dot.spot.x - x) + (dot.spot.y - y) * (dot.spot.y - y)
+
+    // The nearest point in the column under `x`, at any height.
+    handleAt (editor, m, voice, x, y) = match filterList (handlesOf (editor, m, voice), \h => abs (h.spot.x - x) <= reach)
+        [] => Error(message = "No point here.")
+        [head, ...rest] => Success(value = foldList (rest, head, \(best, h) => ui::Pick::either (apart (h, x, y) < apart (best, x, y), h, best)))
+
+    // The envelope strictly around `beat`.
+    around (editor, voice, beat) = ui::Lists::position (voice.envelopes, \c => visible (editor, c) && firstOf c.points < beat && beat < lastOf c.points)
+
+    // ---- the room an edit has ----
+
+    // The same lane's other envelopes bound an edit near `beat`: it may touch them but not cross.
+    floorAt (editor, voice, skip, beat) = foldList (others (editor, voice, skip), 0.0, \(low, c) => ui::Pick::either (lastOf c.points <= beat, max low (lastOf c.points), low))
+
+    ceilingAt (editor, voice, skip, beat) = foldList (others (editor, voice, skip), 1000000000.0, \(high, c) => ui::Pick::either (firstOf c.points >= beat, min high (firstOf c.points), high))
+
+    others (editor, voice, skip) = filterList (synth::Sequences::mapIndexed (voice.envelopes, \(i, c: daw::SectionEnvelope) => { slot = ui::Pick::either (i == skip, velocity, c.slot), points = c.points }), \c => c.slot == editor.sectionSlot)
+
+    // A point stays between its neighbours; the first and last stay clear of the envelopes beside theirs.
+    bounded (editor, voice, curve, points: List<daw::SectionPoint>, at, beat) =
+        low = match listGet points (satSub at 1)
+            Success p => p.beat + closest
+            Error _ => floorAt (editor, voice, curve, lastOf points)
+        high = match listGet points (satAdd at 1)
+            Success p => p.beat - closest
+            Error _ => ceilingAt (editor, voice, curve, firstOf points)
+        FitMath::clip (beat, low, high)
+
+    placed (points, at, point: daw::SectionPoint) = synth::Sequences::mapIndexed (points, \(i, p: daw::SectionPoint) => ui::Pick::either (i == at, point, p))
+
+    // ---- taking hold and moving ----
+
+    held (editor, curve, at, origin, points, x, y) = Runtime::step (editor(sectionCurve = curve, sectionAt = at, sectionHold = SectionMoving(grip = SectionGrip(curve = curve, at = at, origin = origin, points = points, pressX = x, pressY = y))))
+
+    // A press on a point holds it as it is; above or below it, the point comes to the pointer first.
+    gripped (editor, m, voice, dot, x, y) =
+        points = pointsOf (voice, dot.curve)
+        near = abs (dot.spot.y - y) <= reach + 2.0
+        origin = ui::Pick::either (near, dot.point, daw::SectionPoint(beat = dot.point.beat, amount = amountUnder (m, y)))
+        held (editor, dot.curve, dot.at, origin, placed (points, dot.at, origin), x, y)
+
+    pointsOf (voice, curve) = match listGet voice.envelopes curve
+        Success c => c.points
+        Error _ => []
+
+    // A press on an envelope away from its points adds one there and holds it.
+    inserted (editor, m, voice, curve, x, y) =
+        points = pointsOf (voice, curve)
+        fresh = pointUnder (editor, m, x, y)
+        // On the grid line of a point already there, the new one goes exactly under the pointer.
+        beat = ui::Pick::either (ui::Lists::any (points, \p => abs (p.beat - fresh.beat) < closest), hundredth (beatUnder (editor, m, x)), fresh.beat)
+        before = filterList (points, \p => p.beat < beat)
+        point = daw::SectionPoint(beat = beat, amount = fresh.amount)
+        held (editor, curve, length before, point, listConcat (listAppend before point) (filterList (points, \p => p.beat > beat)), x, y)
+
+    begun (editor, m, voice, x, y) = match handleAt (editor, m, voice, x, y)
+        Success dot => gripped (editor, m, voice, dot, x, y)
+        Error _ =>
+            curve = around (editor, voice, beatUnder (editor, m, x))
+            match curve >= 0
+                true => inserted (editor, m, voice, curve, x, y)
                 false =>
-                    points = ui::Pick::either (anchor.beat < finish.beat, [anchor, finish], [finish, anchor])
-                    listAppend voice.envelopes (daw::SectionEnvelope(slot = editor.sectionSlot, points = points))
+                    start = pointUnder (editor, m, x, y)
+                    pointer = beatUnder (editor, m, x)
+                    anchor = start(beat = FitMath::clip (start.beat, floorAt (editor, voice, -1, pointer), ceilingAt (editor, voice, -1, pointer)))
+                    clear = unpicked editor
+                    Runtime::step (clear(sectionHold = SectionDrawing(anchor = anchor, finish = anchor)))
 
-    saved (editor, voice, curves) =
-        free = editor(sectionDrag = [])
-        match structuralEquals (voice.envelopes, curves)
-            true => Runtime::step free
-            false => DawSession::savedTrack (free, editor.track, Outcomes::carried (daw::Sections::checked curves, \valid =>
-                daw::Projects::replaced (editor.song, editor.track, voice(envelopes = valid))))
+    // Within two units of the press the point keeps that coordinate, so a straight drag stays straight.
+    moved (editor, m, voice, grip: SectionGrip, x, y) =
+        dx = x - grip.pressX
+        dy = y - grip.pressY
+        beat = ui::Pick::either (abs dx < 2.0, grip.origin.beat, bounded (editor, voice, grip.curve, grip.points, grip.at, snapped (editor, grip.origin.beat + beatsAcross (editor, m, dx))))
+        amount = ui::Pick::either (abs dy < 2.0, grip.origin.amount, hundredth (FitMath::clip (grip.origin.amount - floatDiv (dy, m.velSpan), 0.0, 1.0)))
+        grip(points = placed (grip.points, grip.at, daw::SectionPoint(beat = beat, amount = amount)))
 
-    onPage (editor, curve) =
-        start = TimelineView::rollStart editor
-        stop = start + 2.0 * DawSession::measure editor.song
-        visible (editor, curve) && (daw::Sections::containsBeat (curve, start) || ui::Lists::any (curve.points, \p => p.beat >= start && p.beat < stop))
+    stretched (editor, m, voice, anchor: daw::SectionPoint, x, y) =
+        finish = pointUnder (editor, m, x, y)
+        finish(beat = FitMath::clip (finish.beat, floorAt (editor, voice, -1, anchor.beat), ceilingAt (editor, voice, -1, anchor.beat)))
 
-    pressed (editor, voice, m, x, y, down) = match editor.sectionDrag
-        [anchor, ..._] =>
-            finish = point (editor, m, x, y)
-            match down
-                true => Runtime::step (editor(sectionDrag = [anchor, finish]))
-                false => saved (editor, voice, drawn (editor, voice, anchor, finish))
-        [] => match down
+    // ---- what an edit leaves on the track ----
+
+    drawn (editor, voice, anchor: daw::SectionPoint, finish: daw::SectionPoint) = match abs (anchor.beat - finish.beat) < closest
+        true => voice.envelopes
+        false => listAppend voice.envelopes (daw::SectionEnvelope(slot = editor.sectionSlot, points = ui::Pick::either (anchor.beat < finish.beat, [anchor, finish], [finish, anchor])))
+
+    replaced (voice, curve, points) = synth::Sequences::mapIndexed (voice.envelopes, \(i, c: daw::SectionEnvelope) => ui::Pick::either (i == curve, c(points = points), c))
+
+    // The track's envelopes as the pointer would leave them now.
+    previewed (editor, voice) = match editor.sectionHold
+        SectionDrawing anchor finish => drawn (editor, voice, anchor, finish)
+        SectionMoving grip => replaced (voice, grip.curve, grip.points)
+        _ => voice.envelopes
+
+    saved (editor, voice, curves) = match structuralEquals (voice.envelopes, curves)
+        true => Runtime::step (free editor)
+        false => DawSession::savedTrack (free editor, editor.track, Outcomes::carried (daw::Sections::checked curves, \valid =>
+            daw::Projects::replaced (editor.song, editor.track, voice(envelopes = valid))))
+
+    // An envelope needs two points, so taking one of its last two takes the envelope.
+    removed (editor, voice) =
+        kept = without (pointsOf (voice, editor.sectionCurve), editor.sectionAt)
+        curves = replaced (voice, editor.sectionCurve, ui::Pick::either (length kept < 2, [], kept))
+        saved (unpicked editor, voice, filterList (curves, \c => length c.points > 0))
+
+    // Typed, because the app host's compiler cannot build a generic curried listConcat.
+    without (items: List<daw::SectionPoint>, at) = ui::Pick::either (at < 0, items, listConcat (ui::Lists::slice (items, 0, at)) (ui::Lists::slice (items, satAdd at 1, length items)))
+
+    nudged (editor, voice, beats, amount) =
+        points = pointsOf (voice, editor.sectionCurve)
+        match listGet points editor.sectionAt
+            Error _ => Runtime::step editor
+            Success p =>
+                beat = ui::Pick::either (beats == 0.0, p.beat, bounded (editor, voice, editor.sectionCurve, points, editor.sectionAt, p.beat + beats * grid editor))
+                next = daw::SectionPoint(beat = beat, amount = hundredth (FitMath::clip (p.amount + amount, 0.0, 1.0)))
+                saved (editor, voice, replaced (voice, editor.sectionCurve, placed (points, editor.sectionAt, next)))
+
+    // ---- the keyboard ----
+
+    // The selected point, while it is still one of the lane's own.
+    selected (editor, voice) = match ui::Lists::flatten (synth::Sequences::mapIndexed (voice.envelopes, \(curve, c) => pickedOn (editor, curve, c)))
+        [p, ..._] => Success(value = p)
+        [] => Error(message = "No point is selected.")
+
+    pickedOn (editor, curve, c: daw::SectionEnvelope) = match curve == editor.sectionCurve && visible (editor, c)
+        true => ui::Lists::flatten (synth::Sequences::mapIndexed (c.points, \(at, p) => ui::Pick::either (at == editor.sectionAt, [p], [])))
+        false => []
+
+    pointed editor = match listGet editor.song.tracks editor.track
+        Error _ => false
+        Success voice => match selected (editor, voice)
+            Success _ => true
+            Error _ => false
+
+    (** Escape belongs to the lane while it holds something; the arrows and Delete while a point is selected. *)
+    export takes (editor, key) = match (editor.page == TimelinePage && (editor.sectionSlot != velocity || editor.sectionHold != SectionFree))
+        false => false
+        true => match key == "escape"
+            true => editor.sectionHold != SectionFree || editor.sectionAt >= 0
+            false => ui::Lists::any (["left", "right", "up", "down", "delete", "backspace"], \k => k == key) && editor.sectionHold == SectionFree && pointed editor
+
+    (** Arrows move the selected point a grid line or one percent, Delete removes it, and Escape drops what is held. *)
+    export keyed (editor, key, down) = match listGet editor.song.tracks editor.track
+        Error _ => Runtime::step (unpicked editor)
+        Success voice => match down
             false => Runtime::step editor
-            true => match y < m.velGridTop - 6.0
-                true => match x < 180.0
-                    true => cycle (editor, voice)
-                    false => saved (editor, voice, filterList (voice.envelopes, \c => !onPage (editor, c)))
-                false => Runtime::step (editor(sectionDrag = [point (editor, m, x, y)]))
+            true => match key
+                "left" => nudged (editor, voice, -1.0, 0.0)
+                "right" => nudged (editor, voice, 1.0, 0.0)
+                "up" => nudged (editor, voice, 0.0, 0.01)
+                "down" => nudged (editor, voice, 0.0, -0.01)
+                "escape" => Runtime::step (unpicked editor)
+                _ => removed (editor, voice)
+
+    // ---- the target list ----
+
+    // It opens upwards from its button, in as many columns as its rows need.
+    rowsUp m = max 1 (floatToInt (floor (floatDiv (m.velLabelY - 230.0, rowHeight))) ?: 1)
+
+    targetBoxes (m, voice) = synth::Sequences::mapIndexed (targets voice, \(i, t) =>
+        rows = rowsUp m
+        { slot = t.slot, label = t.label, left = 8.0 + 166.0 * toFloat (intDiv i rows), top = m.velLabelY - 8.0 - rowHeight * toFloat (satAdd (i % rows) 1), used = ui::Lists::any (voice.envelopes, \c => c.slot == t.slot) })
+
+    aimed (editor, slot, label) =
+        clear = unpicked editor
+        Runtime::step (clear(sectionSlot = slot, message = "Piano roll · ${label}"))
+
+    chosen (editor, m, voice, x, y) = match ui::Lists::find (targetBoxes (m, voice), \b => x >= b.left && x < b.left + 166.0 && y >= b.top && y < b.top + rowHeight)
+        Success b => aimed (editor, b.slot, b.label)
+        Error _ => Runtime::step (free editor)
+
+    // ---- the pointer ----
+
+    onPage (editor, curve) = visible (editor, curve) && firstOf curve.points < pageEnd editor && lastOf curve.points >= pageStart editor
+
+    pressed (editor, voice, m, x, y) = match y < m.velGridTop - 6.0
+        false => begun (editor, m, voice, x, y)
+        true => match x < 180.0
+            true => Runtime::step (editor(sectionHold = SectionChoosing))
+            false => saved (unpicked editor, voice, filterList (voice.envelopes, \c => !onPage (editor, c)))
+
+    dragged (editor, m, voice, x, y) = match editor.sectionHold
+        SectionDrawing anchor _ => editor(sectionHold = SectionDrawing(anchor = anchor, finish = stretched (editor, m, voice, anchor, x, y)))
+        SectionMoving grip => editor(sectionHold = SectionMoving(grip = moved (editor, m, voice, grip, x, y)))
+        _ => editor
+
+    steered (editor, voice, m, x, y, down) =
+        next = dragged (editor, m, voice, x, y)
+        match down
+            true => Runtime::step next
+            false => saved (next, voice, previewed (next, voice))
 
     (** Hold a drag across other controls. Leave ordinary piano-roll input alone. *)
     export handles (editor, x, y) =
         m = SongLayout::timeline editor
         header = y >= m.velLabelY - 7.0 && y < m.velGridTop - 6.0
         active = editor.sectionSlot != velocity
-        grid = active && x >= 72.0 && x <= m.rollRight + 4.0 && y >= m.velGridTop - 6.0 && y <= m.velBase + 6.0
-        length editor.sectionDrag > 0 || editor.outputEdit == OutputClosed && editor.armedNote == -1 && !DawSession::holding editor && (grid || header && (x < 180.0 || active && x > m.rollRight - 88.0 && x <= m.rollRight))
+        lane = active && x >= 72.0 && x <= m.rollRight + 4.0 && y >= m.velGridTop - 6.0 && y <= m.velBase + 6.0
+        editor.sectionHold != SectionFree || editor.outputEdit == OutputClosed && editor.armedNote == -1 && !DawSession::holding editor && (lane || header && (x < 180.0 || active && x > m.rollRight - 88.0 && x <= m.rollRight))
 
-    (** A single commit at release, including when the drag finishes beyond the grid. *)
+    (** A single commit at release, including when the drag finishes beyond the lane. *)
     export pointer (editor, x, y, down) = match listGet editor.song.tracks editor.track
-        Error _ => Runtime::step (editor(sectionDrag = []))
-        Success voice => pressed (editor, voice, SongLayout::timeline editor, x, y, down)
+        Error _ => Runtime::step (unpicked editor)
+        Success voice =>
+            m = SongLayout::timeline editor
+            match editor.sectionHold
+                SectionFree => match down
+                    true => pressed (editor, voice, m, x, y)
+                    false => Runtime::step editor
+                SectionChoosing => match down
+                    true => chosen (editor, m, voice, x, y)
+                    false => Runtime::step editor
+                _ => steered (editor, voice, m, x, y, down)
 
-    position (editor, m, p: daw::SectionPoint) = { x = TimelineView::beatX (editor, m, p.beat), y = m.velBase - p.amount * 43.0 }
+    // ---- drawing ----
 
-    path (editor, m, curve) =
-        start = TimelineView::rollStart editor
-        stop = start + 2.0 * DawSession::measure editor.song
+    // The envelope's points on this page, cut at the page's edges.
+    traced (editor, m, curve) =
+        start = pageStart editor
+        stop = pageEnd editor
         boundary = \b => daw::SectionPoint(beat = b, amount = daw::Sections::value (curve, b))
         within = filterList (curve.points, \p => p.beat >= start && p.beat <= stop)
-        left = ui::Pick::either (daw::Sections::containsBeat (curve, start), [boundary start], [])
-        right = ui::Pick::either (daw::Sections::containsBeat (curve, stop), [boundary stop], [])
-        coords = mapList (ui::Lists::flatten [left, within, right], \p => position (editor, m, p))
-        line = ui::Polygon(corners = foldList (coords, [], \(acc, p) => listConcat acc [p.x, p.y]), closed = false)
-        stroke = Scenes::path ([line], ui::Line(width = 2.0, dashes = [], bevel = false), ui::Solid(tint = Scenes::hex (16745538, 1.0)), 8)
-        listPrepend (mapList (coords, \p => Scenes::disc (p.x, p.y, 3.6, TimelineView::accent (), 9))) stroke
+        left = ui::Pick::either (firstOf curve.points < start, [boundary start], [])
+        right = ui::Pick::either (lastOf curve.points > stop, [boundary stop], [])
+        mapList (ui::Lists::flatten [left, within, right], \p => position (editor, m, p))
 
-    (** The active lane's label and the same snapped geometry used for pointer edits. *)
+    cornersOf coords = foldList (coords, [], \(all, p) => listConcat all [p.x, p.y])
+
+    stroked (coords, width, tint, depth) = Scenes::path ([ui::Polygon(corners = cornersOf coords, closed = false)], ui::Line(width = width, dashes = [], bevel = false), ui::Solid(tint = tint), depth)
+
+    // The lane's own envelope: its line over a light fill.
+    curved (editor, m, curve) =
+        coords = traced (editor, m, curve)
+        left = (listGet coords 0 ?: { x = 76.0, y = m.velBase }).x
+        right = (listGet coords (satSub (length coords) 1) ?: { x = 76.0, y = m.velBase }).x
+        filled = Scenes::path ([ui::Polygon(corners = listConcat (cornersOf coords) [right, m.velBase, left, m.velBase], closed = true)], ui::Fill, ui::Solid(tint = Scenes::hex (16745538, 0.14)), 7)
+        [filled, stroked (coords, 2.0, Scenes::hex (16745538, 1.0), 8)]
+
+    // The track's other envelopes stay in sight behind this one.
+    ghosts (editor, m, voice) = mapList (filterList (voice.envelopes, \c => !visible (editor, c) && firstOf c.points < pageEnd editor && lastOf c.points > pageStart editor), \c => stroked (traced (editor, m, c), 1.0, Scenes::hex (10526912, 0.4), 6))
+
+    dots (editor, m, shown) = ui::Lists::flatten (mapList (handlesOf (editor, m, shown), \h => dotted (editor, h)))
+
+    dotted (editor, h) = match h.curve == editor.sectionCurve && h.at == editor.sectionAt
+        true => [Scenes::disc (h.spot.x, h.spot.y, 6.5, TimelineView::ink (), 9), Scenes::disc (h.spot.x, h.spot.y, 4.2, TimelineView::accent (), 10)]
+        false => [Scenes::disc (h.spot.x, h.spot.y, 3.8, TimelineView::accent (), 9)]
+
+    told (editor, p: daw::SectionPoint) =
+        size = DawSession::measure editor.song
+        bar = floor (floatDiv (p.beat, size))
+        "Bar ${satAdd (floatToInt bar ?: 0) 1} · beat ${hundredth (floatDiv (p.beat - bar * size, DawSession::unit editor.song) + 1.0)} · ${TimelineView::percent p.amount}"
+
+    // The held or selected point's place and value, or how to start.
+    hint (editor, shown) = match editor.sectionHold
+        SectionDrawing _ finish => told (editor, finish)
+        _ => match selected (editor, shown)
+            Success p => "${told (editor, p)}    Arrows nudge · Delete removes · Shift drags off the grid"
+            Error _ => "Drag to draw · Click the line to add a point · Drag a point to move it"
+
+    row (editor, box) =
+        chosenRow = box.slot == editor.sectionSlot
+        back = TimelineView::box (box.left, box.top, 166.0, rowHeight, ui::Pick::either (chosenRow, Scenes::rgb (86, 62, 96), Scenes::rgb (46, 39, 72)), 20)
+        words = TimelineView::label (box.label, box.left + 20.0, box.top + 5.0, 12.0, TimelineView::ink (), 0, 21)
+        ui::Pick::either (box.used, [back, words, Scenes::disc (box.left + 10.0, box.top + 11.0, 3.0, TimelineView::accent (), 21)], [back, words])
+
+    list (editor, m, voice) = match editor.sectionHold
+        SectionChoosing => ui::Lists::flatten (mapList (targetBoxes (m, voice), \b => row (editor, b)))
+        _ => []
+
+    (** The lane's target button and, on an envelope, the same snapped geometry the pointer edits. *)
     export shapes (editor, m, voice) =
-        box = TimelineView::box (8.0, m.velLabelY - 4.0, 166.0, 23.0, Scenes::rgb (46, 39, 72), 6)
-        label = TimelineView::label ("${name (editor, voice)}  ›", 17.0, m.velLabelY, 12.0, TimelineView::ink (), 0, 7)
+        button = [TimelineView::box (8.0, m.velLabelY - 4.0, 166.0, 23.0, Scenes::rgb (46, 39, 72), 6), TimelineView::label ("${name (editor, voice)}  ▾", 17.0, m.velLabelY, 12.0, TimelineView::ink (), 0, 7)]
         match editor.sectionSlot == velocity
-            true => [box, label]
+            true => listConcat button (list (editor, m, voice))
             false =>
-                curves = match editor.sectionDrag
-                    [a, b] => drawn (editor, voice, a, b)
-                    _ => voice.envelopes
-                lines = filterList (curves, \c => onPage (editor, c))
-                hint = TimelineView::label ("Drag a range · Click to add a point", 187.0, m.velLabelY, 11.0, TimelineView::dim (), 0, 7)
-                clear = TimelineView::label ("Clear visible", m.rollRight, m.velLabelY, 11.0, TimelineView::accent (), 2, 7)
-                listConcat [box, label, hint, clear] (ui::Lists::flatten (mapList (lines, \c => path (editor, m, c))))
+                shown = voice(envelopes = previewed (editor, voice))
+                words = [TimelineView::label (hint (editor, shown), 187.0, m.velLabelY, 11.0, TimelineView::dim (), 0, 7), TimelineView::label ("Clear visible", m.rollRight, m.velLabelY, 11.0, TimelineView::accent (), 2, 7)]
+                lines = ui::Lists::flatten (mapList (filterList (shown.envelopes, \c => onPage (editor, c)), \c => curved (editor, m, c)))
+                ui::Lists::flatten [button, words, ghosts (editor, m, voice), lines, dots (editor, m, shown), list (editor, m, voice)]
 
-    (** Expose the target chooser and visible-region removal to the host. *)
+    // Each point by name, so a screen reader can find it and press it.
+    pointAreas (editor, m, voice) = mapList (handlesOf (editor, m, voice), \h => TimelineView::area ("Envelope point · ${told (editor, h.point)}", h.spot.x - reach, h.spot.y - reach, 2.0 * reach, 2.0 * reach, h.curve == editor.sectionCurve && h.at == editor.sectionAt))
+
+    (** The target button, its list while open, every point and the removal of what is in view. *)
     export areas editor = match listGet editor.song.tracks editor.track
         Error _ => []
         Success voice =>
             m = SongLayout::timeline editor
-            button = TimelineView::area ("Cycle envelope · ${name (editor, voice)}", 8.0, m.velLabelY - 4.0, 166.0, 23.0, false)
+            button = TimelineView::area ("Choose envelope · ${name (editor, voice)}", 8.0, m.velLabelY - 4.0, 166.0, 23.0, false)
+            rows = match editor.sectionHold
+                SectionChoosing => mapList (targetBoxes (m, voice), \b => TimelineView::area ("Envelope · ${b.label}", b.left, b.top, 166.0, rowHeight, b.slot == editor.sectionSlot))
+                _ => []
             match editor.sectionSlot == velocity
-                true => [button]
-                false => [button, TimelineView::area ("Clear visible envelopes", m.rollRight - 88.0, m.velLabelY - 4.0, 88.0, 23.0, false)]
+                true => listPrepend rows button
+                false => ui::Lists::flatten [rows, [button, TimelineView::area ("Clear visible envelopes", m.rollRight - 88.0, m.velLabelY - 4.0, 88.0, 23.0, false), TimelineView::area ("Envelope lane", 76.0, m.velBase - m.velSpan, m.rollSpan, m.velSpan, false)], pointAreas (editor, m, voice)]

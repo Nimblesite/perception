@@ -37,39 +37,147 @@ midwayJourney () =
         liveFrom (song, from))
     trackAt (daw::Projects::excerpt (song, 8.0, 4.0), 0, \done => expect (length done.envelopes, 0))
 
-envelopeJourney () =
-    _folder = makeDir (outputFolder ())
-    path = daw::SongFiles::named "${outputFolder ()}/section"
-    songSaved path
-    lane = studioTap (editorLaunched ["--song", path], "Cycle envelope · Velocity")
-    editor = Drive::holding lane
-    expect (editor.sectionSlot, -1)
-    m = synth::SongLayout::timeline editor
-    down = Drive::pointer (lane, 76.0, m.velBase, true)
-    middle = Drive::pointer (down, 76.0 + m.rollSpan / 2.0, m.velBase - 21.5, true)
-    expect ((Drive::holding middle).song, editor.song)
-    up = Drive::pointer (middle, m.rollRight, m.velBase - 43.0, false)
-    saved = Drive::holding up
-    trackAt (saved.song, 0, \voice =>
-        expect (length voice.envelopes, 1)
-        expect (voice.notes, (scored (bellTrack ())).notes))
-    reopenedSection (path, saved, up, m)
+// The lane's place on screen, and the points and slots of the first track's envelopes.
+laneOf driven = synth::SongLayout::timeline (Drive::holding driven)
 
-reopenedSection (path, saved, up, m) =
+laneX (driven, beat) = 76.0 + (laneOf driven).rollSpan * beat / 8.0
+
+laneY (driven, amount) = (laneOf driven).velBase - amount * (laneOf driven).velSpan
+
+envelopesOf driven = match listGet (Drive::holding driven).song.tracks 0
+    Success voice => voice.envelopes
+    Error _ => []
+
+pointsIn (driven, curve) = match listGet (envelopesOf driven) curve
+    Success c => mapList (c.points, \p => [p.beat, p.amount])
+    Error _ => []
+
+// Press at one beat and amount, pass through another place, and let go at the last.
+swept (driven, from, to) =
+    pressed = Drive::pointer (driven, laneX (driven, from.beat), laneY (driven, from.amount), true)
+    Drive::pointer (Drive::pointer (pressed, laneX (driven, to.beat), laneY (driven, to.amount), true), laneX (driven, to.beat), laneY (driven, to.amount), false)
+
+at (beat, amount) = { beat = beat, amount = amount }
+
+aimedOn (driven, was, label) = studioTap (studioTap (driven, "Choose envelope · ${was}"), "Envelope · ${label}")
+
+// A song saved and opened with its first track's lane on `label`.
+laneOpened (name, song, label) =
+    _folder = makeDir (outputFolder ())
+    path = daw::SongFiles::named "${outputFolder ()}/${name}"
+    succeeds (daw::Projects::saved (song, path), \_ => expect (true, true))
+    { path = path, lane = aimedOn (editorLaunched ["--song", path], "Velocity", label) }
+
+// Drawing, saving, seeking into and clearing one envelope.
+envelopeJourney () =
+    opened = laneOpened ("section", song (), "Level")
+    before = Drive::holding opened.lane
+    expect (before.sectionSlot, -1)
+    pressed = Drive::pointer (opened.lane, laneX (opened.lane, 0.0), laneY (opened.lane, 0.0), true)
+    middle = Drive::pointer (pressed, laneX (pressed, 4.0), laneY (pressed, 0.5), true)
+    expect ((Drive::holding middle).song, before.song)
+    up = Drive::pointer (middle, laneX (middle, 8.0), laneY (middle, 1.0), false)
+    expect (pointsIn (up, 0), [[0.0, 0.0], [8.0, 1.0]])
+    trackAt ((Drive::holding up).song, 0, \voice => expect (voice.notes, (scored (bellTrack ())).notes))
+    reopenedSection (opened.path, up)
+
+reopenedSection (path, up) =
     read = Drive::holding (editorLaunched ["--song", path])
-    expect (read.song, saved.song)
-    bar = synth::DawSession::measure read.song
-    excerpt = daw::Projects::excerpt (read.song, bar, bar)
-    trackAt (excerpt, 0, \cut =>
-        expect (daw::Sections::level (cut.envelopes, 0.0), 0.5)
-        expect (daw::Sections::level (cut.envelopes, bar / 2.0), 0.75)
-        expect (daw::Sections::level (cut.envelopes, bar + 1.0), 1.0))
-    x = 76.0 + m.rollSpan / 2.0
-    bent = Drive::pointer (Drive::pointer (up, x, m.velBase, true), x, m.velBase, false)
-    trackAt ((Drive::holding bent).song, 0, \voice => expect (daw::Sections::level (voice.envelopes, bar), 0.0))
-    cleared = studioTap (bent, "Clear visible envelopes")
-    trackAt ((Drive::holding cleared).song, 0, \voice => expect (length voice.envelopes, 0))
+    expect (read.song, (Drive::holding up).song)
+    excerpt = daw::Projects::excerpt (read.song, 4.0, 4.0)
+    trackAt (excerpt, 0, \cut => expect (mapList ([0.0, 2.0, 5.0], \beat => daw::Sections::level (cut.envelopes, beat)), [0.5, 0.75, 1.0]))
+    cleared = studioTap (up, "Clear visible envelopes")
+    expect (length (envelopesOf cleared), 0)
+    expect (pointsIn (Drive::press (cleared, "Undo"), 0), [[0.0, 0.0], [8.0, 1.0]])
     formantSectionJourney ()
+
+// Every way to edit a point: add one on the line, move it both ways, keep it between its neighbours, hold one axis,
+// leave the grid with Shift, nudge it, delete it, cancel a drag, and undo each as one step.
+envelopePointsJourney () =
+    lane = (laneOpened ("section-points", song (), "Level")).lane
+    ramp = swept (lane, at (0.0, 0.0), at (8.0, 1.0))
+    // A click on the line adds a point under it and selects it; a click on nothing draws nothing.
+    added = swept (ramp, at (4.0, 0.25), at (4.0, 0.25))
+    expect (pointsIn (added, 0), [[0.0, 0.0], [4.0, 0.25], [8.0, 1.0]])
+    expect ((Drive::holding added).sectionAt, 1)
+    // It moves in time and value together, lands on the grid, and the song changes only on release.
+    pressed = Drive::pointer (added, laneX (added, 4.0), laneY (added, 0.25), true)
+    moving = Drive::pointer (pressed, laneX (added, 5.03), laneY (added, 0.75), true)
+    expect ((Drive::holding moving).song, (Drive::holding added).song)
+    moved = Drive::pointer (moving, laneX (added, 5.03), laneY (added, 0.75), false)
+    expect (pointsIn (moved, 0), [[0.0, 0.0], [5.0, 0.75], [8.0, 1.0]])
+    expect (pointsIn (Drive::press (moved, "Undo"), 0), pointsIn (added, 0))
+    // A press just beside a point holds it without moving it, and a straight drag keeps the other coordinate.
+    m = laneOf moved
+    beside = Drive::pointer (Drive::pointer (moved, laneX (moved, 5.0) + 5.0, laneY (moved, 0.75) + 4.0, true), laneX (moved, 5.0) + 5.0, laneY (moved, 0.75) + 4.0, false)
+    expect ((Drive::holding beside).song, (Drive::holding moved).song)
+    expect (pointsIn (swept (moved, at (5.0, 0.75), at (6.0, 0.75)), 0), [[0.0, 0.0], [6.0, 0.75], [8.0, 1.0]])
+    // It stops at its neighbours and at the lane's top and foot.
+    expect (pointsIn (swept (moved, at (5.0, 0.75), at (8.0, 3.0)), 0), [[0.0, 0.0], [7.99, 1.0], [8.0, 1.0]])
+    expect (pointsIn (swept (moved, at (5.0, 0.75), at (-3.0, -3.0)), 0), [[0.0, 0.0], [0.01, 0.0], [8.0, 1.0]])
+    envelopeKeys (moved, m)
+
+envelopeKeys (moved, m) =
+    pressKey = \(driven, name) => Drive::key (driven, name, true)
+    expect (pointsIn (pressKey (moved, "right"), 0), [[0.0, 0.0], [5.125, 0.75], [8.0, 1.0]])
+    expect (pointsIn (pressKey (pressKey (moved, "left"), "left"), 0), [[0.0, 0.0], [4.75, 0.75], [8.0, 1.0]])
+    expect (pointsIn (pressKey (moved, "up"), 0), [[0.0, 0.0], [5.0, 0.76], [8.0, 1.0]])
+    expect (pointsIn (pressKey (moved, "down"), 0), [[0.0, 0.0], [5.0, 0.74], [8.0, 1.0]])
+    // Delete takes the selected point alone, and does nothing more once none is selected.
+    deleted = pressKey (moved, "delete")
+    expect (pointsIn (deleted, 0), [[0.0, 0.0], [8.0, 1.0]])
+    expect ((Drive::holding (pressKey (deleted, "backspace"))).song, (Drive::holding deleted).song)
+    expect (pointsIn (Drive::press (deleted, "Undo"), 0), pointsIn (moved, 0))
+    // An envelope left with one point is no envelope.
+    ended = pressKey (swept (deleted, at (8.0, 1.0), at (8.0, 1.0)), "delete")
+    expect (length (envelopesOf ended), 0)
+    // Escape drops a drag and leaves the song as it was; its release then changes nothing.
+    pressed = Drive::pointer (moved, laneX (moved, 5.0), laneY (moved, 0.75), true)
+    escaped = pressKey (Drive::pointer (pressed, laneX (moved, 2.0), laneY (moved, 0.1), true), "escape")
+    released = Drive::pointer (escaped, laneX (moved, 2.0), laneY (moved, 0.1), false)
+    expect ((Drive::holding released).song, (Drive::holding moved).song)
+    expect ((Drive::holding released).sectionHold == synth::SectionFree, true)
+    envelopeFine (moved, m)
+
+// Held Shift frees the point from the grid, to hundredths of a beat.
+envelopeFine (moved, m) =
+    editor = Drive::holding moved
+    shifted = editor(fineHeld = true)
+    x = laneX (moved, 5.0)
+    y = laneY (moved, 0.75)
+    held = (synth::SectionLane::pointer (shifted, x, y, true)).stepStore
+    freed = (synth::SectionLane::pointer (held, x + m.rollSpan * 0.03 / 8.0 + 3.0, y, false)).stepStore
+    trackAt (freed.song, 0, \voice => trackCurve (voice, \points => expect (points > 5.03 && points < 5.07, true)))
+
+trackCurve (voice, check) = match listGet voice.envelopes 0
+    Success c => check ((listGet c.points 1 ?: daw::SectionPoint(beat = 0.0, amount = 0.0)).beat)
+    Error _ => expect ("no envelope", "an envelope")
+
+// Two knobs and the level each keep their own envelopes; two on one knob may touch and never cross.
+envelopeTargetsJourney () =
+    opened = laneOpened ("section-targets", controlled [onGain (1, "Gain", 0), onGain (2, "Colour", 0)], "Gain")
+    expect ((Drive::holding opened.lane).sectionSlot, 1)
+    first = swept (opened.lane, at (0.0, 0.2), at (3.0, 0.8))
+    // The second is drawn back across the first and stops where the first ends.
+    second = swept (first, at (6.0, 0.4), at (1.0, 0.6))
+    expect ([pointsIn (second, 0), pointsIn (second, 1)], [[[0.0, 0.2], [3.0, 0.8]], [[3.0, 0.6], [6.0, 0.4]]])
+    // Its end moves out freely, and the first one's end cannot cross into it.
+    widened = swept (second, at (6.0, 0.4), at (7.0, 0.4))
+    expect (pointsIn (widened, 1), [[3.0, 0.6], [7.0, 0.4]])
+    expect (pointsIn (swept (widened, at (3.0, 0.8), at (5.0, 0.8)), 0), [[0.0, 0.2], [3.0, 0.8]])
+    other = aimedOn (widened, "Gain", "Colour")
+    expect ([(Drive::holding other).sectionSlot, (Drive::holding other).sectionAt], [2, -1])
+    coloured = swept (other, at (1.0, 0.5), at (5.0, 0.9))
+    expect (mapList (envelopesOf coloured, \c => c.slot), [1, 1, 2])
+    // The list opens and shuts without choosing, and the chosen envelope is the only one edited.
+    listed = studioTap (coloured, "Choose envelope · Colour")
+    expect (Drive::offers (listed.drivenSeen.renderedAccess, "Envelope · Level"), true)
+    shut = clickAt (listed, 700.0, 500.0)
+    expect ((Drive::holding shut).sectionSlot, 2)
+    expect ((Drive::holding shut).sectionHold == synth::SectionFree, true)
+    cleared = studioTap (shut, "Clear visible envelopes")
+    expect (mapList (envelopesOf cleared, \c => c.slot), [1, 1])
+    expect ((Drive::holding (editorLaunched ["--song", opened.path])).song, (Drive::holding cleared).song)
 
 formantVoice envelopes =
     nodes = [piece (1, "sine", [fixed ("frequency", 270.0)]), piece (2, "formant", [fixed ("vowelPos", 0.0), fixed ("shiftOctaves", 0.0), fixed ("resonance", 12.0), fixed ("mix", 1.0)]), piece (3, "output", [])]
