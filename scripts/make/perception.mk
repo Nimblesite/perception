@@ -1,6 +1,8 @@
 # Perception's targets, run from this checkout's root by the root Makefile with BIN, the released compiler at
 # scripts/osprey-version [REPO-SPLIT-DISTRIBUTION]: make -f scripts/make/perception.mk BIN=<osprey> <goal>.
 BIN ?= $(shell scripts/osprey-compiler.sh)
+# [SYNTH-ARRANGEMENT-FILE] As song_files.ospml declares it.
+PROJECT_EXTENSION := $(shell bash scripts/project-extension.sh)
 UNAME_S := $(shell uname -s)
 # Every platform builds the renderer under ARC [DAW-PERF].
 DAW_MEMORY := arc
@@ -25,8 +27,8 @@ canary:
 	$(BIN) test src/studio/test$(if $(PERCEPTION_COVERAGE), --coverage-json $(PERCEPTION_COVERAGE))
 	$(BIN) test src/osprey/examples/pocket_orchestra/test
 	$(BIN) build src/studio/render --memory=arc --quiet -o target/daw/daw
-	$(if $(filter Windows_NT,$(OS)),,node scripts/make/daw-loop-switch.mjs target/daw/daw src/studio/tracks/elise-motif.json 0 2)
-	$(if $(filter Windows_NT,$(OS)),,node scripts/make/daw-history-playback.mjs target/daw/daw src/studio/tracks/elise-motif.json 4 untimed)
+	$(if $(filter Windows_NT,$(OS)),,node scripts/make/daw-loop-switch.mjs target/daw/daw src/studio/tracks/elise-motif.$(PROJECT_EXTENSION) 0 2)
+	$(if $(filter Windows_NT,$(OS)),,node scripts/make/daw-history-playback.mjs target/daw/daw src/studio/tracks/elise-motif.$(PROJECT_EXTENSION) 4 untimed)
 	$(if $(filter Windows_NT,$(OS)),,bash scripts/make/render-clock.sh target/daw/daw)
 	$(if $(filter Windows_NT,$(OS)),,node scripts/make/live-models.mjs target/daw/daw)
 	$(if $(filter Windows_NT,$(OS)),,python3 src/toolchain/models/midi/test_notes.py)
@@ -195,7 +197,7 @@ studio: studio-bundle
 
 ## daw-render: Render a song project with the daw to target/daw/<project>/song.wav via native binary WAV
 ##               output (faster than real time; no ffmpeg or xxd). SONG picks the project. [SYNTH-ARRANGEMENT-PLAYER]
-SONG ?= src/studio/tracks/phosphor-drift.json
+SONG ?= src/studio/tracks/phosphor-drift.$(PROJECT_EXTENSION)
 SONG_DIR = target/daw/$(basename $(notdir $(SONG)))
 SONG_WAV = $(SONG_DIR)/song.wav
 daw-render: _daw-renderer
@@ -221,7 +223,7 @@ daw-master-test: studio-bundle
 ##                    song) of every project live and render to WAV: sound on both Master channels, zero late
 ##                    packets, bit-exact live-vs-WAV parity, and offline WAV export faster than real time.
 DAW_RATE_RENDERER ?= target/daw-profile/rate-renderer
-DAW_RATE_SONGS ?= $(sort $(wildcard src/studio/tracks/*.json) $(wildcard src/studio/tracks/chatmusician/*.json))
+DAW_RATE_SONGS ?= $(sort $(wildcard src/studio/tracks/*.$(PROJECT_EXTENSION)) $(wildcard src/studio/tracks/chatmusician/*.$(PROJECT_EXTENSION)))
 DAW_RATE_BARS ?= 8
 .PHONY: daw-playback-rate
 daw-playback-rate:
@@ -231,7 +233,7 @@ daw-playback-rate:
 
 ## daw-history-playback: [DAW-STORE-GIT-PLAYBACK] Play DAW_HISTORY_SECONDS of DAW_HISTORY_SONG in real time, alone and while
 ##                       it is edited with a slowed git and a busy disk: the same samples and no missed block.
-DAW_HISTORY_SONG ?= src/studio/tracks/codex-version2.json
+DAW_HISTORY_SONG ?= src/studio/tracks/codex-version2.$(PROJECT_EXTENSION)
 DAW_HISTORY_SECONDS ?= 20
 .PHONY: daw-history-playback
 daw-history-playback: _daw-renderer

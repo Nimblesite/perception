@@ -1,10 +1,11 @@
 // [DAW-HOST-FERROUI] [STUDIO-GOLDENS] Capture and verify Perception Studio goldens across every page,
-// dialog, keymap, patch interaction and hand-written project in src/studio/tracks/*.json.
+// dialog, keymap, patch interaction and hand-written project in src/studio/tracks.
 // Compares every emitted file (.access.txt today, plus .png once Nimblesite/osprey-native#53 ships).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, cpSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
+import { projectExtension, projectFile } from './project-files.mjs';
 
 const args = process.argv.slice(2);
 const update = args.includes('--update');
@@ -16,7 +17,7 @@ const root = process.cwd();
 const machine = resolve(root, 'src/osprey/packages/signal_flow/signal_flow.machine.json');
 const goldensDir = resolve(root, 'src/studio/goldens/ferroui');
 const tracksDir = resolve(root, 'src/studio/tracks');
-const songs = readdirSync(tracksDir).filter((f) => f.endsWith('.json')).sort();
+const songs = readdirSync(tracksDir).filter((f) => f.endsWith(projectExtension)).sort();
 
 // One fixed place, emptied first: the app shows file paths (songs, keymaps) and the goldens must not vary with them.
 const work = '/tmp/perception-studio-goldens';
@@ -97,13 +98,13 @@ try {
   // [STUDIO-INSTRUMENT-MODES] The starter patch played as an instrument: a knob turned, undone, and back to the patch (5 shots).
   runJourney(resolve(root, 'src/studio/goldens/journeys/instrument-mode.json'), shots);
   // [STUDIO-ROUTING-EDITOR] [DAW-ZOOM-PAN-CONTROLS] A module added, zoomed and fitted in a track's own patch window (5 shots).
-  runJourney(resolve(root, 'src/studio/goldens/journeys/patch-window.json'), shots, ['--song', stagedSong('codex-version.json')]);
+  runJourney(resolve(root, 'src/studio/goldens/journeys/patch-window.json'), shots, ['--song', stagedSong(projectFile('codex-version'))]);
   // 2. Full multi-page Studio journey on codex-version (Timeline, Patch, Mix, live edits, dialogs, keymaps).
-  runJourney(resolve(root, 'src/studio/goldens/journeys/studio-pages.json'), shots, ['--song', stagedSong('codex-version.json')]);
+  runJourney(resolve(root, 'src/studio/goldens/journeys/studio-pages.json'), shots, ['--song', stagedSong(projectFile('codex-version'))]);
   // 3. Every remaining hand-written song across Timeline, Track patch and Bus routing (+ Patch sends on silt-relay).
   for (const song of songs) {
-    if (song === 'codex-version.json') continue;
-    const slug = basename(song, '.json');
+    if (song === projectFile('codex-version')) continue;
+    const slug = basename(song, projectExtension);
     // Track patch opens the first track's patch in its own window; shoot that window (osprey-native#65).
     const first = JSON.parse(readFileSync(join(tracksDir, song), 'utf8')).tracks[0].name;
     const steps = [

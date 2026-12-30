@@ -1,5 +1,5 @@
 // [LIVE-NOTES-MEASURE] Play a project whose tracks have note modules, at the speed a sound card takes audio, and keep what was heard.
-//   notes-take.mjs <daw> <project.json> <from-beat> <beats> <live|loop> <seconds> <out> [<at-seconds> <prompt>]...
+//   notes-take.mjs <daw> <project> <from-beat> <beats> <live|loop> <seconds> <out> [<at-seconds> <prompt>]...
 // Writes <out>.wav, a MIDI file for each module's track and <out>.json with the timing, the key and each model's speed.
 // Each <at-seconds> <prompt> pair steers the first module while it plays. NOTE_PYTHON and the models' variables choose the models.
 import { spawn } from 'node:child_process';
@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 const RATE = 48_000, TICKS = 480;
 const [daw, project, from, beats, mode, seconds, out, ...steers] = process.argv.slice(2);
-if (!out) throw Error('usage: notes-take.mjs <daw> <project.json> <from-beat> <beats> <live|loop> <seconds> <out> [<at-seconds> <prompt>]...');
+if (!out) throw Error('usage: notes-take.mjs <daw> <project> <from-beat> <beats> <live|loop> <seconds> <out> [<at-seconds> <prompt>]...');
 const song = JSON.parse(await readFile(project, 'utf8'));
 const tracks = song.tracks.flatMap((track, index) => (track.players?.length ? [index] : []));
 const beat = RATE * 60 / song.tempo;

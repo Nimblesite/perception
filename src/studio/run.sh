@@ -22,7 +22,7 @@ if [ "${1:-}" = --smoke ]; then
     exec "$host" --smoke --machine "$machine" --journey "$here/smoke.jsonl"
 fi
 # [DAW-HOST-FERROUI] [STUDIO-GOLDENS] Every Studio golden journey (Patch editor, Timeline, Mix, dialogs, keymaps,
-# and all projects in src/studio/tracks/*.json) verified against goldens/ferroui with one build.
+# and all projects in src/studio/tracks) verified against goldens/ferroui with one build.
 if [ "${1:-}" = --goldens ] || [ "${1:-}" = --update-goldens ]; then
     flag=()
     [ "${1:-}" = --update-goldens ] && flag=(--update)
@@ -44,7 +44,7 @@ python3 "$repo/src/toolchain/hosts/synth_vst/build.py"
 # [DAW-MACOS-INSTALL] Everything the app runs goes inside it, and its launcher finds them beside itself, so the bundle
 # works wherever it is copied: the VST worker, the song renderer (make's _daw-renderer), the machine, its skin art and the example project.
 cp "$repo/target/vst-worker/osprey-vst-worker" "$repo/target/daw/daw" "$app/Contents/MacOS/"
-cp "$machine" "$repo/src/studio/tracks/codex-version.json" "$app/Contents/Resources/"
+cp "$machine" "$repo/src/studio/tracks/codex-version.$(bash "$repo/scripts/project-extension.sh")" "$app/Contents/Resources/"
 # The skin art the machine draws as {{assets}}/skins/... (Perception's own copy: the registry can't carry PNGs, osprey-packages#126).
 ditto "$here/skins" "$app/Contents/Resources/skins"
 # [LIVE-NOTES-CONDUCTOR] The note models' player and its adapters.

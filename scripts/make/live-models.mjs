@@ -6,10 +6,11 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { live } from './daw-live.mjs';
+import { projectFile } from './project-files.mjs';
 
 const renderer = resolve(process.argv[2]);
 const adapters = resolve('src/toolchain/models');
-const song = JSON.parse(await readFile('src/studio/test/render-clock.json', 'utf8'));
+const song = JSON.parse(await readFile(projectFile('src/studio/test/render-clock'), 'utf8'));
 const work = await mkdtemp(join(tmpdir(), 'live-models-'));
 const BEAT = 30_000; // frames, at the song's 96 bpm
 const check = (holds, why) => { if (!holds) throw Error(why); };
@@ -39,7 +40,7 @@ const model = async (maker, values) => ({ ...prompted.instrument, maker, moves: 
 const track = (instrument, more = {}) => ({ ...pluck, notes: scale, instrument, ...more });
 
 async function play(name, tracks, options = {}) {
-  const project = join(work, name.replaceAll(' ', '-') + '.json');
+  const project = join(work, projectFile(name.replaceAll(' ', '-')));
   await writeFile(project, JSON.stringify({ ...song, buses: options.buses ?? [], tracks }));
   return live({ renderer, project, beats: 8, mode: 'live', ...options });
 }

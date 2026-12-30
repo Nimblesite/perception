@@ -7,6 +7,9 @@ function Assert($Holds, $Otherwise) { if (-not $Holds) { throw $Otherwise } }
 
 $app = Join-Path $env:LOCALAPPDATA 'Programs\Perception Studio'
 $songs = Join-Path $env:LOCALAPPDATA 'Perception Studio Songs'
+$declared = Select-String -Path "$PSScriptRoot/../../src/studio/src/song_files.ospml" -Pattern 'export extension = "([a-z0-9]+)"'
+Assert $declared 'song_files.ospml names no project extension'
+$project = "codex-version.$($declared.Matches[0].Groups[1].Value)"
 $entry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Perception Studio'
 $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Perception Studio.lnk'
 # A user's PC has no MSYS2, Git or compiler.
@@ -28,7 +31,7 @@ if (-not $studio) {
     # Say why: run the host where its words can be read.
     $env:OSPREY_NATIVE_TITLE = 'Perception Studio'
     $why = Join-Path $env:TEMP 'studio.err'
-    $words = "--song `"$songs/codex-version.json`" --machine `"$app/signal_flow.machine.json`""
+    $words = "--song `"$songs/$project`" --machine `"$app/signal_flow.machine.json`""
     $again = Start-Process "$app\Perception Studio.exe" $words -RedirectStandardError $why -PassThru
     [void] $again.WaitForExit(15000)
     throw "Perception Studio opened no window (exit $($again.ExitCode)): $(Get-Content $why -Raw)"
@@ -55,7 +58,7 @@ Assert ($colours.Count -gt 40) "The window is blank: $($colours.Count) colours"
 Stop-Process -Id $studio.Id
 Wait-Process -Id $studio.Id -ErrorAction SilentlyContinue
 
-$song = "$songs/codex-version.json".Replace('\', '/')
+$song = "$songs/$project".Replace('\', '/')
 Assert (Test-Path $song) "The first launch did not copy the example song to $songs"
 $out = "$songs/render check".Replace('\', '/')
 [void] (New-Item -ItemType Directory -Force $out)

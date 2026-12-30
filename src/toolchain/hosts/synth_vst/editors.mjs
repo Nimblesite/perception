@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { projectFile } from '../../../../scripts/make/project-files.mjs';
 
 const [folder, ...selected] = process.argv.slice(2);
 assert(folder, 'Supply the configured VST3 folder');
@@ -107,8 +108,8 @@ function replay(id, steps, launch) {
 }
 
 function trackPatch(name, id) {
-    const song = join(run, 'arrangement.json');
-    copyFileSync('src/studio/tracks/elise-motif.json', song);
+    const song = join(run, projectFile('arrangement'));
+    copyFileSync(projectFile('src/studio/tracks/elise-motif'), song);
     const track = () => JSON.parse(readFileSync(song, 'utf8')).tracks[0];
     const originalCables = track().instrument.routing.cables;
     const commands = replay('track-window', [

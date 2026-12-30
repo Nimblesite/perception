@@ -5,6 +5,7 @@ A small server answers in the chat model's place with bars written here, so what
 
 import json
 import os
+import re
 import socket
 import struct
 import subprocess
@@ -21,6 +22,12 @@ from note_model import Context, first_step, frame_of, reach
 
 HERE = Path(__file__).parent
 STUDIO = HERE.parents[3]
+# [SYNTH-ARRANGEMENT-FILE] A project file's suffix, as Studio's own source declares it.
+SUFFIX = "." + re.search(
+    r'^ *export extension = "(\w+)"',
+    (STUDIO / "src/studio/src/song_files.ospml").read_text(),
+    re.MULTILINE,
+).group(1)
 DAW = Path(os.environ.get("DAW", STUDIO / "target/daw/daw"))
 BAR = {
     "line1": ["C4", "-", "G4", ".", "C5", "-", "-", "-"],
@@ -437,7 +444,9 @@ class Player(unittest.TestCase):
         self.folder = tempfile.TemporaryDirectory()
         self.live = Path(self.folder.name)
         self.controls = str(self.live / "controls")
-        song = json.loads((STUDIO / "src/studio/test/render-clock.json").read_text())
+        song = json.loads(
+            (STUDIO / f"src/studio/test/render-clock{SUFFIX}").read_text()
+        )
         lead = song["tracks"][1]
         lead["players"] = [
             {"model": "chat", "prompt": "first words", "seed": 0, "steps": 2}
@@ -445,7 +454,7 @@ class Player(unittest.TestCase):
             | {"enabled": True, "target": 1}
         ]
         self.song = song | {"tracks": [lead]}
-        (self.live / "project.json").write_text(json.dumps(self.song))
+        (self.live / f"project{SUFFIX}").write_text(json.dumps(self.song))
         self.clock(0)
         self.publish(1, "")
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
@@ -477,7 +486,7 @@ class Player(unittest.TestCase):
             "NOTES_OSC_TO": "",
         }
         return subprocess.Popen(
-            ["/bin/sh", HERE / "note-player.sh", daw, self.live / "project.json"]
+            ["/bin/sh", HERE / "note-player.sh", daw, self.live / f"project{SUFFIX}"]
             + [self.live, "0", "32", self.controls],
             env=environment,
         )

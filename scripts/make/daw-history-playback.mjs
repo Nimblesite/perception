@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { createInterface } from 'node:readline';
 import { setTimeout as wait } from 'node:timers/promises';
 import assert from 'node:assert/strict';
+import { projectFile } from './project-files.mjs';
 
 const Rate = 48_000, Queued = 2, EditEveryMs = 60, GitDelaySeconds = 0.25, DiskChunk = Buffer.alloc(16 << 20, 7);
 const [program, song, seconds = '20', timing = 'timed'] = process.argv.slice(2);
@@ -90,7 +91,7 @@ async function busyDisk(home, state) {
 
 const home = await mkdtemp(join(tmpdir(), 'daw-history-'));
 try {
-  const path = join(home, 'song.json'), git = join(home, 'bin', 'git');
+  const path = join(home, projectFile('song')), git = join(home, 'bin', 'git');
   const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
   await mkdir(join(home, 'bin'));
   await copyFile(song, path);

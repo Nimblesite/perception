@@ -11,7 +11,7 @@ RARE := studio-bundle guarantees synth-proofs ir-lean-proofs spectral-judge perc
 help:
 	@grep -h -E '^## ' Makefile | sed 's/^## //'
 
-## studio: Install Perception Studio.app in /Applications. SONG=<project.json> opens that project after installing.
+## studio: Install Perception Studio.app in /Applications. SONG=<project> opens that project after installing.
 studio: packages
 	$(RUN) studio
 
