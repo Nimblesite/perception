@@ -194,7 +194,8 @@ studio-bundle:
 studio: SONG =
 studio: studio-bundle
 	ditto "$(STUDIO_APP)" "/Applications/Perception Studio.app"
-	open "/Applications/Perception Studio.app"$(if $(SONG), --args --song "$(abspath $(SONG))")
+	@! pgrep -qf '/Applications/Perception Studio.app/Contents/MacOS/ferroui' || echo "An older Perception Studio is still open. Save your song there and quit it: the window opening now is the new build."
+	open -n "/Applications/Perception Studio.app"$(if $(SONG), --args --song "$(abspath $(SONG))")
 
 
 ## daw-render: Render a song project with the daw to target/daw/<project>/song.wav via native binary WAV

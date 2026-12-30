@@ -14,9 +14,9 @@ rm -rf "$out"
 mkdir -p "$app"
 exec 3>&1 1>&2
 
-# A kit serves one compiler version, the same one src/studio/run.sh names, and its kit.json says which.
-kit_osprey=0.46.3
-compiler=$(OSPREY_TAG="v$kit_osprey" bash scripts/osprey-compiler.sh)
+# A kit serves one compiler version, scripts/osprey-version, and its kit.json says which.
+kit_osprey=$(tr -d '[:space:]v' < scripts/osprey-version)
+compiler=$(bash scripts/osprey-compiler.sh)
 OSPREY_BIN=$(cygpath -m "$compiler.exe")
 OSPREY_NATIVE_HOME=$(cygpath -m "$HOME/.osprey/hosts")
 export OSPREY_BIN OSPREY_NATIVE_HOME

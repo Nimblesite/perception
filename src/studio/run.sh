@@ -12,11 +12,8 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 host=${FERROUI_HOST:-$here/ferroui.sh}
-# A kit serves one compiler version [REPO-SPLIT-HOSTS]: osprey-native 0.14.1's FerroUI kit targets
-# osprey 0.46.3 (Nimblesite/osprey-native#124), while the audio renderer uses scripts/osprey-version.
-kit_tag=""
-[ "$(osprey-native --version 2>/dev/null | awk '{print $2}')" = "0.14.1" ] && kit_tag="v0.46.3"
-compiler=$(OSPREY_TAG="$kit_tag" bash "$repo/scripts/osprey-compiler.sh")
+# A kit serves one compiler version, and scripts/osprey-version is that one [REPO-SPLIT-HOSTS].
+compiler=$(bash "$repo/scripts/osprey-compiler.sh")
 export OSPREY_REAL="$compiler" OSPREY_BIN="$repo/scripts/osprey-once.sh" PATH="${compiler%/*}:$PATH"
 machine="$repo/src/osprey/packages/signal_flow/signal_flow.machine.json"
 if [ "${1:-}" = --smoke ]; then
