@@ -51,7 +51,7 @@ A full review of `main` HEAD against the last tag. Each confirmed regression is 
 ### 6. Loop or tag
 
 - **Regressions:** branch off `main`, fix each by root cause with a pinning test, and go back to step 1.
-- **Clean on the exact HEAD, with every sign-off ([RELEASE-SIGN-OFF]) on it:** bump from `gh release view --json tagName -q .tagName` (minor for features, patch for fixes only), then `gh release create vX.Y.Z --target <main-sha> --notes-file <notes.md>` (Added / Changed / Fixed, spec IDs cited). Perception has no `release.yml`: the release is the tagged source plus those notes.
+- **Clean on the exact HEAD, with every sign-off ([RELEASE-SIGN-OFF]) on it:** bump from `gh release view --json tagName -q .tagName` (minor for features, patch for fixes only), then `gh release create vX.Y.Z --target <main-sha> --notes-file <notes.md>` (Added / Changed / Fixed, spec IDs cited). The release is the tagged source plus those notes. Where that is refused, such as in a cloud session, start `release.yml`, which makes both after its checks ([RELEASE-DISPATCH]), then put the notes on the release: `gh api -X POST repos/Nimblesite/perception/actions/workflows/release.yml/dispatches -f ref=main -f 'inputs[version]=vX.Y.Z' -f 'inputs[commit]=<full SHA>'`.
 
 ### 7. `verify-release`
 
