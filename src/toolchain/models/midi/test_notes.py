@@ -39,6 +39,13 @@ BAR = {
 CLOSED = object()
 
 
+def free_port():
+    """A UDP port nothing is listening on."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
 class Asked(BaseHTTPRequestHandler):
     replies, requests, always = [], [], False
     # Cleared, no request is answered.
@@ -249,9 +256,7 @@ class Bridge(unittest.TestCase):
         self.peer = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.peer.bind(("127.0.0.1", 0))
         self.peer.settimeout(0.01)
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-            probe.bind(("127.0.0.1", 0))
-            self.port = probe.getsockname()[1]
+        self.port = free_port()
         self.clock(0)
         plan = (
             ["1"]
@@ -457,9 +462,7 @@ class Player(unittest.TestCase):
         (self.live / f"project{SUFFIX}").write_text(json.dumps(self.song))
         self.clock(0)
         self.publish(1, "")
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-            probe.bind(("127.0.0.1", 0))
-            self.port = probe.getsockname()[1]
+        self.port = free_port()
         self.pids = set()
         self.player = self.start()
 
