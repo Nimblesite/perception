@@ -41,3 +41,17 @@ The gate fails on a finding of any verdict (reproduced, KLEE-only or unmodelled)
 ## Jobs [CI-JOBS]
 
 Build (compile every program, lint everything but Osprey, website — whose site-local CSS/JS URLs carry content hashes [WEBSITE-ASSET-VERSIONS]) beside Lint Osprey (every project with warnings as errors, heaviest first, on Linux and macOS, whose compilers have not always reported the same warnings) → in parallel: the canary on Linux and macOS with coverage (`make test` / `perception.mk canary` [REPO-SPLIT-CANARY], also run by ospreylang on every build), the synthesis proofs, the VST3 worker on macOS ([SYNTH-HOST-VST]), Perception Studio's app bundle on macOS (`make _studio-bundle` in the released FerroUI host, checked by `src/studio/bundle-check.sh` [DAW-HOST-FERROUI], then live playback and every Studio screen against its golden [STUDIO-GOLDENS], which the canary leaves to this job so it ends well inside its 30 minutes) and Light Orchestra on macOS (its audio ring raced under the address and undefined-behaviour sanitizers, then the native server driven by Chromium and WebKit phone browsers with the PCM captured; its three journeys run in the canary) → the coverage gate. `CI` is the one required check and passes only when every job does. Every job uses the released compiler at `scripts/osprey-version` and the registry packages in `scripts/packages/osprey.lock` [REPO-SPLIT-DISTRIBUTION]. The hunt is out of CI at the user's direction and runs locally ([CI-HUNT]).
+
+## Release [RELEASE-DISPATCH]
+
+A tag `vX.Y.Z` becomes a GitHub release of the tagged source (`.github/workflows/release.yml`). Pushing the tag starts it. A machine that may not push tags starts it by hand on `main` with a new tag, and the workflow makes the tag once its checks pass. Both ways it refuses:
+
+- a tag that is not a whole version, such as `v1.2.3-rc.1`
+- a commit that is not on `main`
+- a commit CI has not passed on, itself or as the head of the pull request it was merged from. An answer from GitHub that cannot be read is not a pass
+
+A start by hand also refuses a tag that exists and any branch but `main`. A release that failed after its tag was made is started by hand with that tag as its ref. `scripts/release.test.mjs` runs these checks in lint.
+
+## Sign-off [RELEASE-SIGN-OFF]
+
+Nothing is merged for a release or tagged until every agent working on the repository, and never fewer than two reviewers, has signed off on that exact commit. The [release skill](../../../.agents/skills/release/SKILL.md) holds the procedure.

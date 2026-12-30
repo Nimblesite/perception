@@ -96,5 +96,15 @@ EOF
   sleep 0.5
 done
 kill "$bridge" 2>/dev/null
+# A model that never answers would hold its conductor for good: what has not ended five seconds after the play is ended here.
+patience=10
+while [ "$patience" -gt 0 ]; do
+  left=
+  for one in $running; do kill -0 "${one#*:}" 2>/dev/null && left=yes; done
+  [ -n "$left" ] || break
+  patience=$((patience - 1))
+  sleep 0.5
+done
+for one in $running; do kill "${one#*:}" 2>/dev/null; done
 wait
 rm -f "$started"

@@ -34,11 +34,15 @@ CLOSED = object()
 
 class Asked(BaseHTTPRequestHandler):
     replies, requests, always = [], [], False
+    # Cleared, no request is answered.
+    answering = threading.Event()
+    answering.set()
 
     def do_POST(self):
         self.requests.append(
             json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         )
+        self.answering.wait(60)
         reply = self.fitting() if self.always else self.replies.pop(0)
         if reply is CLOSED:
             self.close_connection = True
@@ -451,6 +455,7 @@ class Player(unittest.TestCase):
         self.player = self.start()
 
     def tearDown(self):
+        Asked.answering.set()
         self.clock(-1)
         until(lambda: not self.left())
         for pid in self.left():
@@ -560,6 +565,21 @@ class Player(unittest.TestCase):
         self.assertIn("conductor", self.state()["fault"])
         time.sleep(2)
         self.assertEqual(tries.read_text(), "try\n")
+
+    def test_a_model_that_never_answers_ends_with_the_song(self):
+        self.assertTrue(until(lambda: self.state().get("made", 0) >= 1))
+        Asked.answering.clear()
+        asked = len(Asked.requests)
+        for bar in range(1, 40):
+            self.clock(bar * 120000)
+            if until(lambda: len(Asked.requests) > asked, 0.2):
+                break
+        self.assertGreater(len(Asked.requests), asked, "the model waits for an answer")
+        self.assertEqual(len(self.left()), 3)
+        self.clock(-1)
+        self.assertEqual(self.player.wait(15), 0)
+        self.assertEqual(self.left(), [])
+        self.assertEqual(list(self.live.glob("notes.*")), [])
 
     def test_a_song_that_stands_still_once_started_ends_the_notes_and_says_so(self):
         self.assertTrue(until(lambda: self.state().get("made", 0) >= 1))
