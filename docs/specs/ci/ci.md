@@ -42,13 +42,35 @@ The gate fails on a finding of any verdict (reproduced, KLEE-only or unmodelled)
 
 Build (compile every program, lint everything but Osprey, website — whose site-local CSS/JS URLs carry content hashes [WEBSITE-ASSET-VERSIONS]) beside Lint Osprey (every project with warnings as errors, heaviest first, on Linux and macOS, whose compilers have not always reported the same warnings) → in parallel: the canary on Linux and macOS with coverage (`make test` / `perception.mk canary` [REPO-SPLIT-CANARY], also run by ospreylang on every build), the synthesis proofs, the VST3 worker on macOS ([SYNTH-HOST-VST]), Perception Studio's app bundle on macOS (`make _studio-bundle` in the released FerroUI host, checked by `src/studio/bundle-check.sh` [DAW-HOST-FERROUI], then live playback and every Studio screen against its golden [STUDIO-GOLDENS], which the canary leaves to this job so it ends well inside its 30 minutes) and Light Orchestra on macOS (its audio ring raced under the address and undefined-behaviour sanitizers, then the native server driven by Chromium and WebKit phone browsers with the PCM captured; its three journeys run in the canary) → the coverage gate. `CI` is the one required check and passes only when every job does. Every job uses the released compiler at `scripts/osprey-version` and the registry packages in `scripts/packages/osprey.lock` [REPO-SPLIT-DISTRIBUTION]. The hunt is out of CI at the user's direction and runs locally ([CI-HUNT]).
 
-## Release [RELEASE-DISPATCH]
+## Release [RELEASE-INSTALLERS]
 
-A tag `vX.Y.Z` becomes a GitHub release of the tagged source (`.github/workflows/release.yml`). Pushing the tag starts it. A machine that may not push tags starts it by hand on `main` with a new tag, and the workflow makes the tag once its checks pass. Both ways it refuses:
+**A release is Perception Studio's installers: one for Mac and one for Windows.** It is what a musician downloads, installs and opens. It is never source code: no source archive is uploaded to a release, and a release without both installers is not published.
+
+| Installer | What it does | Built and proven by |
+|---|---|---|
+| `Perception-Studio-macos-arm64.dmg` | A disk image: drag Perception Studio to Applications. Apple silicon, macOS 12 or later [DAW-MACOS-INSTALL] | `scripts/installers/macos.sh` copies the app out of the image and runs `src/studio/bundle-check.sh` on it |
+| `Perception-Studio-windows-x64-setup.exe` | A setup program for the person who runs it, with a Start menu entry and an uninstaller. 64-bit Windows [DAW-WINDOWS-INSTALL] | `scripts/installers/windows.sh`, then `windows-check.ps1` installs it, opens it, renders a song and uninstalls it |
+
+`.github/workflows/installers.yml` builds both, for every pull request in CI and again for a release. The names carry no version, so the website's links to the latest release never change; the installers themselves say their version. GitHub adds its own "Source code" links to the page of every release of a repository and offers no way to remove them. They are not part of the release, and nothing we publish links to them.
+
+**The website is released with it.** The release's last step publishes [perceptionsynth.studio](https://perceptionsynth.studio/) from `main` (`pages.yml`), whose [download page](https://perceptionsynth.studio/download/) gives both installers.
+
+### Signing [RELEASE-SIGNING]
+
+Installers are signed with Nimblesite's developer certificates and notarized wherever possible, so they open without a warning.
+
+- **Mac.** The app and the disk image are signed with Nimblesite Pty Ltd's *Developer ID Application* certificate (team `M8F8L5N745`), then notarized by Apple and stapled. `macos.sh` does this whenever the keychain holds the certificate and a notary login. App Store and development certificates do not work outside the App Store. Only the Apple account's Account Holder can create a Developer ID certificate.
+- **Windows.** Signed with a Nimblesite code-signing certificate once there is one.
+- **Until then** the installers are published unsigned, and the release notes and the download page say how to open them.
+
+### Starting one [RELEASE-DISPATCH]
+
+Pushing a tag `vX.Y.Z` starts `.github/workflows/release.yml`. A machine that may not push tags starts it by hand on `main` with a new tag, and the workflow makes the tag once its checks pass and both installers are built. Both ways it refuses:
 
 - a tag that is not a whole version, such as `v1.2.3-rc.1`
 - a commit that is not on `main`
 - a commit CI has not passed on, itself or as the head of the pull request it was merged from. An answer from GitHub that cannot be read is not a pass
+- anything but exactly the two installers
 
 A start by hand also refuses a tag that exists and any branch but `main`. A release that failed after its tag was made is started by hand with that tag as its ref. `scripts/release.test.mjs` runs these checks in lint.
 

@@ -76,9 +76,13 @@ Status: in progress. The daw runs on the FerroUI host. It opens a project, shows
 
 The daw is the [Perception](https://perceptionsynth.studio/) patch studio with a song around it. It opens a project, lets you edit each track's notes, mix and patch, plays it and saves it back to the same file.
 
+## Install on Windows [DAW-WINDOWS-INSTALL]
+
+The [Windows installer](../ci/ci.md) puts Perception Studio in the user's own programs folder, without an administrator, and adds it to the Start menu. The first launch copies the example song to `%LOCALAPPDATA%\Perception Studio Songs`; installing again or uninstalling leaves the songs there alone. Studio runs in the FerroUI host. It opens, edits and saves songs and renders them to WAV with nothing else installed. Not on Windows yet: live Play, VST3 plug-ins, AI instruments, singing and the prompt box's microphone, whose helpers run only on macOS.
+
 ## Install on macOS [DAW-MACOS-INSTALL]
 
-Run `make studio` to install **Perception** in Applications. Open it from Spotlight. The first launch copies the example project into Application Support so reinstalling Perception preserves edits to it. Set `SONG=<project.json>` to open another project after installation.
+The [Mac installer](../ci/ci.md) is a disk image: drag **Perception Studio** to Applications and open it from Spotlight. From a checkout, `make studio` builds the same app and installs it. The first launch copies the example project into Application Support so reinstalling Perception preserves edits to it. Set `SONG=<project.json>` to open another project after installation.
 
 ## Built around the person using it [DAW-HUMAN]
 

@@ -12,7 +12,7 @@ version=$1
 built="src/studio/build/Perception Studio.app"
 [[ -d $built ]] || { echo "$built is missing: make _studio-bundle" >&2; exit 1; }
 out=target/installers/macos
-image=$out/Perception-Studio-$version-macos-arm64.dmg
+image=$out/Perception-Studio-macos-arm64.dmg
 rm -rf "$out"
 mkdir -p "$out/disk"
 work=$(mktemp -d)

@@ -15,6 +15,11 @@
 - 🖥️ Apps run headless or windowed, screenshot vs committed goldens. Windows = WinUI, sandboxed (MSIX AppContainer)
 - 📜 Logging = an effect via the standard Osprey package. ❌ logs in the repo root
 
+## 📦 A release is installers [RELEASE-INSTALLERS]
+- 🚨 **RELEASE = INSTALLERS: one for Mac, one for Windows.** Nobody using Perception Studio builds it. ❌ a release without both. ❌ ever upload source code, a source archive or a bundle of the repository to a release
+- 🖊️ Sign and notarize with Nimblesite's certificates wherever possible [RELEASE-SIGNING]
+- 🌐 The website goes out with every release: its [download page](https://perceptionsynth.studio/download/) gives the installers. [How](docs/specs/ci/ci.md)
+
 ## 🐦 Osprey
 - 🚫 C++ banned: new code is Osprey only. ❌ write or grow C/C++ (the legacy VST3 worker included)
 - ⏱️ Live playback must get faster (device cadence, queue latency) [DAW-TRANSPORT-LIVE-LATENCY], but not now: deferred. ❌ tune it unasked

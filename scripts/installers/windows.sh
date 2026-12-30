@@ -46,8 +46,9 @@ for path in sys.argv[1:]:
         program.write(struct.pack("<H", 2))
 PY
 # What the uninstaller removes: exactly these files, then the folders they leave empty.
+# shellcheck disable=SC2016 # $INSTDIR is for NSIS.
 (cd "$app" && find . -type f | sed 's|^\./||; s|/|\\|g; s|.*|Delete "$INSTDIR\\&"|' && find . -mindepth 1 -depth -type d | sed 's|^\./||; s|/|\\|g; s|.*|RMDir "$INSTDIR\\&"|') > "$out/uninstall.nsh"
-setup=$out/Perception-Studio-$version-windows-x64-setup.exe
+setup=$out/Perception-Studio-windows-x64-setup.exe
 windows() { cygpath -w "$PWD/$1"; }
 MSYS2_ARG_CONV_EXCL='*' makensis -V2 "-DVERSION=$version" "-DAPP=$(windows "$app")" "-DLIST=$(windows "$out/uninstall.nsh")" "-DOUT=$(windows "$setup")" "$(windows src/studio/windows/installer.nsi)"
 echo "$setup" >&3

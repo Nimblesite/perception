@@ -37,6 +37,7 @@ The device is compiled with the [embedded targets](https://github.com/Nimblesite
 ## Continuous integration
 
 - [Lint, hunt and CI jobs](ci/ci.md) [CI] [CI-LINT] [CI-HUNT] [CI-JOBS]
+- [Continuous integration and releases: a release is the Mac and Windows installers](ci/ci.md) [CI] [RELEASE-INSTALLERS]
 - [Released Osprey distribution](ci/osprey-distribution.md) [REPO-SPLIT-DISTRIBUTION]
 
 ## Delivery plans

@@ -368,10 +368,20 @@ One patch with MIDI, audio and OSC in and one Audio Output, inside another DAW (
 ## Arrangements [SYNTH-ARRANGEMENT]
 
 - [ ] Stereo instruments; `synth::Limiters` stays a module the user places and never lands on Master by itself [SYNTH-ARRANGEMENT] [DAW-TRANSPARENCY].
-- [ ] Playback on Windows and Linux (`afplay` is macOS only) [SYNTH-ARRANGEMENT].
+- [ ] Live Play on Windows and Linux: the audio worker is macOS only, so the Windows installer's Studio renders songs but cannot play them live [SYNTH-ARRANGEMENT] [DAW-WINDOWS-INSTALL].
 - [ ] An intro's tempo and key detected instead of measured by hand [SYNTH-ARRANGEMENT].
 - [ ] Pluggable processing (after #427 is merged and the user approves): every processing call site in `@osprey/synth` and the daw listed, one effect declared per kind of processing, and each call site routed through its effect with a default handler byte-identical to today's output on the existing goldens [SYNTH-ARRANGEMENT-EFFECTS].
 - [ ] The analog summing handler (channel and bus saturation, band limits, seeded noise that rises with channel count, gain tolerances and crosstalk, rail clipping and slew limiting), each drive defaulting to zero; a test that sat(a) + sat(b) differs from sat(a + b) and that zero drive equals the plain sum; a proof per nonlinear stage [SYNTH-ARRANGEMENT-EFFECTS].
+
+## Installers [RELEASE-INSTALLERS]
+
+A release is these, never source code ([spec](../../specs/ci/ci.md)).
+
+- [x] Mac installer: a disk image, checked by installing from it [DAW-MACOS-INSTALL].
+- [x] Windows installer: installs, opens, renders and uninstalls on a clean PATH in CI [DAW-WINDOWS-INSTALL].
+- [ ] Mac installer signed with Nimblesite's Developer ID certificate and notarized; needs the Account Holder to create the certificate [RELEASE-SIGNING].
+- [ ] Windows installer signed; needs a code-signing certificate [RELEASE-SIGNING].
+- [ ] VST3 plug-ins, AI instruments, singing and voice prompts on Windows [DAW-WINDOWS-INSTALL].
 
 ## Tests and verification [DAW-TESTS]
 

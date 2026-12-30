@@ -1,23 +1,28 @@
 ---
 name: verify-release
-description: After a Perception release, tests every open issue the release may have fixed against the RELEASED tagged source, logs the evidence on each issue, and closes only the ones that pass. Use after a release goes live, or when the user says "verify the release", "close fixed issues", or "check tickets against the release".
+description: After a Perception release, tests every open issue the release may have fixed in the app its RELEASED installers install, logs the evidence on each issue, and closes only the ones that pass. Use after a release goes live, or when the user says "verify the release", "close fixed issues", or "check tickets against the release".
 ---
 
 # Verify Release
 
-Issues close only on evidence from the **released** Perception: the `v$V` source archive. A working-tree build or a locally built compiler proves nothing: its evidence is void and the issue stays open.
+A release is Perception Studio's Mac and Windows installers ([RELEASE-INSTALLERS]). Issues close only on evidence from **the app those installers install**. A working-tree build proves nothing: its evidence is void and the issue stays open.
 
 ## 1. Install the release
 
 ```
-V=$(gh release view --json tagName -q .tagName | sed 's/^v//')
-mkdir -p /tmp/perception-$V && cd /tmp/perception-$V
-gh release download v$V --repo Nimblesite/perception --archive tar.gz
-tar -xzf *.tar.gz --strip-components 1
-BIN=$(scripts/osprey-compiler.sh) && "$BIN" --version
+V=$(gh release view --repo Nimblesite/perception --json tagName -q .tagName)
+mkdir -p "/tmp/perception-$V" && cd "/tmp/perception-$V"
+gh release view $V --repo Nimblesite/perception --json assets -q '.assets[]|"\(.name) \(.digest)"'   # exactly the .dmg and the setup.exe
+gh release download $V --repo Nimblesite/perception && shasum -a 256 Perception-Studio-*
+hdiutil attach -nobrowse -readonly -mountpoint disk Perception-Studio-macos-arm64.dmg
+ditto "disk/Perception Studio.app" "Perception Studio.app" && hdiutil detach disk
+plutil -extract CFBundleShortVersionString raw "Perception Studio.app/Contents/Info.plist"
 ```
 
-The release is the tagged source ([REPO-SPLIT]), built with the released Osprey compiler that `scripts/osprey-version` pins. **Prove what you're testing:** `scripts/osprey-compiler.sh`, run in the extracted tree, is what CI and `make` build with: it checks the download's SHA-256 and the binary's version against the pin, and fails on a mismatch. Paste its version line. If it fails, 🛑 stop and report. The Osprey that Homebrew or the VS Code extension installed is not part of the release: ❌ test with it or compare it to the pin. Every `make` run happens in `/tmp/perception-$V`, never in this checkout.
+- 🛑 Anything but those two files on the release, or a digest or version that does not match: stop and report.
+- **Mac:** run `src/studio/bundle-check.sh "/tmp/perception-$V/Perception Studio.app"`, and `spctl --assess --type execute -v` on the app to say whether it is signed and notarized.
+- **Windows:** the release run's *Windows installer* job installed, opened, rendered with and uninstalled that very file. Look at its `windows-window` picture.
+- **Website:** <https://perceptionsynth.studio/download/> is live, and both of its links download files with the release's digests.
 
 ## 2. Collect candidates
 
@@ -26,7 +31,7 @@ Open issues touched since the previous tag: those referenced in PRs or commits b
 ## 3. Test each issue against the release
 
 - Reproduce using the issue's own **Steps To Reproduce** and acceptance criteria, exactly, with the release.
-- Run the pinning test named in the fix PR, and confirm it exists on the release tag (`git show v$V:<path>`). No pinning test means the fix isn't verified: write one, land it through the `release` skill, and leave the issue open.
+- Confirm the pinning test named in the fix PR exists on the release tag and passed in that commit's CI (`git show v$V:<path>`). No pinning test means the fix isn't verified: write one, land it through the `release` skill, and leave the issue open.
 - Repeat with permutations: the original input plus variants (other inputs, edge sizes, platforms) where the issue allows.
 
 ## 4. Log evidence on the issue (always, pass or fail)

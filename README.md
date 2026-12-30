@@ -5,7 +5,7 @@
 <p align="center">
   <a href="https://perceptionsynth.studio/"><b>Website</b></a> ·
   <a href="https://perceptionsynth.studio/learn/">Learn</a> ·
-  <a href="https://github.com/Nimblesite/perception/releases/latest">Latest release</a> ·
+  <a href="https://perceptionsynth.studio/download/"><b>Download for Mac and Windows</b></a> ·
   <a href="docs/specs/README.md">Specs</a> ·
   <a href="docs/plans/studio/studio.md">Plan</a> ·
   <a href="https://www.ospreylang.dev/">Osprey language</a>
@@ -28,7 +28,7 @@
   <tr>
     <td valign="top"><b>🔌 VST3, isolated</b><br>Your plug-ins run in a separate worker, so a crash never takes the song down.</td>
     <td valign="top"><b>📡 Open Sound Control</b><br>A bounds-checked OSC 1.0 codec. Every track and bus control is an address.</td>
-    <td valign="top"><b>🖥️ Native everywhere</b><br>The FerroUI GPU host on macOS, WinUI on Windows, and headless for tests.</td>
+    <td valign="top"><b>🖥️ Native everywhere</b><br>The FerroUI GPU host on macOS and Windows, and headless for tests.</td>
   </tr>
 </table>
 
@@ -44,6 +44,10 @@
 | `docs` | [Specs](docs/specs/README.md), [plans](docs/plans/studio/studio.md), designs ([timeline](docs/designs/studio-timeline/README.md), [device](docs/designs/studio-device/README.md)) and [messaging](docs/messaging/perception%20messaging.md) |
 
 `@osprey/signal-flow`, `native`, `graphics`, `json` and `uitest` are standard packages from the Osprey registry, pinned by `scripts/packages/osprey.lock`. Perception moved out of [ospreylang](https://github.com/Nimblesite/osprey) in the [repository split](https://github.com/Nimblesite/osprey/blob/main/docs/plans/repo-split.md) and uses only released Osprey ([plan](docs/plans/repo-split/released-osprey.md)).
+
+## Install
+
+[Download the installer](https://perceptionsynth.studio/download/) for Mac or Windows. Every [release](docs/specs/ci/ci.md) is those two installers. You need nothing below unless you work on Perception itself.
 
 ## Build and test
 

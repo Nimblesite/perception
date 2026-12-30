@@ -1,7 +1,7 @@
-// [RELEASE-DISPATCH] Runs the release workflow's own checks against a stand-in for `gh`: only a whole version on a commit of main that CI passed is released.
+// [RELEASE-DISPATCH] Runs the release workflow's own checks against a stand-in for `gh`: only a whole version on a commit of main that CI passed is released, and only as its two installers [RELEASE-INSTALLERS].
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -73,4 +73,32 @@ test('a manual start needs a new tag, on main', () => {
   assert.ok(!passes(name, [['/matching-refs/', 'refs/tags/v1.2.3']]))
   assert.ok(!passes(name, [['/matching-refs/', null]]))
   assert.ok(!passes(name, [['/matching-refs/', '']], { GITHUB_REF: 'refs/heads/topic' }))
+})
+
+test('a release is the Mac and the Windows installer, never one alone and never anything else', () => {
+  const mac = 'Perception-Studio-macos-arm64.dmg'
+  const windows = 'Perception-Studio-windows-x64-setup.exe'
+  const whole = 2 * 1024 * 1024
+  const cases = [
+    [true, { [mac]: whole, [windows]: whole }],
+    [false, {}],
+    [false, { [mac]: whole }],
+    [false, { [windows]: whole }],
+    [false, { [mac]: whole, [windows]: 10 }],
+    [false, { [mac]: 0, [windows]: whole }],
+    [false, { [mac]: whole, [windows]: whole, 'perception-1.2.3.tar.gz': whole }],
+    [false, { [mac]: whole, [windows]: whole, 'source.zip': 10 }],
+  ]
+  for (const [want, files] of cases) {
+    const cwd = mkdtempSync(join(tmpdir(), 'release-files-'))
+    try {
+      mkdirSync(join(cwd, 'installers'))
+      for (const [name, size] of Object.entries(files)) writeFileSync(join(cwd, 'installers', name), Buffer.alloc(size, 1))
+      const ran = spawnSync('bash', ['-c', script('Both installers and nothing else')], { cwd, encoding: 'utf8' })
+      assert.equal(ran.status === 0, want, `${JSON.stringify(files)} ${ran.stdout}${ran.stderr}`)
+    } finally {
+      rmSync(cwd, { recursive: true })
+    }
+  }
+  assert.match(workflow, /gh release create "\$TAG" installers\/\* /)
 })
