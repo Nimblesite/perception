@@ -10,19 +10,10 @@
 # editor can check src/proofs/guarantees. Modules given: judge those, with no floor.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-tag=v0.49.0
 OSPREY_BIN=$("$root/scripts/osprey-compiler.sh")
-kit="$HOME/.cache/perception/bounded/$tag"
+kit=$(OSPREY_TAG=v0.49.0 bash "$root/scripts/osprey-source.sh" bounded /src/osprey/examples/disciplines/bounded/src/)
 out="$root/target/proof/guarantees"
 laid="$root/src/osprey/packages/bounded"
-if [ ! -f "$kit/.fetched" ]; then
-    mkdir -p "$kit"
-    git -C "$kit" init --quiet
-    git -C "$kit" sparse-checkout set --no-cone /src/osprey/examples/disciplines/bounded/src/
-    git -C "$kit" fetch --quiet --depth 1 --filter=blob:none https://github.com/Nimblesite/osprey.git "refs/tags/$tag"
-    GIT_LFS_SKIP_SMUDGE=1 git -C "$kit" -c advice.detachedHead=false checkout --quiet --force FETCH_HEAD
-    touch "$kit/.fetched"
-fi
 stock="$kit/src/osprey/examples/disciplines/bounded/src"
 # Laid beside the registry packages (gitignored), where src/proofs/guarantees/osprey.toml finds them [CI-LINT].
 # Its entry is ours, and its interval judge, which knows literals, bounded names and + - *, learns the saturating builtins.

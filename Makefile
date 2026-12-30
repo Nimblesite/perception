@@ -5,7 +5,7 @@
 RUN = $(MAKE) -f scripts/make/perception.mk BIN="$(shell scripts/osprey-compiler.sh)"
 RARE := studio-bundle guarantees synth-proofs ir-lean-proofs spectral-judge perception-hunt perception-test synth synth-headless synth-vst synth-vst-ui synth-vst-ui-headless synth-vst-spectrum synth-vst-editors daw-models daw-render daw-play daw-playback-rate daw-master-test note-models pocket-orchestra pocket-orchestra-headless
 
-.PHONY: help packages studio lint test ci website $(addprefix _,$(RARE))
+.PHONY: help packages studio lint test ci website _issue-graph $(addprefix _,$(RARE))
 
 ## help: List the targets.
 help:
@@ -32,6 +32,10 @@ ci: packages
 ## website: Build the website into src/studio/website/_site.
 website:
 	$(RUN) perception-website
+
+## _issue-graph: Draw the open GitHub issues into target/issue-graph with Osprey's generator and check docs/plans/README.md against them (needs `gh auth login`).
+_issue-graph:
+	scripts/issue-graph.sh
 
 ## packages: Lay the Osprey packages scripts/packages/osprey.lock pins into src/osprey/packages (gitignored) from the registry with osprey-pkg, so the editor resolves them.
 packages:

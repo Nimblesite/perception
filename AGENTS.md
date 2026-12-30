@@ -33,11 +33,12 @@
 - 🎛️ Here: [audio synthesis](https://perceptionsynth.studio/learn/) · [reactive signals](https://www.ospreylang.dev/docs/reactive-signals/)
 
 ## 🏗️ Workspace
-- 📍 Builds run from this checkout alone: the released compiler (`scripts/osprey-compiler.sh`), registry packages laid into the gitignored `src/osprey/packages` (`make packages`), hosts from brew/scoop. ❌ clone, overlay or copy ospreylang. Sole exception until ospreylang ships a proof kit: `make _synth-proofs` and `make _ir-lean-proofs` fetch the pinned proof kernel, `osprey-syntax` and IR to Lean
+- 📍 Builds run from this checkout alone: the released compiler (`scripts/osprey-compiler.sh`), registry packages laid into the gitignored `src/osprey/packages` (`make packages`), hosts from brew/scoop. ❌ clone, overlay or copy ospreylang. Only exceptions, fetched at a pinned tag by `scripts/osprey-source.sh`: the proof tools, until ospreylang ships a proof kit, and the issue graph generator
 - 🎯 `make help` first. 3–7 everyday targets in `Makefile`; rarely used ones start with `_` (`make _synth-vst` runs that recipe from `scripts/make/perception.mk`)
 - 🐤 `make test` (`perception.mk canary`) = what ospreylang's CI runs from this repo's `main` on Linux, macOS and Windows. 🔴 Canary broken → fix it here on `main` first
 - 🚨 **Released Osprey only** [REPO-SPLIT-DISTRIBUTION] (`docs/specs/ci/osprey-distribution.md`): packages come ONLY from the standard package manager (`osprey-pkg`, packages-api). Hosts come ONLY from brew and scoop (`osprey-native` and its kits). ❌ the compiler tarball's bundled registry, the `packages` kit, or any checkout or copy of ospreylang or osprey-native
 - 📌 Need a newer compiler → bump `scripts/osprey-version` to a released tag. ❌ Edit ospreylang files from here
+- 🗺️ **[Plan index](docs/plans/README.md) [PLAN-INDEX] = what to do next**: plans and GitHub issues, most critical first. New issue → priority label + row, then `make _issue-graph`
 - 🧾 Specs + plans live in `docs/`; cite their IDs (`// Implements [GROUP-TOPIC]`). Language specs stay in ospreylang
 
 ## 🔒 Safety

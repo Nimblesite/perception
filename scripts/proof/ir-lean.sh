@@ -9,17 +9,8 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 : "${OSPREY_BIN:?the released compiler}"
 out="$root/target/proof/ir-lean"
-tag=$(tr -d '[:space:]' < "$root/scripts/osprey-version")
-kit="$HOME/.cache/perception/ir-lean/$tag"
+kit=$(bash "$root/scripts/osprey-source.sh" ir-lean /src/osprey/packages/ir_lean/ /src/osprey/packages/xdsl/ /src/osprey/examples/proof/ir_lean/ /src/toolchain/benchmarks/proof/tools/)
 mlir=${MLIR_BIN:-$(dirname "$(command -v mlir-translate || echo /opt/homebrew/opt/llvm/bin/mlir-translate)")}
-if [ ! -f "$kit/.fetched" ]; then
-    mkdir -p "$kit"
-    git -C "$kit" init --quiet
-    git -C "$kit" sparse-checkout set --no-cone /src/osprey/packages/ir_lean/ /src/osprey/packages/xdsl/ /src/osprey/examples/proof/ir_lean/ /src/toolchain/benchmarks/proof/tools/
-    git -C "$kit" fetch --quiet --depth 1 --filter=blob:none https://github.com/Nimblesite/osprey.git "refs/tags/$tag"
-    GIT_LFS_SKIP_SMUDGE=1 git -C "$kit" -c advice.detachedHead=false checkout --quiet --force FETCH_HEAD
-    touch "$kit/.fetched"
-fi
 mkdir -p "$out"
 "$OSPREY_BIN" "$kit/src/osprey/examples/proof/ir_lean" --compile --quiet --no-warnings -o "$out/ir_lean"
 "$OSPREY_BIN" "$root/src/proofs/ir/drive" --llvm > "$out/program.ll"

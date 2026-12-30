@@ -44,4 +44,5 @@ The device is compiled with the [embedded targets](https://github.com/Nimblesite
 
 ## Delivery plans
 
+- [Plan index: every plan and open issue, most critical first](../plans/README.md) [PLAN-INDEX] [PLAN-INDEX-GRAPH]
 - [Perception Studio](../plans/studio/studio.md) · [advanced synthesis](../plans/synth/advanced.md) · [one engine (done)](../plans/synth/one-engine.md) · [released Osprey](../plans/repo-split/released-osprey.md) · [device](../plans/device/device.md) · [Pocket Orchestra](../plans/orchestra/pocket-orchestra.md)

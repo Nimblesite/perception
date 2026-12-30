@@ -20,7 +20,7 @@ unchecked=$(tracked '*osprey.toml' ':!scripts/packages' ':!src/studio/osprey.tom
 done)
 [ -z "$unchecked" ] || { echo "never checked by perception-lint:"; echo "$unchecked"; exit 1; }
 echo "==> No build reads an ospreylang checkout: packages from the registry, hosts from brew and scoop [REPO-SPLIT-DISTRIBUTION]"
-coupled=$(git grep -n -E 'cache/perception/workspace|src/toolchain/compiler/|packages/ferroui|target/(debug|release)/osprey|github\.com/Nimblesite/osprey(\.git)?["[:space:]]' -- . ':!scripts/lint.sh' ':!docs' ':!*.md' ':!scripts/proof/proof-kernel.sh' ':!scripts/proof/ir-lean.sh' ':!scripts/proof/guarantees.sh' ':!src/proofs/synth/reflect/Cargo.toml' || [ $? = 1 ])
+coupled=$(git grep -n -E 'cache/perception/workspace|src/toolchain/compiler/|packages/ferroui|target/(debug|release)/osprey|github\.com/Nimblesite/osprey(\.git)?["[:space:]]' -- . ':!scripts/lint.sh' ':!docs' ':!*.md' ':!scripts/osprey-source.sh' ':!src/proofs/synth/reflect/Cargo.toml' || [ $? = 1 ])
 [ -z "$coupled" ] || { echo "reads ospreylang's tree:"; echo "$coupled"; exit 1; }
 
 echo "==> FerroUI is the only UI host: GPUI appears only where it is banned [DAW-HOST-FERROUI]"
@@ -58,7 +58,7 @@ tool clang-format==23.1.5 clang-format --dry-run --Werror "${native[@]}"
 
 echo "==> JavaScript"
 for file in "${scripts[@]}"; do node --check "$file"; done
-node --test scripts/devcontainer.test.mjs scripts/release.test.mjs scripts/unless-unchanged.test.mjs
+node --test scripts/devcontainer.test.mjs scripts/release.test.mjs scripts/plan-index.test.mjs scripts/unless-unchanged.test.mjs
 
 echo "==> Duplication (.deslop.toml gate)"
 [ "$(target/bin/deslop --version 2>/dev/null)" = "deslop $(sed -n 's/^version=//p' scripts/install-deslop.sh)" ] || scripts/install-deslop.sh target/bin

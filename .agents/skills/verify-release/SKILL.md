@@ -49,7 +49,7 @@ The comment holds:
 
 ## 5. Close or keep
 
-- ✅ Close only when every step passed on the released version: `gh issue close <n> --reason completed`.
+- ✅ Close only when every step passed on the released version: `gh issue close <n> --reason completed`. Remove its row from the [plan index](../../../docs/plans/README.md) and run `make _issue-graph` [PLAN-INDEX].
 - 🔴 Keep it open, add the `regression` label if the issue was said to be fixed, and feed it into the next `release` loop.
 - ❌ Closing via PR keywords, closing without a version-stamped evidence comment, or closing on a dev build's result.
 

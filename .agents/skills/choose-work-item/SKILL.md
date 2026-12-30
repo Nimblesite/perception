@@ -21,6 +21,8 @@ argument-hint: "easy | hard"
 
 ## 1. Gather candidates
 
+📌 **Read the [plan index](../../../docs/plans/README.md) first [PLAN-INDEX].** It ranks every plan and open issue by how critical it is for the product, and its order beats the scoring in step 3, which only breaks ties. `make _issue-graph` draws the open issues and fails while the index disagrees with GitHub: fix the index before choosing.
+
 ```sh
 gh issue list --repo Nimblesite/perception --state open --limit 200 \
   --json number,title,labels,author,createdAt,comments,reactionGroups,body
