@@ -197,20 +197,22 @@ Spec: [DAW-COMMANDS], [DAW-KEYS], [DAW-ACCESS], [DAW-STORE] in [Perception](../.
 
 [Spec](../../specs/studio/envelopes.md). Done means every row of [the bar](../../specs/studio/envelopes.md#the-bar-daw-midi-envelopes-bar) passes. In this order; the items down to matching are what the Source track needs.
 
-- [x] What Ableton Live 12, Bitwig 6, FL Studio, Cubase 14 and Logic do and where they stop
-- [ ] The approach reviewed by the other agents, and their findings answered in the spec
+- [x] What Ableton Live 12, Bitwig 6, FL Studio, Cubase and Logic do and where they stop
+- [x] The approach reviewed by three other agents, and their findings answered in the spec
 - [ ] Starting on a point or midway keeps every curve, also when a knob moves (journey written, not yet run) [DAW-MIDI-ENVELOPES-SEEK]
 - [ ] The whole file format, before any new shape is saved [DAW-MIDI-ENVELOPES-FORMAT]
 - [ ] Points move both ways, nudge by key and delete one at a time, from a target list, with one undo step per drag (written, not yet tested) [DAW-MIDI-ENVELOPES-POINTS] [DAW-MIDI-ENVELOPES-SELECT] [DAW-MIDI-ENVELOPES-TARGET] [DAW-MIDI-ENVELOPES-UNDO]
 - [ ] Line, bend, S and hold segments, stored in the project and played [DAW-MIDI-ENVELOPES-CURVES]
+- [ ] Recording a knob and freehand drawing, with one fitter that matching reuses [DAW-MIDI-ENVELOPES-RECORD] [DAW-MIDI-ENVELOPES-FREEHAND] [DAW-MIDI-ENVELOPES-FIT]
 - [ ] Wobble segments with a gliding rate [DAW-MIDI-ENVELOPES-WOBBLE]
 - [ ] Match a reference track's level or brightness [DAW-MIDI-ENVELOPES-MATCH]
 - [ ] Real units, and the other curves and notes behind the lane [DAW-MIDI-ENVELOPES-UNITS] [DAW-MIDI-ENVELOPES-OVERLAY]
 - [ ] Several points boxed, moved, copied and pasted [DAW-MIDI-ENVELOPES-SELECT]
 - [ ] Every jump in value ramped over 1 ms, a finer control step for fast wobbles, and an ear check of fast filter sweeps [DAW-MIDI-ENVELOPES-SMOOTH]
 - [ ] Set, scale or add; the on/off switch [DAW-MIDI-ENVELOPES-MODE] [DAW-MIDI-ENVELOPES-BYPASS]
-- [ ] Stretch, scale and tilt a range [DAW-MIDI-ENVELOPES-RESHAPE]
+- [ ] Stretch and scale a range [DAW-MIDI-ENVELOPES-RESHAPE]
 - [ ] Envelopes in clips, with their own loop and points tied to notes; needs the clip store [DAW-CLIPS-STORE] [DAW-MIDI-ENVELOPES-LOOP] [DAW-MIDI-ENVELOPES-ANCHOR]
+- [ ] Curves on single notes: pitch, pressure and brightness
 - [ ] Every row of the bar measured, against a real copy of each rival where one is available [DAW-MIDI-ENVELOPES-BAR]
 - [ ] Proofs of the curves, and journeys over many shapes, rates, cuts and tempos [DAW-MIDI-ENVELOPES-PROOFS]
 

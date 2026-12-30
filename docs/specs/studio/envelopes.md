@@ -9,24 +9,33 @@ Read on 30 December 2026. "Gap" is a limit stated by the source, or a request ma
 | DAW | Best idea | Gap |
 |---|---|---|
 | Ableton Live 12 | An envelope can loop at its own length. A selected range has stretch and skew handles. Curves simplify to few points ([clip envelopes](https://www.ableton.com/en/live-manual/12/clip-envelopes/), [editing](https://www.ableton.com/en/manual/automation-and-editing-envelopes/)) | Arrangement clips can only modulate, and modulation cannot push a control past its set value. Users asked to [see several envelopes at once](https://forum.ableton.com/viewtopic.php?t=214864) and to [switch one off](https://forum.ableton.com/viewtopic.php?f=3&t=214215) (old threads; not checked in Live 12) |
-| Bitwig 6 | Automation has its own clips, points can hold or vary at random with a repeatable seed, and linked clips share edits ([release notes](https://downloads.bitwig.com/6.0/Release-Notes-6.0.html)) | Aliases work on one track only, and the lane visibility switch is all or nothing ([review](https://www.soundonsound.com/reviews/bitwig-studio-6?amp)) |
-| FL Studio | A segment can be a wave, pulse or stairs, not only a line ([manual](https://www.image-line.com/fl-studio-learning/fl-studio-online-manual/html/playlist_automationclip.htm)) | Point values run from 0 to 1, and the display ignores the minimum and maximum the clip is scaled to |
-| Cubase 14 | Curved controller ramps, and modulators beside automation | A user reports that ramps become [steps too coarse to use](https://forums.steinberg.net/t/ramps-curves-splines-in-midi-controller-automation/96431) |
+| Bitwig 6 | A pencil turns a drawn shape into a simple curve. The Automation Editor shows a track's automation clips and lanes together. Clips can be saved to a library, and points can hold or vary at random with a repeatable seed ([release notes](https://downloads.bitwig.com/6.0/Release-Notes-6.0.html)). Knob moves are recorded, and values read in dB and kHz ([guide](https://bitwig.com/userguide/latest/automation)) | Aliases work on one track only ([review](https://www.soundonsound.com/reviews/bitwig-studio-6?amp)) |
+| FL Studio | A segment can be a wave, pulse or stairs, and a whole clip can carry an LFO that multiplies or adds ([manual](https://www.image-line.com/fl-studio-learning/fl-studio-online-manual/html/playlist_automationclip.htm)). Fruity Envelope Controller copies the volume envelope of an audio file and can cut its number of points ([manual](https://www.image-line.com/fl-studio-learning-content/fl-studio-online-manual/html/plugins/Fruity%20Envelope%20Controller.htm)) | Point values run from 0 to 1. A wave segment and the LFO each have one speed setting, and no change of speed along them is described. The copy is of volume only, and no error is stated |
+| Cubase | Curved controller ramps, and modulators beside automation | One user's report of coarse steps in MIDI controller ramps ([post](https://forums.steinberg.net/t/ramps-curves-splines-in-midi-controller-automation/96431)); not measured |
 | Logic Pro | Region automation travels with its region ([guide](https://support.apple.com/guide/logicpro/lgcp967649d0/mac)) | Re-recording a region overwrites it (iPad guide) |
 
 ## The bar [DAW-MIDI-ENVELOPES-BAR]
 
-Envelopes ship as better than the others only when every row passes in a journey or a measured comparison. A row that fails stays unticked in the plan, and the website does not claim it.
+Two lists, because most of a good envelope editor already exists somewhere. Every row must pass in a journey or a measured comparison before envelopes count as done. The website may call Perception better only on a passed row of the first list.
 
-| Task | The others | Perception passes when |
+**Must beat**
+
+| Task | The best found | Perception passes when |
 |---|---|---|
-| Wobble that speeds up from quarters to sixteenth triplets over 4 bars | FL: a wave segment, whose speed is one tension setting. Ableton: a loop of fixed length, or many points | One segment, at most 3 drags, no phase jump, still editable after saving |
-| Edit one curve against another | Ableton users asked to see several together | All of a clip's curves are in view, and one click moves the edit to another |
-| Read a value | FL: 0 to 1 | The lane, the pointer and typed entry use Hz, dB, ms or semitones |
-| Push past the knob | Ableton: modulation cannot | Reaches the control's own limits in set, scale and add |
-| Copy a movement from a reference | Envelope followers and level recorders exist as plug-ins; one that proposes few editable points was not found | Proposed by the app, with the error stated, in one undo step |
-| Smoothness | A Cubase user reports coarse steps | A control moves at least every 64 samples and level every sample. Play from the start gives the same samples as Render |
+| Wobble that speeds up from quarters to sixteenth triplets over 4 bars | FL: a wave segment or an LFO with one speed | One segment with a first and a last rate in note lengths, at most 3 drags, no phase jump, still editable after saving |
+| Copy a movement from a reference | FL: a volume envelope from an audio file, with a tool to cut its points | Level or brightness, wobbles found as wobble segments, the error stated, in one undo step |
 | Reuse on another track | Bitwig: aliases stay on one track | The same clip plays on any track; a control the patch lacks is marked, never lost. Cannot pass before [DAW-CLIPS-STORE] |
+
+**Must match**
+
+| Task | Already done by | Perception passes when |
+|---|---|---|
+| Record a knob | Bitwig | Turning a control while the song plays leaves a few editable points, in one undo step |
+| Draw freehand | Bitwig 6 | A drawn shape becomes a few points and curves |
+| See curves together | Bitwig 6 | All of a clip's curves are in view, and one click moves the edit to another |
+| Read a value | Bitwig | The lane, the pointer and typed entry use Hz, dB, ms or semitones |
+| Set, scale or add | FL, multiply and add | All three reach the control's own limits |
+| Smoothness | Not measured in any DAW | A control moves at least every 64 samples and level every sample. Play from the start gives the same samples as Render |
 
 ## What Perception does
 
@@ -35,7 +44,10 @@ Envelopes ship as better than the others only when every row passes in a journey
 - **Real units ([DAW-MIDI-ENVELOPES-UNITS]).** The lane's scale, the pointer and the typed value read in the control's own unit: Hz, dB, ms or semitones. Never 0 to 1.
 - **Curves ([DAW-MIDI-ENVELOPES-CURVES]).** Every segment is a line, a bend, an S or a hold. A bend has a visible handle at its middle, shown when the segment is wide enough to hold it clear of its points; a narrower one is shaped by its button or by typing. The curve passes through the handle: at `u` of the way across, a bend `k` from -0.98 to 0.98 has gone `u(1 + k) / (1 + k(2u - 1))` of the way. Adding a point never changes the curve: a bend leaves two bends, and an S stores which part of the S each half is.
 - **Choose, select, undo ([DAW-MIDI-ENVELOPES-TARGET], [DAW-MIDI-ENVELOPES-SELECT], [DAW-MIDI-ENVELOPES-UNDO]).** A list names every target and marks those with an envelope. Arrow keys nudge the selected point and Delete removes it. Several points can be boxed, moved, copied and pasted together. A drag previews and saves once on release, as one undo step; Escape drops it.
-- **Reshape ([DAW-MIDI-ENVELOPES-RESHAPE]).** A selected range stretches, scales and tilts from handles on its edges, over one lane or all lanes together.
+- **Record ([DAW-MIDI-ENVELOPES-RECORD]).** With recording on, turning a control while the song plays writes its movement into the envelope. It replaces only the beats played while the control was held.
+- **Freehand ([DAW-MIDI-ENVELOPES-FREEHAND]).** With the pencil on, a drag draws any shape.
+- **One fitter ([DAW-MIDI-ENVELOPES-FIT]).** Recording, freehand and matching all pass through the same step, which finds the fewest points and curves within a stated error of what was played, drawn or measured.
+- **Reshape ([DAW-MIDI-ENVELOPES-RESHAPE]).** A selected range stretches and scales from handles on its edges.
 - **Every curve visible ([DAW-MIDI-ENVELOPES-OVERLAY]).** The clip's other envelopes and its notes are drawn faintly behind the lane being edited. Click a faint curve to edit it.
 
 ### Wobble
@@ -45,7 +57,7 @@ Envelopes ship as better than the others only when every row passes in a journey
 - **Match a reference ([DAW-MIDI-ENVELOPES-MATCH]).** Select a range of a clip and choose a reference track. Perception measures the reference's level or brightness over that range and proposes the envelope with the fewest points and wobbles that follows it, showing the error in dB or Hz. Nothing changes until it is accepted, as one undo step. It measures the whole mix, so other sounds in the same band affect the result, and it says so.
 
 ### Stored so it never has to change
-- **The format ([DAW-MIDI-ENVELOPES-FORMAT]).** Everything on this page has a place in the project file before any of it ships: an envelope's target, mode, switch and loop length, and a point's beat, amount, shape and note. A field left out means what projects mean today: set, on, no loop, a line, no note. Amounts run from 0 to 1 when they set, from 0 to 4 when they scale and from -1 to 1 when they add. An unknown field or shape is refused, never dropped.
+- **The format ([DAW-MIDI-ENVELOPES-FORMAT]).** Everything on this page has a place in the project file before any of it ships: an envelope's target, mode, switch and loop length, a point's beat, amount, shape and note, and a note's own curves for pitch, pressure and brightness. A field left out means what projects mean today: set, on, no loop, a line, no note. Amounts run from 0 to 1 when they set, from 0 to 4 when they scale and from -1 to 1 when they add. An unknown field or shape is refused, never dropped. Curves on single notes are planned after clip envelopes; until then a file that has them is refused.
 - **Starting midway ([DAW-MIDI-ENVELOPES-SEEK]).** Playing from the middle of a song shifts a curve's points and removes none, so points before the start sit at negative beats. No point is made up at the start, so every shape and wobble carries on exactly. A knob moved while the song plays leaves every curve in its place.
 
 ### Playing
@@ -59,10 +71,10 @@ Envelopes ship as better than the others only when every row passes in a journey
 In the proof kernel [DAW-MIDI-ENVELOPES-PROOFS], over exact fractions: every segment stays between its limits; a line, bend or S meets both its points and never turns back on itself; a hold keeps its first value until the next point; a wobble's phase never jumps, inside its segment or where the next one carries on; adding a point, or starting at any beat, leaves the curve as it was. The compiled code rounds: it can step back by the last digit of a number, so tests measure its error and hold both ends exactly. A wobble meets its second point only when it ends on a whole cycle.
 
 ## Where this goes further
-Movable wobble rates and recorded levels are not new. Serum's LFO rate can be automated and driven by another LFO, and plug-ins such as DP Meter Pro [record a level as automation](https://www.kvraudio.com/forum/viewtopic.php?t=590935). What did not appear in any source above is a gliding wobble held as one editable segment, a reference turned into a few editable points with its error stated, and proofs of the curves. That is not evidence that no DAW has them: check each claim before the website makes it.
+Movable wobble rates, recorded levels and envelopes copied from audio are not new. Serum's LFO rate can be automated and driven by another LFO, and plug-ins such as DP Meter Pro [record a level as automation](https://www.kvraudio.com/forum/viewtopic.php?t=590935). What did not appear in any source above is a gliding wobble held as one editable segment, a reference's brightness and wobbles turned into a few editable segments with the error stated, and proofs of the curves. That is not evidence that no DAW has them: check each claim before the website makes it.
 
 ## Review
-Two other agents attacked this design on 30 December 2026. Each finding that held changed the text above.
+Three other agents attacked this design on 30 December 2026. Each finding that held changed the text above.
 
 | Finding | Answer |
 |---|---|
@@ -77,6 +89,10 @@ Two other agents attacked this design on 30 December 2026. Each finding that hel
 | Holds, loops and changes of wave or depth also jump in one sample, and 1 ms is shorter than a control's 64-sample step | Every jump is ramped, in finer steps |
 | A wobble in an envelope that adds did nothing around zero | There the depth is an amount |
 | "Meets its end points", "never turns back" and "Play equals Render" were too broad | Narrowed |
+| "Copy from a reference" and "set, scale or add" were claimed as new; FL has a form of both. Real units and curves shown together were claimed as better; Bitwig has them | The bar is split into must beat and must match |
+| No recording of knobs and no freehand drawing | [DAW-MIDI-ENVELOPES-RECORD], [DAW-MIDI-ENVELOPES-FREEHAND], sharing [DAW-MIDI-ENVELOPES-FIT] |
+| Curves on single notes were neither in nor out | Planned later, with a place in the format |
+| Tilt handles over all lanes earn too little | Cut |
 | A long wobble was drawn with too few pieces | Pieces follow the visible width |
 
 ## Today
