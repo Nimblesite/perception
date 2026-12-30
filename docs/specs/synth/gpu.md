@@ -38,6 +38,13 @@ One run of each kernel on an Apple M4 Max with 0.49.0, on a heavily loaded machi
 | 512-tap FIR over 48,000 samples | 1,700 ms | 2 ms |
 | 64-term `tanh` bank over 48,000 samples | 10 ms | 1 ms |
 | Spectrum of 200 frames of 2,048 samples, 1,024 bins, by matrix product | 578 ms | 11 ms |
+| 64-partial additive voice, 512 samples, each launch read back (mean of 200) | 3.5 ms | 0.3 ms |
+| 64-partial additive voice, 64 samples, each launch read back (mean of 200) | 0.4 ms | 0.3 ms |
+| 64-partial additive voice, 48,000 samples, one value read back (mean of 10) | 318 ms | 0.6 ms |
+
+The additive rows gave the same printed samples on both devices. The first launch cost 63 to 561 ms, so start the device before Play. Both columns run the same new 32-bit kernel; the shipped 64-bit `PartialBanks::block` is not measured yet, and it decides whether this moves.
+
+`floor` on `float32` has no device form either. The kernel counts phase in whole steps, 2^32 to a turn, which wraps exactly and does not drift. Its trial sine is off by about 0.1%, too coarse to ship: use a polynomial with a stated error bound.
 
 ## Opportunities [SYNTH-GPU-OPPORTUNITIES]
 
