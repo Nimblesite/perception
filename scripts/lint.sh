@@ -26,6 +26,8 @@ coupled=$(git grep -n -E 'cache/perception/workspace|src/toolchain/compiler/|pac
 echo "==> FerroUI is the only UI host: GPUI appears only where it is banned [DAW-HOST-FERROUI]"
 gpui=$(git grep -n -i gpui -- . ':!scripts/lint.sh' || [ $? = 1 ])
 gpui=$(grep -v -i banned <<<"$gpui" || [ $? = 1 ])
+# gpuIota is Osprey's own GPU builtin; its name alone is no GPUI.
+gpui=$(grep -i gpui <<<"${gpui//gpuIota/}" || [ $? = 1 ])
 [ -z "$gpui" ] || { echo "GPUI is banned; use FerroUI:"; echo "$gpui"; exit 1; }
 
 echo "==> Every action a workflow uses resolves to a published tag or branch"
