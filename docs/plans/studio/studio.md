@@ -195,10 +195,12 @@ Spec: [DAW-COMMANDS], [DAW-KEYS], [DAW-ACCESS], [DAW-STORE] in [Perception](../.
 
 ## MIDI clip envelopes [DAW-MIDI-ENVELOPES]
 
-[Spec](../../specs/studio/envelopes.md). Done means every row of [the bar](../../specs/studio/envelopes.md#the-bar-daw-midi-envelopes-bar) passes. In this order; the first five are what the Source track needs.
+[Spec](../../specs/studio/envelopes.md). Done means every row of [the bar](../../specs/studio/envelopes.md#the-bar-daw-midi-envelopes-bar) passes. In this order; the items down to matching are what the Source track needs.
 
 - [x] What Ableton Live 12, Bitwig 6, FL Studio, Cubase 14 and Logic do and where they stop
 - [ ] The approach reviewed by the other agents, and their findings answered in the spec
+- [ ] Starting on a point or midway keeps every curve, also when a knob moves (journey written, not yet run) [DAW-MIDI-ENVELOPES-SEEK]
+- [ ] The whole file format, before any new shape is saved [DAW-MIDI-ENVELOPES-FORMAT]
 - [ ] Points move both ways, nudge by key and delete one at a time, from a target list, with one undo step per drag (written, not yet tested) [DAW-MIDI-ENVELOPES-POINTS] [DAW-MIDI-ENVELOPES-SELECT] [DAW-MIDI-ENVELOPES-TARGET] [DAW-MIDI-ENVELOPES-UNDO]
 - [ ] Line, bend, S and hold segments, stored in the project and played [DAW-MIDI-ENVELOPES-CURVES]
 - [ ] Wobble segments with a gliding rate [DAW-MIDI-ENVELOPES-WOBBLE]
