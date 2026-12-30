@@ -200,7 +200,7 @@ Spec: [DAW-COMMANDS], [DAW-KEYS], [DAW-ACCESS], [DAW-STORE] in [Perception](../.
 - [x] What Ableton Live 12, Bitwig 6, FL Studio, Cubase and Logic do and where they stop
 - [x] The approach reviewed by three other agents, and their findings answered in the spec
 - [ ] Starting on a point or midway keeps every curve, also when a knob moves (journey written, not yet run) [DAW-MIDI-ENVELOPES-SEEK]
-- [ ] The whole file format, before any new shape is saved [DAW-MIDI-ENVELOPES-FORMAT]
+- [ ] The whole file format, before any new shape is saved, with controls found by name [DAW-MIDI-ENVELOPES-FORMAT] [DAW-MIDI-ENVELOPES-CONTROL]
 - [ ] Points move both ways, nudge by key and delete one at a time, from a target list, with one undo step per drag (written, not yet tested) [DAW-MIDI-ENVELOPES-POINTS] [DAW-MIDI-ENVELOPES-SELECT] [DAW-MIDI-ENVELOPES-TARGET] [DAW-MIDI-ENVELOPES-UNDO]
 - [ ] Line, bend, S and hold segments, stored in the project and played [DAW-MIDI-ENVELOPES-CURVES]
 - [ ] Recording a knob and freehand drawing, with one fitter that matching reuses [DAW-MIDI-ENVELOPES-RECORD] [DAW-MIDI-ENVELOPES-FREEHAND] [DAW-MIDI-ENVELOPES-FIT]
