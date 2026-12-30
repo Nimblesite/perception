@@ -17,7 +17,14 @@ const root = process.cwd();
 const machine = resolve(root, 'src/osprey/packages/signal_flow/signal_flow.machine.json');
 const goldensDir = resolve(root, 'src/studio/goldens/ferroui');
 const tracksDir = resolve(root, 'src/studio/tracks');
-const songs = readdirSync(tracksDir).filter((f) => f.endsWith(projectExtension)).sort();
+// The songs as git has them, so a song being written in this checkout never reaches a golden.
+const git = (...words) => {
+  const ran = spawnSync('git', words, { cwd: tracksDir, encoding: 'utf8', maxBuffer: 1 << 28 });
+  assert.equal(ran.status, 0, ran.stderr);
+  return ran.stdout;
+};
+const songs = git('ls-files', '.').split('\n').filter((f) => f.endsWith(projectExtension) && !f.includes('/')).sort();
+const songText = (song) => git('show', `:./${song}`);
 
 // One fixed place, emptied first: the app shows file paths (songs, keymaps) and the goldens must not vary with them.
 const work = '/tmp/perception-studio-goldens';
@@ -67,7 +74,7 @@ function accessDiff(file) {
 
 function stagedSong(song) {
   const copy = join(songCopies, song);
-  copyFileSync(join(tracksDir, song), copy);
+  writeFileSync(copy, songText(song));
   return copy;
 }
 
@@ -106,7 +113,7 @@ try {
     if (song === projectFile('codex-version')) continue;
     const slug = basename(song, projectExtension);
     // Track patch opens the first track's patch in its own window; shoot that window (osprey-native#65).
-    const first = JSON.parse(readFileSync(join(tracksDir, song), 'utf8')).tracks[0].name;
+    const first = JSON.parse(songText(song)).tracks[0].name;
     const steps = [
       { wait: 'Timeline' },
       { invoke: 'Timeline' },
