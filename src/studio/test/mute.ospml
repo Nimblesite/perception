@@ -1,0 +1,70 @@
+// [DAW-MIX-MUTE] Every track and every bus has an M: pressed, the channel is unheard everywhere it goes and the rest
+// of the mix is untouched; pressed again it comes back in place, in a stopped song, a playing one and a reopened one.
+
+import uitest::Drive
+import uitest::Semantics
+
+muteTracks () = [cableTrack ("one", 60), cableTrack ("two", 67)]
+
+// Track "one" reaches Master and, by a send, bus Sum; track "two" reaches only Master.
+muteSong () = cableSong ([flatBus (rcSum (), 0.5)], muteTracks (), [rcWire (false, rcOne (), "", 1.0), rcWire (false, rcOne (), rcSum (), 0.5), rcWire (false, rcTwo (), "", 1.0), rcWire (true, rcSum (), "", 1.0)])
+
+// `song` with only the cables that leave the channels in `kept`.
+onlyWired (song, kept) = song(cables = filterList (song.cables, \cable => ui::Lists::any (kept, \name => name == cable.source)))
+
+sameSound (song, wanted) = renderPair (wanted, rcFrames (), \(left, right) => renderPair (song, rcFrames (), \(l, r) =>
+    scaledClose (l, left, 1.0)
+    scaledClose (r, right, 1.0)))
+
+mutedSoundJourney () =
+    whole = muteSong ()
+    use one <- succeeds (daw::Projects::muteTrack (whole, 0))
+    sameSound (one, onlyWired (whole, [rcTwo ()]))
+    use none <- succeeds (daw::Projects::muteTrack (one, 1))
+    renderPair (none, rcFrames (), \(l, r) =>
+        expect (ui::Lists::any (l, \x => x != 0.0), false)
+        expect (ui::Lists::any (r, \x => x != 0.0), false))
+    use bus <- succeeds (daw::Projects::muteBus (whole, rcSum ()))
+    sameSound (bus, whole(cables = filterList (whole.cables, \cable => cable.source != rcSum ())))
+    use back <- succeeds (daw::Projects::muteBus (bus, rcSum ()))
+    expect (structuralEquals (back, whole), true)
+    sameSound (back, whole)
+    expect (isError (daw::Projects::muteTrack (whole, 2)), true)
+    expect (isError (daw::Projects::muteBus (whole, "missing")), true)
+    expect (daw::SongChanges::between (whole, one), ["one: muted"])
+    expect (daw::SongChanges::between (one, whole), ["one: unmuted"])
+    expect (daw::SongChanges::between (whole, bus), ["Sum bus: muted"])
+    // Saved and reopened it is still muted; a song saved before there was a mute opens with every channel heard.
+    use both <- succeeds (daw::Projects::muteBus (one, rcSum ()))
+    encoded (both, \text => decoded (text, \read => expect (structuralEquals (read, both), true)))
+    encoded (whole, \text => decoded (replace text "\"muted\":false," "", \read => expect (structuralEquals (read, whole), true)))
+
+// The M of each channel is on its Timeline row, its Routing card and the inspector, and presses only itself.
+muteButtonsJourney () =
+    base = synth::EditorState::initial ()
+    ed = base(song = muteSong (), page = synth::MixPage, track = 0, songWidth = 1440.0, songHeight = 940.0)
+    forEachList ([{ label = "Mute one", index = 0 }, { label = "Mute two", index = 1 }, { label = "Mute selected track", index = 0 }], \row => tapIs (ed, row.label, 0.5, synth::MuteTrack(index = row.index)))
+    tapIs (ed, "Mute Sum bus", 0.5, synth::MuteBus(name = rcSum ()))
+    rows = ed(page = synth::TimelinePage)
+    forEachList ([{ label = "Mute one", index = 0 }, { label = "Mute two", index = 1 }], \row =>
+        point = Semantics::point (Semantics::element (synth::TimelineView::laneAccess rows, row.label), 0.5)
+        succeeds (synth::DawSession::tappedAt (rows, point.pointX, point.pointY), \got => expect (got, synth::MuteTrack(index = row.index))))
+
+// Pressed while the song plays, M silences a held note at the next block, and pressed again brings it back.
+liveMuteJourney group =
+    place = ui::Pick::either (group, madeRoom "live-mute-bus", madeRoom "live-mute")
+    keys = keysTrack ()
+    track = keys(bus = ui::Pick::either (group, "pads", ""), notes = [beatNote 0.125])
+    score = routedTo (timeline [track], ui::Pick::either (group, [padsBus (1.0, "")], []))
+    liveLaunched (place, ui::Pick::either (group, "Bus routing", "Timeline"), score, \(source, started) =>
+        label = ui::Pick::either (group, "Mute pads bus", "Mute ${track.name}")
+        off = studioTap (started, label)
+        heardStream (score, 512, \stream => liveDialBlock (place, stream, \(quiet, muted) =>
+            bothSilent quiet
+            succeeds (readFile source, \text => decoded (text, \disk => expect (structuralEquals (disk, (Drive::holding off).song), true)))
+            on = studioTap (off, label)
+            liveDialBlock (place, muted, \(loud, heard) =>
+                bothAudible loud
+                expect (heard.playing.cursor > muted.playing.cursor, true)
+                expect ((Drive::holding on).songTicket, (Drive::holding started).songTicket)
+                expect (structuralEquals ((Drive::holding on).song, score), true)))))

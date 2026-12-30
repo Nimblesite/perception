@@ -331,6 +331,7 @@ A bus is a channel with no track ([DAW-TERMS-BUS]). A project declares its buses
 
 **Every path ends in Master ([DAW-MIX-MASTER]).** A track reaches Master by a cable straight to it or through any chain of buses ([DAW-MIX-BUS-OUTPUT]). Master sums them all. No route ends anywhere else.
 
+- **Mute ([DAW-MIX-MUTE]).** Every track and every bus has an **M**: on its Timeline row (tracks), on its Routing card and in the inspector. Pressed, it lights and the channel is unheard through every cable and send; the rest of the mix does not change. Pressed again, the channel comes back in place, because a muted channel keeps playing unheard. A muted track still keys a sidechain. It works while the song plays, undoes like any edit and is saved in the project as `muted`; a project without it opens with every channel heard. A bus too crowded for an M on its card is muted from the inspector.
 - **EQ ([DAW-MIX-BUS-EQ]).** Three bands from two one-pole splits at 250 Hz and 4 kHz, each with a gain from −24 to 24 dB. At 0 dB the bands add back up to the input.
 - **Compressor ([DAW-MIX-BUS-COMPRESSOR]).** Threshold, ratio 1–20, knee 0–24 dB, attack and release 0–2 s, using the [dynamics_math.ospml](../../../src/synth/src/dynamics_math.ospml) curve and detector. Both sides take one gain.
 - **Sidechain ([DAW-MIX-BUS-SIDECHAIN]).** `sidechain` names a track. Its signal, at its gain, drives the detector, so a kick ducks a pad bus. Empty means the bus keys itself from its louder side. A sidechain that is not a track in the song is refused.
