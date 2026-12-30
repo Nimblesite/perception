@@ -25,6 +25,50 @@ module EffectKernels
     *)
     export shifterStorage = 32
 
+    (** Formant filter storage: three parallel 2-state biquads (6 floats).
+    # Examples
+    ```osprey
+    print "${EffectKernels::formantStorage}"
+    ```
+    ```output
+    6
+    ```
+    *)
+    export formantStorage = 6
+
+    bandState (d, k) = [[{ first = listGet d (satMul k 2) ?: 0.0, second = listGet d (satAdd (satMul k 2) 1) ?: 0.0 }]]
+
+    bandPair (bands, k) =
+        st = listGet (listGet (listGet bands k ?: []) 0 ?: []) 0 ?: { first = 0.0, second = 0.0 }
+        [st.first, st.second]
+
+    packFormant bands = listConcat (bandPair (bands, 0)) (listConcat (bandPair (bands, 1)) (bandPair (bands, 2)))
+
+    runFormant (rate, held, xs, vowelPos, shiftOctaves, resonance, mix) = match length xs == 0
+        true => Success(value = { held = held, samples = [] })
+        false =>
+            cfg = FormantConfig(sampleRate = rate, vowelPos = vowelPos, shiftOctaves = shiftOctaves, resonance = resonance, mix = mix)
+            prior = [bandState (held.delay, 0), bandState (held.delay, 1), bandState (held.delay, 2)]
+            Outcomes::carried (FormantFilters::block ([xs], prior, cfg), \ran =>
+                Success(value = { held = held(delay = packFormant ran.next), samples = listGet ran.channels 0 ?: [] }))
+
+    (** Render one mono block through `FormantFilters` using the node's 6-float biquad state [SYNTH-DSP].
+    # Examples
+    ```osprey
+    n = Components::formant (1, 0.0)
+    g = Graph(nodes = [n], cables = [], modulations = [])
+    print (try "${Outcomes::carried (EffectKernels::formantBlock (48000.0, Parameters::initial g, RenderInputs::initialState n, [1.0, 0.0]), \r => Success(value = length r.samples))}" ?: "arithmetic fault")
+    ```
+    ```output
+    Success(2)
+    ```
+    *)
+    export formantBlock (rate, snapshot, held, xs) =
+        Outcomes::carried (RenderInputs::settings (snapshot, held.identity, ["vowelPos", "shiftOctaves", "resonance", "mix"]), \values =>
+            match values
+                [vowelPos, shiftOctaves, resonance, mix] => Ranges::guardLayout (length held.delay == formantStorage, "Formant filter requires six biquad state values.", \() => runFormant (rate, held, xs, vowelPos, shiftOctaves, resonance, mix))
+                _ => Error(message = MissingResource(detail = "Required render parameter is missing.")))
+
     curve selector = Outcomes::chosen (selector, [TanhCurve, HardCurve, CubicCurve, FoldCurve], "Curve must be 0 tanh, 1 hard, 2 cubic or 3 fold.")
 
     shape (rate, chosen, drive, bias, level, antialias, oversample) = Outcomes::carried (chosen, \kind =>

@@ -1,6 +1,8 @@
 // [SYNTH-DSP] FormantFilters E2E journey: A/E/I/O/U vowel indices & formant log-morphing, octave
 // shifting, acoustic vowel peak/valley discrimination on tones, dry parity, block splits and refusals.
+import synth::Components
 import synth::FormantFilters
+import synth::Graphs
 
 formantCfg (pos, shift, res, mix) = synth::FormantConfig(sampleRate = rate, vowelPos = pos, shiftOctaves = shift, resonance = res, mix = mix)
 
@@ -38,6 +40,51 @@ formantSplitsAndRefusals () =
     refusedWith (FormantFilters::block (stereo, [], cfg), stWhy)
     refusedWith (FormantFilters::process (nanMono (), cfg), finiteWhy)
 
+formantGraph (freq, vowelPos) =
+    osc = Components::sine (1, freq)
+    flt = synth::Patches::adjusted (Components::formant (2, vowelPos), [synth::ParameterValue(node = 2, key = "resonance", value = 12.0)])
+    synth::Graph(nodes = [osc, flt, Components::output 3], cables = [Components::route (1, 0, 2, 0), Components::route (2, 0, 3, 0)], modulations = [])
+
+formantRender (graph, cuts) =
+    match Graphs::prepare graph
+        synth::Invalid _ => []
+        synth::Valid plan =>
+            snap = synth::Parameters::initial graph
+            match synth::Renderer::start graph
+                Error _ => []
+                Success start =>
+                    done = foldList (cuts, { st = start, out = [] }, \(acc, n) =>
+                        match synth::Renderer::block (plan, rate, snap, acc.st, n)
+                            Error _ => acc
+                            Success next => { st = next, out = listConcat acc.out next.samples })
+                    done.out
+
+formantGraphJourney () =
+    expect (synth::Kinds::kind synth::Formant, "synth.formant")
+    expect (synth::Descriptors::title synth::Formant, "Formant filter")
+    gI = formantGraph (270.0, 2.0)
+    gA = formantGraph (270.0, 0.0)
+    wholeI = formantRender (gI, [2048])
+    splitI = formantRender (gI, [512, 1024, 512])
+    wholeA = formantRender (gA, [2048])
+    expect (length wholeI, 2048)
+    expect (splitI, wholeI)
+    expectCh0DbGap ([wholeI], [wholeA], 1024, 10.0)
+    // LFO modulation of vowelPos moves the filter away from static vowel A.
+    lfo = Components::lfo (4, 4.0)
+    mod = synth::Modulation(source = 4, outlet = 0, destination = 2, key = "vowelPos", depth = 2.0)
+    gMod = gA(nodes = listAppend gA.nodes lfo, modulations = [mod])
+    modded = formantRender (gMod, [2048])
+    expect (length modded, 2048)
+    expect (!structuralEquals (modded, wholeA), true)
+    // Corrupted state layout is explicitly refused.
+    badNode = Components::formant (1, 0.0)
+    badGraph = synth::Graph(nodes = [badNode], cables = [], modulations = [])
+    initialBad = synth::RenderInputs::initialState badNode
+    badState = initialBad(delay = [])
+    refusedWith (synth::EffectKernels::formantBlock (rate, synth::Parameters::initial badGraph, badState, [1.0, 0.0]), "Formant filter requires six biquad state values.")
+
 formantJourney () =
     formantVowelsAndPeaks ()
     formantSplitsAndRefusals ()
+    formantGraphJourney ()
