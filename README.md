@@ -54,6 +54,7 @@ Everything builds from this checkout with released Osprey only: the compiler at 
 | Command | What it does |
 |---|---|
 | `make studio` | Installs Perception Studio.app in /Applications (macOS); `SONG=<project.json>` opens a project |
+| `make _daw-history-playback` | Plays a song alone, then while it is edited and logged to git, and fails on any missed block or changed sample |
 | `make test` | The canary: OSC, synth, Studio and Light Orchestra journeys, the ARC song renderer and, on macOS, the FerroUI smoke and golden replays |
 | `make lint` | Every check but the tests: warnings as errors, formatting, duplication |
 | `make ci` | Fetches the released compiler at `scripts/osprey-version`, lints, runs the canary, then builds the website |

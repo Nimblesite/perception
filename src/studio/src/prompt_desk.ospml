@@ -31,6 +31,12 @@ module PromptDesk
     (** Whether what the box sent last is still being done: a turn with the agent, or a line being sung. *)
     export busy editor = turning editor || SingingDesk::aimed editor && SingingDesk::busy editor
 
+    // The words left the box and the box says something new: they were sent, not deleted.
+    sent (before, after) = before.promptWords != "" && after.promptWords == "" && !(structuralEquals (before.promptLines, after.promptLines))
+
+    (** Whether a prompt was answered or given up between two states; one refused on the spot was never busy. *)
+    export concluded (before, after) = !(busy after) && (busy before || sent (before.promptBox, after.promptBox))
+
     turning editor = match editor.agentLink.linkPhase
         AgentOff => false
         AgentReady => false
@@ -238,7 +244,7 @@ module PromptDesk
                 Valid plan => editor(graph = graph, flowPositions = EditorLayout::flow (plan, editor.positions), nextIdentity = satAdd (foldList (graph.nodes, 0, \(top, n) => max top n.identity)) 1)
 
     // [PROMPT-UNDO] A turn's edits share one undo unless something else changed the song in between.
-    landed (editor, song) = Outcomes::carried (DawSession::committed (editor, song), \next =>
+    landed (editor, song) = Outcomes::carried (DawSession::committed (Handover::prompted (editor, editor.promptBox.promptSent), song), \next =>
         joined = editor.promptBox.promptMark == editor.revision && length editor.past > 0
         revision = satAdd next.revision 1
         shown = next(revision = revision, past = ui::Pick::either (joined, editor.past, next.past), laneTraces = TimelineView::tracesFor next, overview = Header::overview song)
@@ -249,10 +255,6 @@ module PromptDesk
 
     // [PROMPT-RECORD] What the turn's prompt has changed so far, for the project's history.
     recorded (editor, words) = boxed (editor, \box => box(promptEdits = listAppend box.promptEdits words))
-
-    // [SYNTH-ADVANCED-NEURAL-INSTRUMENT] The track's AI instrument takes its description, and the song hears it from the next Play.
-    sounded (editor, track, words) = Outcomes::carried (DawSession::synced editor, \ready =>
-        Outcomes::carried (daw::ProjectEdits::sounded (ready.song, track, words), \song => landed (ready, song)))
 
     // A tool call's outcome: the editor it leaves and the words the agent gets back.
     done (editor, key, words) = { editor = lined (recorded (editor, words), PromptLine(lineKind = EditMade, lineKey = key, lineText = words, lineState = "completed")), body = AgentMessages::told (words, false) }
@@ -276,11 +278,20 @@ module PromptDesk
         "record_notes" => Outcomes::carried (PromptTools::words (args, "track"), \track => Success(value = recording (editor, track)))
         _ => PromptTools::edit (name, args)
 
+    instrumented (editor, args) =
+        use track <- Outcomes::carried (PromptTools::words (args, "track"))
+        use words <- Outcomes::carried (PromptTools::words (args, "description"))
+        use ready <- Outcomes::carried (DawSession::synced editor)
+        use song <- Outcomes::carried (PromptTargets::instrument (ready, track, words))
+        use next <- Outcomes::carried (landed (ready, song))
+        use brief <- Outcomes::carried (daw::AiTakes::briefed (song, track))
+        Success(value = { editor = next, words = "${track} now plays “${words}”. ${brief}" })
+
     called (editor, key, name, args) = match name
         "sing" => singingCall (editor, key, args)
-        "prompt_instrument" => match Outcomes::carried (PromptTools::words (args, "track"), \track => Outcomes::carried (PromptTools::words (args, "description"), \words => sounded (editor, track, words)))
+        "prompt_instrument" => match instrumented (editor, args)
             Error why => refused (editor, key, why)
-            Success next => done (next, key, "${Doc::text (args, "track")} now plays “${Doc::text (args, "description")}”")
+            Success outcome => done (outcome.editor, key, outcome.words)
         _ => match wanted (editor, name, args)
             Error why => refused (editor, key, why)
             Success edit => match edited (editor, edit)

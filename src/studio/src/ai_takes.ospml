@@ -1,0 +1,60 @@
+// [SYNTH-ADVANCED-NEURAL] A prompted instrument plays its track as one recorded performance, on the transport's clock.
+namespace daw
+
+import synth::Outcomes
+
+(** A take is what a prompt-driven model played from a track's own notes, recorded by scripts/make/prompt-take.sh into
+    `folder` and named after its words. The take was made from the MIDI, so it starts once, on the frame of the
+    track's first note, and carries every note after it. *)
+module AiTakes
+    (** Where recorded takes live: one WAV for each prompt. *)
+    export folder = "src/studio/tracks/takes/"
+
+    recorded (item: PatchNode) = item.component == "sample" && startsWith item.asset folder
+
+    (** Whether `track` is a prompted instrument: its patch plays a take. *)
+    export prompted track = match track.instrument
+        PatchInstrument routing => ui::Lists::any (routing.nodes, recorded)
+        _ => false
+
+    first notes = foldList (notes, 1000000000.0, \(least, n: Note) => min least n.start)
+
+    last notes = foldList (notes, 0.0, \(most, n: Note) => max most (n.start + n.length))
+
+    (** The notes the engine starts for `track`: a prompted instrument's performance is one, over all its MIDI. *)
+    export performed track = match prompted track && length track.notes > 0
+        false => track
+        true =>
+            from = first track.notes
+            track(notes = [Note(pitch = 60, start = from, length = last track.notes - from, velocity = 1.0)])
+
+    // "Rusty bowed metal, one voice" is recorded as rusty-bowed-metal-one-voice.wav.
+    named words =
+        plain = replace (toLowerCase (trim words)) "," "" ?: words
+        "${folder}${join (split plain " " ?: [plain]) "-"}.wav"
+
+    voiced (routing, asset) = PatchInstrument(routing = routing(nodes = mapList (routing.nodes, \item => ui::Pick::either (recorded item, item(asset = asset), item))))
+
+    // The take's place is read from the repository root, as every sample's is.
+    take words = match fileSize (PatchVoices::located (named words))
+        Error _ => Error(message = "No take of \"${trim words}\" has been recorded for this track yet.")
+        Success _ => Success(value = named words)
+
+    (** The song with the prompted instrument called `name` playing the take recorded from `words`. *)
+    export prompt (song, name, words) =
+        use index <- Outcomes::carried (ProjectEdits::track (song, name))
+        use track <- Outcomes::carried (Projects::required (song.tracks, index, "There is no such track."))
+        use asset <- Outcomes::carried (take words)
+        match prompted track
+            false => Error(message = "${track.name} has no AI instrument.")
+            true => match track.instrument
+                PatchInstrument routing => Projects::replaced (song, index, track(instrument = voiced (routing, asset)))
+                _ => Error(message = "${track.name} has no AI instrument.")
+
+    notesNamed = ["C", "C sharp", "D", "E flat", "E", "F", "F sharp", "G", "A flat", "A", "B flat", "B"]
+
+    (** What the instrument is told about its track, in words. *)
+    export briefed (song, name) =
+        use index <- Outcomes::carried (ProjectEdits::track (song, name))
+        use context <- Outcomes::carried (TrackContexts::of (song, index))
+        Success(value = "Given ${listGet notesNamed context.key.tonic ?: "?"} ${context.key.mode}, ${context.meterTop}/${context.meterBottom}, ${floatToInt (context.tempo + 0.5) ?: 0} BPM and its ${length context.notes} MIDI notes")

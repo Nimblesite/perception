@@ -1,0 +1,90 @@
+// [DAW-STORE-GIT-JOURNAL] Every edit is on disk under its own number before anything waits for git.
+namespace daw
+
+import ui::Doc
+
+(** The edits not yet in the song's history. Each is a folder named by its number, complete before it gets that name,
+    so a reader never sees half of one and two writers never share a number. *)
+module SongJournal
+    // The song's own folder, where its renders already go.
+    besides song = match endsWith song ".json"
+        true => substring song 0 (satSub (length song) 5) ?: song
+        false => "${song}-files"
+
+    (** The folder beside the song that holds its history. *)
+    export home song = "${besides song}/history"
+
+    (** The song's own repository. *)
+    export repository song = "${home song}/song.git"
+
+    pending song = "${home song}/pending"
+
+    // The newest edit already in git; numbers only rise, so an edit is never logged twice.
+    keptPath song = "${home song}/kept"
+
+    (** Why the last commit failed; empty when it did not. *)
+    export fault song = trim (readFile "${home song}/fault.txt" ?: "")
+
+    (** Record why committing failed, or an empty text once it works again. *)
+    export faulted (song, why) = match fault song == why
+        true => Success(value = 0)
+        false => writeFile "${home song}/fault.txt" why
+
+    // A repository around the song sees none of this.
+    (** The history's folders, made on first use. *)
+    export opened song = synth::Outcomes::carried (synth::Outcomes::every ([besides song, home song, pending song], \path => makeDir path), \_ =>
+        match pathKind "${home song}/.gitignore" ?: "missing"
+            "file" => Success(value = 0)
+            _ => writeFile "${home song}/.gitignore" "*\n")
+
+    numbered path =
+        parts = filterList (split path "/" ?: [], \part => part != "")
+        parseInt (SongMessages::last (parts, "")) ?: 0
+
+    (** The numbers of the edits waiting, oldest first. *)
+    export waiting song = listSort (filterList (mapList (listDir (pending song) ?: [], numbered), \number => number > 0))
+
+    kept song = parseInt (trim (readFile (keptPath song) ?: "")) ?: 0
+
+    // Waiting edits are read first: an edit leaves that list only after `kept` has passed it.
+    newest (song, logged) =
+        held = foldList (waiting song, 0, max)
+        max held (max logged (kept song))
+
+    place (song, number) = "${pending song}/${(padStart (toString number) 12 "0") ?: (toString number)}"
+
+    claimed (song, made, number, tries) = match renamePath made (place (song, number))
+        Success _ => Success(value = number)
+        Error why => match tries > 0
+            true => claimed (song, made, satAdd number 1, satSub tries 1)
+            false => Error(message = "The edit could not be logged: ${why}")
+
+    (** A private working folder inside the history. *)
+    export staged song =
+        path = "${home song}/making-${random () ?: 0}"
+        synth::Outcomes::carried (makeDirExclusive path, \_ => Success(value = path))
+
+    (** Log one edit, given the newest number git holds; the result is the edit's number. *)
+    export added (song, record, logged) = synth::Outcomes::carried (staged song, \made =>
+        outcome = synth::Outcomes::carried (writeFile "${made}/edit.json" record, \_ =>
+            synth::Outcomes::carried (writeFile "${made}/at" (toString (nowUnixMillis ())), \_ => claimed (song, made, satAdd (newest (song, logged)) 1, 64)))
+        _cleaned = removeTree made
+        outcome)
+
+    (** One logged edit, read back. *)
+    export edit (song, number) = synth::Outcomes::carried (readFile "${place (song, number)}/edit.json", \text =>
+        match jsonDecode text
+            Error _ => Error(message = "Edit ${number} is not valid JSON.")
+            Success doc => Success(value = Logged(number = number, how = Doc::text (doc, "how"), prompt = Doc::text (doc, "prompt"), text = jsonEncode (Doc::field (doc, "song")) ?: "")))
+
+    (** Milliseconds an edit has waited; an unreadable time or a clock set back counts as overdue. *)
+    export age (song, number) =
+        at = parseInt (trim (readFile "${place (song, number)}/at" ?: "")) ?: 0
+        ui::Pick::either (nowUnixMillis () >= at, satSub (nowUnixMillis ()) at, 9223372036854775807)
+
+    (** Drop the edits up to `number`, which git now holds. *)
+    export settled (song, number) = synth::Outcomes::carried (writeFile (keptPath song) (toString number), \_ =>
+        synth::Outcomes::every (filterList (waiting song, \held => held <= number), \held => removeTree (place (song, held))))
+
+    (** Whether the number git holds has to be asked of git itself. *)
+    export forgotten song = (pathKind (keptPath song) ?: "missing") == "missing"

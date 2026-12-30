@@ -65,6 +65,8 @@ module Singing
     // An eighth note is one syllable, unless the song is so fast that nobody could say it.
     unit tempo = ui::Pick::either (tempo > 130.0, 1.0, 0.5)
 
+    tempoAt (context: TrackContext, beat) = foldList (context.timing, context.tempo, \(tempo, span: TimingSpan) => ui::Pick::either (span.beat <= beat, span.tempo, tempo))
+
     lengthsIn (word, step) = mapList (toList (range (0, inWord word)), \i => ui::Pick::either (satAdd i 1 == inWord word && length word > 3, step * 2.0, step))
 
     // How long each syllable lasts: words are spoken in eighths, a word of any weight leans on its end, and the line rests on its last.
@@ -104,7 +106,7 @@ module Singing
 
     (** A melody made up for `line` from beat `from`: chord tones on the beat, scale steps between, one note a syllable. *)
     export madeUp (context: TrackContext, line, from) =
-        beats = lengths (line, unit context.tempo)
+        beats = lengths (line, unit (tempoAt (context, from)))
         made = foldList (beats, { at = from, notes = [] }, \(held, long) =>
             { at = held.at + long, notes = listAppend held.notes (Note(pitch = pitchAt (context, length held.notes, length beats, held.at), start = held.at, length = long, velocity = 0.8)) })
         made.notes
@@ -115,8 +117,9 @@ module Singing
     lasting (song: Arrangement, notes) =
         opens = foldList (notes, 1000000000.0, \(least, n: Note) => min least n.start)
         closes = foldList (notes, 0.0, \(most, n: Note) => max most (n.start + n.length))
-        match floatDiv ((closes - opens) * 60.0, song.tempo) > seconds
-            true => Error(message = "That melody holds the line for ${floatToInt (floatDiv ((closes - opens) * 60.0, song.tempo)) ?: 0} seconds, and one line can last ${floatToInt seconds ?: 0}. Choose another melody or move the start marker.")
+        held = TempoMap::seconds (song, opens, closes)
+        match held > seconds
+            true => Error(message = "That melody holds the line for ${floatToInt held ?: 0} seconds, and one line can last ${floatToInt seconds ?: 0}. Choose another melody or move the start marker.")
             false => Success(value = notes)
 
     (** The notes `line` is sung on: from the track called `melody`, or made up when it is "". *)
@@ -154,7 +157,7 @@ module Singing
         Error _ => "Sung."
         Success track =>
             // The clip opens with half a second of quiet, so the first word is a little after it.
-            beat = foldList (track.notes, 0.0, \(_, n: Note) => n.start) + floatDiv (0.5 * song.tempo, 60.0)
+            beat = TempoMap::songBeat (song, TempoMap::clockBeat (song, foldList (track.notes, 0.0, \(_, n: Note) => n.start)) + floatDiv (0.5 * song.tempo, 60.0))
             "Sung on ${track.name} from bar ${satAdd (floatToInt (floatDiv ((beat + 0.001) * toFloat song.meterBottom, 4.0 * toFloat song.meterTop)) ?: 0) 1}."
 
     clip (beat, beats) = [Note(pitch = 60, start = beat, length = beats, velocity = 1.0)]
@@ -178,7 +181,7 @@ module Singing
     longest = 960000.0
 
     (** [SINGING-TRACK] The song with a finished vocal in it. Singing again from the same beat gives that vocal's track the new take, keeping its patch and mix; anywhere else it gets a track of its own. *)
-    export placed (song: Arrangement, asset, beat, beats) = match ArrangeMath::beatFrames (beats, song.tempo, toFloat song.sampleRate) + 1.5 * toFloat song.sampleRate > longest
+    export placed (song: Arrangement, asset, beat, beats) = match ArrangeMath::beatFrames (TempoMap::lasting (song.tempo, song.tempos, beat, beats), song.tempo, toFloat song.sampleRate) + 1.5 * toFloat song.sampleRate > longest
         true => Error(message = "That line lasts longer than a note can; sing it in parts.")
         false => match ui::Lists::position (song.tracks, \track => vocalNode track && startsAt (track, beat))
             index => match index >= 0
