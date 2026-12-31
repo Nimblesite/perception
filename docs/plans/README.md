@@ -1,17 +1,13 @@
 # Plan index [PLAN-INDEX]
 
-🎯 **The [plans](#plans-the-backlog-plan-index-plans) are the backlog: the features to build. [GitHub issues](#issues-the-bugs-plan-index-issues) are bugs.** They are two separate lists.
+🎯 **[Plans](#plans-the-backlog-plan-index-plans) are the backlog. [GitHub issues](#issues-the-bugs-plan-index-issues) are bugs.** [Choose one](../../.agents/skills/choose-work-item/SKILL.md) [PLAN-INDEX-CHOOSE]:
 
-**Choose one before you start [PLAN-INDEX-CHOOSE]:**
-
-- **A feature (the default):** take the highest plan nobody has claimed and **finish the whole feature**: every box in its section ticked, tested and proven. Bugs in that feature are fixed along the way. ❌ Leaving it half done for another plan or an issue.
-- **A bug:** take the highest issue nobody has claimed, and fix it test-first with [`/fix-bug`](../../.agents/skills/fix-bug/SKILL.md).
-
-[`/choose-work-item`](../../.agents/skills/choose-work-item/SKILL.md) and [`/factory`](../../.agents/skills/factory/SKILL.md) choose from this page.
+- **A feature (the default):** the highest unclaimed plan, worked until the **whole feature** is finished, its bugs included.
+- **A constellation of bugs:** the linked bugs around the highest unclaimed issue, ended by fixing the **root cause** they share. ❌ One bug at a time.
 
 ## Plans: the backlog [PLAN-INDEX-PLANS]
 
-The features to build, most important first. The Studio plan is one file, so its sections are ranked separately: one section is one feature.
+Most important first. One section of the Studio plan is one feature.
 
 | # | Plan | Why it comes here |
 |---|---|---|
@@ -32,13 +28,11 @@ The features to build, most important first. The Studio plan is one file, so its
 | ⏸️ | [Perception device](device/device.md) | Waits for the user to lift stabilisation mode |
 | ✅ | [One engine](synth/one-engine.md) | Done. Delete once a release proves it |
 
-A finished, proven plan is deleted, with its row.
+Delete a finished, proven plan with its row.
 
 ## Issues: the bugs [PLAN-INDEX-ISSUES]
 
-- **An issue's GitHub label is its priority:** `showstopper`, `critical` or `high`; no label means normal. The Plan column names the feature it belongs to.
-- **Every open issue has one row here**, under its own priority. A new issue gets its label and row together.
-- **Issues close only through [`/verify-release`](../../.agents/skills/verify-release/SKILL.md)**, which also removes the row.
+Every open issue has one row, under its GitHub label (`showstopper`, `critical`, `high`; no label means normal). Add the label and the row together. Only [`/verify-release`](../../.agents/skills/verify-release/SKILL.md) closes an issue and removes its row.
 
 | Priority | Means |
 |---|---|
@@ -47,7 +41,7 @@ A finished, proven plan is deleted, with its row.
 | High | It hampers everyday use, or slows all other work |
 | Normal | Everything else, and fixes waiting for a check on a release |
 
-🗺️ **[The issue graph](https://perceptionsynth.studio/learn/issues/)** draws these issues as of the last website release; `make _issue-graph` draws them as they are now.
+🗺️ `make _issue-graph` lists the constellations and draws [the graph](https://perceptionsynth.studio/learn/issues/).
 
 ### Showstoppers [PLAN-INDEX-SHOWSTOPPER]
 
@@ -114,7 +108,4 @@ A finished, proven plan is deleted, with its row.
 
 ## The graph [PLAN-INDEX-GRAPH]
 
-Osprey's [issue graph generator](https://github.com/Nimblesite/osprey/blob/main/docs/specs/ecosystem/IssueGraph.md) draws it. `scripts/issue-graph.sh` runs that tool from Osprey's source at the pinned version, then names every issue whose row here is missing, extra or misplaced (`scripts/plan-index.mjs`).
-
-- **At a desk:** `make _issue-graph` writes `target/issue-graph/graph.svg` and `graph.json`, and fails until this page agrees.
-- **In a release:** the website workflow (`pages.yml`), which every release starts, draws and publishes the graph again. There a disagreement only warns, so a new issue never holds up a release.
+`make _issue-graph` runs Osprey's [generator](https://github.com/Nimblesite/osprey/blob/main/docs/specs/ecosystem/IssueGraph.md) into `target/issue-graph`, and fails until this page agrees with GitHub. Every release publishes the graph on the website, where a disagreement only warns.
