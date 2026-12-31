@@ -92,7 +92,7 @@ The [rules and the measurements so far](../../specs/synth/gpu.md). An item is do
 - [x] `Waves::wrap` returned 1.0 for a tiny negative phase, found by checking `accumulatedPhaseDrift` against the code.
 - [ ] Prove the code itself and delete the model: `BlockRenderer::rampAt`, `BlockKernels::delayBlock` and `scanTry`, `BlockInstrumentKernels::shiftChunk`, `tapAt` and `tapSlice`, `WaveFiles::stereoFloat`, `Streams::packetFrames`.
 - [x] A generator from Lean to Osprey (`osprey math`), for code Osprey cannot prove itself [SYNTH-DSP-PROOFS-GENERATED].
-- [ ] Every synth module's formulas generated and proven, or its doc comment says why not. Done: `StereoImagers`, `Phasers`, `RingModulators`, `BitCrushers`.
+- [ ] Every synth module's formulas generated and proven, or its doc comment says why not. Done: `StereoImagers`, `Phasers`, `RingModulators`, `BitCrushers`, `LadderFilters`.
 - [ ] The `reflect/` theorems moved to generated formulas, module by module.
 - [ ] Rounding bounds for the production proofs that hold in exact arithmetic only.
 
