@@ -179,13 +179,15 @@ From the [design critique](../../designs/critique.md#decisions-design-critique-d
 
 Spec: [DAW-COMMANDS], [DAW-KEYS], [DAW-ACCESS], [DAW-STORE] in [Perception](../../specs/studio/studio.md).
 
+- [x] Solo on every track and bus ([#96](https://github.com/Nimblesite/perception/issues/96)), with keys and a clear-all, never touching a mute: journeys in `src/studio/test/solo.ospml` [DAW-MIX-SOLO].
+- [ ] The "Bend a synth" tutorial film shot again with one press of Solo, on Comet choir in `feral-circuits.pcp` [DAW-MIX-SOLO].
 - [x] One command list feeding menus, shortcuts and a VS Code style palette: `StudioCommands` is the menu bar and the Perception Studio keymap, `Palette` the box (View → Command Palette…, Cmd+Shift+P); the four keymap commands that did nothing (keyboard, playPatch, stopPatch, audition) are gone; journeys in `src/studio/test/commands.ospml` [DAW-COMMANDS].
 - [ ] The palette asks for a command's argument in the same box, and Return runs the highlighted row in the real window [DAW-COMMANDS].
 - [ ] Stacked commands: a named list of commands with its own parameters, one undo step, all or nothing, in an editable file; a shortcut runs a command or a stack with arguments from the keymap line [DAW-COMMANDS].
 - [ ] Commands for an AI agent: run a command by name with arguments from outside the window, one line in and one line out; list the commands and what can run now [DAW-COMMANDS].
 - [ ] Accessibility: focus and keyboard operation for every canvas control, role, name, value and state reported for each, contrast and colour independence checked, reduced motion and larger text followed [DAW-ACCESS].
 - [x] Every edit logged to the song's own git history from a background process, with a journal, a debounce and musical commit messages; journeys in `src/studio/test/song_history.ospml`, playback in `make _daw-history-playback` [DAW-STORE-GIT].
-- [ ] Browse a song's git history in Studio and go back to a version [DAW-STORE-GIT].
+- [x] See a song's git history in Studio and go back to a version: the History page, journey `songPastJourney` in `src/studio/test/song_past.ospml` [DAW-STORE-GIT-BROWSE].
 - [ ] Branch a song and merge two versions of it [DAW-STORE-GIT].
 - [ ] Log edits on Windows, and projects over 2 MB: both need the host to hand a process more input [DAW-STORE-GIT].
 - [ ] Pluggable storage: one store interface with JSON (today) and database behind it [DAW-STORE-ABSTRACT].

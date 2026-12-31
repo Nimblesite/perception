@@ -1,0 +1,143 @@
+// [DAW-STORE-GIT-BROWSE] The History page: every version of the song from left to right, and which tracks each one changed.
+namespace synth
+
+import ui::Scenes
+
+(** Along the top, one bar for each version, as tall as it changed much. Below, a row for each track and a column for each
+    version in view, lit where that version changed that track. On the right, what the chosen version changed. *)
+module HistoryView
+    tint kind = match kind
+        HandVersion => TimelineView::accent ()
+        PromptVersion => Scenes::rgb (196, 138, 255)
+        OutsideVersion => Scenes::rgb (79, 218, 211)
+        StepVersion => Scenes::rgb (150, 140, 190)
+
+    says kind = match kind
+        HandVersion => "Edited by hand"
+        PromptVersion => "Made by a prompt"
+        OutsideVersion => "Changed outside Studio"
+        StepVersion => "Undo, Redo or going back"
+
+    legend () = ui::Lists::flatten (Sequences::mapIndexed ([{ kind = HandVersion, words = "By hand" }, { kind = PromptVersion, words = "Prompt" }, { kind = OutsideVersion, words = "Outside" }, { kind = StepVersion, words = "Undo" }], \(i, item) =>
+        x = 24.0 + toFloat (i % 2) * 88.0
+        y = 162.0 + toFloat (intDiv i 2) * 20.0
+        [Scenes::disc (x + 5.0, y + 7.0, 4.5, tint item.kind, 3), TimelineView::label (item.words, x + 16.0, y, 11.0, TimelineView::dim (), 0, 3)]))
+
+    size v = foldList (v.versionTouches, 0, \(sum, t) => satAdd sum t.touchedTimes)
+
+    // The tall bars of a great change still leave the small ones to be seen.
+    bar (m, all, i, v) =
+        wide = floatDiv (m.span, toFloat all)
+        much = toFloat (size v)
+        tall = 4.0 + (PastBoard::barsH - 4.0) * floatDiv (much, much + 6.0)
+        TimelineView::box (m.left + toFloat i * wide, PastBoard::barsTop + PastBoard::barsH - tall, FitMath::clip (wide - 1.0, 1.0, 12.0), tall, tint v.versionKind, 3)
+
+    bars (editor, m) =
+        all = PastChoice::count editor
+        wide = floatDiv (m.span, toFloat all)
+        frame = match m.fits < all
+            false => []
+            true => [EditorView::rounded (m.left + toFloat m.from * wide - 2.0, PastBoard::barsTop - 3.0, toFloat m.fits * wide + 4.0, PastBoard::barsH + 6.0, 4.0, ui::Line(width = 1.5, dashes = [], bevel = false), Dials::paint (TimelineView::ink ()), 5)]
+        listConcat (Sequences::mapIndexed (editor.songPast.pastVersions, \(i, v) => bar (m, all, i, v))) frame
+
+    inView (editor, m) = Sequences::mapIndexed (ui::Lists::slice (editor.songPast.pastVersions, m.from, satAdd m.from m.fits), \(i, v) => { at = satAdd m.from i, version = v })
+
+    row (m, i, name) =
+        y = m.top + toFloat i * m.rowH
+        [TimelineView::box (24.0, y + m.rowH - 1.0, m.left - 24.0 + m.span, 1.0, Scenes::rgb (30, 26, 52), 1), TimelineView::label (TimelineView::abbreviate (name, 26), 24.0, y + m.rowH / 2.0 - 7.0, 11.5, ui::Pick::either (name == "Song", TimelineView::ink (), Scenes::rgb (200, 194, 228)), 0, 3)]
+
+    // Every change shows; many changes to one track fill more of its square.
+    cell (editor, m, x, v, t) =
+        at = ui::Lists::position (editor.songPast.pastParts, \name => name == t.touchedPart)
+        match at >= 0 && at < m.rowsShown
+            false => []
+            true =>
+                times = toFloat t.touchedTimes
+                full = 0.45 + 0.4 * floatDiv (times, times + 3.0)
+                w = (m.step - 2.0) * FitMath::clip (full + 0.15, 0.0, 1.0)
+                h = (m.rowH - 3.0) * full
+                [EditorView::rounded (x + (m.step - w) / 2.0, m.top + (toFloat at + 0.5) * m.rowH - h / 2.0 - 0.5, w, h, 2.5, ui::Fill, Dials::paint (tint v.versionKind), 4)]
+
+    column (editor, m, item) =
+        x = PastBoard::columnX (m, item.at)
+        cells = ui::Lists::flatten (mapList (item.version.versionTouches, \t => cell (editor, m, x, item.version, t)))
+        match item.at == PastChoice::chosen editor
+            false => cells
+            true => listPrepend cells (EditorView::rounded (x, m.top - 4.0, m.step, toFloat m.rowsShown * m.rowH + 8.0, 4.0, ui::Fill, Dials::paint (Scenes::rgb (62, 53, 104)), 2))
+
+    // Each day is named where it begins, unless the last name is still in the way.
+    days (editor, m) =
+        named = foldList (inView (editor, m), { day = "", free = 0.0, drawn = [] }, \(sofar, item) =>
+            x = PastBoard::columnX (m, item.at)
+            day = item.version.versionDay
+            match day == sofar.day || x < sofar.free
+                true => sofar
+                false => { day = day, free = x + 74.0, drawn = listConcat sofar.drawn [TimelineView::label (day, x + 2.0, 212.0, 10.5, TimelineView::dim (), 0, 3), TimelineView::box (x, 212.0, 1.0, 20.0, TimelineView::dim (), 3)] })
+        named.drawn
+
+    // ---- the chosen version ----
+
+    letters = 42
+
+    // The word on the last row while it fits, else on a new one.
+    flowed (rows, word) = match listGet rows (satSub (length rows) 1)
+        Error _ => [word]
+        Success last => match satAdd (length last) (length word) < letters
+            true => listAppend (listTake rows (satSub (length rows) 1)) "${last} ${word}"
+            false => listAppend rows word
+
+    wrapped text = foldList (split text " " ?: [text], [], flowed)
+
+    paragraph (text, mark, colour) = Sequences::mapIndexed (wrapped text, \(i, words) => { mark = ui::Pick::either (i == 0, mark, ""), words = words, colour = colour })
+
+    told v =
+        asked = ui::Pick::either (v.versionPrompt == "", [], paragraph ("“${daw::SongChanges::flat v.versionPrompt}”", "", tint PromptVersion))
+        listConcat asked (ui::Lists::flatten (mapList (v.versionLines, \line => paragraph (line, "•", TimelineView::ink ()))))
+
+    button b = listAppend (Header::plaque (b.x, b.y, b.w, 34.0, ui::Pick::either (b.action == RestoreVersion, Scenes::rgb (96, 60, 34), Scenes::rgb (38, 33, 66)), 5)) (TimelineView::label (b.label, b.x + b.w / 2.0, b.y + 10.0, 12.5, TimelineView::ink (), 1, 8))
+
+    detail (editor, m) = match listGet editor.songPast.pastVersions (PastChoice::chosen editor)
+        Error _ => []
+        Success v =>
+            x = m.inspLeft + 22.0
+            room = max 1 (floatToInt (floor ((m.footerY - 110.0 - 252.0) / 17.0)) ?: 1)
+            rows = told v
+            cut = ui::Pick::either (length rows > room, listAppend (listTake rows (satSub room 1)) { mark = "", words = "and more", colour = TimelineView::dim () }, rows)
+            place = satAdd (PastChoice::chosen editor) 1
+            now = ui::Pick::either (place == PastChoice::count editor, "The song as it is now", "Version ${place} of ${PastChoice::count editor}")
+            head = [TimelineView::label ("${v.versionDay}  ${v.versionTime}", x, 162.0, 19.0, TimelineView::ink (), 0, 5), TimelineView::label (now, x, 192.0, 11.5, TimelineView::dim (), 0, 5), Scenes::disc (x + 5.0, 221.0, 4.5, tint v.versionKind, 5), TimelineView::label (says v.versionKind, x + 16.0, 214.0, 11.5, tint v.versionKind, 0, 5)]
+            listConcat head (ui::Lists::flatten (Sequences::mapIndexed (cut, \(i, line) =>
+                y = 244.0 + toFloat i * 17.0
+                [TimelineView::label (line.mark, x, y, 11.5, TimelineView::dim (), 0, 5), TimelineView::label (line.words, x + 12.0, y, 11.5, line.colour, 0, 5)])))
+
+    empty editor = [TimelineView::label (ui::Pick::either (editor.songPast.pastTicket != "", "Reading the song's history…", editor.songPast.pastNote), SongLayout::width editor / 2.0, SongLayout::height editor * 0.45, 15.0, TimelineView::dim (), 1, 3)]
+
+    hidden (editor, m) = match length editor.songPast.pastParts > m.rowsShown
+        false => []
+        true => [TimelineView::label ("and ${satSub (length editor.songPast.pastParts) m.rowsShown} more", 24.0, m.footerY - 14.0, 10.5, TimelineView::dim (), 0, 3)]
+
+    (** The page's drawing. *)
+    export shapes editor = match PastChoice::count editor
+        0 => empty editor
+        _ =>
+            m = PastChoice::metrics editor
+            panel = TimelineView::box (m.inspLeft, 143.0, 308.0, m.footerY - 143.0, TimelineView::panelInk (), 1)
+            grid = ui::Lists::flatten (Sequences::mapIndexed (listTake editor.songPast.pastParts m.rowsShown, \(i, name) => row (m, i, name)))
+            ui::Lists::flatten [[panel], legend (), bars (editor, m), days (editor, m), grid, ui::Lists::flatten (mapList (inView (editor, m), \item => column (editor, m, item))), hidden (editor, m), detail (editor, m), ui::Lists::flatten (mapList (PastBoard::buttons (editor, m), button))]
+
+    columnArea (editor, m, item) =
+        v = item.version
+        TimelineView::area ("Version ${satAdd item.at 1}, ${v.versionDay} ${v.versionTime}: ${listGet v.versionLines 0 ?: ""}", PastBoard::columnX (m, item.at), m.top - 4.0, m.step, m.footerY - m.top - 6.0, item.at == PastChoice::chosen editor)
+
+    (** The page's controls: its buttons, then each version in view. *)
+    export access editor = match PastChoice::count editor
+        0 => []
+        _ =>
+            m = PastChoice::metrics editor
+            listConcat (mapList (PastBoard::buttons (editor, m), \b => TimelineView::area (b.label, b.x, b.y, b.w, 34.0, false))) (mapList (inView (editor, m), \item => columnArea (editor, m, item)))
+
+    (** What the page's drawing depends on. *)
+    export stamp editor =
+        past = editor.songPast
+        newest = Outcomes::carried (listGet past.pastVersions (satSub (length past.pastVersions) 1), \v => Success(value = v.versionId)) ?: ""
+        "${past.pastChosen}:${past.pastFrom}:${newest}:${past.pastTicket}:${past.pastNote}"

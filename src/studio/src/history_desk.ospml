@@ -1,0 +1,86 @@
+// [DAW-STORE-GIT-BROWSE] The song's git history asked of the saver, and the way back to a version.
+namespace synth
+
+import ui::Requests
+import ui::Runtime
+
+(** The history as the page holds it. It is read when the page opens and again after each edit is saved. *)
+module HistoryDesk
+    reading = "studio-history:"
+
+    fetching = "studio-version:"
+
+    report = "studio-history-report"
+
+    // A song's project text, and a thousand versions' messages, are both well under this.
+    roomiest = 8000000
+
+    (** Whether a completion belongs to the history. *)
+    export owns ticket = startsWith ticket reading || startsWith ticket fetching
+
+    // One question at a time: the history's text and a version's share the slice they come back in.
+    asking (step, prefix, arguments) =
+        editor = step.stepStore
+        past = editor.songPast
+        ticket = "${prefix}${satAdd past.pastSerial 1}"
+        step(stepStore = editor(songPast = past(pastTicket = ticket, pastSerial = satAdd past.pastSerial 1, pastStale = false, pastPath = editor.songPath)), requests = listAppend step.requests (Requests::ask (ticket, ui::Run(executable = editor.renderer, arguments = arguments, timeout = 60000, outputLimit = roomiest, plist = false, runSlice = report))))
+
+    nothing = "Save the song to start its history. Every edit after that is kept here."
+
+    // The page was opened, another song was, or an edit reached the saver.
+    outdated (before, editor) = before.page != HistoryPage || editor.songPath != editor.songPast.pastPath || Handover::busy before && !(Handover::busy editor)
+
+    // An edit still on its way to the saver, or an answer still to come, is waited for.
+    reread (step, stale) =
+        editor = step.stepStore
+        past = editor.songPast
+        ready = past.pastTicket == "" && !(Handover::busy editor)
+        match stale && ready
+            true => asking (step, reading, ["history", editor.songPath])
+            false => step(stepStore = editor(songPast = past(pastStale = stale)))
+
+    (** The step after an event, asking for the history when the page shows one that is out of date. *)
+    export refreshed (before, step) =
+        editor = step.stepStore
+        past = editor.songPast
+        match (editor.page == HistoryPage)
+            false => step
+            true => match Handover::offered editor
+                false => step(stepStore = editor(songPast = past(pastVersions = [], pastParts = [], pastPath = editor.songPath, pastNote = nothing)))
+                true => reread (step, past.pastStale || outdated (before, editor))
+
+    (** Ask for the project as the chosen version held it. *)
+    export restore editor = match PastChoice::older editor
+        false => Runtime::step editor
+        true => asking (Runtime::step editor, fetching, ["version", editor.songPath, Outcomes::carried (listGet editor.songPast.pastVersions (PastChoice::chosen editor), \v => Success(value = v.versionId)) ?: ""])
+
+    shown (editor, text) =
+        past = editor.songPast
+        versions = SongPasts::read text
+        next = editor(songPast = past(pastVersions = versions, pastParts = SongPasts::parts (versions, editor.song), pastNote = "No versions yet. Every edit you make is kept here."))
+        kept = ui::Lists::any (versions, \v => v.versionId == past.pastChosen)
+        PastChoice::picked (next, ui::Pick::either (kept, past.pastChosen, ""))
+
+    // When the chosen version was made, as the page shows it.
+    moment editor = Outcomes::carried (listGet editor.songPast.pastVersions (PastChoice::chosen editor), \v => Success(value = "${v.versionDay}, ${v.versionTime}")) ?: "before"
+
+    // Going back is an edit like any other: one step of undo, and a new version on top of all the others.
+    returned (editor, text) =
+        use song <- Outcomes::carried (daw::SongFiles::decode text)
+        use ready <- Outcomes::carried (DawSession::synced editor)
+        words = "The song is as it was on ${moment editor}. Undo returns to where you were."
+        Success(value = PastChoice::picked (Autosave::placed (ready, "Went back", song, words), ""))
+
+    answered (editor, ticket, text) = match startsWith ticket fetching
+        false => Success(value = shown (editor, text))
+        true => returned (editor, text)
+
+    (** The editor once the saver has answered. An answer about a song since closed is dropped. *)
+    export completed (editor, ticket, outcome) =
+        past = editor.songPast
+        free = editor(songPast = past(pastTicket = ""))
+        match ticket == past.pastTicket && past.pastPath == editor.songPath
+            false => ui::Pick::either (ticket == past.pastTicket, free, editor)
+            true => match Outcomes::carried (ProcessResults::checked outcome, \_ => answered (free, ticket, ProcessResults::printed (outcome ?: "", report)))
+                Success next => next
+                Error why => free(message = "The song's history could not be read: ${why}", songPast = past(pastTicket = "", pastNote = why))

@@ -68,7 +68,7 @@ module DawSession
         Error why => unread (editor, path, why)
         Success source => match daw::SongFiles::decode source
             Error why => editor(outputEdit = OpenFailed(path = path, why = why), message = "${path}: ${why}")
-            Success song => Handover::queued (Markers::opened (editor(outputEdit = OutputClosed, song = song, past = [], future = [], gesture = [], laneZoom = 1.0, laneStart = 0.0, laneTop = 0, laneTraces = TimelineView::tracesIn (song, 1.0, 0.0, 0, (SongLayout::timeline editor).lanesSpan), laneCurves = TimelineView::curvesIn (song, 1.0, 0.0, 0, (SongLayout::timeline editor).lanesSpan), overview = Header::overview song, songPath = path, track = 0, patchTrack = -1, rollBar = 0, sectionSlot = -2, sectionHold = SectionFree, sectionAt = -1, proposal = NoProposal, matches = [], page = TimelinePage)), "open", song)
+            Success song => Handover::queued (Markers::opened (editor(outputEdit = OutputClosed, song = song, past = [], future = [], gesture = [], laneZoom = 1.0, laneStart = 0.0, laneTop = 0, laneTraces = TimelineView::tracesIn (song, 1.0, 0.0, 0, (SongLayout::timeline editor).lanesSpan), laneCurves = TimelineView::curvesIn (song, 1.0, 0.0, 0, (SongLayout::timeline editor).lanesSpan), overview = Header::overview song, songPath = path, track = 0, patchTrack = -1, rollBar = 0, sectionSlot = -2, sectionHold = SectionFree, sectionAt = -1, proposal = NoProposal, matches = [], soloed = [], page = TimelinePage)), "open", song)
 
     (** The folder the open song's file is in. *)
     export home editor =
@@ -136,7 +136,7 @@ module DawSession
             true => Runtime::step (editor(message = "Launch Perception Studio with its audio worker to play the song."))
             false => match rangeEnd editor > rangeStart editor
                 false => Runtime::step (editor(message = "The start marker is at the song's end; move it back to play."))
-                true => match daw::SongFiles::snapshot editor.song
+                true => match daw::SongFiles::snapshot (daw::Solos::heard (editor.song, editor.soloed))
                     Error why => Runtime::step (editor(message = why))
                     Success text => prepared (editor, text, live editor, receipt (live editor), streamed)
 
@@ -148,6 +148,9 @@ module DawSession
             false => "Perception Studio was launched without its song renderer, so it cannot play or render this song."
 
     refused editor = Runtime::step (editor(message = reason editor))
+
+    // [DAW-MIX-SOLO] A render is of the project, and Solo is not part of it.
+    unsoloed editor = ui::Pick::either (daw::Solos::any (editor.song, editor.soloed), " Solo is on, and the render has every track.", "")
 
     (** Render the whole song, as the project stands now, to `<song>/song/song.wav` beside the renderer; an
         unchanged project keeps the audio it already rendered. *)
@@ -218,7 +221,7 @@ module DawSession
 
     rendering editor =
         ticket = "${renderTicket}${whole editor}"
-        Runtime::asking (editor(songTicket = ticket, message = "Rendering all of ${editor.song.title}.${NoteDesk::unrecorded editor}"), [Requests::ask (ticket, ui::Run(executable = editor.renderer, arguments = [snapshot (whole editor), whole editor], timeout = 7200000, outputLimit = 65536, plist = false, runSlice = renderLog))])
+        Runtime::asking (editor(songTicket = ticket, message = "Rendering all of ${editor.song.title}.${unsoloed editor}${NoteDesk::unrecorded editor}"), [Requests::ask (ticket, ui::Run(executable = editor.renderer, arguments = [snapshot (whole editor), whole editor], timeout = 7200000, outputLimit = 65536, plist = false, runSlice = renderLog))])
 
     (** Whether the song is playing live. *)
     export playing editor = startsWith editor.songTicket liveTicket
@@ -374,7 +377,7 @@ module DawSession
 
     (** [DAW-STORE-WATCH] `song` read from the project file, shown as one step of undo. The saver learns that Studio has it
         and writes nothing back. *)
-    export found (editor, song) = EditorHistory::project (editor, Handover::queued (editor(song = song), "open", song))
+    export found (editor, how, song) = EditorHistory::project (editor, Handover::queued (editor(song = song), how, song))
 
     (** Commit a mixer adjustment to the project after the fader is released. *)
     export adjusted (editor, index, gain, pan) = savedTrack (editor, index, daw::Projects::mixed (editor.song, index, gain, pan))
@@ -456,13 +459,15 @@ module DawSession
     (** Publish accepted drags, typed edits and history changes through the same song-control Signal. *)
     export liveEdit (before, after) = match playing after && before.songTicket == after.songTicket
         false => after
-        true => match before.revision != after.revision || focus before != focus after
+        true => match before.revision != after.revision || focus before != focus after || resoloed (before, after)
             true => projectEdit (before, after)
             false => after
 
+    resoloed (before, after) = !(structuralEquals (before.soloed, after.soloed))
+
     projectEdit (before, after) = match before.patchTrack == after.patchTrack && (after.page == PatchPage || after.patchWindowSerial > 0) && after.patchTrack >= 0 && !structuralEquals (before.graph, after.graph)
         true => publish (before, after, daw::PatchRecords::live (after.song, after.patchTrack, after.graph))
-        false => match focus before == focus after && structuralEquals (daw::LiveControls::settings before.song, daw::LiveControls::settings after.song)
+        false => match focus before == focus after && !(resoloed (before, after)) && structuralEquals (daw::LiveControls::settings before.song, daw::LiveControls::settings after.song)
             true => after
             false => publish (before, after, Success(value = after.song))
 
@@ -477,8 +482,9 @@ module DawSession
         false => after(message = "Saved. What is playing keeps its sound until the next Play. ${why}")
 
     publishSong (before, after, song) =
+        heard = daw::Solos::heard (song, after.soloed)
         handle static Signal<daw::Arrangement>
-            read => song
+            read => heard
         match daw::LiveControls::publish (controls after, focus after)
             Error why => unheard (before, after, "Live controls: ${why}")
             Success _ => after
@@ -556,6 +562,7 @@ module DawSession
 
     pageAt (editor, x, y) = match editor.page
         MixPage => MixView::rowAt (editor, x, y)
+        HistoryPage => PastBoard::at (editor, x, y)
         _ =>
             m = SongLayout::timeline editor
             match x >= m.inspLeft && y < m.noteTop + 35.0

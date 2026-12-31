@@ -1,0 +1,106 @@
+// [DAW-MIX-SOLO] Every track and every bus has an S: pressed, only the soloed channels are heard, each through its own
+// buses, and what feeds a soloed bus is heard too. No mute, cable or level of the project changes.
+
+import uitest::Drive
+import uitest::Semantics
+
+soloTrack name = daw::Soloed(soloedBus = false, soloedName = name)
+
+soloBus name = daw::Soloed(soloedBus = true, soloedName = name)
+
+hearing (song, chosen) = daw::Solos::heard (song, chosen)
+
+wiredTo (song, source, destination) = filterList (song.cables, \c => c.source == source && c.destination == destination)
+
+// Track "one" keys the compressor of the bus that track "two" is in.
+keyedSong key =
+    pads = flatBus (rcSum (), 1.0)
+    squeezed = pads(compressor = pads.compressor(threshold = -50.0, ratio = 20.0, knee = 0.0, attack = 0.0, release = 0.1, sidechain = key))
+    cableSong ([squeezed], muteTracks (), [rcWire (false, rcOne (), "", 1.0), rcWire (false, rcTwo (), rcSum (), 1.0), rcWire (true, rcSum (), "", 1.0)])
+
+soloSoundJourney () =
+    whole = muteSong ()
+    one = [soloTrack (rcOne ())]
+    sum = [soloBus (rcSum ())]
+    sameSound (hearing (whole, one), onlyWired (whole, [rcOne (), rcSum ()]))
+    sameSound (hearing (whole, [soloTrack (rcTwo ())]), onlyWired (whole, [rcTwo ()]))
+    // What feeds a soloed bus is heard through it, and not by its other cables.
+    sameSound (hearing (whole, sum), whole(cables = listConcat (wiredTo (whole, rcOne (), rcSum ())) (wiredTo (whole, rcSum (), ""))))
+    // Solos add up, in any order; every channel soloed is the whole mix.
+    forEachList ([[soloTrack (rcOne ()), soloTrack (rcTwo ())], [soloTrack (rcTwo ()), soloBus (rcSum ()), soloTrack (rcOne ())]], \both => expect (structuralEquals (hearing (whole, both), whole), true))
+    // No solo, or one of a channel that is gone, is the song itself.
+    forEachList ([[], [soloTrack "gone"], [soloBus "gone"], [soloBus (rcOne ())], [soloTrack (rcSum ())]], \none =>
+        expect (daw::Solos::any (whole, none), false)
+        expect (structuralEquals (hearing (whole, none), whole), true)
+        expect (length (daw::Solos::silenced (whole, none)), 0))
+    // A soloed channel is heard though it is muted, and the project keeps its mute.
+    use muted <- succeeds (daw::Projects::muteTrack (whole, 0))
+    sameSound (hearing (muted, one), hearing (whole, one))
+    expect (firstMuted muted, true)
+    expect (daw::Solos::silenced (whole, one), [soloTrack (rcTwo ())])
+    expect (daw::Solos::silenced (whole, [soloTrack (rcTwo ())]), [soloTrack (rcOne ()), soloBus (rcSum ())])
+    expect (daw::Solos::silenced (whole, sum), [soloTrack (rcTwo ())])
+    pressed = daw::Solos::toggled (one, soloBus (rcSum ()))
+    expect (length pressed, 2)
+    expect (daw::Solos::toggled (daw::Solos::toggled (pressed, soloTrack (rcOne ())), soloBus (rcSum ())), [])
+    // The silenced track still ducks the bus it keys.
+    ducked = keyedSong (rcOne ())
+    alone = hearing (ducked, sum)
+    sameSound (alone, onlyWired (ducked, [rcTwo (), rcSum ()]))
+    renderPair (alone, rcFrames (), \(l, _) => renderPair (hearing (keyedSong "", sum), rcFrames (), \(free, _) => expect (structuralEquals (l, free), false)))
+
+// The S of each channel is beside its M on the Timeline row, the Routing card and the inspector, and presses only itself.
+soloButtonsJourney () =
+    base = synth::EditorState::initial ()
+    ed = base(song = muteSong (), page = synth::MixPage, track = 0, songWidth = 1440.0, songHeight = 940.0)
+    forEachList ([{ label = "Solo one", one = soloTrack (rcOne ()) }, { label = "Solo two", one = soloTrack (rcTwo ()) }, { label = "Solo selected track", one = soloTrack (rcOne ()) }, { label = "Solo Sum bus", one = soloBus (rcSum ()) }], \row => tapIs (ed, row.label, 0.5, synth::SoloChannel(soloChannel = row.one)))
+    tapIs (ed(soloed = [soloTrack (rcOne ())]), "Clear solos", 0.5, synth::ClearSolos)
+    rows = ed(page = synth::TimelinePage, soloed = [soloTrack (rcOne ())])
+    forEachList ([{ label = "Solo one", does = synth::SoloChannel(soloChannel = soloTrack (rcOne ())) }, { label = "Solo two", does = synth::SoloChannel(soloChannel = soloTrack (rcTwo ())) }, { label = "Clear solos", does = synth::ClearSolos }], \row =>
+        point = Semantics::point (Semantics::element (synth::TimelineView::laneAccess rows, row.label), 0.5)
+        succeeds (synth::DawSession::tappedAt (rows, point.pointX, point.pointY), \got => expect (got, row.does)))
+    expect (ui::Lists::any (synth::TimelineView::laneAccess (rows(soloed = [])), \a => a.accessLabel == "Clear solos"), false)
+
+soloedNames driven = mapList ((Drive::holding driven).soloed, \c => c.soloedName)
+
+// Pressed by mouse and by key, on both pages, with the mouse trembling: one press is one change, and the project never does.
+soloPressJourney () =
+    path = daw::SongFiles::named "${madeRoom "solo-press"}/song"
+    succeeds (daw::Projects::saved (muteSong (), path), \_ => forEachList (["Timeline", "Bus routing"], \page =>
+        opened = studioTap (editorLaunched ["--song", path], page)
+        was = Drive::holding opened
+        forEachList (trembles, \moves =>
+            on = trembled (opened, "Solo one", moves)
+            expect (soloedNames on, ["one"])
+            both = trembled (on, "Solo two", moves)
+            expect (soloedNames both, ["one", "two"])
+            expect (soloedNames (trembled (both, "Solo one", moves)), ["two"])
+            expect (soloedNames (trembled (both, "Clear solos", moves)), []))
+        keyed = Drive::press (Drive::press (opened, "Solo Track"), "Next Track")
+        expect (soloedNames keyed, ["one"])
+        added = Drive::press (keyed, "Solo Track")
+        expect (soloedNames added, ["one", "two"])
+        expect (soloedNames (Drive::press (added, "Solo Only This Track")), ["two"])
+        cleared = Drive::press (added, "Clear Solos")
+        expect (soloedNames cleared, [])
+        forEachList ([keyed, added, cleared], \after =>
+            now = Drive::holding after
+            expect (structuralEquals (now.song, was.song), true)
+            expect ([length now.past, now.revision], [length was.past, was.revision]))))
+
+// Pressed while the song plays, a solo of another track silences this one at the next block; cleared, it is back.
+liveSoloJourney () =
+    place = madeRoom "live-solo"
+    keys = keysTrack ()
+    track = keys(notes = [beatNote 0.125])
+    score = routedTo (timeline [track, keys(name = "other", notes = [])], [])
+    liveLaunched (place, "Timeline", score, \(source, started) =>
+        succeeds (readFile source, \before =>
+            on = studioTap (started, "Solo other")
+            heardStream (score, 512, \stream => liveDialBlock (place, stream, \(quiet, alone) =>
+                bothSilent quiet
+                off = studioTap (on, "Clear solos")
+                liveDialBlock (place, alone, \(loud, _) =>
+                    bothAudible loud
+                    expect ((Drive::holding off).songTicket, (Drive::holding started).songTicket)
+                    succeeds (readFile source, \after => expect (after == before, true)))))))
