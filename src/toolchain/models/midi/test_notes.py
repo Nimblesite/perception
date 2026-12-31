@@ -159,9 +159,7 @@ class ChatModel(unittest.TestCase):
             key={"tonic": 0, "mode": "major", "confidence": 0.9},
             notes=[],
         )
-        self.tell(
-            event="shape", steps=2, low=60, high=72, voices=1, controls=["cutoff"]
-        )
+        self.tell_shape()
         self.tell(event="prompt", text="a calm answer", seed=3)
         self.tell(event="seek", frame=96000)
         self.tell(event="render", frames=96000)
@@ -194,6 +192,11 @@ class ChatModel(unittest.TestCase):
         broken = self.bar()
         self.assertEqual([e["event"] for e in broken], ["fault", "done"])
 
+    def tell_shape(self):
+        self.tell(
+            event="shape", steps=2, low=60, high=72, voices=1, controls=["cutoff"]
+        )
+
     def test_an_answer_that_is_nearly_a_bar_costs_that_bar_and_the_model_plays_on(self):
         whole = {"line1": ["C4", "-", ".", "."], "loud": [9, 9]}
         moved = {**whole, "moves": {"cutoff": [0, 100]}}
@@ -225,9 +228,7 @@ class ChatModel(unittest.TestCase):
         ]
         nearly += ["[" * 100000, None, {}, [], {"choices": []}, {"choices": None}]
         nearly += [{"choices": [{"message": None}]}, CLOSED]
-        self.tell(
-            event="shape", steps=2, low=60, high=72, voices=1, controls=["cutoff"]
-        )
+        self.tell_shape()
         for wrong in nearly:
             Asked.replies[:] = [wrong, json.dumps(moved)]
             with self.subTest(answer=str(wrong)[:80]):
@@ -518,11 +519,14 @@ class Player(unittest.TestCase):
         self.pids |= {int(pid) for pid in started}
         return [pid for pid in self.pids if alive(pid)]
 
+    def wait_started(self):
+        self.assertTrue(until(lambda: self.state().get("made", 0) >= 1))
+        self.assertEqual(len(self.left()), 3)
+
     def test_a_song_slow_to_start_keeps_its_notes_and_osc_and_leaves_nothing_behind(
         self,
     ):
-        self.assertTrue(until(lambda: self.state().get("made", 0) >= 1))
-        self.assertEqual(len(self.left()), 3)
+        self.wait_started()
         time.sleep(23)
         self.assertIsNone(self.player.poll())
         self.assertEqual(len(self.left()), 3)
@@ -548,8 +552,7 @@ class Player(unittest.TestCase):
         self.assertEqual(list(self.live.glob("notes.*")), [])
 
     def test_a_player_killed_before_the_song_starts_takes_its_models_with_it(self):
-        self.assertTrue(until(lambda: self.state().get("made", 0) >= 1))
-        self.assertEqual(len(self.left()), 3)
+        self.wait_started()
         self.player.kill()
         self.player.wait()
         self.assertTrue(until(lambda: not self.left()), "still running")

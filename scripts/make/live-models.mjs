@@ -75,6 +75,13 @@ function share(pcm, hertz, from, until) {
   return Math.hypot(real, imaginary) * Math.SQRT2 / (until - from) / loudness(pcm, from, until);
 }
 
+async function checkFaultyModel({ play, ended }, name, maker, needle, label, count) {
+  const tone = await model('tone');
+  const heard = await play(name, [track(tone), track({ ...tone, maker }, { name: 'Second' })]);
+  check(heard.code !== 0 && heard.fault.includes(needle), `${label} ended with ${heard.code}: ${heard.fault}`);
+  await ended(count);
+}
+
 const tests = {
   async 'dials and swaps'({ play, ended }) {
     const tone = await model('tone'), magenta = await model('magenta_rt2');
@@ -155,16 +162,8 @@ const tests = {
     check(heard.code === 'SIGKILL', `the renderer ended with ${heard.code}: ${heard.fault}`);
     await ended(2);
   },
-  async 'a refused model'({ play, ended }) {
-    const heard = await play('refused', [track(await model('tone')), track({ ...(await model('tone')), maker: '../evil' }, { name: 'Second' })]);
-    check(heard.code !== 0 && heard.fault.includes('is not the name of a model'), `an evil model name ended with ${heard.code}: ${heard.fault}`);
-    await ended(0);
-  },
-  async 'a model that stops'({ play, ended }) {
-    const heard = await play('stopping', [track(await model('tone')), track({ ...(await model('tone')), maker: 'missing_model' }, { name: 'Second' })]);
-    check(heard.code !== 0 && heard.fault.includes('The AI instrument stopped'), `a missing model ended with ${heard.code}: ${heard.fault}`);
-    await ended(2);
-  },
+  'a refused model': (ctx) => checkFaultyModel(ctx, 'refused', '../evil', 'is not the name of a model', 'an evil model name', 0),
+  'a model that stops': (ctx) => checkFaultyModel(ctx, 'stopping', 'missing_model', 'The AI instrument stopped', 'a missing model', 2),
   // [DAW-MACOS-INSTALL] The installed app has no checkout around it.
   async 'the installed app'({ play, ended }) {
     const installed = join(work, 'models');
