@@ -383,6 +383,61 @@ module BlockKernels
 
     withSpec (ctx, key, next) = Outcomes::carried (specOf (ctx, key), next)
 
+    svfHigh (a1, a2, a3, k, s1, s2, v) =
+        b = VoiceMath::bandpass (a1, a2, s1, s2, v)
+        l = VoiceMath::lowpass (a2, a3, s1, s2, v)
+        { h = VoiceMath::highpass (k, v, b, l), s1 = VoiceMath::integrated (b, s1), s2 = VoiceMath::integrated (l, s2) }
+
+    // @bound i in 0..9223372036854775807
+    // @bound count in 0..9223372036854775807
+    modHighpassLoop (rate, maxCut, validRate, cutSpec, resSpec, twoStage, xs, hasIn1, cs, i, count, s1, s2, t1, t2, acc) = match i < count
+        false => Success(value = { s1 = s1, s2 = s2, t1 = t1, t2 = t2, samples = listReverse acc })
+        true =>
+            ctrl = match hasIn1
+                true => listGet cs i ?: 0.0
+                false => 0.0
+            match hasIn1 && !(ctrl >= 0.0 && ctrl <= 1.0)
+                true => invalidCfg "Cutoff modulation must stay between zero and one."
+                false =>
+                    cut = controlledCut (hasIn1, modAt (cutSpec, i), ctrl)
+                    res = modAt (resSpec, i)
+                    match validRate && cut > 0.0 && cut < maxCut && Ranges::within (res, 0.1, 20.0)
+                        false => invalidCfg "Invalid filter rate, cutoff or Q."
+                        true =>
+                            g = VoiceMath::warped (cut, rate)
+                            k = VoiceMath::damping res
+                            a1 = VoiceMath::gainOne (g, k)
+                            a2 = VoiceMath::gainTwo (g, k)
+                            a3 = VoiceMath::gainThree (g, k)
+                            r1 = svfHigh (a1, a2, a3, k, s1, s2, listGet xs i ?: 0.0)
+                            match twoStage
+                                false => modHighpassLoop (rate, maxCut, validRate, cutSpec, resSpec, twoStage, xs, hasIn1, cs, satAdd i 1, count, r1.s1, r1.s2, t1, t2, listPrepend acc r1.h)
+                                true =>
+                                    r2 = svfHigh (a1, a2, a3, k, t1, t2, r1.h)
+                                    modHighpassLoop (rate, maxCut, validRate, cutSpec, resSpec, twoStage, xs, hasIn1, cs, satAdd i 1, count, r1.s1, r1.s2, r2.s1, r2.s2, listPrepend acc r2.h)
+
+    // @bound count in 0..9223372036854775807
+    runModHighpass (rate, cutSpec, resSpec, slope, held, xs, hasIn1, cs, count) =
+        twoStage = slope >= 18.0
+        t1 = listGet held.delay 0 ?: 0.0
+        t2 = listGet held.delay 1 ?: 0.0
+        Outcomes::carried (modHighpassLoop (rate, rate * 0.49, Ranges::audioRate rate, cutSpec, resSpec, twoStage, xs, hasIn1, cs, 0, count, held.integratorOne, held.integratorTwo, t1, t2, []), \ran =>
+            Success(value = { held = held(integratorOne = ran.s1, integratorTwo = ran.s2, delay = [ran.t1, ran.t2], memory = KernelIdle), samples = ran.samples }))
+
+    // @bound count in 0..9223372036854775807
+    modHighpassBlock (rate, snapshot, held, xs, hasIn1, cs, count) =
+        Outcomes::carried (RenderInputs::settings (snapshot, held.identity, ["cutoff", "resonance", "slope"]), \values =>
+            match values
+                [cutoff, res, slope] => runModHighpass (rate, fixedSpec cutoff, fixedSpec res, slope, held, xs, hasIn1, cs, count)
+                _ => Error(message = MissingResource(detail = "Required render parameter is missing.")))
+
+    // @bound count in 0..9223372036854775807
+    modParamHighpass (ctx, rate, held, in0, in1, count) =
+        use cutSpec <- withSpec (ctx, "cutoff")
+        use resSpec <- withSpec (ctx, "resonance")
+        use slope <- Outcomes::carried (RenderInputs::setting (ctx.snap, held.identity, "slope", \v => Success(value = v)))
+        withInlet (ctx.outs, in0, \xs => withOptional (ctx.outs, in1, count, \cs => runModHighpass (rate, cutSpec, resSpec, slope, held, xs, in1 >= 0, cs, count)))
+
     // @bound count in 0..9223372036854775807
     modParamFilter (ctx, rate, held, in0, in1, count) =
         use cutSpec <- withSpec (ctx, "cutoff")
@@ -471,6 +526,7 @@ module BlockKernels
         match scheduled.node.processor
             Oscillator => modOscBlock (ctx, rate, scheduled.selectableWave, held, count)
             Filter => modParamFilter (ctx, rate, held, in0, in1, count)
+            HighPassFilter => modParamHighpass (ctx, rate, held, in0, in1, count)
             Amplifier => modAmpBlock (ctx, held, in0, count)
             _ => fallback ()
 
@@ -481,6 +537,8 @@ module BlockKernels
         StrikeComb capacity => strikeBlock (rate, snapshot, held, xs, capacity, count)
         Allpass => allpassBlock (snapshot, held, xs, count)
         Formant => EffectKernels::formantBlock (rate, snapshot, held, xs)
+        Compressor => EffectKernels::compressorBlock (rate, snapshot, held, xs)
+        Limiter lookahead => EffectKernels::limiterBlock (rate, snapshot, held, xs, lookahead)
         LossFilter => lossBlock (snapshot, held, xs, count)
         Smoother => smootherBlock (rate, snapshot, held, xs, count)
         Resonator => resonatorBlock (rate, snapshot, held, xs, count)
@@ -514,4 +572,5 @@ module BlockKernels
             Bowed capacity => BlockInstrumentKernels::bowedBlock (rate, snapshot, held, capacity, count)
             PhaseOperator => withOptional (outs, in0, count, \mods => withOptional (outs, in1, count, \syncs => BlockInstrumentKernels::operatorBlock (rate, snapshot, held, mods, syncs, scheduled.phase, count)))
             Filter => withInlet (outs, in0, \xs => withOptional (outs, in1, count, \cs => modFilterBlock (rate, snapshot, held, xs, in1 >= 0, cs, count)))
+            HighPassFilter => withInlet (outs, in0, \xs => withOptional (outs, in1, count, \cs => modHighpassBlock (rate, snapshot, held, xs, in1 >= 0, cs, count)))
             _ => withInlet (outs, in0, \xs => runMono (rate, snapshot, scheduled, held, xs, count, fallback))

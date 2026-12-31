@@ -125,13 +125,47 @@ module SongKeeper
         Error _ => Error(message = "Studio sent an edit that is not valid JSON.")
         Success doc => match jsonEncode (Doc::field (doc, "song"))
             Error why => Error(message = why)
-            Success text => Success(value = { how = Doc::text (doc, "how"), text = text })
+            Success text => Success(value = Logged(number = 0, how = Doc::text (doc, "how"), prompt = Doc::text (doc, "prompt"), text = text))
+
+    // One edit after another onto the file as it is: `seen` is what Studio had before the edit, `held` what the file has.
+    stacked (sofar, edit: Logged) = match edit.how == "open"
+        true => { seen = edit.text, held = sofar.held, edits = listAppend sofar.edits edit, clashes = sofar.clashes, changed = sofar.changed }
+        false =>
+            one = match sofar.seen == "" || sofar.held == "" || sofar.held == sofar.seen
+                true => { text = edit.text, clashes = [] }
+                false => SongMerge::texts (sofar.seen, sofar.held, edit.text)
+            { seen = edit.text, held = one.text, edits = listAppend sofar.edits (edit(text = one.text)), clashes = listConcat sofar.clashes one.clashes, changed = true }
+
+    // A file that is no longer a song cannot be merged, so it is kept beside the history before Studio's replaces it.
+    spared (song, held) = match held == "" && SongCopies::seen song != ""
+        false => Success(value = 0)
+        true => match readFile song
+            Error _ => Success(value = 0)
+            Success text => writeFile "${SongJournal::home song}/unreadable-${nowUnixMillis ()}.txt" text
+
+    record (edit: Logged) = synth::Outcomes::carried (jsonEncode (JsonString edit.how), \how => synth::Outcomes::carried (jsonEncode (JsonString edit.prompt), \prompt =>
+        Success(value = "{\"how\":${how},\"prompt\":${prompt},\"song\":${edit.text}}")))
 
     // The project file is always the newest edit's; opening a song never writes it.
-    saved (song, record) = synth::Outcomes::carried (project record, \edit =>
-        match edit.how
-            "open" => Success(value = 0)
-            _ => replaced (song, edit.text))
+    saved (song, stack) = match stack.changed
+        false => Success(value = 0)
+        true => replaced (song, stack.held)
+
+    // What someone else wrote goes into the history first, so it can always be found again.
+    logs (foreign, stack) = match foreign == ""
+        true => stack.edits
+        false => listPrepend stack.edits (Logged(number = 0, how = "open", prompt = "", text = foreign))
+
+    // [DAW-STORE-MERGE] The edits put onto the file as it is now, which is read before it is written.
+    kept (song, edits) =
+        held = SongCopies::onDisk song
+        foreign = ui::Pick::either (SongCopies::foreign (song, held), held, "")
+        stack = foldList (edits, { seen = SongCopies::seen song, held = held, edits = [], clashes = [], changed = false }, stacked)
+        synth::Outcomes::carried (spared (song, held), \_ => synth::Outcomes::carried (saved (song, stack), \_ => Success(value = { foreign = foreign, stack = stack })))
+
+    said (song, done) = match done.foreign != "" && done.stack.changed
+        true => SongMerge::told done.stack.clashes
+        false => SongJournal::fault song
 
     known song = match SongJournal::forgotten song && (pathKind "${SongJournal::repository song}/HEAD" ?: "missing") == "file"
         false => 0
@@ -139,22 +173,27 @@ module SongKeeper
             Error _ => 0
             Success top => top.logged
 
-    journalled (song, records) =
+    journalled (song, edits) =
         logged = known song
-        foldList (records, Success(value = 0), \(outcome, record) => synth::Outcomes::carried (outcome, \_ => SongJournal::added (song, record, logged)))
+        foldList (edits, Success(value = 0), \(outcome, edit) => synth::Outcomes::carried (outcome, \_ => synth::Outcomes::carried (record edit, \row => SongJournal::added (song, row, logged))))
 
     received rows = match input ()
         None => listReverse rows
         Some row => received (ui::Pick::either (trim row == "", rows, listPrepend rows row))
 
+    handed (song, engine, done, quiet, longest) =
+        use _ <- synth::Outcomes::carried (SongJournal::opened song)
+        use mine <- synth::Outcomes::carried (journalled (song, logs (done.foreign, done.stack)))
+        use _ <- synth::Outcomes::carried (SongCopies::remembered (song, done.stack.seen, done.stack.held))
+        use _ <- synth::Outcomes::carried (launched (song, engine, mine, quiet, longest))
+        Success(value = said (song, done))
+
     (** Take `records`, one JSON edit each: save the newest as the project, log every one, and leave the commit to a
         saver of its own, `engine`. The result is what is wrong with the history, if anything. *)
     export taken (song, engine, records, quiet, longest) = match records
         [] => Error(message = "Studio sent no edits.")
-        _ => synth::Outcomes::carried (saved (song, SongMessages::last (records, "")), \_ =>
-            synth::Outcomes::carried (SongJournal::opened song, \_ =>
-                synth::Outcomes::carried (journalled (song, records), \mine =>
-                    synth::Outcomes::carried (launched (song, engine, mine, quiet, longest), \_ => Success(value = SongJournal::fault song)))))
+        _ => synth::Outcomes::carried (synth::Outcomes::every (records, project), \edits =>
+            synth::Outcomes::carried (kept (song, edits), \done => handed (song, engine, done, quiet, longest)))
 
     (** Take the edits on standard input, one a line. *)
     export keep (song, engine, quiet, longest) = taken (song, engine, received [], quiet, longest)

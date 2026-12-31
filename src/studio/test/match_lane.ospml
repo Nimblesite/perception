@@ -1,0 +1,61 @@
+// [DAW-MIDI-ENVELOPES-MATCH] An envelope is shaped after a recording from the lane itself: proposed, cancelled, accepted
+// and undone, and only the part of the clip in view changes.
+import uitest::Drive
+
+// Two seconds at 8 kHz that swell evenly from quiet to loud, the same on both sides.
+swellWav () =
+    size = 16000 * 4
+    head = ui::Lists::flatten [[82, 73, 70, 70], fourBytes (satAdd size 36), [87, 65, 86, 69, 102, 109, 116, 32], fourBytes 16, twoBytes 1, twoBytes 2, fourBytes 8000, fourBytes 32000, twoBytes 4, twoBytes 16, [100, 97, 116, 97], fourBytes size]
+    listConcat head (ui::Lists::flatten (mapList (toList (range (0, 16000)), \frame =>
+        side = twoBytes (floatToInt (floor (toFloat frame * 1.8 * sin (toFloat frame * 0.39))) ?: 0)
+        listConcat side side)))
+
+matchedSong file =
+    song = sharedTwice ()
+    original = freshTrack ("Original", daw::BellInstrument(decay = 1.0, brightness = 0.5))
+    song(tempo = 120.0, sampleRate = 8000, tracks = listAppend song.tracks (original(audioFile = file)))
+
+proposalOf driven = (Drive::holding driven).proposal
+
+// The amount the first track's Colour envelopes play at `beat`.
+colourAt (driven, beat) = daw::Sections::standing (envelopesOf driven, 1, beat) ?: -1.0
+
+matchLaneJourney () =
+    room = madeRoom "match-lane"
+    file = "${room}/swell.wav"
+    succeeds (writeFileBytes file (swellWav ()), \_ => expect (fileSize file ?: 0, 64044))
+    succeeds (daw::Clips::opened (matchedSong file), \song =>
+        path = daw::SongFiles::named "${room}/match-lane"
+        succeeds (daw::Projects::saved (song, path), \_ => expect (true, true))
+        lane = studioTap (songPlayable path, "Envelope lane · Colour")
+        offeringWorks lane
+        acceptingWorks lane)
+
+// The button opens the recordings, Escape and Cancel leave the song and its file as they were.
+offeringWorks lane =
+    before = storedAt lane
+    listing = studioTap (lane, "Match a recording")
+    expect (proposalOf listing, synth::MatchChoosing)
+    saysAll (listing, ["Original · level", "Original · brightness"])
+    closed = Drive::key (listing, "escape", true)
+    expect (proposalOf closed, synth::NoProposal)
+    offer = studioTap (listing, "Match · Original · level")
+    saysAll (offer, ["Accept", "Cancel"])
+    expect (contains (Drive::holding offer).message "Measured Original level", true)
+    sameSong (offer, lane)
+    cancelled = studioTap (offer, "Cancel match")
+    expect (proposalOf cancelled, synth::NoProposal)
+    sameSong (cancelled, lane)
+    expect (storedAt lane, before)
+
+// Accepted, the control swells as the recording does, in every instance, and one undo takes it back.
+acceptingWorks lane =
+    offer = studioTap (studioTap (lane, "Match a recording"), "Match · Original · level")
+    matched = studioTap (offer, "Accept match")
+    expect (proposalOf matched, synth::NoProposal)
+    forEachList ([0.5, 1.0, 2.0, 3.0, 3.5], \beat =>
+        expect (abs (colourAt (matched, beat) - beat / 4.0) < 0.12, true)
+        expect (abs (colourAt (matched, beat + 4.0) - colourAt (matched, beat)) < 0.000001, true))
+    expect (filterList (envelopesOf matched, \c => c.slot == 2), filterList (envelopesOf lane, \c => c.slot == 2))
+    expect (storedAt matched != "", true)
+    sameSong (undo matched, lane)

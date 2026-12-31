@@ -83,8 +83,38 @@ module Streams
         song = ui::Pick::either (checkVoice, next.controlScore, ready.score)
         Playback::stepFocused (song, ready, frames, checkVoice, focus)
 
-    // [DAW-ANALYSIS-SPECTRUM] [DAW-ANALYSIS-TRACK] Publish Master and focused-track 10-band octave spectra
-    // and track waveform envelopes beside the level meters whenever a live control channel is attached.
+    hotIndex (left, right, i, count, bestIdx, bestScore) = match i < count
+        false => bestIdx
+        true =>
+            l = listGet left i ?: 0.0
+            r = listGet right i ?: 0.0
+            nl = listGet left (satAdd i 1) ?: l
+            nr = listGet right (satAdd i 1) ?: r
+            score = synth::TableMath::larger (abs l, abs r) + 0.5 * synth::TableMath::larger (abs (nl - l), abs (nr - r))
+            next = ui::Pick::either (score > bestScore, { idx = i, sc = score }, { idx = bestIdx, sc = bestScore })
+            hotIndex (left, right, satAdd i 1, count, next.idx, next.sc)
+
+    // [DAW-DYNAMICS-LIMITER] [SYNTH-GPU-RULES] Live inter-sample true peak for Master: skip the 16× FIR pass
+    // whenever block sample peak is <= 0.5 (-6 dBFS); when hot, inspect a 256-sample window around the peak/slew
+    // hotspot on CPU (~32× cheaper than full-block FIR, zero cold GPU stall, zero stderr output).
+    masterTruePeak result =
+        samplePeak = (Meters::of (Meters::heard ([], result.played.levels), Meters::master)).level
+        peak = match samplePeak <= 0.5
+            true => samplePeak
+            false =>
+                n = length result.played.left
+                center = hotIndex (result.played.left, result.played.right, 0, n, 0, 0.0)
+                lo = max 0 (satSub center 128)
+                hi = min n (satAdd lo 256)
+                lWin = ui::Lists::slice (result.played.left, lo, hi)
+                rWin = ui::Lists::slice (result.played.right, lo, hi)
+                match synth::Limiters::peakDetailed ([lWin, rWin], false)
+                    Success r => synth::TableMath::larger (samplePeak, r.peak)
+                    Error _ => samplePeak
+        [Level(name = Meters::truePeakMaster, peak = peak)]
+
+    // [DAW-ANALYSIS-SPECTRUM] [DAW-ANALYSIS-TRACK] Publish Master true peak, Master and focused-track 10-band octave
+    // spectra and track waveform envelopes beside the level meters whenever a live control channel is attached.
     spectrumLevels (path, rate, focus, result) = match path == ""
         true => result.played.levels
         false =>
@@ -92,7 +122,7 @@ module Streams
             track = match focus >= 0 && length result.focusLeft > 0
                 true => TrackAnalysis::levelsFor (Meters::trackName focus, result.focusLeft, result.focusRight, rate)
                 false => []
-            listConcat (listConcat result.played.levels master) track
+            listConcat (listConcat result.played.levels (masterTruePeak result)) (listConcat master track)
 
     playBlock (prior, next, begun, frames, same, focus) =
         ready = match next.noteFolders

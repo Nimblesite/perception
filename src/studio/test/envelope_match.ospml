@@ -1,0 +1,94 @@
+// [DAW-MIDI-ENVELOPES-FIT] [DAW-MIDI-ENVELOPES-MATCH] End-to-end tests for the shared curve fitter
+// (Hold, Line, Bend, Ease, constant & gliding-rate Wobble, piecewise split, refusals) and reference-track
+// level and brightness matching with stated dB/Hz error and honest mix/pitch disclosures.
+
+sampleCurve (curve, count, span) = mapList (toList (range (0, satAdd count 1)), \i =>
+    beat = span * floatDiv (toFloat i, toFloat count)
+    daw::EnvelopeFit::sample (beat, daw::Sections::value (curve, beat)))
+
+fitSingleShapeChecks () =
+    cases = [
+    { name = "hold", pts = [daw::SectionPoint(beat = 0.0, amount = 0.65, shape = daw::ShapeHold), daw::SectionPoint(beat = 4.0, amount = 0.65, shape = daw::ShapeLine)], maxPts = 2, tol = 0.01 },
+    { name = "line", pts = [daw::SectionPoint(beat = 0.0, amount = 0.1, shape = daw::ShapeLine), daw::SectionPoint(beat = 4.0, amount = 0.9, shape = daw::ShapeLine)], maxPts = 2, tol = 0.01 },
+    { name = "bend+", pts = [daw::SectionPoint(beat = 0.0, amount = 0.1, shape = daw::ShapeBend(bend = 0.7)), daw::SectionPoint(beat = 4.0, amount = 0.9, shape = daw::ShapeLine)], maxPts = 2, tol = 0.02 },
+    { name = "bend-", pts = [daw::SectionPoint(beat = 0.0, amount = 0.9, shape = daw::ShapeBend(bend = -0.65)), daw::SectionPoint(beat = 4.0, amount = 0.1, shape = daw::ShapeLine)], maxPts = 2, tol = 0.02 },
+    { name = "ease", pts = [daw::SectionPoint(beat = 0.0, amount = 0.15, shape = daw::ShapeEase(easeFrom = 0.0, easeUntil = 1.0)), daw::SectionPoint(beat = 4.0, amount = 0.85, shape = daw::ShapeLine)], maxPts = 2, tol = 0.02 }
+    ]
+    forEachList (cases, \row =>
+        env = daw::SectionEnvelope(slot = -1, control = "", off = false, points = row.pts)
+        trace = sampleCurve (env, 32, 4.0)
+        succeeds (daw::EnvelopeFit::fit (trace, row.tol), \res =>
+            expect (length res.points <= row.maxPts, true)
+            expect (res.maxError <= row.tol, true)))
+
+wobbleEnv (amount, depth, fromRate, toRate) = daw::SectionEnvelope(slot = 0, control = "Cutoff", off = false, points = [daw::SectionPoint(beat = 0.0, amount = amount, shape = daw::ShapeWobble(wave = daw::WobbleSine, depth = depth, fromRate = fromRate, toRate = toRate, phase = 0.0, carries = false)), daw::SectionPoint(beat = 4.0, amount = amount, shape = daw::ShapeLine)])
+
+fitWobbleChecks () =
+    // Constant 2 cycles/beat sine wobble -> recovered as a single 2-point wobble segment.
+    succeeds (daw::EnvelopeFit::fit (sampleCurve (wobbleEnv (0.9, 0.6, 2.0, 2.0), 64, 4.0), 0.06), \res =>
+        expect (length res.points, 2)
+        expect (res.wobbles, 1)
+        expect (res.maxError <= 0.06, true))
+    // Gliding wobble (1/4 -> 1/8T over 4 beats) -> recovered with wobble segment(s) well within tolerance.
+    succeeds (daw::EnvelopeFit::fit (sampleCurve (wobbleEnv (0.85, 0.55, 1.0, 3.0), 96, 4.0), 0.08), \res =>
+        expect (res.wobbles >= 1, true)
+        expect (length res.points <= 6, true)
+        expect (res.maxError <= 0.08, true))
+
+fitPiecewiseAndRefusals () =
+    pieceEnv = daw::SectionEnvelope(slot = -1, control = "", off = false, points = [daw::SectionPoint(beat = 0.0, amount = 0.1, shape = daw::ShapeLine), daw::SectionPoint(beat = 2.0, amount = 0.9, shape = daw::ShapeHold), daw::SectionPoint(beat = 4.0, amount = 0.2, shape = daw::ShapeLine)])
+    succeeds (daw::EnvelopeFit::fit (sampleCurve (pieceEnv, 48, 4.0), 0.04), \res =>
+        expect (length res.points >= 3 && length res.points <= 6, true)
+        expect (res.maxError <= 0.04, true))
+    s = daw::EnvelopeFit::sample
+    badCases = [{ pts = [], tol = 0.05 }, { pts = [s (0.0, 0.5)], tol = 0.05 }, { pts = [s (1.0, 0.5), s (1.0, 0.8)], tol = 0.05 }, { pts = [s (0.0, 1.5), s (1.0, 0.5)], tol = 0.05 }, { pts = [s (0.0, 0.2), s (1.0, 0.8)], tol = 0.0 }]
+    forEachList (badCases, \c => errs (daw::EnvelopeFit::fit (c.pts, c.tol)))
+
+// 120 BPM (24,000 samples/beat) amplitude-modulated 1 kHz tone with a 2 cycles/beat wobble.
+amWobbleAudio (beats, rate) =
+    total = floatToInt (beats * 24000.0) ?: 24000
+    mapList (toList (range (0, total)), \i =>
+        beat = floatDiv (toFloat i, 24000.0)
+        amp = 0.25 + 0.65 * (0.5 + 0.5 * cos (6.283185307179586 * rate * beat))
+        amp * sin (6.283185307179586 * 1000.0 * toFloat i / 48000.0))
+
+// 120 BPM exponential chirp sweeping exact instantaneous frequency from 300 Hz to 3600 Hz over `beats` beats.
+brightSweepAudio beats =
+    total = floatToInt (beats * 24000.0) ?: 24000
+    scale = floatDiv (300.0 * beats * 0.5, ln 12.0)
+    mapList (toList (range (0, total)), \i =>
+        u = floatDiv (toFloat i, toFloat total)
+        0.7 * sin (6.283185307179586 * scale * (pow (12.0, u) - 1.0)))
+
+matchSamplesChecks () =
+    succeeds (daw::EnvelopeMatch::matchLevelSamples (amWobbleAudio (2.0, 2.0), 2.0, 0.08, -1, ""), \res =>
+        expect (res.unit, "dB")
+        expect (res.wobbles >= 1, true)
+        expect (res.maxError < 2.5, true)
+        expect (contains (daw::EnvelopeMatch::encodeCurve res.curve) "ShapeWobble", true))
+    succeeds (daw::EnvelopeMatch::matchBrightnessSamples (brightSweepAudio 1.0, 48000.0, 1.0, 120.0, 12000.0, 0.08, 0, "Cutoff"), \res =>
+        expect (res.unit, "Hz")
+        expect (daw::Sections::value (res.curve, 0.9) > daw::Sections::value (res.curve, 0.1) + 0.3, true)
+        expect (res.maxError < 600.0, true))
+    errs (daw::EnvelopeMatch::matchLevelSamples (synth::Sequences::zeros 2048, 1.0, 0.05, -1, ""))
+    errs (daw::EnvelopeMatch::matchBrightnessSamples (synth::Sequences::zeros 2048, 48000.0, 1.0, 120.0, 12000.0, 0.05, 0, "Cutoff"))
+
+matchTrackChecks () =
+    voice = shortLeadTrack ()
+    song = timeline [voice]
+    succeeds (daw::EnvelopeMatch::matchTrack (song, voice.name, "level", 0.0, 0.5, 0.08, -1, ""), \res =>
+        expect (contains res.summary "isolated track", true)
+        expect (contains res.summary "dB", true)
+        expect (res.points >= 2, true))
+    succeeds (daw::EnvelopeMatch::matchTrack (song, voice.name, "brightness", 0.0, 0.5, 0.08, 0, "Cutoff"), \res =>
+        expect (contains res.summary "brightness also rises with pitch", true)
+        expect (contains res.summary "Hz", true))
+    errs (daw::EnvelopeMatch::matchTrack (song, "No Such Track", "level", 0.0, 1.0, 0.05, -1, ""))
+    errs (daw::EnvelopeMatch::matchTrack (song, voice.name, "phase", 0.0, 1.0, 0.05, -1, ""))
+
+envelopeMatchJourney () =
+    fitSingleShapeChecks ()
+    fitWobbleChecks ()
+    fitPiecewiseAndRefusals ()
+    matchSamplesChecks ()
+    matchTrackChecks ()

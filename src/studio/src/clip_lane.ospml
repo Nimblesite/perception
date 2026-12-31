@@ -8,6 +8,8 @@ import ui::Scenes
     beat by beat, and saves once on release. The Edit menu's clip commands act on the selected track's clip at the start
     marker. *)
 module ClipLane
+    noClip () = "No clip here."
+
     // The placement under the pointer, its track, the bar and the beat there.
     under (editor, x, y) = match TimelineView::laneAt (editor, x, y)
         Success (PickTrack index bar) => match listGet editor.song.tracks index
@@ -16,9 +18,9 @@ module ClipLane
                 beat = TimelineView::beatBelow (editor, x)
                 at = daw::Clips::around (editor.song, voice, beat)
                 match at < 0
-                    true => Error(message = "No clip here.")
+                    true => Error(message = noClip ())
                     false => Success(value = { track = index, bar = bar, at = at, beat = beat })
-        _ => Error(message = "No clip here.")
+        _ => Error(message = noClip ())
 
     (** Whether this pointer is the Timeline's to carry a clip with. *)
     export handles (editor, x, y, down) = match editor.clipDrag
@@ -41,7 +43,7 @@ module ClipLane
             Error _ => Runtime::step editor
             Success hit =>
                 picked = TimelineView::following (DawSession::pickedAt (editor(selectedCable = -1), hit.track, hit.bar))
-                Runtime::step (picked(clipDrag = ClipHeld(clipTrack = hit.track, clipAt = hit.at, grabbed = hit.beat, landing = startOf (editor, hit.track, hit.at))))
+                Runtime::step (picked(clipFrom = startOf (editor, hit.track, hit.at), clipDrag = ClipHeld(clipTrack = hit.track, clipAt = hit.at, grabbed = hit.beat, landing = startOf (editor, hit.track, hit.at))))
         ClipHeld track at grabbed _ =>
             start = startOf (editor, track, at)
             unit = DawSession::unit editor.song
@@ -50,51 +52,169 @@ module ClipLane
                 true => Runtime::step (editor(clipDrag = ClipHeld(clipTrack = track, clipAt = at, grabbed = grabbed, landing = landing)))
                 false => match landing == start
                     true => Runtime::step (editor(clipDrag = ClipIdle))
-                    false => DawSession::arranged (editor(clipDrag = ClipIdle), daw::Clips::moved (editor.song, track, at, landing), "Moved the clip with its notes and envelopes.")
+                    false => DawSession::arranged (editor(clipDrag = ClipIdle, clipFrom = landing), daw::Clips::moved (editor.song, track, at, landing), "Moved the clip with its notes and envelopes.")
 
-    // The selected track's clip at the start marker.
-    atMarker editor = match listGet editor.song.tracks editor.track
-        Error _ => -1
-        Success voice => daw::Clips::around (editor.song, voice, marker editor)
+    // ---- the clip the commands work on ----
 
     marker editor = toFloat editor.playStart * DawSession::measure editor.song
 
-    (** Whether a clip command has a clip to work on. *)
-    export ready editor = editor.page == TimelinePage && atMarker editor >= 0
+    // [DAW-CLIPS-SELECT] The selected clip's place on its track, else the clip at the start marker, else -1.
+    current editor = match listGet editor.song.tracks editor.track
+        Error _ => -1
+        Success voice => match ui::Lists::position (voice.placements, \(p: daw::Placement) => p.placedAt == editor.clipFrom)
+            -1 => daw::Clips::around (editor.song, voice, marker editor)
+            at => at
 
-    (** Split, copy or delete the selected track's clip at the start marker. *)
-    export edited (editor, edit) =
-        at = atMarker editor
-        match edit
-            SplitClip => DawSession::arranged (editor, daw::Clips::split (editor.song, editor.track, at, marker editor), "Split the clip at the start marker.")
-            DuplicateClip => DawSession::arranged (editor, daw::Clips::copied (editor.song, editor.track, at, false), "Duplicated the clip. The copy changes on its own.")
-            ReuseClip => DawSession::arranged (editor, daw::Clips::copied (editor.song, editor.track, at, true), "Reused the clip. An edit to either changes both.")
-            DeleteClip => DawSession::arranged (editor, daw::Clips::deleted (editor.song, editor.track, at), "Deleted the clip.")
+    (** The clip the commands work on, where it stands, and how many places play it. *)
+    export chosen editor = Outcomes::carried (daw::Projects::required (editor.song.tracks, editor.track, "Select a track first."), \(voice: daw::Track) =>
+        Outcomes::carried (daw::Projects::required (voice.placements, current editor, "Select a clip first."), \(p: daw::Placement) =>
+            detail (editor, p)))
+
+    (** A placement with its clip and how many places play that. *)
+    export detail (editor, p: daw::Placement) = Outcomes::carried (daw::Clips::stored (editor.song, p), \(c: daw::MidiClip) => Success(value = { clip = c, place = p, uses = daw::Clips::uses (editor.song, c.clipId) }))
+
+    (** The clip edit a command's name asks for. *)
+    export command name = match name
+        "splitClip" => Success(value = SplitClip)
+        "duplicateClip" => Success(value = DuplicateClip)
+        "shareClip" => Success(value = ShareClip)
+        "uniqueClip" => Success(value = UniqueClip)
+        "copyClip" => Success(value = CopyClip)
+        "cutClip" => Success(value = CutClip)
+        "pasteClip" => Success(value = PasteClip)
+        "pasteShared" => Success(value = PasteShared)
+        "deleteClip" => Success(value = DeleteClip)
+        _ => Error(message = "\"${name}\" is not a command.")
+
+    // The Timeline has the keys: no dialog or prompt box is open for them to type in.
+    listening editor = editor.page == TimelinePage && editor.outputEdit == OutputClosed && !editor.promptBox.promptShown
+
+    (** Whether a clip command has something to work on. *)
+    export ready (editor, edit) = listening editor && possible (editor, edit)
+
+    possible (editor, edit) = match edit
+        PasteClip => pasteable editor
+        PasteShared => pasteable editor
+        UniqueClip => shared editor
+        _ => current editor >= 0
+
+    shared editor = match chosen editor
+        Success c => c.uses > 1
+        Error _ => false
+
+    pasteable editor = editor.clipBoard != NoClipCopied && editor.track >= 0 && editor.track < length editor.song.tracks
+
+    // ---- the clip commands ----
+
+    // Save a clip put down for `length` beats from `beat`, and select it where it landed.
+    putDown (editor, clip: daw::MidiClip, beat, shared, words) =
+        at = daw::Clips::landing (editor.song, editor.track, beat, clip.clipBeats)
+        DawSession::arranged (editor(clipFrom = at), daw::Clips::pasted (editor.song, editor.track, clip, beat, shared), "${words} at bar ${satAdd (DawSession::bar (editor.song, at)) 1}.")
+
+    // The stored clip a shared paste feeds from: the one copied, unless it is gone and another has its identity.
+    source (editor, clip: daw::MidiClip, from, gone) = match from == editor.songPath
+        false => Error(message = "The clip came from another project.")
+        true => ui::Lists::find (editor.song.clips, \(c: daw::MidiClip) => c.clipId == clip.clipId && (!gone || structuralEquals (c, clip)))
+
+    pasting (editor, shared) = match editor.clipBoard
+        NoClipCopied => Runtime::step (editor(message = "Copy a clip first."))
+        ClipCopied clip from gone => match shared
+            false => putDown (editor, clip, marker editor, false, "Pasted ${clip.clipName} as its own clip")
+            true => match source (editor, clip, from, gone)
+                Success c => putDown (editor, c, marker editor, true, "Pasted ${clip.clipName} shared: an edit to one changes them all,")
+                // Nothing is left to share with, so the clip goes back in the store for later shared pastes to feed from.
+                Error _ =>
+                    back = clip(clipId = daw::Clips::nextId editor.song)
+                    putDown (editor(clipBoard = ClipCopied(copiedClip = back, copiedFrom = editor.songPath, copiedGone = false)), back, marker editor, false, "Put ${clip.clipName} back")
+
+    copying editor = match chosen editor
+        Error why => editor(message = why)
+        Success c => editor(clipBoard = ClipCopied(copiedClip = c.clip, copiedFrom = editor.songPath, copiedGone = false), message = "Copied ${c.clip.clipName}: ${length c.clip.clipNotes} notes, ${length c.clip.clipEnvelopes} envelopes.")
+
+    copyAfter (editor, shared, words) = match chosen editor
+        Error why => Runtime::step (editor(message = why))
+        Success c => putDown (editor, c.clip, c.place.placedAt + c.clip.clipBeats, shared, words)
+
+    dropped (editor, words) = DawSession::arranged (editor(clipFrom = -1.0), daw::Clips::deleted (editor.song, editor.track, current editor), words)
+
+    (** Do a clip command. Each change is saved and is one step of undo. *)
+    export edited (editor, edit) = match edit
+        SplitClip => DawSession::arranged (editor, daw::Clips::split (editor.song, editor.track, current editor, marker editor), "Split the clip at the start marker.")
+        DuplicateClip => copyAfter (editor, false, "Duplicated the clip. The copy changes on its own. It is")
+        ShareClip => copyAfter (editor, true, "Shared the clip. An edit to one changes them all. The new one is")
+        UniqueClip => DawSession::arranged (editor, daw::Clips::unique (editor.song, editor.track, current editor), "This clip now changes on its own.")
+        CopyClip => Runtime::step (copying editor)
+        CutClip => dropped (copying editor, "Cut the clip.")
+        PasteClip => pasting (editor, false)
+        PasteShared => pasting (editor, true)
+        DeleteClip => dropped (editor, "Deleted the clip.")
+
+    stores (song: daw::Arrangement, clip: daw::MidiClip) = ui::Lists::any (song.clips, \(c: daw::MidiClip) => c.clipId == clip.clipId)
+
+    (** Remember when the copied clip leaves the project, however it went, so a shared paste never feeds from a stranger
+        that was given its identity. *)
+    export remembered (before, after) = match after.clipBoard
+        NoClipCopied => after
+        ClipCopied clip from gone => match gone || !(stores (before.song, clip)) || stores (after.song, clip)
+            true => after
+            false => after(clipBoard = ClipCopied(copiedClip = clip, copiedFrom = from, copiedGone = true))
+
+    // ---- drawing ----
 
     // Where placement `at` of track `index` is drawn: at the pointer while it is held.
     beginning (editor, index, at, p: daw::Placement) = match editor.clipDrag
         ClipHeld track place _ landing => ui::Pick::either (track == index && place == at, landing, p.placedAt)
         ClipIdle => p.placedAt
 
-    // The part of each of a track's clips that is in view, with its name and how many places play it.
-    boxes (editor, index, voice: daw::Track) = ui::Lists::flatten (Sequences::mapIndexed (voice.placements, \(at, p: daw::Placement) => boxOf (editor, index, at, p)))
+    // How the lanes set beats across: where beat 0 stands, and one beat's width.
+    across editor =
+        zero = TimelineView::xAbove (editor, 0.0)
+        { zero = zero, beat = TimelineView::xAbove (editor, 1.0) - zero }
 
-    boxOf (editor, index, at, p: daw::Placement) = match daw::Clips::stored (editor.song, p)
+    // The part of each of a track's clips that is in view, with its name and how many places play it.
+    boxes (editor, index, voice: daw::Track) =
+        scale = across editor
+        ui::Lists::flatten (Sequences::mapIndexed (voice.placements, \(at, p: daw::Placement) => boxOf (editor, scale, index, at, p)))
+
+    boxOf (editor, scale, index, at, p: daw::Placement) = match daw::Clips::stored (editor.song, p)
         Error _ => []
         Success c =>
             start = beginning (editor, index, at, p)
-            left = max 198.0 (TimelineView::xAbove (editor, start))
-            right = min (SongLayout::timeline editor).lanesRight (TimelineView::xAbove (editor, start + c.clipBeats))
+            begins = scale.zero + start * scale.beat
+            left = max 198.0 begins
+            right = min (SongLayout::timeline editor).lanesRight (begins + c.clipBeats * scale.beat)
             count = daw::Clips::uses (editor.song, c.clipId)
-            ui::Pick::either (right - left < 2.0, [], [{ words = ui::Pick::either (count > 1, "${c.clipName} ×${count}", c.clipName), start = start, left = left, width = right - left - 1.0 }])
+            ui::Pick::either (right - left < 2.0, [], [ClipBox(boxWords = ui::Pick::either (count > 1, "${c.clipName} ×${count}", c.clipName), boxClip = c, boxUses = count, boxChosen = index == editor.track && p.placedAt == editor.clipFrom, boxAt = p.placedAt, boxStart = start, boxOrigin = begins, boxBeat = scale.beat, boxLeft = left, boxWidth = right - left - 1.0)])
+
+    // The identity of the selected clip, or -1.
+    picked editor = match editor.clipFrom < 0.0
+        true => -1
+        false => match chosen editor
+            Success c => c.clip.clipId
+            Error _ => -1
+
+    // [DAW-CLIPS-SHOWN] The selected clip has a solid outline, and every other place that plays it a dashed one.
+    outlined (b: ClipBox, id: int, top: float, height: float) = match b.boxClip.clipId == id
+        false => []
+        true => [EditorView::rounded (b.boxLeft + 0.5, top + 1.5, b.boxWidth - 1.0, height - 3.0, 3.0, ui::Line(width = 1.5, dashes = ui::Pick::either (b.boxChosen, [], [4.0, 3.0]), bevel = false), SectionShapes::paint (TimelineView::accent (), 1.0), 7)]
+
+    // A narrow clip has no room for words; its outline and link still show.
+    titled (b: ClipBox, top: float) =
+        shift = ui::Pick::either (b.boxUses > 1, 24.0, 6.0)
+        letters = floatToInt (floor (floatDiv (b.boxWidth - shift - ui::Pick::either (b.boxUses > 1, 24.0, 4.0), 5.6))) ?: 0
+        mark = ui::Pick::either (b.boxUses > 1 && b.boxWidth >= 26.0, ClipPanel::link (b.boxLeft + 5.0, top + 5.0, TimelineView::accent (), 7), [])
+        words = ui::Pick::either (letters >= 3, [TimelineView::label (TimelineView::abbreviate (b.boxClip.clipName, letters), b.boxLeft + shift, top + 2.0, 10.0, TimelineView::ink (), 0, 7)], [])
+        count = ui::Pick::either (letters >= 3 && b.boxUses > 1, [TimelineView::label ("×${b.boxUses}", b.boxLeft + b.boxWidth - 5.0, top + 2.0, 10.0, TimelineView::accent (), 2, 7)], [])
+        ui::Lists::flatten [mark, words, count]
 
     (** The clips of the track in lane `index`, whose top is `top`. *)
-    export shapes (editor, index, voice, top, height) = ui::Lists::flatten (mapList (boxes (editor, index, voice), \b =>
-        [TimelineView::box (b.left, top + 1.0, b.width, height - 2.0, Scenes::rgb (52, 42, 84), 3), TimelineView::box (b.left, top + 1.0, 2.0, height - 2.0, TimelineView::accent (), 4)]))
+    export shapes (editor, index: int, voice: daw::Track, top: float, height: float) =
+        id = picked editor
+        listConcat (LaneCurves::shapes (editor, index)) (ui::Lists::flatten (mapList (boxes (editor, index, voice), \b => ui::Lists::flatten [[TimelineView::box (b.boxLeft, top + 1.0, b.boxWidth, height - 2.0, Scenes::rgb (52, 42, 84), 3), TimelineView::box (b.boxLeft, top + 1.0, 2.0, height - 2.0, TimelineView::accent (), 4)], titled (b, top), outlined (b, id, top, height)])))
 
     (** Each clip by name and bar, for a screen reader and the pointer. *)
     export areas (editor, index, voice, top, height) = mapList (boxes (editor, index, voice), \b =>
-        TimelineView::area ("Clip ${b.words} · bar ${satAdd (DawSession::bar (editor.song, b.start)) 1}", b.left, top, b.width, height, index == editor.track))
+        TimelineView::area ("Clip ${b.boxWords} · bar ${satAdd (DawSession::bar (editor.song, b.boxStart)) 1}", b.boxLeft, top, b.boxWidth, height, index == editor.track))
 
     // ---- the envelope lane's clip ----
 
@@ -102,3 +222,24 @@ module ClipLane
     export room (editor, voice: daw::Track, beat) = match listGet voice.placements (daw::Clips::around (editor.song, voice, beat))
         Success p => { low = p.placedAt, high = daw::Clips::ending (editor.song, p) }
         Error _ => { low = foldList (voice.placements, 0.0, \(most, p: daw::Placement) => ui::Pick::either (daw::Clips::ending (editor.song, p) <= beat, max most (daw::Clips::ending (editor.song, p)), most)), high = foldList (voice.placements, 1000000000.0, \(least, p: daw::Placement) => ui::Pick::either (p.placedAt > beat, min least p.placedAt, least)) }
+
+    // ---- the clip on the piano roll ----
+
+    // The beat that says which clip is meant: the one being heard, the selected clip's first, or the start marker's.
+    meant editor = match editor.playBeat >= 0.0
+        true => editor.playBeat
+        false => ui::Pick::either (editor.clipFrom >= 0.0, editor.clipFrom, TimelineView::rollStart editor)
+
+    onRoll (editor, p: daw::Placement) =
+        first = TimelineView::rollStart editor
+        p.placedAt < first + 2.0 * DawSession::measure editor.song && daw::Clips::ending (editor.song, p) > first
+
+    wanted (editor, places: List<daw::Placement>) = match ui::Lists::find (places, \p => p.placedAt <= meant editor && meant editor < daw::Clips::ending (editor.song, p))
+        Success p => Success(value = p)
+        Error _ => listGet places 0
+
+    (** The clip the piano roll shows, where it stands and how many places play it. *)
+    export shown editor = Outcomes::carried (daw::Projects::required (editor.song.tracks, editor.track, "Select a track first."), \(voice: daw::Track) =>
+        match wanted (editor, filterList (voice.placements, \(p: daw::Placement) => onRoll (editor, p)))
+            Error _ => Error(message = noClip ())
+            Success p => detail (editor, p))

@@ -1,0 +1,90 @@
+import synth::Components
+import synth::GraphClips
+
+// [SYNTH-GRAPH-SWITCH] Every kind of module turned off and on again while its patch plays.
+
+// The patch with one module's switch off.
+switchedOffAt (graph: synth::Graph, identity) = graph(nodes = mapList (graph.nodes, \n => offWhen (n, n.identity == identity)))
+
+offWhen (n, off) = match off
+    true => disabled n
+    false => n
+
+// One 64-frame block of the patch after `run`.
+switchBlock (run, graph, last) = outcomeOr (GraphClips::nextPrepared (planFor graph, run.held, 64), "a block with a switch", run, \action => switchAfter (action, run, last))
+
+switchAfter (action, run, last) = match action
+    synth::BlockWaiting _ _ => run
+    synth::BlockReady held clips => { held = held, blocks = listAppend run.blocks (clipFrom (clips, last)).clipSamples }
+
+switchPlay (graphs, last) = (foldList (graphs, { held = GraphClips::origin 48000.0, blocks = [] }, \(run, graph) => switchBlock (run, graph, last))).blocks
+
+// On, off, on: off is `dry` (the sine on each of `wide` lanes) or silence, and on again is what playing on would be.
+switchRow (name, nodes, cables, off, last, wide, dry) =
+    graph = built (nodes, cables)
+    plain = switchPlay ([graph, graph, graph], last)
+    turned = switchPlay ([graph, switchedOffAt (graph, off), graph], last)
+    want = toList (map (range (0, satMul 64 wide), \i => dry * sineWave (440.0, satAdd 64 (intDiv i wide))))
+    expect ([name, "${length turned}"], [name, "3"])
+    expect ([name, "${absSum (listGet plain 1 ?: []) > 0.1}"], [name, "true"])
+    forEachList ([0, 2], \block => expect ([name, "${block} ${structuralEquals (listGet turned block ?: [], listGet plain block ?: [])}"], [name, "${block} true"]))
+    silent = listGet turned 1 ?: []
+    expect ([name, "${length silent}"], [name, "${length want}"])
+    forEachList (toList (range (0, length want)), \i => near (listGet silent i ?: 9.0, listGet want i ?: 9.0, 0.000000001))
+
+// Sound carriers go silent; a panner hands its input on unpanned.
+switchJourney () =
+    tone = Components::sine (1, 440.0)
+    wide = Components::stereo 2
+    out = Components::stereoOutput 4
+    lane = \(from, outlet, to, inlet) => Components::route (from, outlet, to, inlet)
+    switchRow ("output", [tone, Components::output 4], [cable (1, 4)], 4, 4, 1, 0.0)
+    switchRow ("stereo output", [tone, wide, out], [cable (1, 2), cable (2, 4)], 4, 4, 2, 0.0)
+    switchRow ("stereo", [tone, wide, out], [cable (1, 2), cable (2, 4)], 2, 4, 2, 0.0)
+    switchRow ("panner", [tone, Components::panner (2, 2, -0.6), out], [cable (1, 2), cable (2, 4)], 2, 4, 2, 1.0)
+    switchRow ("route", [tone, wide, Components::routeChannels (3, 2, [1, 0]), out], [cable (1, 2), cable (2, 3), cable (3, 4)], 3, 4, 2, 0.0)
+    switchRow ("downmix", [tone, wide, Components::downmix 3, Components::output 4], [cable (1, 2), cable (2, 3), cable (3, 4)], 3, 4, 1, 0.0)
+    halves = [tone, wide, Components::split (3, 2), Components::join (5, 2), out]
+    joined = [cable (1, 2), cable (2, 3), lane (3, 0, 5, 0), lane (3, 1, 5, 1), cable (5, 4)]
+    forEachList ([3, 5], \off => switchRow ("split and join", halves, joined, off, 4, 2, 0.0))
+    switchedNotes ()
+    switchedEcho ()
+    switchedPlugIn ()
+
+// A note's oscillator, its notes and its envelope: off is silence. The note plays on when the switch is back on: the
+// envelope as if never off, the oscillator from the phase it stopped at, like every module that is passed by.
+switchedNotes () =
+    unit = synth::EnvelopeModules::component (3, 0.0021, 0.0043, 0.5, 0.0031)
+    nodes = [Components::midiNote (1, 69.0, 0.8, 4000.0), midiOscillator (), unit, Components::modulatedGain (4, 1, 1.0), Components::output 5]
+    graph = built (nodes, [cable (1, 2), Components::route (1, 0, 3, 0), cable (2, 4), Components::route (3, 0, 4, 1), cable (4, 5)])
+    plain = switchPlay ([graph, graph, graph], 5)
+    expect (absSum (listGet plain 1 ?: []) > 0.1, true)
+    forEachList ([2, 3], \off =>
+        turned = switchPlay ([graph, switchedOffAt (graph, off), graph], 5)
+        expect ([off, length (listGet turned 1 ?: [])], [off, 64])
+        near (absSum (listGet turned 1 ?: [1.0]), 0.0, 0.0)
+        expect (["${off}", "${absSum (listGet turned 2 ?: []) > 0.1}"], ["${off}", "true"])
+        expect (off == 2 || structuralEquals (listGet turned 2 ?: [], listGet plain 2 ?: []), true))
+    unplayed = switchPlay ([switchedOffAt (graph, 1)], 5)
+    near (absSum (listGet unplayed 0 ?: [1.0]), 0.0, 0.0)
+
+// A delay that closes a loop is silent when off, so only the dry sound is left.
+switchedEcho () =
+    graph = built ([Components::sine (1, 440.0), Components::mixer 5, Components::delay (6, 17), Components::output 4], [cable (1, 5), Components::route (6, 0, 5, 1), cable (5, 6), cable (5, 4)])
+    first = listGet (switchPlay ([switchedOffAt (graph, 6)], 4)) 0 ?: []
+    expect (structuralEquals (first, listGet (switchPlay ([graph], 4)) 0 ?: []), false)
+    expect (length first, 64)
+    forEachList (toList (range (0, 64)), \i => near (listGet first i ?: 9.0, sineWave (440.0, i), 0.000000001))
+
+// A plug-in that is off is never asked for its sound: an effect passes its input, an instrument is silent.
+switchedPlugIn () =
+    host = hostDescriptor ()
+    nodes = \n => [Components::sine (1, 440.0), Components::stereo 5, n, Components::stereoOutput 4]
+    hosted = built (nodes (hostedAs (2, host(inputChannels = 2, notes = false))), [cable (1, 5), cable (5, 2), cable (2, 4)])
+    expect (length (switchPlay ([hosted], 4)), 0)
+    passed = listGet (switchPlay ([switchedOffAt (hosted, 2)], 4)) 0 ?: []
+    expect (length passed, 128)
+    forEachList (toList (range (0, 128)), \i => near (listGet passed i ?: 9.0, sineWave (440.0, intDiv i 2), 0.000000001))
+    alone = built ([hostedAs (2, host(notes = false)), Components::stereoOutput 4], [cable (2, 4)])
+    expect (length (switchPlay ([alone], 4)), 0)
+    sameStructure (switchPlay ([switchedOffAt (alone, 2)], 4), [synth::Sequences::zeros 128])

@@ -44,14 +44,8 @@ module RoutingCanvas
     (** Format a linear gain (0 to 4) in decibels: `−∞ dB` at silence, `0.0 dB` at unity, `+6.0 dB` at 2.0. *)
     export decibels gain = "${shortDb gain} dB"
 
-    shortDb gain = match gain <= 0.0001
-        true => "−∞"
-        false =>
-            db = DynamicsMath::decibels gain
-            tenths = floatToInt (floor (abs db * 10.0 + 0.5)) ?: 0
-            match tenths == 0
-                true => "0.0"
-                false => "${ui::Pick::either (db > 0.0, "+", "−")}${intDiv tenths 10}.${tenths % 10}"
+    (** Format a linear amplitude as signed tenths of a decibel without the unit (`−∞`, `0.0`, `+6.0`, `−2.6`). *)
+    export shortDb gain = daw::Meters::dbText (gain, "−")
 
     (** Linear gain (0 to 4) mapped to knob travel (0 to 1) with unity at 0.5. *)
     export gainTurn gain = FitMath::clip (sqrt (FitMath::clip (gain, 0.0, 4.0)) / 2.0, 0.0, 1.0)
@@ -100,7 +94,7 @@ module RoutingCanvas
             top = baseY + toFloat row * pitch
             next = baseY + toFloat (satAdd row 1) * pitch
             slotH = ui::Pick::either (dense, next - top, pitch)
-            { bus = bus, col = col, x = x, y = top, w = cm.busW, h = cardH, pitch = slotH, dense = dense, jackR = ui::Pick::either (dense, FitMath::clip (crowdedReach - 1.0, 1.5, 5.5), 5.5), inReach = ui::Pick::either (dense, crowdedReach, 12.0), outReach = ui::Pick::either (dense, crowdedReach, 11.0), inY = top + ui::Pick::either (dense, cardH / 2.0, 24.0), keyY = top + ui::Pick::either (dense, cardH * 0.75, 48.0), outY = top + ui::Pick::either (dense, cardH / 2.0, 32.0) })
+            { bus = bus, col = col, x = x, y = top, w = cm.busW, h = cardH, pitch = slotH, dense = dense, jackR = ui::Pick::either (dense, FitMath::clip (crowdedReach - 1.0, 1.5, 5.5), 5.5), inReach = ui::Pick::either (dense, crowdedReach, 12.0), outReach = ui::Pick::either (dense, crowdedReach, 11.0), inY = top + ui::Pick::either (dense, cardH / 2.0, 24.0), keyY = top + ui::Pick::either (dense, cardH * 0.75, 40.0), outY = top + ui::Pick::either (dense, cardH / 2.0, 32.0) })
 
     (** Laid-out bus boxes, strictly left-to-right by `daw::ChannelCables::columns`. *)
     export busBoxes (editor, m, cables) = match editor.song.buses
@@ -280,9 +274,33 @@ module RoutingCanvas
             true => [EditorView::rounded (m.trackX, m.trackBottom + 2.0, m.trackW, 18.0, 6.0, ui::Fill, Dials::paint (pillFill ()), 7), text ("↓ ${win.below} more below", m.trackX + m.trackW / 2.0, m.trackBottom + 5.0, 10.0, TimelineView::lavender (), 1)]
         listConcat up down
 
+    keyChars b = max 8 (floatToInt ((b.w - 46.0) / 5.2) ?: 14)
+
+    // [DAW-DYNAMICS-METER] Show each sidechain bus's actual key track name beside its violet Key jack, clear of the meter.
     busKeyJack b = match b.bus.compressor.sidechain == ""
         true => []
-        false => listAppend (CableCanvas::jack (b.x, b.keyY, 5.0, Control, 10)) (text ("Key", b.x + 8.0, b.keyY - 5.0, 9.0, EditorView::ink Control, 0))
+        false => listAppend (CableCanvas::jack (b.x, b.keyY, 5.0, Control, 10)) (text ("Key · ${TimelineView::abbreviate (b.bus.compressor.sidechain, keyChars b)}", b.x + 10.0, b.keyY - 5.0, 9.0, EditorView::ink Control, 0))
+
+    // Live playback without adding a DawSession dependency cycle into RoutingCanvas.
+    playing editor = startsWith editor.songTicket "daw-song:live:"
+
+    // [DAW-DYNAMICS-METER] Live gain reduction on every compressed or limited bus card while playing;
+    // sidechain buses place GR on the gain row clear of the knob so the full key name never collides.
+    busReduction (editor, b) = match playing editor && (b.bus.compressor.ratio > 1.0 || b.bus.limiterCeiling > 0.0)
+        false => []
+        true =>
+            gr = daw::Meters::reductionRead (editor.meters, b.bus.name)
+            colour = ui::Pick::either (gr.tenths > 0, TimelineView::accent (), TimelineView::dim ())
+            signed = "${ui::Pick::either (gr.tenths > 0, "−", "")}${gr.mag}"
+            match b.bus.compressor.sidechain == ""
+                true => [text ("GR ${signed}", b.x + 14.0, b.y + 35.0, 9.0, colour, 0)]
+                false => [text (signed, b.x + b.w - 36.0, b.y + 25.0, 9.0, colour, 2)]
+
+    masterTruePeakShape (editor, mb) = match playing editor
+        false => []
+        true => match daw::Meters::truePeakRead editor.meters
+            Error _ => []
+            Success tp => [text ("TP ${tp.words}", mb.x + mb.w - 14.0, mb.y + 34.0, 10.0, ui::Pick::either (tp.red, MixView::clipped (), TimelineView::accent ()), 2)]
 
     busMeterArea b = match b.dense
         true => TimelineView::area ("Clear bus ${b.bus.name} level", b.x + 6.0, b.y, b.w - 12.0, b.pitch, false)
@@ -309,11 +327,11 @@ module RoutingCanvas
             lit = ui::Lists::any (selectedBuses (editor, cables), \name => name == b.bus.name)
             fill = ui::Pick::either (lit, cardLit (), cardFill ())
             edge = ui::Pick::either (lit, EditorView::ink Audio, cardEdge ())
-            ui::Lists::flatten [[EditorView::rounded (b.x, b.y, b.w, b.h, 8.0, ui::Fill, Dials::paint fill, 5), EditorView::rounded (b.x, b.y, b.w, b.h, 8.0, ui::Line(width = ui::Pick::either (lit, 1.5, 1.0), dashes = [], bevel = false), Dials::paint edge, 6), text (TimelineView::abbreviate (b.bus.name, 12), b.x + 14.0, b.y + 8.0, 13.0, TimelineView::ink (), 0), text (busCaption b.bus, b.x + 14.0, b.y + 25.0, 10.0, TimelineView::dim (), 0)], DeviceArt::knob (b.x + b.w - 22.0, b.y + 21.0, 10.0, gainTurn b.bus.gain, 7), MixView::sizedMeter (editor, daw::Meters::busName b.bus.name, b.x + 14.0, b.y + 49.0, b.w - 54.0, 9.0), TimelineView::muteButton (b.bus.muted, b.x + b.w - 22.0, b.y + 43.0), busJacks b, busKeyJack b]
+            ui::Lists::flatten [[EditorView::rounded (b.x, b.y, b.w, b.h, 8.0, ui::Fill, Dials::paint fill, 5), EditorView::rounded (b.x, b.y, b.w, b.h, 8.0, ui::Line(width = ui::Pick::either (lit, 1.5, 1.0), dashes = [], bevel = false), Dials::paint edge, 6), text (TimelineView::abbreviate (b.bus.name, 12), b.x + 14.0, b.y + 8.0, 13.0, TimelineView::ink (), 0), text (busCaption b.bus, b.x + 14.0, b.y + 25.0, 10.0, TimelineView::dim (), 0)], DeviceArt::knob (b.x + b.w - 22.0, b.y + 21.0, 10.0, gainTurn b.bus.gain, 7), MixView::sizedMeter (editor, daw::Meters::busName b.bus.name, b.x + 14.0, b.y + 49.0, b.w - 54.0, 9.0), TimelineView::muteButton (b.bus.muted, b.x + b.w - 22.0, b.y + 43.0), busJacks b, busKeyJack b, busReduction (editor, b)]
 
     masterCard (editor, m) =
         mb = masterBox m
-        ui::Lists::flatten [[EditorView::rounded (mb.x, mb.y, mb.w, mb.h, 8.0, ui::Fill, Dials::paint (cardFill ()), 5), EditorView::rounded (mb.x, mb.y, mb.w, mb.h, 8.0, ui::Line(width = 1.2, dashes = [], bevel = false), Dials::paint (cardEdge ()), 6), text (masterTitle (), mb.x + 16.0, mb.y + 12.0, 16.0, TimelineView::ink (), 0), text ("STEREO OUT", mb.x + 16.0, mb.y + 34.0, 10.0, TimelineView::dim (), 0)], MixView::sizedMeter (editor, daw::Meters::master, mb.x + 16.0, mb.y + 62.0, mb.w - 44.0, 9.0), CableCanvas::jack (mb.x, mb.inY, 6.0, Audio, 10), SpectrumView::masterCard (editor, mb)]
+        ui::Lists::flatten [[EditorView::rounded (mb.x, mb.y, mb.w, mb.h, 8.0, ui::Fill, Dials::paint (cardFill ()), 5), EditorView::rounded (mb.x, mb.y, mb.w, mb.h, 8.0, ui::Line(width = 1.2, dashes = [], bevel = false), Dials::paint (cardEdge ()), 6), text (masterTitle (), mb.x + 16.0, mb.y + 12.0, 16.0, TimelineView::ink (), 0), text ("STEREO OUT", mb.x + 16.0, mb.y + 34.0, 10.0, TimelineView::dim (), 0)], masterTruePeakShape (editor, mb), MixView::sizedMeter (editor, daw::Meters::master, mb.x + 16.0, mb.y + 62.0, mb.w - 44.0, 9.0), CableCanvas::jack (mb.x, mb.inY, 6.0, Audio, 10), SpectrumView::masterCard (editor, mb)]
 
     masterMeterArea m =
         mb = masterBox m

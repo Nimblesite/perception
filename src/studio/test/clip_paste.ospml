@@ -1,0 +1,106 @@
+// [DAW-CLIPS-COPY] Whole clips copied, cut and pasted, as a duplicate or shared, by the commands a user runs.
+import uitest::Drive
+
+// The clip of four beats at beat 4 on "keys", and an empty track beside it with the same patch.
+pasteSong () = shortened (daw::Clips::settled (clipSong ()))
+
+twoTracks song = song(tracks = ui::Lists::flatten (mapList (song.tracks, \t => [t, t(name = "echo", placements = [])])))
+
+did (editor, command) = match synth::StudioCommands::doing (editor, command)
+    Error why => editor(message = why)
+    Success found => match found.enabled
+        true => (synth::ClipLane::edited (editor, synth::ClipLane::command command ?: synth::CopyClip)).stepStore
+        false => editor(message = "disabled ${command}")
+
+// As the app does after every step, so a copied clip that has left the project is remembered as gone.
+after (editor, command) = synth::ClipLane::remembered (editor, did (editor, command))
+
+startsOn (editor, index) = match listGet editor.song.tracks index
+    Error _ => []
+    Success voice => mapList (voice.placements, \p => p.placedAt)
+
+clipsOn (editor, index) = match listGet editor.song.tracks index
+    Error _ => []
+    Success voice => mapList (voice.placements, \p => p.placedClip)
+
+duplicating () = "duplicateClip"
+
+sharedPastes opened =
+    copied = after (opened, "copyClip")
+    expect (copied.song, opened.song)
+    once = after (copied, "pasteShared")
+    twice = after (once, "pasteShared")
+    // From the start marker on, each paste takes the next gap; every instance plays the one stored clip.
+    expect (startsOn (twice, 0), [0.0, 4.0, 8.0])
+    expect ([length twice.song.clips, daw::Clips::uses (twice.song, 1)], [1, 3])
+    expect (twice.clipFrom, 8.0)
+    // On the other track too, through that track's own patch.
+    across = after (twice(track = 1, clipFrom = -1.0), "pasteShared")
+    expect ([startsOn (across, 1), startsOn (across, 0)], [[0.0], [0.0, 4.0, 8.0]])
+    expect ([length across.song.clips, daw::Clips::uses (across.song, 1)], [1, 4])
+    edited = daw::Clips::settled (halved across.song)
+    forEachList ([0, 1], \index => trackAt (edited(tracks = ui::Lists::slice (edited.tracks, index, satAdd index 1)), 0, \voice =>
+        forEachList (filterList (voice.envelopes, \c => c.slot == -1), \(c: daw::SectionEnvelope) => expect (valueAt (c, firstBeat c), 0.5))))
+    succeeds (reopened across.song, \again => expect (again, across.song))
+    // One instance made unique sounds the same, then changes on its own.
+    alone = after (across(track = 0, clipFrom = 4.0), "uniqueClip")
+    expect ([length alone.song.clips, daw::Clips::uses (alone.song, 1)], [2, 3])
+    curvesFollow (across.song, alone.song, 0.0)
+    expect ((after (alone, "uniqueClip")).message, "disabled uniqueClip")
+    expect ((undone alone).song, across.song)
+
+duplicatePastes opened =
+    twin = after (after (opened, "copyClip"), "pasteClip")
+    expect ([length twin.song.clips, daw::Clips::uses (twin.song, 1)], [2, 1])
+    expect (startsOn (twin, 0), [0.0, 4.0])
+    first = daw::Clips::settled (halved twin.song)
+    trackAt (first, 0, \voice => expect (mapList (filterList (voice.envelopes, \c => c.slot == -1), \(c: daw::SectionEnvelope) => valueAt (c, firstBeat c)), [0.5, 0.2]))
+    expect ((undone twin).song, opened.song)
+
+// Cut leaves nothing behind; a shared paste puts the clip back in the store, and the next one feeds from it.
+cutPastes opened =
+    gone = after (opened, "cutClip")
+    expect ([length gone.song.clips, length (startsOn (gone, 0))], [0, 0])
+    back = after (gone(track = 1), "pasteShared")
+    again = after (back, "pasteShared")
+    expect ([startsOn (again, 1), startsOn (again, 0)], [[0.0, 4.0], []])
+    expect ([length again.song.clips, length (ui::Lists::flatten (mapList (again.song.clips, \c => c.clipNotes)))], [1, 2])
+    // A clip that has since been given the lost identity is a stranger: a shared paste never feeds from it.
+    other = after (opened, duplicating ())
+    lost = after (after (other(clipFrom = 8.0), "cutClip"), "copyClip")
+    cut = after (other(clipFrom = 8.0), "cutClip")
+    clip = daw::Clips::settled (halved cut.song)
+    stranger = after (cut(song = clip, clipFrom = 4.0, clipBoard = cut.clipBoard), duplicating ())
+    pasted = after (stranger, "pasteShared")
+    expect (clipsOn (stranger, 0), [1, 2])
+    expect (length pasted.song.clips, 3)
+    expect (length lost.song.clips, 1)
+
+runs (editor, name) = match synth::StudioCommands::doing (editor, name)
+    Success found => found.enabled
+    Error _ => false
+
+// The commands are off with nothing to work on, and leave the keys to a dialog or the prompt box that is open.
+commandsOffered opened =
+    names = ["cutClip", "copyClip", "pasteClip", "pasteShared", duplicating (), "shareClip", "uniqueClip", "deleteClip"]
+    can = \editor => filterList (names, \n => runs (editor, n))
+    expect (can (opened(clipFrom = -1.0)), [])
+    expect (can opened, ["cutClip", "copyClip", duplicating (), "shareClip", "deleteClip"])
+    copied = after (opened, "copyClip")
+    expect (can (copied(track = 1, clipFrom = -1.0)), ["pasteClip", "pasteShared"])
+    expect (can (after (copied, "shareClip")), names)
+    box = copied.promptBox
+    expect ([can (copied(promptBox = box(promptShown = true))), can (copied(outputEdit = synth::CommandPalette(query = "")))], [[], []])
+
+clipPasteJourney () = succeeds (daw::Clips::opened (twoTracks (pasteSong ())), \song =>
+    lane = laneOpened ("clip-paste", song, "Level")
+    launched = Drive::holding lane.lane
+    // A click on the clip selects it and keeps its envelope open.
+    pressed = (synth::ClipLane::pointer (launched, synth::TimelineView::xAbove (launched, 5.0), 236.0, true)).stepStore
+    opened = (synth::ClipLane::pointer (pressed, synth::TimelineView::xAbove (launched, 5.0), 236.0, false)).stepStore
+    expect ([opened.clipFrom, toFloat opened.sectionSlot], [4.0, -1.0])
+    expect (startsOn (opened, 0), [4.0])
+    commandsOffered opened
+    duplicatePastes opened
+    cutPastes opened
+    sharedPastes opened)

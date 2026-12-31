@@ -41,13 +41,11 @@ module GraphSweeps
     *)
     export separable (plan, movers) = !(GraphLoops::hasExternal plan.graph) && Seek::count (movers, \n => splittable (plan, n)) == length movers
 
-    stretch (clip, at, frames) = clip(clipSamples = Sequences::take (Sequences::drop (clip.clipSamples, satMul at clip.clipChannels), satMul frames clip.clipChannels))
-
     feeds (graph, identity, clip) = Seek::count (graph.cables, \c => c.destination == identity && c.source == clip.clipNode) + Seek::count (graph.modulations, \m => m.destination == identity && m.source == clip.clipNode) > 0
 
     // One step of a moving component: the same clock, its own stretch of every input.
     stepped (step, inputs, start, run, identity) =
-        windows = mapList (inputs, \clip => stretch (clip, run.at, step.frames))
+        windows = mapList (inputs, \clip => GraphLoops::stretch (clip, run.at, step.frames))
         use ran <- Outcomes::carried (GraphClips::single (step.plan, windows, run.held(graphPosition = satAdd start run.at), step.frames, identity))
         Success(value = { held = ran.held, at = satAdd run.at step.frames, channels = ran.clip.clipChannels, parts = listAppend run.parts ran.clip.clipSamples })
 
@@ -62,13 +60,18 @@ module GraphSweeps
         true => moved (plan, steps, sofar.clips, sofar.held, identity)
         false => GraphClips::single (plan, sofar.clips, sofar.held, frames, identity)
 
-    component (plan, steps, movers, frames, sofar, identity) =
+    // A source whose sound was supplied has its clip already.
+    component (plan, steps, movers, frames, sofar, identity) = match Seek::count (sofar.clips, \clip => clip.clipNode == identity) > 0
+        true => Success(value = sofar)
+        false => played (plan, steps, movers, frames, sofar, identity)
+
+    played (plan, steps, movers, frames, sofar, identity) =
         start = sofar.held.graphPosition
         use ran <- Outcomes::carried (rendered (plan, steps, movers, frames, sofar, identity))
         Success(value = { held = ran.held(graphPosition = start), clips = listAppend sofar.clips ran.clip })
 
-    ordered (plan, steps, movers, held, frames) =
-        origin = Success(value = { held = held, clips = [] })
+    ordered (plan, steps, movers, fed, held, frames) =
+        origin = Success(value = { held = held, clips = fed })
         use done <- Outcomes::carried (foldList (plan.order, origin, \(outcome, identity) => Outcomes::carried (outcome, \sofar => component (plan, steps, movers, frames, sofar, identity))))
         Success(value = { held = done.held(graphPosition = satAdd held.graphPosition frames), clips = done.clips })
 
@@ -86,34 +89,35 @@ module GraphSweeps
             false => late (rest, satSub frames step.frames)
 
     // [SYNTH-RENDER-BLOCK] A feedback loop still advances in spans no longer than its shortest delay.
-    spans (plan, steps, movers, held, frames) =
+    spans (plan, steps, movers, fed, held, frames) =
         use size <- Outcomes::carried (GraphClips::spanLimit (plan, held, frames))
         match size <= 0
             true => Error(message = MissingResource(detail = "Delay state is empty."))
             false =>
-                use ran <- Outcomes::carried (ordered (plan, early (steps, size), movers, held, size))
-                use fed <- Outcomes::carried (GraphClips::advanceLooped (plan, ran.clips, ran.held, size))
+                use ran <- Outcomes::carried (ordered (plan, early (steps, size), movers, mapList (fed, \clip => GraphLoops::stretch (clip, 0, size)), held, size))
+                use advanced <- Outcomes::carried (GraphClips::advanceLooped (plan, ran.clips, ran.held, size))
                 match size >= frames
-                    true => Success(value = { held = fed, clips = ran.clips })
+                    true => Success(value = { held = advanced, clips = ran.clips })
                     false =>
-                        use rest <- Outcomes::carried (spans (plan, late (steps, size), movers, fed, satSub frames size))
+                        use rest <- Outcomes::carried (spans (plan, late (steps, size), movers, mapList (fed, \clip => GraphLoops::stretch (clip, size, satSub frames size)), advanced, satSub frames size))
                         Success(value = { held = rest.held, clips = mapList (ran.clips, \clip => GraphClips::mergeClip (rest.clips, clip)) })
 
-    (** Render `steps` as one block from `held`, stepping only `movers`, the components `moving` found.
+    (** Render `steps` as one block from `held`, stepping only `movers`, the components `moving` found. `fed` holds
+        the sound of sources supplied from outside.
     # Examples
     ```osprey
     graph level = Graph(modulations = [], nodes = [Components::sine (1, 440.0), Components::gain (2, level)], cables = [Cable(source = 1, outlet = 0, destination = 2, inlet = 0)])
     plan level = Prepared(graph = graph level, order = [1, 2], feedback = [])
     steps = [{ plan = plan 1.0, frames = 2 }, { plan = plan 0.5, frames = 2 }]
-    ran () = GraphSweeps::block (plan 1.0, steps, GraphSweeps::moving (plan 1.0, steps), GraphClips::origin 48000.0, 4)
+    ran () = GraphSweeps::block (plan 1.0, steps, GraphSweeps::moving (plan 1.0, steps), [], GraphClips::origin 48000.0, 4)
     print (try "${Outcomes::carried (ran (), \done => Success(value = mapList (done.clips, \clip => length clip.clipSamples)))}" ?: "arithmetic fault")
     ```
     ```output
     Success([4, 4])
     ```
     *)
-    export block (plan, steps, movers, held, frames) = match frames >= 1 && frames <= 2048 && foldList (steps, 0, \(sum, step) => satAdd sum step.frames) == frames
+    export block (plan, steps, movers, fed, held, frames) = match frames >= 1 && frames <= 2048 && foldList (steps, 0, \(sum, step) => satAdd sum step.frames) == frames
         false => Error(message = InvalidConfiguration(detail = "A moving block needs 1 to 2048 frames, covered exactly by its steps."))
         true => match GraphLoops::hasLooped plan
-            true => spans (plan, steps, movers, held, frames)
-            false => ordered (plan, steps, movers, held, frames)
+            true => spans (plan, steps, movers, fed, held, frames)
+            false => ordered (plan, steps, movers, fed, held, frames)

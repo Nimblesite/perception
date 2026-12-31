@@ -160,9 +160,10 @@ module Sections
     active (curve, beat) = !curve.off && beat >= first curve && beat < last curve
 
     (** An envelope multiplies the track level. Outside all regions the fader stands alone. *)
-    export level (curves, beat) = match ui::Lists::find (curves, \c => c.slot == -1 && active (c, beat))
-        Error _ => 1.0
-        Success c => value (c, beat)
+    export level (curves, beat) = standing (curves, -1, beat) ?: 1.0
+
+    (** The amount a control's envelope plays at `beat`, or an error where none does. *)
+    export standing (curves, slot, beat) = Outcomes::carried (ui::Lists::find (curves, \c => c.slot == slot && active (c, beat)), \c => Success(value = value (c, beat)))
 
     (** [DAW-MIDI-ENVELOPES-SEEK] The curves as a play from `start` meets them: every point kept, those before the
         start at negative beats, so no curve changes. *)
@@ -181,17 +182,19 @@ module Sections
         Error _ => Success(value = graph)
         Success control => synth::Instruments::moved (graph, control, value (curve, beat))
 
+    (** The patch with the controls `stored` with it turned as its envelopes play them at `beat`: what is heard, and what
+        the knobs show ([DAW-MIDI-ENVELOPES-LIVE]). *)
+    export steered (curves, stored, graph, beat) = match filterList (curves, \curve => curve.slot >= 0 && active (curve, beat))
+        [] => Success(value = graph)
+        moving =>
+            controls = synth::Instruments::controls (stored, graph)
+            foldList (moving, Success(value = graph), \(held, c) => Outcomes::carried (held, \g => turn (g, controls, c, beat)))
+
     (** Apply moving controls to the original graph without touching the voice's oscillator or filter state. *)
     export adjusted (patch, age, rate) =
         clock = patch.clock
         beat = TempoMap::written (clock.tempo, clock.tempos, clock.onset + floatDiv (toFloat age * clock.tempo, rate * 60.0))
-        match filterList (clock.curves, \curve => active (curve, beat))
-            [] => Success(value = patch)
-            curves =>
-                graph = patch.plan.graph
-                controls = synth::Instruments::controls (clock.controls, graph)
-                Outcomes::carried (foldList (curves, Success(value = graph), \(held, c) =>
-                    Outcomes::carried (held, \g => turn (g, controls, c, beat))), \updated => Success(value = patch(plan = patch.plan(graph = updated))))
+        Outcomes::carried (steered (clock.curves, clock.controls, patch.plan.graph, beat), \updated => Success(value = patch(plan = patch.plan(graph = updated))))
 
     atFrame (song: Arrangement, frame) = TempoMap::songBeat (song, floatDiv (toFloat frame * song.tempo, 60.0 * toFloat song.sampleRate))
 
@@ -319,7 +322,8 @@ module Clips
             true => held
             false => held(clips = mapList (held.clips, \(c: MidiClip) => ui::Pick::either (c.clipId == p.placedClip, c(clipNotes = mapList (notes, \(n: Note) => noteBy (n, 0.0 - p.placedAt)), clipEnvelopes = mapList (curves, \(e: SectionEnvelope) => curveBy (e, 0.0 - p.placedAt))), c)))
 
-    nextId (song: Arrangement) = satAdd (foldList (song.clips, 0, \(most, c: MidiClip) => max most c.clipId)) 1
+    (** An identity no stored clip has. *)
+    export nextId (song: Arrangement) = satAdd (foldList (song.clips, 0, \(most, c: MidiClip) => max most c.clipId)) 1
 
     // One new clip for each gap between clips that has something in it, filling whole bars after the last clip.
     filled (song: Arrangement, track: Track, notes: List<Note>, curves: List<SectionEnvelope>) = match length notes == 0 && length curves == 0
@@ -362,12 +366,27 @@ module Clips
         Outcomes::carried (Projects::required (t.placements, at, "Select a clip first."), \(p: Placement) =>
             Outcomes::carried (stored (song, p), \(c: MidiClip) => change (p, c))))
 
-    (** [DAW-CLIPS-REUSE] [DAW-CLIPS-DUPLICATE] A copy straight after placement `at`: the same clip again when `shared`,
-        else a clip of its own. *)
-    export copied (song: Arrangement, index, at, shared) = held (song, index, at, \(p: Placement, c: MidiClip) =>
-        id = ui::Pick::either (shared, c.clipId, nextId song)
-        wider = song(clips = ui::Pick::either (shared, song.clips, listAppend song.clips (c(clipId = id))))
-        placing (wider, index, \(t: Track) => listAppend t.placements (Placement(placedClip = id, placedAt = p.placedAt + c.clipBeats))))
+    (** [DAW-CLIPS-COPY] Where `length` beats fit on track `index`: from `beat`, or in the first gap after it. *)
+    export landing (song: Arrangement, index, beat: float, length: float) = match listGet song.tracks index
+        Error _ => beat
+        Success t => foldList (t.placements, beat, \(from, p: Placement) => ui::Pick::either (p.placedAt < from + length && ending (song, p) > from, ending (song, p), from))
+
+    (** [DAW-CLIPS-SHARED] [DAW-CLIPS-DUPLICATE] `clip` put down on track `index` at its `landing` from `beat`: another
+        instance of the stored clip when `shared`, else a new clip holding the same notes and envelopes. *)
+    export pasted (song: Arrangement, index, clip: MidiClip, beat, shared) =
+        id = ui::Pick::either (shared, clip.clipId, nextId song)
+        wider = song(clips = ui::Pick::either (shared, song.clips, listAppend song.clips (clip(clipId = id))))
+        placing (wider, index, \(t: Track) => listAppend t.placements (Placement(placedClip = id, placedAt = landing (song, index, beat, clip.clipBeats))))
+
+    (** A copy of placement `at` after it, sharing its clip or with one of its own. *)
+    export copied (song: Arrangement, index, at, shared) = held (song, index, at, \(p: Placement, c: MidiClip) => pasted (song, index, c, p.placedAt + c.clipBeats, shared))
+
+    (** [DAW-CLIPS-UNIQUE] Placement `at` stops sharing its clip: it gets one of its own that sounds the same. *)
+    export unique (song: Arrangement, index, at) = held (song, index, at, \(p: Placement, c: MidiClip) => parted (song, index, at, p, c))
+
+    parted (song: Arrangement, index, at, p: Placement, c: MidiClip) = match uses (song, c.clipId) > 1
+        false => Error(message = "This clip is not shared, so it is already unique.")
+        true => placing (song(clips = listAppend song.clips (c(clipId = nextId song))), index, \(t: Track) => synth::Sequences::mapIndexed (t.placements, \(i, o: Placement) => ui::Pick::either (i == at, p(placedClip = nextId song), o)))
 
     (** Placement `at` of track `index` becomes two clips of its own that meet on `beat` and sound as the one did. *)
     export split (song: Arrangement, index, at, beat) = held (song, index, at, \(p: Placement, c: MidiClip) =>
@@ -429,15 +448,22 @@ module Backing
             sample = synth::WaveMath::pcm (toFloat (word (bytes, position)), 16.0)
             side (bytes, index, satAdd at 1, stop, listAppend acc sample)
 
-    (** The file is dry, so the track's fader, routing, metering and envelopes remain independent. *)
-    export read (voice, from, until, lanes) = match voice.audioFile
-        "" => Success(value = lanes)
-        path =>
-            at = satAdd 44 (satMul 4 (satAdd voice.audioOffset from))
-            count = satSub until from
-            file = PatchVoices::located path
-            Outcomes::carried (fileSize file, \size =>
-                match at >= size
-                    true => Success(value = [[], []])
-                    false => Outcomes::carried (readFileBytes (file, at, min (satSub size at) (satMul count 4)), \bytes =>
-                        Success(value = [side (bytes, 0, 0, count, []), side (bytes, 2, 0, count, [])])))
+    (** The file's left and right from frame `start`, `count` frames long: silence once it has run out. *)
+    export heard (path, start, count) =
+        at = satAdd 44 (satMul 4 start)
+        file = PatchVoices::located path
+        Outcomes::carried (fileSize file, \size =>
+            match at >= size
+                true => Success(value = [synth::Sequences::zeros count, synth::Sequences::zeros count])
+                false => Outcomes::carried (readFileBytes (file, at, min (satSub size at) (satMul count 4)), \bytes =>
+                    Success(value = [side (bytes, 0, 0, count, []), side (bytes, 2, 0, count, [])])))
+
+    (** Whether the recording plays through the track's own patch. A track without one plays it dry. *)
+    export patched voice = match voice.instrument
+        PatchInstrument _ => voice.audioFile != ""
+        _ => false
+
+    (** The track's fader, routing, metering and envelopes stay its own, whether the file is dry or patched. *)
+    export read (voice, from, until, lanes) = match voice.audioFile == "" || patched voice
+        true => Success(value = lanes)
+        false => heard (voice.audioFile, satAdd voice.audioOffset from, satSub until from)

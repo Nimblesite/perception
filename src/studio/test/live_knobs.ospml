@@ -1,0 +1,85 @@
+// [DAW-MIDI-ENVELOPES-LIVE] Knobs move with their envelopes as the song is heard, and come to rest when it stops.
+import uitest::Drive
+import uitest::Semantics
+
+// A gain that swells over two bars, and a pitch that rises over the first and then rests at its knob.
+swellingSong () =
+    song = numberedSong ()
+    curves = [curveOf (1, [ramp (0.0, 0.2), ramp (8.0, 0.9)]), curveOf (2, [ramp (0.0, 0.1), ramp (4.0, 0.8)])]
+    song(endBeat = 8.0, clips = mapList (song.clips, \c => c(clipBeats = 8.0, clipNotes = listAppend c.clipNotes (struck (60, 7.0, 1.0, 0.8)), clipEnvelopes = curves)))
+
+knobShows (driven, label, amount) =
+    shown = Semantics::value (driven.drivenSeen.renderedAccess, label)
+    expect (ui::Pick::either (abs (shown - amount) < 0.0001, "", "${label} shows ${shown}, not ${amount}"), "")
+
+// One display frame after the device has finished `beat` beats of the song, at 120 beats a minute and 48 kHz.
+heardTo (driven, beat) =
+    place = join (split (Drive::holding driven).songTicket "daw-song:live:" ?: []) ""
+    succeeds (writeFile "${place}/played.json" (deviceSaid (4800000, floatToInt (beat * 24000.0) ?: 0, "true")), \_ => expect (true, true))
+    next = Drive::frame (driven, 0.0)
+    expect ((Drive::holding next).playBeat, beat)
+    next
+
+amountAt (song, slot, beat) = match listGet song.tracks 0
+    Error _ => -1.0
+    Success voice => daw::Sections::standing (voice.envelopes, slot, beat) ?: -1.0
+
+liveKnobsJourney () = succeeds (daw::Clips::opened (swellingSong ()), \song =>
+    _folder = makeDir (outputFolder ())
+    path = daw::SongFiles::named "${outputFolder ()}/live-knobs"
+    succeeds (daw::Projects::saved (song, path), \_ => expect (true, true))
+    launched = songPlayable path
+    patch = studioTap (launched, "Track patch")
+    panel = Drive::press (patch, "Instrument Mode")
+    rest = \label => Semantics::value (panel.drivenSeen.renderedAccess, label)
+    playing = Drive::press (panel, "Play Song")
+    expect (synth::DawSession::phase (Drive::holding playing), "Playing")
+    // Every frame each knob stands where its envelope is; past its last point a knob is back at its own value.
+    ended = foldList ([0.0, 0.5, 1.75, 3.0, 5.0, 7.5], playing, \(driven, beat) =>
+        next = heardTo (driven, beat)
+        knobShows (next, "Colour", amountAt (song, 1, beat))
+        knobShows (next, "Drive", ui::Pick::either (beat < 4.0, amountAt (song, 2, beat), rest "Drive"))
+        next)
+    // Only the view moved: nothing to undo, nothing to save.
+    before = Drive::holding panel
+    after = Drive::holding ended
+    alike (after.graph, before.graph)
+    expect ([after.revision, length after.past], [before.revision, length before.past])
+    expect (after.song, before.song)
+    heldKnob (ended, song)
+    stopped = Drive::press (ended, "Stop")
+    forEachList (["Colour", "Drive"], \label => knobShows (stopped, label, rest label))
+    dialsMove (playing, song)
+    laneMoves (ended, song))
+
+// A knob in the hand shows the hand's value while the song plays on, and returns to its envelope when let go.
+heldKnob (driven, song) =
+    apart = Drive::holding driven
+    at = seatOf (apart(page = synth::PatchPage), 1)
+    handed = \(d, y, down) => sceneEvent (d, synth::PatchSurface, ui::Hosting::pointer, at.x, y, down, false)
+    turned = handed (handed (driven, at.y, true), at.y - 30.0, true)
+    held = heardTo (turned, 7.75)
+    own = synth::Macros::amount ((Drive::holding held).graph, (ui::Lists::find (synth::InstrumentFace::controls (Drive::holding held), \c => c.slot == 1) ?: missingKnob ()).macro)
+    knobShows (held, "Colour", own)
+    expect (abs (own - amountAt (song, 1, 7.75)) > 0.01, true)
+    freed = handed (held, at.y - 30.0, false)
+    knobShows (heardTo (freed, 7.8), "Colour", amountAt (song, 1, 7.8))
+
+missingKnob () = { slot = -1, steps = 0, macro = synth::Macro(name = "", targets = []) }
+
+// The dial on the module's card turns too, in the module's own unit.
+dialsMove (playing, song) =
+    modules = Drive::press (playing, "Instrument Mode")
+    forEachList ([0.5, 3.0, 6.0], \beat =>
+        amount = amountAt (song, 1, beat)
+        knobShows (heardTo (modules, beat), "Gain Level", amount * amount))
+
+// On the Timeline a dot rides the curve and says the value being heard.
+laneMoves (driven, song) =
+    lane = aimedOn (driven, "Velocity", "Colour")
+    forEachList ([1.0, 6.5], \beat =>
+        next = heardTo (lane, beat)
+        editor = Drive::holding next
+        trackAt (editor.song, 0, \voice =>
+            words = synth::SectionShapes::reading (synth::SectionShapes::scale (voice, 1), 1, amountAt (song, 1, beat))
+            expect (wordsDrawn ((sceneSketch (next, synth::Surface)).sketchShapes, words), true)))

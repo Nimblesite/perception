@@ -1,0 +1,177 @@
+// [DAW-STORE-MERGE] A song changed in Studio and outside it at the same time keeps both changes.
+namespace daw
+
+(** Three copies of a song's JSON become one: what Studio last saw, what the file holds now, and Studio's own edit.
+    Changes to different things are both kept. Where both changed the same thing Studio's stays, and it is named. *)
+module SongMerge
+    // What names an item of a list, by the list's own name. Items of a bag are told apart by all they hold, in no order.
+    // Any other list is one value.
+    keyOf name = match name
+        "tracks" | "buses" => "name"
+        "nodes" => "identity"
+        "settings" => "key"
+        "clips" => "clipId"
+        "controls" | "envelopes" | "clipEnvelopes" => "slot"
+        "sends" => "sendId"
+        "positions" => "layoutNode"
+        _ => ""
+
+    bag name = listContains ["notes", "clipNotes", "cables", "modulations", "placements"] name
+
+    // A value that may be missing is a list of none or one.
+    written value = jsonEncode value ?: ""
+
+    text held = join (mapList (held, written)) ""
+
+    kept value = { value = value, clashes = [] }
+
+    clash (place, mine) = { value = mine, clashes = [place] }
+
+    members value = match value
+        JsonObject parts => parts
+        _ => []
+
+    named part = match part
+        JsonMember name _ => name
+
+    inside part = match part
+        JsonMember _ value => value
+
+    field (held, name) = foldList (held, [], \(_, value) => mapList (filterList (members value, \part => named part == name), inside))
+
+    items value = match value
+        JsonArray list => list
+        _ => []
+
+    entries held = foldList (held, [], \(_, value) => items value)
+
+    isObject held = foldList (held, false, \(_, value) => length (members value) > 0)
+
+    isList held = foldList (held, false, \(_, value) => listing value)
+
+    listing value = match value
+        JsonArray _ => true
+        _ => false
+
+    both (first, second) = foldList (second, first, \(all, one) => ui::Pick::either (listContains all one, all, listAppend all one))
+
+    below (place, name) = ui::Pick::either (place == "", name, "${place} › ${name}")
+
+    (** The song that holds both changes to `base`, and the places where both changed the same thing. *)
+    export merged (base, theirs, mine) = merge ("", "", [base], [theirs], [mine])
+
+    merge (name, place, base, theirs, mine) =
+        was = text base
+        there = text theirs
+        here = text mine
+        match here == was || here == there
+            true => kept theirs
+            false => match there == was
+                true => kept mine
+                false => deeper (name, place, base, theirs, mine)
+
+    deeper (name, place, base, theirs, mine) = match isObject theirs && isObject mine
+        true => object (place, base, theirs, mine)
+        false => match isList theirs && isList mine
+            false => clash (place, mine)
+            true => match bag name
+                true => pooled (place, entries base, entries theirs, entries mine)
+                false => match keyOf name
+                    "" => clash (place, mine)
+                    key => keyed (place, key, entries base, entries theirs, entries mine)
+
+    names held = foldList (held, [], \(_, value) => mapList (members value, named))
+
+    object (place, base, theirs, mine) =
+        parts = foldList (both (names mine, names theirs), { parts = [], clashes = [] }, \(sofar, name) =>
+            one = merge (name, below (place, name), field (base, name), field (theirs, name), field (mine, name))
+            { parts = listConcat sofar.parts (mapList (one.value, \value => JsonMember name value)), clashes = listConcat sofar.clashes one.clashes })
+        { value = [JsonObject parts.parts], clashes = parts.clashes }
+
+    keyText (key, item) = text (field ([item], key))
+
+    at (key, items, id) = filterList (items, \item => keyText (key, item) == id)
+
+    ids (key, items) = mapList (items, \item => keyText (key, item))
+
+    distinct (key, items) =
+        all = ids (key, items)
+        length (both ([], all)) == length all && !(listContains all "")
+
+    // Two items of one name cannot be told apart, so such a list is one value.
+    keyed (place, key, base, theirs, mine) = match distinct (key, base) && distinct (key, theirs) && distinct (key, mine)
+        false => clash (place, [JsonArray mine])
+        true =>
+            all = foldList (both (ids (key, mine), ids (key, theirs)), { items = [], clashes = [] }, \(sofar, id) =>
+                one = merge ("", below (place, replace id "\"" "" ?: id), at (key, base, id), at (key, theirs, id), at (key, mine, id))
+                { items = listConcat sofar.items one.value, clashes = listConcat sofar.clashes one.clashes })
+            { value = [JsonArray all.items], clashes = all.clashes }
+
+    without (items, others) =
+        gone = mapList (others, written)
+        filterList (items, \item => !(listContains gone (written item)))
+
+    // An item both sides replaced would be there twice, so that is a clash.
+    pooled (place, base, theirs, mine) =
+        dropped = without (base, theirs)
+        added = without (without (theirs, base), mine)
+        shared = without (dropped, mine)
+        match length shared > 0 && length added > 0 && length (without (mine, base)) > 0
+            true => clash (place, [JsonArray mine])
+            false => kept [JsonArray (listConcat (without (mine, dropped)) added)]
+
+    (** What Studio's status line opens with when the file held changes of someone else's. *)
+    export notice = "This song was also changed outside Studio."
+
+    (** That sentence with what became of the changes; `clashes` are the places both had changed. *)
+    export told clashes = match clashes
+        [] => "${notice} Both changes are in the file. Open the song again to see them."
+        _ => "${notice} Both changed ${join (listTake clashes 3) ", "}: the file has Studio's, and the other is in the song's history."
+
+    both3 (base, theirs, mine) = synth::Outcomes::carried (jsonDecode base, \was => synth::Outcomes::carried (jsonDecode theirs, \there => synth::Outcomes::carried (jsonDecode mine, \here =>
+        one = merged (was, there, here)
+        synth::Outcomes::carried (jsonEncode (listGet one.value 0 ?: here), \text => synth::Outcomes::carried (SongFiles::decode text, \_ => Success(value = { text = text, clashes = one.clashes }))))))
+
+    (** The same for whole project texts. Changes that do not make a playable song together leave Studio's as it is. *)
+    export texts (base, theirs, mine) = match both3 (base, theirs, mine)
+        Success one => one
+        Error _ => { text = mine, clashes = ["the song"] }
+
+(** The two copies that tell Studio's own writing from anyone else's, kept with the song's history. *)
+module SongCopies
+    at (song, name) = "${SongFiles::besides song}/history/${name}.json"
+
+    (** The song as Studio last sent it, which is what Studio still has in memory. *)
+    export seen song = readFile (at (song, "seen")) ?: ""
+
+    (** The project file as Studio last wrote it. *)
+    export wrote song = readFile (at (song, "wrote")) ?: ""
+
+    (** Remember what Studio has in memory and what the project file holds. *)
+    export remembered (song, mine, file) = synth::Outcomes::carried (writeFile (at (song, "seen")) mine, \_ => writeFile (at (song, "wrote")) file)
+
+    // The text `jsonEncode` gives, so the same song always compares equal.
+    same text = match jsonDecode text
+        Error _ => ""
+        Success doc => jsonEncode doc ?: ""
+
+    (** The project file as Studio would write it; an empty text when it cannot be read as a song. *)
+    export onDisk song = match readFile song
+        Error _ => ""
+        Success text => match text == wrote song
+            true => text
+            false => same (synth::Outcomes::carried (SongFiles::decode text, SongFiles::encode) ?: "")
+
+    (** Whether someone else wrote `held` to the file since Studio did. *)
+    export foreign (song, held) =
+        mine = ui::Pick::either (wrote song == "", seen song, wrote song)
+        held != "" && mine != "" && held != mine
+
+    (** Save the song at once, or refuse when that would lose what someone else wrote. *)
+    export saved (song: Arrangement, path) = match foreign (path, onDisk path)
+        true => Error(message = SongMerge::notice)
+        false => synth::Outcomes::carried (Projects::saved (song, path), \done =>
+            text = same (readFile path ?: "")
+            // A song without a history yet has nowhere to remember it.
+            _noted = remembered (path, text, text)
+            Success(value = done))

@@ -2,6 +2,8 @@
 // role inference and plain-word range verdict shared by live metering, Studio UI and `daw analyze`.
 namespace daw
 
+import synth::Limiters
+import synth::Loudness
 import synth::MixAnalysis
 import synth::Outcomes
 import synth::Sequences
@@ -84,13 +86,22 @@ module TrackAnalysis
         _ => foldList (notes, { low = 127, high = 0 }, \(acc, note: Note) => { low = min acc.low note.pitch, high = max acc.high note.pitch })
 
     monoLoop (left, right, i, count, acc) = match i < count
-        true => monoLoop (left, right, satAdd i 1, count, listAppend acc (0.5 * ((listGet left i ?: 0.0) + (listGet right i ?: 0.0))))
-        false => acc
+        true => monoLoop (left, right, satAdd i 1, count, listPrepend acc (0.5 * ((listGet left i ?: 0.0) + (listGet right i ?: 0.0))))
+        false => listReverse acc
 
-    (** Average a stereo pair into mono samples. *)
+    (** Average a stereo pair into mono (mid) samples. *)
     export monoSum (left, right) = match length right == 0
         true => left
         false => monoLoop (left, right, 0, min (length left) (length right), [])
+
+    sideLoop (left, right, i, count, acc) = match i < count
+        true => sideLoop (left, right, satAdd i 1, count, listPrepend acc (0.5 * ((listGet left i ?: 0.0) - (listGet right i ?: 0.0))))
+        false => listReverse acc
+
+    (** Difference of a stereo pair into side (`0.5 * (L - R)`) samples [DAW-ANALYSIS]. *)
+    export sideSum (left, right) = match length right == 0
+        true => Sequences::zeros (length left)
+        false => sideLoop (left, right, 0, min (length left) (length right), [])
 
     binPeak (samples, start, stop, most) = match start < stop
         true => binPeak (samples, satAdd start 1, stop, TableMath::larger (most, abs (listGet samples start ?: 0.0)))
@@ -113,10 +124,12 @@ module TrackAnalysis
 
     waveLevels (scope, mono) = Sequences::mapIndexed (waveBins (mono, 16), \(i, v) => Level(name = waveKey (scope, i), peak = v))
 
-    (** Compute live 10-band octave RMS + peak levels and 16-bin waveform levels for `scope`. *)
+    (** Compute live 10-band octave RMS + peak levels (single 2048-sample FFT window to keep live playback cheap)
+        and 16-bin waveform levels for `scope`. *)
     export levelsFor (scope, left, right, rate) =
         mono = monoSum (left, right)
-        match Spectra::bands (mono, rate, 2048, 2048)
+        frame = ui::Lists::slice (mono, 0, min 2048 (length mono))
+        match Spectra::bands (frame, rate, 2048, 2048)
             Error _ => []
             Success bands => listConcat (bandLevels (scope, bands)) (waveLevels (scope, mono))
 
@@ -191,14 +204,66 @@ module TrackAnalysis
             Outcomes::carried (Playback::step (song, playing, stepFrames), \played =>
                 masterStep (song, played.playing, satAdd cursor stepFrames, total, listPrepend accL played.left, listPrepend accR played.right))
 
+    rmsOf samples = match length samples == 0
+        true => 0.0
+        false =>
+            sumSq = foldList (samples, 0.0, \(acc, s: float) => acc + s * s)
+            sqrt (floatDiv (sumSq, toFloat (length samples)))
+
+    sideToMidDb (midRms, sideRms) = match midRms <= 0.000001 && sideRms <= 0.000001
+        true => -120.0
+        false => synth::DynamicsMath::decibels sideRms - synth::DynamicsMath::decibels midRms
+
+    bandSideOverMid (midBands, sideBands) = Sequences::mapIndexed (midBands, \(i, m: synth::SpectrumBand) =>
+        s = listGet sideBands i ?: synth::SpectrumBand(centre = m.centre, level = -120.0, peak = -120.0)
+        diff = match m.level <= -100.0 && s.level <= -100.0
+            true => -120.0
+            false => s.level - m.level
+        { centre = m.centre, sideMidDb = diff })
+
+    monoWidthBands midBands = mapList (midBands, \(m: synth::SpectrumBand) => { centre = m.centre, sideMidDb = -120.0 })
+
+    stereoWidthWith (left, right, mid, midBands, rate) =
+        side = sideSum (left, right)
+        sideRms = rmsOf side
+        match sideRms <= 0.000001
+            true => Success(value = { overallDb = -120.0, lowCorr = 1.0, bands = monoWidthBands midBands })
+            false =>
+                overall = sideToMidDb (rmsOf mid, sideRms)
+                lowCorr = Loudness::lowEndCorrelation (left, right, rate, 120.0) ?: 1.0
+                Outcomes::carried (PatchVoices::told (Spectra::bands (side, rate, 2048, 1024)), \sideBands =>
+                    Success(value = { overallDb = overall, lowCorr = lowCorr, bands = bandSideOverMid (midBands, sideBands) }))
+
+    (** [DAW-ANALYSIS] Measure stereo width (side relative to mid in dB) overall, per octave band, and low-end
+        correlation (< 120 Hz) for a stereo Master buffer at `rate`. *)
+    export stereoWidth (left, right, rate) =
+        mid = monoSum (left, right)
+        Outcomes::carried (PatchVoices::told (Spectra::bands (mid, rate, 2048, 1024)), \midBands =>
+            stereoWidthWith (left, right, mid, midBands, rate))
+
+    tenthsSigned value =
+        t = floatToInt (floor (abs value * 10.0 + 0.5)) ?: 0
+        match t == 0
+            true => "0.0"
+            false => "${ui::Pick::either (value > 0.0, "+", "-")}${intDiv t 10}.${t % 10}"
+
+    formatWidth bands = join (Sequences::mapIndexed (bands, \(i, b) => "${listGet bandLabels i ?: "?"} ${wholeDb b.sideMidDb}")) " · "
+
+    (** [DAW-DYNAMICS-LIMITER] Measure sample peak and 16× oversampled inter-sample true peak of stereo Master. *)
+    export masterPeaks (left, right) =
+        peak = Meters::pair (left, right)
+        truePeak = Limiters::peak [left, right] ?: peak
+        { peak = peak, truePeak = truePeak, peakDb = Meters::dbText (peak, "-"), truePeakDb = Meters::dbText (truePeak, "-") }
+
     masterReport (song: Arrangement, frames) =
         rate = toFloat song.sampleRate
         Outcomes::carried (Playback::start song, \playing =>
             Outcomes::carried (masterStep (song, playing, 0, frames, [], []), \mix =>
                 mono = monoSum (mix.left, mix.right)
-                peak = Meters::pair (mix.left, mix.right)
+                peaks = masterPeaks (mix.left, mix.right)
                 Outcomes::carried (PatchVoices::told (Spectra::bands (mono, rate, 2048, 1024)), \bands =>
-                    Success(value = "Master (${frames} frames, peak ${peak}):\n  bands (rms/pk dB): ${formatBands bands}"))))
+                    Outcomes::carried (stereoWidthWith (mix.left, mix.right, mono, bands, rate), \width =>
+                        Success(value = "Master (${frames} frames, peak ${peaks.peak} / ${peaks.peakDb} dBFS, true peak ${peaks.truePeak} / ${peaks.truePeakDb} dBTP):\n  bands (rms/pk dB): ${formatBands bands}\n  width (side/mid dB): overall ${tenthsSigned width.overallDb} dB, low-corr ${tenthsSigned width.lowCorr} | ${formatWidth width.bands}")))))
 
     activeTrack (voice: Track) = voice.gain > 0.0 && !voice.muted && (length voice.notes > 0 || voice.audioFile != "")
 

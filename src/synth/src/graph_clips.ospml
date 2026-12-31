@@ -66,7 +66,9 @@ module GraphClips
     validState (graph, held, frames, clips) = Ranges::audioRate held.graphRate && held.graphPosition >= 0 && held.graphPosition <= satSub 9223372036854775807 frames && Seek::count (held.graphKernels, \bank => validBank (graph, bank, bankPosition (held, frames, clips, bank.kernelNode)) && length (banksAt (held, bank.kernelNode)) == 1) == length held.graphKernels && (held.graphPosition == 0 || length held.graphKernels == Seek::count (graph.nodes, \item => stateful item))
 
     emitted (plan, clips, held, frames, n, channels, samples, notes, remaining, useSnap, snap) =
-        clip = NodeClip(clipNode = n.identity, clipChannels = channels, clipSamples = samples, clipNotes = notes)
+        clip = match ModuleSwitches::switchedOff n
+            false => NodeClip(clipNode = n.identity, clipChannels = channels, clipSamples = samples, clipNotes = notes)
+            true => NodeClip(clipNode = n.identity, clipChannels = channels, clipSamples = ModuleSwitches::offSamples (plan, n, samples), clipNotes = [])
         scheduled (plan, listAppend clips clip, held, frames, remaining, useSnap, snap)
 
     resumeState (held, identity, read, prepare, missing, duplicate) = match banksAt (held, identity)
@@ -190,7 +192,7 @@ module GraphClips
         match Ranges::within (pan.initial, -1.0, 1.0)
             false => Error(message = InvalidConfiguration(detail = "Pan must be between -1 and 1."))
             true =>
-                gains = mapList (toList (range (0, channels)), \lane => WaveMath::panGain (toFloat channels, toFloat lane, pan.initial))
+                gains = mapList (toList (range (0, channels)), \lane => ModuleSwitches::panAt (n, channels, lane, pan.initial))
                 routedZero (graph, clips, n, \input => Success(value = pannedSamples (input.clipSamples, gains))))
 
     stereoCopied (graph, clips, n) = routedZero (graph, clips, n, \clip => Success(value = ClipKernels::stereoScale (clip.clipSamples, 1.0, 1.0)))
@@ -210,6 +212,10 @@ module GraphClips
     hostRequest (graph, clips, n, held, frames) = Outcomes::carried (ClipInputs::requestAt (graph, clips, n, held.graphPosition, frames), \request =>
         Outcomes::carried (HostModulation::edits (graph, held.graphHosted, n, request.parameters), \points => Success(value = request(parameters = points))))
 
+    skipped (plan, clips, held, frames, n, remaining, useSnap, snap) =
+        use channels <- Outcomes::carried (ClipLayouts::channels n)
+        emitted (plan, clips, held, frames, n, channels, ModuleSwitches::plugInOff (plan.graph, clips, n, satMul frames channels), [], remaining, useSnap, snap)
+
     node (plan, clips, held, frames, n, remaining, useSnap, snap) =
         run = \handlerFn => handlerFn (plan, clips, held, frames, n, remaining, useSnap, snap)
         match n.processor
@@ -218,7 +224,9 @@ module GraphClips
                 false => processed (plan, clips, held, frames, n, 1, remaining, useSnap, snap)
             Granular _ _ _ => run granular
             Adsr => run envelope
-            External _ _ => Outcomes::carried (hostRequest (plan.graph, clips, n, held, frames), \request => Success(value = BlockWaiting(request = request, pending = GraphPending(pendingGraph = plan.graph, pendingState = held, pendingClips = clips, pendingFrames = frames, pendingNode = n.identity))))
+            External _ _ => match ModuleSwitches::switchedOff n
+                true => run skipped
+                false => Outcomes::carried (hostRequest (plan.graph, clips, n, held, frames), \request => Success(value = BlockWaiting(request = request, pending = GraphPending(pendingGraph = plan.graph, pendingState = held, pendingClips = clips, pendingFrames = frames, pendingNode = n.identity))))
             MidiNotes | FormulaNotes _ => Outcomes::carried (MidiClips::timeline (n, held.graphPosition, frames), \notes => emitted (plan, clips, held, frames, n, 0, [], notes, remaining, useSnap, snap))
             _ => Outcomes::carried (ClipLayouts::channels n, \count => routed (plan, clips, held, frames, n, count, remaining, useSnap, snap))
 
@@ -320,14 +328,14 @@ module GraphClips
             BlockReady nextHeld nextClips => onReady (nextHeld, nextClips)
 
     runSpan (plan, clips, held, size, remaining, useSnap, snap) =
-        whenReady (scheduled (plan, clips, held, size, plan.order, useSnap, snap), \(afterSpan, spanClips) =>
+        whenReady (scheduled (plan, mapList (clips, \clip => GraphLoops::stretch (clip, 0, size)), held, size, plan.order, useSnap, snap), \(afterSpan, spanClips) =>
             use advanced <- Outcomes::carried (advanceLooped (plan, spanClips, afterSpan, size))
             match size >= remaining
                 true => Success(value = BlockReady(held = advanced, clips = spanClips))
-                false => continueSpans (plan, advanced, spanClips, satSub remaining size, useSnap, snap))
+                false => continueSpans (plan, mapList (clips, \clip => GraphLoops::stretch (clip, size, satSub remaining size)), advanced, spanClips, satSub remaining size, useSnap, snap))
 
-    continueSpans (plan, advanced, spanClips, remaining, useSnap, snap) =
-        whenReady (runSpans (plan, [], advanced, remaining, useSnap, snap), \(finalHeld, restClips) =>
+    continueSpans (plan, clips, advanced, spanClips, remaining, useSnap, snap) =
+        whenReady (runSpans (plan, clips, advanced, remaining, useSnap, snap), \(finalHeld, restClips) =>
             Success(value = BlockReady(held = finalHeld, clips = mapList (spanClips, \c => mergeClip (restClips, c)))))
 
     runPlan (plan, clips, held, frames, useSnap, snap) = match GraphLoops::hasLooped plan
@@ -388,6 +396,8 @@ module GraphClips
                         BlockWaiting _ _ => Error(message = IncompatibleLayout(detail = "Reference rendering does not run external plug-ins."))
                         BlockReady nextHeld clips => Success(value = { clips = clips, states = mapList (states, \prior => restoreMonoState (nextHeld, prior)) })
 
+    unfed (graph: Graph, fed) = graph(nodes = filterList (graph.nodes, \n => clipsAt (fed, n.identity) == 0))
+
     layoutError = Error(message = IncompatibleLayout(detail = "The block needs one output, connected inputs and valid bounded buffers and state."))
 
     validLayout (graph, held, frames, clips) = ClipLayouts::bounded (graph, frames) && validState (graph, held, frames, clips) && Seek::count (graph.nodes, \n => n.processor == Sink) == 1 && Seek::count (graph.nodes, \n => ClipLayouts::connected (graph, n)) == length graph.nodes
@@ -416,9 +426,22 @@ module GraphClips
     Error(IncompatibleLayout { detail: "The block needs one output, connected inputs and valid bounded buffers and state." })
     ```
     *)
-    export nextPrepared (plan, held, frames) = match frames >= 1 && frames <= 2048 && validLayout (plan.graph, held, frames, [])
+    export nextPrepared (plan, held, frames) = nextFed (plan, [], held, frames)
+
+    (** [DAW-REFERENCE] Like `nextPrepared`, with the sound of some source nodes supplied in `fed` instead of rendered.
+    # Examples
+    ```osprey
+    graph = Graph(modulations = [], nodes = [Components::sine (1, 440.0), Components::gain (2, 0.5)], cables = [Cable(source = 1, outlet = 0, destination = 2, inlet = 0)])
+    fed = [NodeClip(clipNode = 1, clipChannels = 1, clipSamples = [1.0, -1.0], clipNotes = [])]
+    print (try "${Outcomes::carried (GraphClips::nextFed (Prepared(graph = graph, order = [1, 2], feedback = []), fed, GraphClips::origin 48000.0, 0), \_ => Success(value = 0))}" ?: "arithmetic fault")
+    ```
+    ```output
+    Error(IncompatibleLayout { detail: "The block needs one output, connected inputs and valid bounded buffers and state." })
+    ```
+    *)
+    export nextFed (plan, fed, held, frames) = match frames >= 1 && frames <= 2048 && validLayout (unfed (plan.graph, fed), held, frames, [])
         false => layoutError
-        true => runPlan (plan, [], held, frames, false, emptyObservation)
+        true => runPlan (plan, fed, held, frames, false, emptyObservation)
 
     (** A graph clock at sample zero rendering at `rate`; `next` refuses a rate outside 8–384 kHz.
     # Examples

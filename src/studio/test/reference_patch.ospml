@@ -1,0 +1,124 @@
+// [DAW-REFERENCE] A reference recording plays through its own track's patch, whole or in steps, from any beat.
+
+referenceRate () = 8000
+
+referenceFrames () = 6000
+
+// A sample no neighbour or other side shares, from -10000 to 10000.
+referenceSample (frame, side) = (frame * ui::Pick::either (side == 0, 37, 53) + side * 4001) % 20001 - 10000
+
+twoBytes value =
+    word = ui::Pick::either (value < 0, satAdd value 65536, value)
+    [word % 256, intDiv word 256]
+
+fourBytes value = listConcat (twoBytes (value % 65536)) (twoBytes (intDiv value 65536))
+
+// A stereo PCM16 WAV of the reference samples.
+referenceWav () =
+    size = referenceFrames () * 4
+    header = ui::Lists::flatten [[82, 73, 70, 70], fourBytes (satAdd size 36), [87, 65, 86, 69, 102, 109, 116, 32], fourBytes 16, twoBytes 1, twoBytes 2, fourBytes (referenceRate ()), fourBytes (referenceRate () * 4), twoBytes 4, twoBytes 16, [100, 97, 116, 97], fourBytes size]
+    frames = mapList (toList (range (0, referenceFrames ())), \frame => listConcat (twoBytes (referenceSample (frame, 0))) (twoBytes (referenceSample (frame, 1))))
+    listConcat header (ui::Lists::flatten frames)
+
+// What the recording gives at `frame`: silence once it has run out.
+recorded (frame, side) = ui::Pick::either (frame < referenceFrames (), floatDiv (toFloat (referenceSample (frame, side)), 32768.0), 0.0)
+
+// The file on a track of its own, 500 frames in, through a patch of `nodes` and `cables`.
+recordingSong (file, nodes, cables) =
+    voice = patchTrack ("reference", nodes, cables, 0.1)
+    arrangedSong (120.0, referenceRate (), [voice(audioFile = file, audioOffset = 500)])
+
+trimmed (file, amount, on) = recordingSong (file, [piece (1, "gain", [setting ("gain", amount, daw::Constant), setting ("enabled", on, daw::Constant)]), piece (2, "output", [])], serial 2)
+
+// One play in steps of [song, frames], each song taking over where the last one was.
+steppedPlay steps = match listGet steps 0
+    Error _ => Error(message = "Nothing to play.")
+    Success head => synth::Outcomes::carried (daw::Playback::start head.song, \opened =>
+        synth::Outcomes::carried (foldList (steps, Success(value = { playing = opened, left = [], right = [] }), \(held, one) => stepOn (held, one)), \done => Success(value = [done.left, done.right])))
+
+stepOn (held, one) = synth::Outcomes::carried (held, \soFar =>
+    synth::Outcomes::carried (daw::Playback::step (one.song, soFar.playing, one.frames), \next =>
+        Success(value = { playing = next.playing, left = listConcat soFar.left next.left, right = listConcat soFar.right next.right })))
+
+// Every sample of the play is the recording from `first`, at the gain `gainAt` its frame.
+playsRecording (steps, first, gainAt) = succeeds (steppedPlay steps, \sides =>
+    forEachList ([0, 1], \side =>
+        heard = listGet sides side ?: []
+        worst = foldList (daw::ArrangeMath::indices heard, 0.0, \(high, i) => synth::TableMath::larger (high, abs ((listGet heard i ?: 9.0) - recorded (satAdd first i, side) * gainAt i)))
+        expect (length heard, foldList (steps, 0, \(sum, one) => satAdd sum one.frames))
+        expect ([side, ui::Pick::either (worst < 0.000000001, 0, 1)], [side, 0])))
+
+cuts (song, sizes) = mapList (sizes, \frames => { song = song, frames = frames })
+
+evenly amount = \_ => amount
+
+// The recording through one gain: exact at 1, scaled at others, dry when the gain is switched off.
+trimJourney file =
+    forEachList ([{ amount = 1.0, on = 1.0, want = 1.0 }, { amount = 0.25, on = 1.0, want = 0.25 }, { amount = 0.0, on = 1.0, want = 0.0 }, { amount = 3.0, on = 1.0, want = 3.0 }, { amount = 0.25, on = 0.0, want = 1.0 }], \row =>
+        song = trimmed (file, row.amount, row.on)
+        // Past frame 5500 the file has run out.
+        forEachList ([[6000], [1000, 37, 2500, 963, 1500]], \sizes => playsRecording (cuts (song, sizes), 500, evenly row.want))
+        playsRecording (cuts (daw::Projects::excerpt (song, 0.5, 4.0), [900, 700]), 2500, evenly row.want))
+
+// Turned, switched off and rewired while it plays, it goes on at the song's place.
+turnedJourney file =
+    loud = trimmed (file, 1.0, 1.0)
+    soft = trimmed (file, 0.25, 1.0)
+    playsRecording ([{ song = loud, frames = 1000 }, { song = soft, frames = 777 }, { song = trimmed (file, 0.25, 0.0), frames = 500 }, { song = soft, frames = 1000 }], 500, \i => ui::Pick::either (i < 1000 || i >= 1777 && i < 2277, 1.0, 0.25))
+    doubled = recordingSong (file, [piece (1, "gain", [setting ("gain", 0.5, daw::Constant)]), piece (3, "gain", [setting ("gain", 0.5, daw::Constant)]), piece (2, "output", [])], [cabled (1, 0, 3, 0), cabled (3, 0, 2, 0)])
+    playsRecording ([{ song = loud, frames = 1000 }, { song = doubled, frames = 1500 }, { song = loud, frames = 800 }], 500, \i => ui::Pick::either (i < 1000 || i >= 2500, 1.0, 0.25))
+
+// Audio Output switched off is silence at once, and switched on the song is where it should be.
+outputSwitchJourney file =
+    at = \on => recordingSong (file, [piece (1, "gain", [setting ("gain", 0.25, daw::Constant)]), piece (2, "output", [setting ("enabled", on, daw::Constant)])], serial 2)
+    playsRecording ([{ song = at 1.0, frames = 1000 }, { song = at 0.0, frames = 500 }, { song = at 1.0, frames = 800 }], 500, \i => ui::Pick::either (i < 1000 || i >= 1500, 0.25, 0.0))
+    playsRecording (cuts (at 0.0, [1200]), 500, evenly 0.0)
+
+// Only the output is the file untouched; a pulled cable is silence.
+wiringJourney file =
+    playsRecording (cuts (recordingSong (file, [piece (2, "output", [])], []), [1500, 500]), 500, evenly 1.0)
+    playsRecording (cuts (recordingSong (file, [piece (1, "gain", []), piece (2, "output", [])], []), [1500]), 500, evenly 0.0)
+
+// The sum of how far each sample is from the one before it.
+roughness side = foldList (daw::ArrangeMath::indices side, 0.0, \(sum, i) => sum + abs ((listGet side (satAdd i 1) ?: 0.0) - (listGet side i ?: 0.0)))
+
+// How far apart two plays ever are; 9 when one is shorter.
+furthest (one, other) = foldList (daw::ArrangeMath::indices one, 0.0, \(high, i) => synth::TableMath::larger (high, abs ((listGet one i ?: 9.0) - (listGet other i ?: 0.0))))
+
+// A filter darkens it, the same however the play is cut.
+filterJourney file =
+    dull = recordingSong (file, [piece (1, "lowpass", [setting ("cutoff", 60.0, daw::Constant)]), piece (2, "output", [])], serial 2)
+    succeeds (steppedPlay (cuts (dull, [4000])), \whole => succeeds (steppedPlay (cuts (dull, [1000, 37, 2963])), \parts =>
+        forEachList ([0, 1], \side => expect (["cut", "${furthest (listGet whole side ?: [], listGet parts side ?: []) < 0.000000001}"], ["cut", "true"]))
+        succeeds (steppedPlay (cuts (trimmed (file, 1.0, 1.0), [4000])), \plain => forEachList ([0, 1], \side =>
+            audible (listGet whole side ?: [])
+            expect (["dull", "${roughness (listGet whole side ?: []) < roughness (listGet plain side ?: []) * 0.7}"], ["dull", "true"])))))
+
+// An envelope on the patch's own control moves the recording: silent at first, whole later.
+envelopeOnRecording file =
+    base = trimmed (file, 1.0, 1.0)
+    swept = base(tracks = mapList (base.tracks, \t => t(instrument = knobbed (t.instrument, [aimedAt (1, "Trim", 0, [daw::ControlTarget(identity = 1, key = "gain", low = 0.0, high = 1.0, curve = 1.0)])]), envelopes = [curveOf (1, [ramp (0.0, 0.0), ramp (1.0, 1.0)])])))
+    succeeds (steppedPlay (cuts (swept, [4000])), \sides => forEachList ([0, 1], \side =>
+        heard = listGet sides side ?: []
+        early = loudest (listTake heard 200)
+        expect ([early < 0.02, loudest (listDrop heard 2000) > early * 5.0], [true, true])))
+
+// Saved and opened again, it is the same song and the same sound.
+savedRecording (place, file) =
+    song = trimmed (file, 0.25, 1.0)
+    path = daw::SongFiles::named "${place}/song"
+    succeeds (daw::Projects::saved (song, path), \_ => succeeds (readFile path, \text => decoded (text, \again =>
+        alike (again, song)
+        playsRecording (cuts (again, [1200]), 500, evenly 0.25))))
+
+referencePatchJourney () =
+    place = madeRoom "reference-patch"
+    file = "${place}/reference.wav"
+    succeeds (writeFileBytes file (referenceWav ()), \_ => expect (fileSize file ?: 0, 24044))
+    trimJourney file
+    turnedJourney file
+    outputSwitchJourney file
+    wiringJourney file
+    filterJourney file
+    envelopeOnRecording file
+    savedRecording (place, file)

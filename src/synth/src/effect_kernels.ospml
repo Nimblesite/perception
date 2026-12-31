@@ -36,6 +36,100 @@ module EffectKernels
     *)
     export formantStorage = 6
 
+    (** Streaming compressor storage: mean-square, fast and slow detector states (3 floats) [DAW-DYNAMICS].
+    # Examples
+    ```osprey
+    print "${EffectKernels::compressorStorage}"
+    ```
+    ```output
+    3
+    ```
+    *)
+    export compressorStorage = 3
+
+    (** Streaming limiter storage for `lookahead` samples: 4 scalars + 24 FIR + (lookahead - 1) delay + 2 * lookahead windows [DAW-DYNAMICS].
+    # Examples
+    ```osprey
+    print "${EffectKernels::limiterStorage 48}"
+    ```
+    ```output
+    171
+    ```
+    *)
+    // @bound lookahead in 1..1024
+    export limiterStorage lookahead = satAdd 27 (satMul 3 lookahead)
+
+    missingParam () = Error(message = MissingResource(detail = "Required render parameter is missing."))
+
+    slice (items, lo, hi) = Sequences::take (Sequences::drop (items, lo), satSub hi lo)
+
+    runCompressor (rate, held, xs, threshold, ratio, knee, attack, release, window, detector, makeup, mix) = match length xs == 0
+        true => Success(value = { held = held, samples = [] })
+        false =>
+            cfg = CompressorConfig(sampleRate = rate, threshold = threshold, ratio = ratio, knee = knee, attack = attack, release = release, window = window, detector = detector, makeup = makeup)
+            prior = { squares = [listGet held.delay 0 ?: 0.0], fast = listGet held.delay 1 ?: 0.0, slow = listGet held.delay 2 ?: 0.0 }
+            Outcomes::carried (Compressors::block ([xs], prior, cfg), \ran =>
+                Outcomes::carried (Compressors::applied (xs, ran.gains, mix), \samples =>
+                    st = [listGet ran.next.squares 0 ?: 0.0, ran.next.fast, ran.next.slow]
+                    Success(value = { held = held(delay = st), samples = samples })))
+
+    (** Render one mono block through `Compressors::block` carrying detector state across blocks [DAW-DYNAMICS].
+    # Examples
+    ```osprey
+    n = Components::compressor (1, -18.0, 4.0)
+    g = Graph(nodes = [n], cables = [], modulations = [])
+    print (try "${Outcomes::carried (EffectKernels::compressorBlock (48000.0, Parameters::initial g, RenderInputs::initialState n, [0.5, -0.5]), \r => Success(value = length r.samples))}" ?: "arithmetic fault")
+    ```
+    ```output
+    Success(2)
+    ```
+    *)
+    export compressorBlock (rate, snapshot, held, xs) =
+        Outcomes::carried (RenderInputs::settings (snapshot, held.identity, ["threshold", "ratio", "knee", "attack", "release", "window", "detector", "makeup", "mix"]), \values =>
+            match values
+                [threshold, ratio, knee, attack, release, window, detector, makeup, mix] => Ranges::guardLayout (length held.delay == compressorStorage, "Compressor requires three detector state values.", \() => runCompressor (rate, held, xs, threshold, ratio, knee, attack, release, window, detector, makeup, mix))
+                _ => missingParam ())
+
+    unpackLimiter (d, lookahead, base) = match (listGet d 0 ?: 0.0) >= 0.5
+        false => base
+        true =>
+            firEnd = 28
+            delEnd = satAdd firEnd (satSub lookahead 1)
+            holdEnd = satAdd delEnd lookahead
+            avgEnd = satAdd holdEnd lookahead
+            base(fast = listGet d 1 ?: 1.0, slow = listGet d 2 ?: 1.0, avg = listGet d 3 ?: 1.0, firBufs = [slice (d, 4, firEnd)], delayBufs = [slice (d, firEnd, delEnd)], holdBuf = slice (d, delEnd, holdEnd), avgBuf = slice (d, holdEnd, avgEnd))
+
+    packLimiter st =
+        fir = listGet st.firBufs 0 ?: []
+        del = listGet st.delayBufs 0 ?: []
+        listConcat [1.0, st.fast, st.slow, st.avg] (listConcat fir (listConcat del (listConcat st.holdBuf st.avgBuf)))
+
+    // @bound lookahead in 1..1024
+    runLimiter (rate, held, xs, lookahead, ceiling, release) = match length xs == 0
+        true => Success(value = { held = held, samples = [] })
+        false =>
+            Outcomes::carried (Limiters::streamOpenSamples (1, rate, ceiling, lookahead, release), \base =>
+                Outcomes::carried (Limiters::streamBlock ([xs], unpackLimiter (held.delay, lookahead, base)), \ran =>
+                    Success(value = { held = held(delay = packLimiter ran.next), samples = listGet ran.channels 0 ?: [] })))
+
+    (** Render one mono block through `Limiters::streamBlock` carrying 16× FIR and lookahead state across blocks [DAW-DYNAMICS].
+    # Examples
+    ```osprey
+    n = Components::limiter (1, 0.891, 8)
+    g = Graph(nodes = [n], cables = [], modulations = [])
+    print (try "${Outcomes::carried (EffectKernels::limiterBlock (48000.0, Parameters::initial g, RenderInputs::initialState n, [0.5, -0.5], 8), \r => Success(value = length r.samples))}" ?: "arithmetic fault")
+    ```
+    ```output
+    Success(2)
+    ```
+    *)
+    // @bound lookahead in 1..1024
+    export limiterBlock (rate, snapshot, held, xs, lookahead) =
+        Outcomes::carried (RenderInputs::settings (snapshot, held.identity, ["ceiling", "release"]), \values =>
+            match values
+                [ceiling, release] => Ranges::guardLayout (length held.delay == limiterStorage lookahead, "Limiter storage does not match its lookahead.", \() => runLimiter (rate, held, xs, lookahead, ceiling, release))
+                _ => missingParam ())
+
     bandState (d, k) = [[{ first = listGet d (satMul k 2) ?: 0.0, second = listGet d (satAdd (satMul k 2) 1) ?: 0.0 }]]
 
     bandPair (bands, k) =
@@ -67,7 +161,7 @@ module EffectKernels
         Outcomes::carried (RenderInputs::settings (snapshot, held.identity, ["vowelPos", "shiftOctaves", "resonance", "mix"]), \values =>
             match values
                 [vowelPos, shiftOctaves, resonance, mix] => Ranges::guardLayout (length held.delay == formantStorage, "Formant filter requires six biquad state values.", \() => runFormant (rate, held, xs, vowelPos, shiftOctaves, resonance, mix))
-                _ => Error(message = MissingResource(detail = "Required render parameter is missing.")))
+                _ => missingParam ())
 
     curve selector = Outcomes::chosen (selector, [TanhCurve, HardCurve, CubicCurve, FoldCurve], "Curve must be 0 tanh, 1 hard, 2 cubic or 3 fold.")
 

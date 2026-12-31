@@ -223,6 +223,8 @@ A song is one JSON file, and nothing about a song lives anywhere else. Its root 
 
 A comparison track stores a local WAV path in `audioFile` and a nonnegative starting frame in `audioOffset`. It has no MIDI notes or sends. The reader accepts stereo PCM16 at the project rate with a 44-byte WAV header. A missing file or rejected format stops playback with a reason [DAW-TRANSPORT-REFUSAL].
 
+The recording plays through the track's own patch, so its Gain, filters, switches and envelopes are heard. It enters every module that has an audio input and no cable in any of them, at the first audio input. Audio Output takes it directly only when it is the whole patch, so a pulled cable is silence. A patch with a mono output plays once for the left side and once for the right; a stereo output plays both. The recording has no gate or fade, and notes on its track are not played. A turned knob takes effect at the next block. A rewired patch starts afresh at the song's place [DAW-TRANSPORT-LIVE]. `ReferenceVoice` in [send_renders.ospml](../../../src/studio/src/send_renders.ospml) does this, and the [reference patch journey](../../../src/studio/test/reference_patch.ospml) checks it sample by sample.
+
 Seeking adds the frames elapsed through the tempo map to the stored offset [DAW-TEMPO-CHANGES]. The track keeps its own fader and routing. Compare a reconstruction with this track muted or absent. A mix that includes the reference measures both signals together.
 
 The [tempo journey](../../../src/studio/test/tempo_changes.ospml) checks two successive seeks and a nonzero trim. The [Studio plan](../../plans/studio/studio.md#reference-mix-checks-daw-reference) records a comparison with the source audio.

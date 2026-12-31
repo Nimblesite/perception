@@ -45,6 +45,17 @@ All canonical public data models are declared in typeDiagram and generated into 
 
 In Perception Studio’s Add component picker, choose **Channel split** for a separate mono port per lane, **Channel join** to assemble them, or **Channel route** to reorder lanes. The default route swaps left and right. `Components.routeChannels(id, width, map)` takes one input index per output lane, with −1 for silence. **Mixer** combines two inputs of equal width, with independent linear gains from 0 to 1. **Panner** spreads one mono input across the prepared output order at equal power. Position −1 selects the first lane, +1 the last, and intermediate positions blend adjacent lanes. `Components.mix` and `Components.panner` accept widths from 1 to 64.
 
+### Module switches [SYNTH-GRAPH-SWITCH]
+
+Any module can carry an `enabled` parameter, 1 or 0. `ModuleSwitches` decides what a module gives while it is off:
+
+- A processor hands its input through. A panner hands it to every channel at full level.
+- A module that only makes or carries sound is silent: oscillators, grain clouds, envelopes, Audio Output, Stereo, Split, Join, Route and Downmix. A notes module plays no notes.
+- A delay that closes a feedback loop is silent, because its input depends on its own output.
+- A hosted plug-in is not asked for sound. Its input passes when it has as many channels as the output; otherwise it is silent.
+
+The switch takes effect at a block boundary without a fade, so it can click. The [switch journey](../../../src/synth/tests/switch_journey.ospml) turns each kind off and on while it plays.
+
 ### Reference graph replacement [SYNTH-GRAPH-REPLACE]
 
 `Repatch::apply` validates and prepares a complete replacement outside the callback and returns its audio state and applied observation together. Its caller publishes that result at a block boundary. Compatible surviving identities retain oscillator phase, filter integrators, delay memory and valid parameter values; changed processor kinds or port layouts start with fresh state. Removed nodes lose their state and parameters. The sample position is preserved and the observation revision advances, invalidating stale UI commands. Missing surviving DSP state, incomplete audio routes, invalid retained values and stale snapshot positions are explicit errors; the caller retains its previous graph on rejection. This scalar reference path allocates during preparation and is not a real-time callback implementation. Topology edits may change output amplitude abruptly; a crossfade policy remains required before claiming click-free live editing.

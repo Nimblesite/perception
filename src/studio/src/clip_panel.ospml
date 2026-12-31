@@ -1,0 +1,261 @@
+// [DAW-CLIPS-BAR] [DAW-MIDI-ENVELOPES-EDITOR] What the piano roll is editing, what else an edit changes, and every envelope
+// the clip has.
+namespace synth
+
+import ui::Runtime
+import ui::Scenes
+
+(** The Timeline's clip buttons, the bar that names the clip on the piano roll, and the list of its envelopes. *)
+module ClipPanel
+    rowHeight = 21.0
+
+    listRight = 134.0
+
+    // ---- the buttons ----
+
+    // Each clip button: what a screen reader calls it, its words, what it does, and its left edge and width.
+    tools = [{ name = "Copy clip", words = "Copy", edit = CopyClip, left = 300.0, width = 58.0 }, { name = "Paste clip", words = "Paste", edit = PasteClip, left = 364.0, width = 60.0 }, { name = "Paste clip shared", words = "Paste Shared", edit = PasteShared, left = 430.0, width = 102.0 }, { name = "Duplicate clip", words = "Duplicate", edit = DuplicateClip, left = 538.0, width = 82.0 }, { name = "Duplicate clip shared", words = "Duplicate Shared", edit = ShareClip, left = 626.0, width = 126.0 }]
+
+    toolTop = 155.0
+
+    toolHeight = 26.0
+
+    // A narrow window drops the buttons that would run into the bar count; the Edit menu still has them.
+    fitting m = filterList (tools, \t => t.left + t.width < m.barsRight - 90.0)
+
+    barTop m = m.lanesBottom + 31.0
+
+    nameLeft (m, uses) = m.rollLeft + ui::Pick::either (uses > 1, 26.0, 0.0)
+
+    barsOf (editor, c) =
+        first = satAdd (DawSession::bar (editor.song, c.place.placedAt)) 1
+        last = satAdd (DawSession::bar (editor.song, c.place.placedAt + c.clip.clipBeats - 0.001)) 1
+        ui::Pick::either (first == last, "Bar ${first}", "Bars ${first}–${last}")
+
+    (** What an edit to a clip played in `uses` places changes. *)
+    export scope uses = match uses
+        1 => "Only this clip changes"
+        2 => "Shared · edits both instances"
+        _ => "Shared · edits all ${uses} instances"
+
+    titled (clip: daw::MidiClip) = TimelineView::abbreviate (clip.clipName, 28)
+
+    factsLeft (m, c) = nameLeft (m, c.uses) + Typeset::wide (titled c.clip, 18.0) + 20.0
+
+    facts (editor, c) = "${barsOf (editor, c)}   ·   ${scope c.uses}"
+
+    uniqueLeft (editor, m, c) = factsLeft (m, c) + Typeset::wide (facts (editor, c), 13.0) + 20.0
+
+    inside (x, y, left, top, width, height) = x >= left && x < left + width && y >= top && y < top + height
+
+    // ---- the envelope list ----
+
+    // Each control the clip shown moves, by its number on this track.
+    controls (reach: ClipReach, voice: daw::Track) = foldList (filterList (voice.envelopes, \c => belongs (reach, SectionLane::opens c)), [], \(all, c: daw::SectionEnvelope) => ui::Pick::either (listContains all c.slot, all, listAppend all c.slot))
+
+    room m = max 2 (floatToInt (floor (floatDiv (m.footerY - 4.0 - m.velGridTop, rowHeight))) ?: 2)
+
+    // The clip's envelopes, then the lanes every track has, in as many rows as fit above the "+ Envelope" row.
+    slots (editor, m, voice) =
+        reach = reachOf editor
+        own = controls (reach, voice)
+        every = listConcat own (filterList ([-1, SectionLane::velocity], \slot => !(listContains own slot)))
+        { reach = reach, own = own, rows = ui::Lists::slice (every, 0, min (length every) (satSub (room m) 1)), hidden = max 0 (satSub (length every) (satSub (room m) 1)) }
+
+    rowTop (m, at) = m.velGridTop + rowHeight * toFloat at
+
+    // The track's envelopes on `slot` that belong to the clip shown.
+    owned (reach: ClipReach, slot: int, c: daw::SectionEnvelope) = c.slot == slot && belongs (reach, SectionLane::opens c)
+
+    // The beats of the clip shown, found once for all the envelopes asked about.
+    reachOf editor = match ClipLane::shown editor
+        Error _ => ClipReach(reachLow = 0.0, reachHigh = -1.0)
+        Success s => ClipReach(reachLow = s.place.placedAt, reachHigh = s.place.placedAt + s.clip.clipBeats)
+
+    belongs (reach: ClipReach, beat: float) = beat >= reach.reachLow && beat < reach.reachHigh
+
+    dark (reach: ClipReach, voice: daw::Track, slot: int) = !(ui::Lists::any (voice.envelopes, \c => owned (reach, slot, c) && !c.off))
+
+    lost (voice, slot) = slot >= 0 && !(ui::Lists::any (SectionLane::targets voice, \t => t.slot == slot))
+
+    // "Missing" and "Off" say why an envelope is silent; while the song plays, the value it is playing.
+    word (editor, reach: ClipReach, voice: daw::Track, slot: int, own) = match !own
+        true => ""
+        false => match lost (voice, slot)
+            true => "Missing"
+            false => ui::Pick::either (dark (reach, voice, slot), "Off", sounding (editor, voice, slot))
+
+    sounding (editor, voice: daw::Track, slot) = match editor.playBeat < 0.0
+        true => ""
+        false => match daw::Sections::standing (voice.envelopes, slot, editor.playBeat)
+            Error _ => ""
+            Success amount => SectionShapes::reading (SectionShapes::scale (voice, slot), slot, amount)
+
+    // A missing control goes by its own name; the word beside it says it is missing.
+    titleOf (voice, slot) = match lost (voice, slot) && SectionLane::nameAt (voice, slot) != ""
+        true => SectionLane::nameAt (voice, slot)
+        false => SectionLane::labelOf (voice, slot)
+
+    rowsOf (editor, m, voice) =
+        list = slots (editor, m, voice)
+        Sequences::mapIndexed (list.rows, \(at, slot) =>
+            own = listContains list.own slot
+            { slot = slot, own = own, top = rowTop (m, at), words = titleOf (voice, slot), word = word (editor, list.reach, voice, slot, own) })
+
+    addTop (editor, m, voice) = rowTop (m, length (slots (editor, m, voice)).rows)
+
+    switched (editor, voice: daw::Track, slot) =
+        reach = reachOf editor
+        off = !(dark (reach, voice, slot))
+        SectionLane::saved (editor, voice, mapList (voice.envelopes, \c => ui::Pick::either (owned (reach, slot, c), c(off = off), c)))
+
+    // ---- the pointer ----
+
+    open editor = editor.outputEdit == OutputClosed && editor.armedNote == -1 && editor.sectionHold == SectionFree && editor.clipDrag == ClipIdle && !DawSession::holding editor
+
+    toolAt (editor, x, y) = ui::Lists::find (fitting (SongLayout::timeline editor), \t => inside (x, y, t.left, toolTop, t.width, toolHeight))
+
+    onUnique (editor, x, y) = match ClipLane::shown editor
+        Error _ => false
+        Success c =>
+            m = SongLayout::timeline editor
+            c.uses > 1 && inside (x, y, uniqueLeft (editor, m, c), barTop m, 100.0, toolHeight)
+
+    onList (editor, x, y) =
+        m = SongLayout::timeline editor
+        x < listRight && y >= m.velGridTop && y < listEnd (editor, m)
+
+    listEnd (editor, m) = match listGet editor.song.tracks editor.track
+        Success voice => addTop (editor, m, voice) + rowHeight
+        Error _ => 0.0
+
+    onTool (editor, x, y) = match toolAt (editor, x, y)
+        Success _ => true
+        Error _ => false
+
+    (** Whether a press here is on a clip button or the envelope list. *)
+    export handles (editor, x, y, down) = down && open editor && (MatchLane::handles (editor, x, y) || onTool (editor, x, y) || onUnique (editor, x, y) || onList (editor, x, y))
+
+    (** Press a clip button, Make Unique, or a row of the envelope list. *)
+    export pointer (editor, x, y) = match MatchLane::handles (editor, x, y)
+        true => MatchLane::pointer (editor, x, y)
+        false => buttons (editor, x, y)
+
+    buttons (editor, x, y) = match toolAt (editor, x, y)
+        Success t => match ClipLane::ready (editor, t.edit)
+            true => ClipLane::edited (editor, t.edit)
+            false => Runtime::step (editor(message = "${t.words}: select a clip, or copy one, first."))
+        Error _ => match onUnique (editor, x, y)
+            false => listed (editor, x, y)
+            true => match ClipLane::shown editor
+                Error why => Runtime::step (editor(message = why))
+                Success c => ClipLane::edited (editor(clipFrom = c.place.placedAt), UniqueClip)
+
+    listed (editor, x, y) = match listGet editor.song.tracks editor.track
+        Error _ => Runtime::step editor
+        Success voice => match ui::Lists::find (rowsOf (editor, SongLayout::timeline editor, voice), \r => y >= r.top && y < r.top + rowHeight)
+            Error _ => Runtime::step (editor(sectionHold = SectionChoosing))
+            // A match, because an edit saves: only the one pressed may run.
+            Success r => match r.own && x < 28.0
+                true => switched (editor, voice, r.slot)
+                false => SectionLane::aimed (editor, r.slot, r.words)
+
+    // ---- drawing ----
+
+    (** Two joined links: the mark of a shared clip. *)
+    export link (left, top, colour, depth) =
+        ring = \at => EditorView::rounded (at, top, 9.0, 6.0, 3.0, ui::Line(width = 1.4, dashes = [], bevel = false), SectionShapes::paint (colour, 1.0), depth)
+        [ring left, ring (left + 6.0)]
+
+    plate (words, left, top, width, on) =
+        colour = ui::Pick::either (on, TimelineView::ink (), Scenes::rgb (104, 96, 136))
+        [EditorView::rounded (left, top, width, toolHeight, 5.0, ui::Fill, SectionShapes::paint (Scenes::rgb (46, 39, 72), 1.0), 5), TimelineView::label (words, left + width / 2.0, top + 6.0, 12.0, colour, 1, 6)]
+
+    (** The clip buttons beside the song's track count. *)
+    export toolbar (editor, m) = ui::Lists::flatten (mapList (fitting m, \t => plate (t.words, t.left, toolTop, t.width, ClipLane::ready (editor, t.edit))))
+
+    (** The bar over the piano roll: which clip this is, and what else an edit to it changes. *)
+    export bar (editor, m, voice: daw::Track) = listConcat [TimelineView::label ("Clip editor", 24.0, barTop m + 3.0, 18.0, TimelineView::ink (), 0, 3), TimelineView::label (voice.name, m.rollRight, barTop m + 6.0, 13.0, TimelineView::dim (), 2, 3)] (clipFacts (editor, m))
+
+    clipFacts (editor, m) = match ClipLane::shown editor
+        Error _ => [TimelineView::label ("No clip here", m.rollLeft, barTop m + 6.0, 13.0, TimelineView::dim (), 0, 3)]
+        Success c => named (editor, m, c)
+
+    named (editor, m, c) =
+        accent = TimelineView::accent ()
+        words = [TimelineView::label (titled c.clip, nameLeft (m, c.uses), barTop m + 3.0, 18.0, accent, 0, 3), TimelineView::label (facts (editor, c), factsLeft (m, c), barTop m + 6.0, 13.0, TimelineView::ink (), 0, 3)]
+        match c.uses > 1
+            false => words
+            true => ui::Lists::flatten [words, link (m.rollLeft, barTop m + 10.0, accent, 4), plate ("Make Unique", uniqueLeft (editor, m, c), barTop m, 100.0, true)]
+
+    // A filled disc is an envelope that plays, a ring one that does not.
+    mark r =
+        colour = SectionShapes::colour r.slot
+        disc = Scenes::disc (17.0, r.top + 10.0, 4.5, colour, 7)
+        ui::Pick::either (r.word == "Off" || r.word == "Missing", [disc, Scenes::disc (17.0, r.top + 10.0, 3.0, TimelineView::panelInk (), 8)], [disc])
+
+    row (editor, r) =
+        silent = r.word == "Off" || r.word == "Missing"
+        colour = ui::Pick::either (r.own && !silent, SectionShapes::colour r.slot, TimelineView::dim ())
+        words = [TimelineView::label (TimelineView::abbreviate (r.words, 11), 30.0, r.top + 3.0, 12.0, ui::Pick::either (r.slot == editor.sectionSlot, TimelineView::ink (), colour), 0, 7), TimelineView::label (r.word, listRight - 5.0, r.top + 4.0, 11.0, colour, 2, 7)]
+        lit = ui::Pick::either (r.slot == editor.sectionSlot, [TimelineView::box (4.0, r.top, listRight - 4.0, rowHeight - 1.0, Scenes::rgb (70, 48, 74), 5), TimelineView::box (4.0, r.top, 2.0, rowHeight - 1.0, SectionShapes::colour r.slot, 6)], [])
+        ui::Lists::flatten [lit, words, ui::Pick::either (r.own, mark r, [])]
+
+    // The lane outside the clip shown is darker, so its ends are plain to see.
+    outside (editor, m) = match ClipLane::shown editor
+        Error _ => []
+        Success c =>
+            from = TimelineView::beatX (editor, m, c.place.placedAt)
+            until = TimelineView::beatX (editor, m, c.place.placedAt + c.clip.clipBeats)
+            ui::Lists::flatten [shade (m, m.rollLeft, from), shade (m, until, m.rollLeft + m.rollSpan)]
+
+    shade (m, left, right) = ui::Pick::either (right - left < 1.0, [], [Scenes::path ([ui::Polygon(corners = [left, m.velGridTop, right, m.velGridTop, right, m.velBase, left, m.velBase], closed = true)], ui::Fill, ui::Solid(tint = Scenes::hex (526868, 0.6)), 6)])
+
+    (** Every envelope in the clip by colour, name and value, the lanes every track has, and a way to add another. *)
+    export envelopes (editor, m, voice) =
+        list = slots (editor, m, voice)
+        add = ui::Pick::either (list.hidden > 0, "+ Envelope · ${list.hidden} more", "+ Envelope")
+        ui::Lists::flatten [outside (editor, m), MatchLane::shapes (editor, m), ui::Lists::flatten (mapList (rowsOf (editor, m, voice), \r => row (editor, r))), [TimelineView::label (add, 13.0, addTop (editor, m, voice) + 3.0, 12.0, TimelineView::accent (), 0, 7)]]
+
+    // ---- the inspector ----
+
+    // The selected point's place and value.
+    point (editor, m, voice, scale) = match SectionLane::selected (editor, voice)
+        Error _ => []
+        Success p => listConcat (TimelineView::fact (m, "Position", SectionShapes::stands (editor, p), m.noteStartY)) (TimelineView::fact (m, "Point", SectionShapes::reading (scale, editor.sectionSlot, p.amount), m.noteStartY + m.noteStep))
+
+    // What the control is playing now, as a number and a level.
+    live (editor, m, voice: daw::Track, scale) = match daw::Sections::standing (voice.envelopes, editor.sectionSlot, editor.playBeat)
+        Error _ => []
+        Success amount => listConcat (TimelineView::fact (m, "Now", SectionShapes::reading (scale, editor.sectionSlot, amount), m.noteStartY + 2.0 * m.noteStep)) [TimelineView::box (m.inspX, m.noteBarY, 262.0, 5.0, TimelineView::dim (), 9), TimelineView::box (m.inspX, m.noteBarY, amount * 262.0, 5.0, SectionShapes::colour editor.sectionSlot, 10)]
+
+    (** The open envelope in the inspector: its selected point, and its live value while the song plays. *)
+    export control (editor, m, voice) = match editor.sectionSlot == SectionLane::velocity
+        true => []
+        false =>
+            scale = SectionShapes::scale (voice, editor.sectionSlot)
+            found = listConcat (point (editor, m, voice, scale)) (live (editor, m, voice, scale))
+            ui::Pick::either (length found == 0, [], ui::Lists::flatten [TimelineView::section (m, "ENVELOPE", m.noteTop), [TimelineView::label (titleOf (voice, editor.sectionSlot), m.inspX, m.notePitchY, 22.0, SectionShapes::colour editor.sectionSlot, 0, 9)], found])
+
+    (** Whether the envelope has the inspector's place for the selected note. *)
+    export covers (editor, m) = match listGet editor.song.tracks editor.track
+        Error _ => false
+        Success voice => length (control (editor, m, voice)) > 0
+
+    // ---- names for a screen reader ----
+
+    rowAreas (editor, r) =
+        lane = TimelineView::area ("Envelope lane · ${r.words}${ui::Pick::either (r.word == "", "", " · ${r.word}")}", 28.0, r.top, listRight - 28.0, rowHeight, r.slot == editor.sectionSlot)
+        ui::Pick::either (r.own, [lane, TimelineView::area ("Envelope plays · ${r.words}", 4.0, r.top, 24.0, rowHeight, r.word != "Off")], [lane])
+
+    uniqueArea (editor, m) = match ClipLane::shown editor
+        Error _ => []
+        Success c => ui::Pick::either (c.uses > 1, [TimelineView::area ("Make clip unique · ${scope c.uses}", uniqueLeft (editor, m, c), barTop m, 100.0, toolHeight, false)], [])
+
+    (** Each clip button and each row of the envelope list. *)
+    export areas editor =
+        m = SongLayout::timeline editor
+        rows = match listGet editor.song.tracks editor.track
+            Error _ => []
+            Success voice => listAppend (ui::Lists::flatten (mapList (rowsOf (editor, m, voice), \r => rowAreas (editor, r)))) (TimelineView::area ("Add an envelope", 4.0, addTop (editor, m, voice), listRight - 4.0, rowHeight, false))
+        ui::Lists::flatten [mapList (fitting m, \t => TimelineView::area (t.name, t.left, toolTop, t.width, toolHeight, false)), uniqueArea (editor, m), MatchLane::areas (editor, m), rows]

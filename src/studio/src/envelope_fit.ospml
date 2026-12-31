@@ -1,0 +1,182 @@
+// [DAW-MIDI-ENVELOPES-FIT] Shared curve fitter for knob recording, freehand drawing and reference matching:
+// compresses any sampled (beat, amount) trace into the fewest SectionPoints (Hold, Line, Bend, Ease, Wobble)
+// whose evaluated curve stays within a stated error tolerance.
+namespace daw
+
+import synth::FitMath
+import synth::Outcomes
+import synth::Sequences
+
+(** One shared curve fitter for recording, freehand drawing and reference matching [DAW-MIDI-ENVELOPES-FIT]. *)
+module EnvelopeFit
+    // Musical wobble rates (cycles per beat), matching SectionShapes::rates.
+    rates = [0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0]
+
+    waves = [WobbleSine, WobbleTriangle, WobbleFall, WobbleRise]
+
+    phases = [0.0, 0.25, 0.5, 0.75]
+
+    blank = SectionPoint(beat = 0.0, amount = 0.0, shape = ShapeLine)
+
+    (** Construct one `(beat, amount)` sample for `EnvelopeFit::fit`. *)
+    export sample (beat, amount) = SectionPoint(beat = beat, amount = amount, shape = ShapeLine)
+
+    finite x = x - x == 0.0
+
+    validSample (s: SectionPoint, prior) = finite s.beat && finite s.amount && s.beat > prior && s.amount >= 0.0 && s.amount <= 1.0
+
+    ordered (samples: List<SectionPoint>, prior) = match samples
+        [] => true
+        [s, ...rest] => validSample (s, prior) && ordered (rest, s.beat)
+
+    pointAt (pts: List<SectionPoint>, i) = listGet pts i ?: blank
+
+    // ---- error evaluation ----
+
+    evalAt (a: SectionPoint, b: SectionPoint, s: SectionPoint, reached) = match s.beat >= b.beat
+        true => b.amount
+        false => Segments::amount (a, b, s.beat - a.beat, reached)
+
+    segmentError (samples: List<SectionPoint>, a: SectionPoint, b: SectionPoint, reached) =
+        n = length samples
+        foldList (toList (range (0, n)), { err = 0.0, worst = intDiv n 2 }, \(acc, i) =>
+            s = pointAt (samples, i)
+            d = abs (evalAt (a, b, s, reached) - s.amount)
+            ui::Pick::either (d > acc.err, { err = d, worst = i }, acc))
+
+    score (samples, a: SectionPoint, b: SectionPoint, reached) =
+        res = segmentError (samples, a, b, reached)
+        { a = a, b = b, err = res.err, worst = res.worst }
+
+    pickBetter (best, cand) = ui::Pick::either (cand.err + 0.000001 < best.err, cand, best)
+
+    // ---- plain segment candidates (Hold, Line, Ease, Bend) ----
+
+    fittedBend (samples: List<SectionPoint>, a: SectionPoint, b: SectionPoint) =
+        spanY = b.amount - a.amount
+        spanX = b.beat - a.beat
+        mid = pointAt (samples, intDiv (length samples) 2)
+        u = floatDiv (mid.beat - a.beat, spanX)
+        match abs spanY > 0.02 && u > 0.05 && u < 0.95
+            false => 0.0
+            true =>
+                share = floatDiv (mid.amount - a.amount, spanY)
+                den = u - share * (2.0 * u - 1.0)
+                match abs den > 0.0001
+                    false => 0.0
+                    true => FitMath::clip (floatDiv (share - u, den), -0.98, 0.98)
+
+    plainCandidate (samples: List<SectionPoint>, a: SectionPoint, b: SectionPoint, reached) =
+        hold = score (samples, a(shape = ShapeHold), b, reached)
+        line = score (samples, a(shape = ShapeLine), b, reached)
+        ease = score (samples, a(shape = ShapeEase(easeFrom = 0.0, easeUntil = 1.0)), b, reached)
+        k = fittedBend (samples, a, b)
+        bend = score (samples, a(shape = ShapeBend(bend = k)), b, reached)
+        foldList ([line, ease, bend], hold, pickBetter)
+
+    // ---- wobble segment candidate search ----
+
+    maxIn (samples: List<SectionPoint>, lo, hi) = foldList (toList (range (lo, hi)), 0.0, \(m, i) => max m (pointAt (samples, i)).amount)
+
+    wobbleEnvelope (samples: List<SectionPoint>, a: SectionPoint, b: SectionPoint) =
+        n = length samples
+        third = max 1 (intDiv n 3)
+        topA = maxIn (samples, 0, third)
+        topB = maxIn (samples, satSub n third, n)
+        span = b.beat - a.beat
+        depth = foldList (samples, 0.0, \(m, s: SectionPoint) =>
+            top = topA + (topB - topA) * floatDiv (s.beat - a.beat, span)
+            max m (top - s.amount))
+        { topA = FitMath::clip (topA, 0.0, 1.0), topB = FitMath::clip (topB, 0.0, 1.0), depth = FitMath::clip (depth, 0.05, 1.0) }
+
+    crossedStep (samples: List<SectionPoint>, aBeat: float, span: float, topA: float, topB: float, halfDepth: float, i) =
+        p = pointAt (samples, satSub i 1)
+        q = pointAt (samples, i)
+        midP = topA + (topB - topA) * floatDiv (p.beat - aBeat, span) - halfDepth
+        midQ = topA + (topB - topA) * floatDiv (q.beat - aBeat, span) - halfDepth
+        (p.amount - midP) * (q.amount - midQ) <= 0.0 && (p.amount != midP || q.amount != midQ)
+
+    crossings (samples: List<SectionPoint>, lo, hi, aBeat, span, topA, topB, halfDepth) =
+        foldList (toList (range (satAdd lo 1, hi)), 0, \(count, i) => satAdd count (ui::Pick::either (crossedStep (samples, aBeat, span, topA, topB, halfDepth, i), 1, 0)))
+
+    nearestRateIdx r = foldList (Sequences::indices (length rates), 0, \(best, i) =>
+        dI = abs ((listGet rates i ?: 1.0) - r)
+        dB = abs ((listGet rates best ?: 1.0) - r)
+        ui::Pick::either (dI < dB, i, best))
+
+    rateWindow idx =
+        last = satSub (length rates) 1
+        lo = max 0 (satSub idx 1)
+        hi = min last (satAdd idx 1)
+        mapList (toList (range (lo, satAdd hi 1)), \i => listGet rates i ?: 1.0)
+
+    wobbleCandidates (samples: List<SectionPoint>, a: SectionPoint, b: SectionPoint, reached) =
+        env = wobbleEnvelope (samples, a, b)
+        n = length samples
+        mid = intDiv n 2
+        span = b.beat - a.beat
+        c1 = crossings (samples, 0, mid, a.beat, span, env.topA, env.topB, env.depth * 0.5)
+        c2 = crossings (samples, mid, n, a.beat, span, env.topA, env.topB, env.depth * 0.5)
+        r1List = rateWindow (nearestRateIdx (floatDiv (toFloat c1, span)))
+        r2List = rateWindow (nearestRateIdx (floatDiv (toFloat c2, span)))
+        wa = a(amount = env.topA)
+        wb = b(amount = env.topB, shape = ShapeLine)
+        foldList (r1List, score (samples, a(shape = ShapeLine), b, reached), \(acc1, r1) =>
+            foldList (r2List, acc1, \(acc2, r2) => bestWavePhase (samples, wa, wb, env.depth, r1, r2, reached, acc2)))
+
+    // Only emit a wobble when the segment actually completes at least 1.5 cycles.
+    bestWavePhase (samples, wa: SectionPoint, wb: SectionPoint, depth, r1, r2, reached, init) =
+        span = wb.beat - wa.beat
+        match Segments::turned (span, span, r1, r2) >= 1.5
+            false => init
+            true => foldList (waves, init, \(acc1, wave) =>
+                carried = score (samples, wa(shape = ShapeWobble(wave = wave, depth = depth, fromRate = r1, toRate = r2, phase = 0.0, carries = true)), wb, reached)
+                withCarry = ui::Pick::either (reached > 0.0, pickBetter (acc1, carried), acc1)
+                foldList (phases, withCarry, \(acc2, ph) =>
+                    cand = score (samples, wa(shape = ShapeWobble(wave = wave, depth = depth, fromRate = r1, toRate = r2, phase = ph, carries = false)), wb, reached)
+                    pickBetter (acc2, cand)))
+
+    // ---- recursive split (Douglas-Peucker with shape fitting) ----
+
+    reachedAfter (pts: List<SectionPoint>, init) = foldList (toList (range (1, length pts)), init, \(r, i) => Segments::leaving (pointAt (pts, satSub i 1), pointAt (pts, i), r))
+
+    bestSegment (samples: List<SectionPoint>, tolerance, reached) =
+        a = pointAt (samples, 0)
+        b = pointAt (samples, satSub (length samples) 1)
+        plain = plainCandidate (samples, a, b, reached)
+        match plain.err <= tolerance || length samples < 6
+            true => plain
+            false =>
+                wob = wobbleCandidates (samples, a, b, reached)
+                ui::Pick::either (wob.err <= tolerance || wob.err < plain.err * 0.7, pickBetter (plain, wob), plain)
+
+    fitSpan (samples: List<SectionPoint>, tolerance, reached, depth) =
+        best = bestSegment (samples, tolerance, reached)
+        n = length samples
+        match best.err <= tolerance || n <= 2 || depth >= 6
+            true => [best.a, best.b]
+            false =>
+                cut = max 1 (min (satSub n 2) best.worst)
+                left = fitSpan (ui::Lists::slice (samples, 0, satAdd cut 1), tolerance, reached, satAdd depth 1)
+                midReached = reachedAfter (left, reached)
+                right = fitSpan (ui::Lists::slice (samples, cut, n), tolerance, midReached, satAdd depth 1)
+                listConcat (ui::Lists::slice (left, 0, satSub (length left) 1)) right
+
+    isWobble (p: SectionPoint) = match p.shape
+        ShapeWobble _ _ _ _ _ _ => true
+        _ => false
+
+    (** Measure the exact max absolute error of fitted `points` against `samples` via `Sections::value`. *)
+    export maxError (points: List<SectionPoint>, samples: List<SectionPoint>) =
+        env = SectionEnvelope(slot = -1, control = "", off = false, points = points)
+        foldList (samples, 0.0, \(best, s: SectionPoint) => max best (abs (Sections::value (env, s.beat) - s.amount)))
+
+    (** Fit `samples` (at least 2 strictly increasing beats in `[0, 1]`) to the fewest `SectionPoint`s whose
+        curve stays within `tolerance`, preferring Hold/Line/Ease/Bend/Wobble [DAW-MIDI-ENVELOPES-FIT]. *)
+    export fit (samples: List<SectionPoint>, tolerance) = match finite tolerance && tolerance > 0.0 && tolerance <= 1.0 && length samples >= 2 && ordered (samples, -1.0)
+        false => Error(message = "Envelope fitting requires at least two increasing beats in [0, 1] and a positive tolerance up to 1.")
+        true =>
+            pts = fitSpan (samples, tolerance, 0.0, 0)
+            env = SectionEnvelope(slot = -1, control = "", off = false, points = pts)
+            Outcomes::carried (Sections::checked [env], \_ =>
+                Success(value = { points = pts, maxError = maxError (pts, samples), wobbles = length (filterList (pts, isWobble)) }))
