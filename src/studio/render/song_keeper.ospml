@@ -121,11 +121,19 @@ module SongKeeper
             _cleaned = removeTree beside
             outcome)
 
+    // A text that is not a song stays as it is, for the merge to refuse.
+    uniform text = match SongCopies::uniform text
+        "" => text
+        same => same
+
     project record = match jsonDecode record
         Error _ => Error(message = "Studio sent an edit that is not valid JSON.")
         Success doc => match jsonEncode (Doc::field (doc, "song"))
             Error why => Error(message = why)
-            Success text => Success(value = Logged(number = 0, how = Doc::text (doc, "how"), prompt = Doc::text (doc, "prompt"), text = text))
+            Success text => Success(value = Logged(number = 0, how = Doc::text (doc, "how"), prompt = Doc::text (doc, "prompt"), text = uniform text))
+
+    // How often a file that changes while it is being read is read again.
+    again = 3
 
     // One edit after another onto the file as it is: `seen` is what Studio had before the edit, `held` what the file has.
     stacked (sofar, edit: Logged) = match edit.how == "open"
@@ -156,12 +164,24 @@ module SongKeeper
         true => stack.edits
         false => listPrepend stack.edits (Logged(number = 0, how = "open", prompt = "", text = foreign))
 
-    // [DAW-STORE-MERGE] The edits put onto the file as it is now, which is read before it is written.
-    kept (song, edits) =
+    // [DAW-STORE-MERGE-BASE] The file with only what its writer changed: what a stale copy still says of an older song
+    // does not undo what Studio has saved since.
+    healed (song, held) = match SongCopies::foreign (song, held)
+        false => { text = held, clashes = [] }
+        true =>
+            last = SongCopies::last song
+            SongMerge::texts (SongBases::under (song, held, last), held, last)
+
+    // [DAW-STORE-MERGE] The edits put onto the file as it is now. A file written again meanwhile is read again.
+    kept (song, edits, tries) =
         held = SongCopies::onDisk song
-        foreign = ui::Pick::either (SongCopies::foreign (song, held), held, "")
-        stack = foldList (edits, { seen = SongCopies::seen song, held = held, edits = [], clashes = [], changed = false }, stacked)
-        synth::Outcomes::carried (spared (song, held), \_ => synth::Outcomes::carried (saved (song, stack), \_ => Success(value = { foreign = foreign, stack = stack })))
+        file = healed (song, held)
+        stack = foldList (edits, { seen = SongCopies::seen song, held = file.text, edits = [], clashes = file.clashes, changed = file.text != held }, stacked)
+        match tries > 0 && SongCopies::onDisk song != held
+            true => kept (song, edits, satSub tries 1)
+            false =>
+                foreign = ui::Pick::either (SongCopies::foreign (song, held), held, "")
+                synth::Outcomes::carried (spared (song, held), \_ => synth::Outcomes::carried (saved (song, stack), \_ => Success(value = { foreign = foreign, stack = stack })))
 
     said (song, done) = match done.foreign != "" && done.stack.changed
         true => SongMerge::told done.stack.clashes
@@ -193,7 +213,39 @@ module SongKeeper
     export taken (song, engine, records, quiet, longest) = match records
         [] => Error(message = "Studio sent no edits.")
         _ => synth::Outcomes::carried (synth::Outcomes::every (records, project), \edits =>
-            synth::Outcomes::carried (kept (song, edits), \done => handed (song, engine, done, quiet, longest)))
+            synth::Outcomes::carried (kept (song, edits, again), \done => handed (song, engine, done, quiet, longest)))
+
+    // Milliseconds between two looks at the file.
+    glance = 700
+
+    // A stale copy is put right in the file before Studio reads it, and stays in the history as it was written.
+    found song =
+        held = SongCopies::onDisk song
+        file = healed (song, held)
+        match file.text == held
+            true => Success(value = 0)
+            false => repaired song
+
+    repaired song =
+        use _ <- synth::Outcomes::carried (SongJournal::opened song)
+        use done <- synth::Outcomes::carried (kept (song, [], again))
+        use _ <- synth::Outcomes::carried (journalled (song, logs (done.foreign, done.stack)))
+        SongCopies::rewrote (song, done.stack.held)
+
+    (** [DAW-STORE-WATCH] Wait until the file holds a song Studio has not seen, or for `looks` looks. A file that reads the
+        same as at the last look is not worked out again. *)
+    export watching (song, looks) = watched (song, "", looks)
+
+    watched (song, before, looks) = match looks > 0
+        false => false
+        true =>
+            sleep glance
+            text = readFile song ?: ""
+            match text != before && SongCopies::news song
+                true =>
+                    _found = found song
+                    true
+                false => watched (song, text, satSub looks 1)
 
     (** Take the edits on standard input, one a line. *)
     export keep (song, engine, quiet, longest) = taken (song, engine, received [], quiet, longest)

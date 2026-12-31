@@ -53,6 +53,7 @@ Every open issue has one row, under its GitHub label (`showstopper`, `critical`,
 
 | Issue | Why it is here | Plan |
 |---|---|---|
+| [#95](https://github.com/Nimblesite/perception/issues/95) An unmuted track goes silent again | One click toggled mute several times, and an old copy of the file could undo it. The fix is on the release branch: check it in the release | [project file](studio/studio.md#project-file-daw-project) |
 | [#72](https://github.com/Nimblesite/perception/issues/72) Moving a control sends envelopes and the reference track back to their start | Any fader move while playing from mid-song breaks the song. A fix is ticked in the plan: check the reference track part | [envelopes](studio/studio.md#midi-clip-envelopes-daw-midi-envelopes) |
 | [#71](https://github.com/Nimblesite/perception/issues/71) Play from exactly on an envelope point starts with NaN | An invalid number goes to the sound engine. A fix is ticked in the plan | [envelopes](studio/studio.md#midi-clip-envelopes-daw-midi-envelopes) |
 | [#77](https://github.com/Nimblesite/perception/issues/77) Switching off Audio Output does nothing | A switch that lies about the sound | [routing](studio/studio.md#patch-windows-and-routing-interactions-daw-pages-patch-window) |
@@ -68,6 +69,7 @@ Every open issue has one row, under its GitHub label (`showstopper`, `critical`,
 | Issue | Why it is here | Plan |
 |---|---|---|
 | [#85](https://github.com/Nimblesite/perception/issues/85) The Timeline has no visible zoom | A long song is too small to read or edit. The user asked for this one early | [window layout](studio/studio.md#window-layout-daw-layout-fill) |
+| [#94](https://github.com/Nimblesite/perception/issues/94) Several tracks can't be selected and changed together | Muting or unmuting a whole song takes a click a track. The user asked for all tracks at once | [commands](studio/studio.md#human-centred-ui-daw-human) |
 | [#91](https://github.com/Nimblesite/perception/issues/91) The header's Track patch button is redundant | Timeline and Bus routing should be a two-way toggle: pressing a track already opens its patch | [patch windows](studio/studio.md#patch-windows-and-routing-interactions-daw-pages-patch-window) |
 | [#92](https://github.com/Nimblesite/perception/issues/92) Errors are loose red text | They can't be opened, understood or copied. One list, with details to copy | [patch windows](studio/studio.md#patch-windows-and-routing-interactions-daw-pages-patch-window) |
 | [#93](https://github.com/Nimblesite/perception/issues/93) "Unknown event kind 13" when typing over a canvas | The app's native package is older than its window host | [patch windows](studio/studio.md#patch-windows-and-routing-interactions-daw-pages-patch-window) |

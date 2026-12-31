@@ -161,7 +161,7 @@ union DialTurn { DialIdle {} DialButtonDown {} DialHeld { identity: Int key: Str
 union PatchPan { PanIdle {} PanHeld { lastX: Float lastY: Float } ScrollHeld { vertical: Bool fromPan: Float fromAt: Float } }
 # [DAW-STORE-GIT-HAND-OVER] A project state on its way to the background saver: how it came about (an edit, Undo, Redo, opening) and the prompt that asked for it.
 type Kept { keptPath: String keptHow: String keptPrompt: String keptSong: Arrangement }
-type Keeping { queued: List<Kept> sent: List<Kept> latest: List<Kept> prompt: String trouble: String ticket: String serial: Int }
+type Keeping { queued: List<Kept> sent: List<Kept> latest: List<Kept> prompt: String trouble: String ticket: String serial: Int watch: String }
 # [PROMPT-TARGET] What a prompt acts on: the project, or one track's patch, AI instrument, AI notes or singing. The one prompt box serves them all.
 union PromptKind { ProjectPrompt {} PatchPrompt {} InstrumentPrompt {} NotesPrompt {} SingingPrompt {} }
 type PromptAim { aimKind: PromptKind aimTrack: String }
