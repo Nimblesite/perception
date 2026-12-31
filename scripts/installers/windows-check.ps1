@@ -79,6 +79,7 @@ Assert $held.HasExited 'Installing over the installed app left its daw.exe runni
 [void] (Start-Process "$app\Uninstall.exe" "/S _?=$app" -Wait -PassThru)
 Assert (-not (Test-Path $link)) 'Uninstalling left the Start menu entry'
 Assert (-not (Test-Path $entry)) 'Windows still lists the app as installed'
-Assert (-not (Get-ChildItem $app -Recurse -File -ErrorAction SilentlyContinue | Where-Object Name -ne 'Uninstall.exe')) 'Uninstalling left files behind'
+$left = Get-ChildItem $app -Recurse -File -ErrorAction SilentlyContinue | Where-Object Name -ne 'Uninstall.exe'
+Assert (-not $left) "Uninstalling left files behind: $($left.Name -join ', ')"
 Assert (Test-Path $song) "Uninstalling removed the user's song"
 "windows-check: $Setup ok, $($colours.Count) colours, $($wav.Length) byte song"
