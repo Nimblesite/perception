@@ -29,11 +29,20 @@ VIAddVersionKey ProductVersion "${VERSION}"
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
+; A song watcher or saver outlives the window, and Windows neither replaces nor deletes the daw.exe it runs from. The file
+; stays held for a moment after the process ends.
+!macro stopDaw
+  nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM "daw.exe"'
+  Pop $0
+  Sleep 1000
+!macroend
+
 Function openStudio
   ExecShell "open" "$SMPROGRAMS\${NAME}.lnk"
 FunctionEnd
 
 Section
+  !insertmacro stopDaw
   SetOutPath "$INSTDIR"
   File /r "${APP}\*"
   ; Minimized: the launcher's console never covers the screen.
@@ -50,9 +59,7 @@ SectionEnd
 
 ; Only what was installed goes: the folder may hold files that are not ours, and the user's songs live elsewhere.
 Section Uninstall
-  ; Stop any background song watcher or saver still running from this install before removing daw.exe.
-  nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM "daw.exe"'
-  Pop $0
+  !insertmacro stopDaw
   !include "${LIST}"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"

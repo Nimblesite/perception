@@ -69,6 +69,13 @@ $wav = Get-Item "$out/song.wav"
 Assert ($wav.Length -gt 4MB) "The rendered song is only $($wav.Length) bytes"
 Remove-Item $out -Recurse
 
+# An update goes over an app whose daw.exe still runs.
+$held = Start-Process "$app\daw.exe" "watch `"$song`"" -PassThru
+Start-Sleep 1
+$again = Start-Process $Setup '/S' -Wait -PassThru
+Assert ($again.ExitCode -eq 0) "Installing over the installed app exited $($again.ExitCode)"
+Assert $held.HasExited 'Installing over the installed app left its daw.exe running'
+
 [void] (Start-Process "$app\Uninstall.exe" "/S _?=$app" -Wait -PassThru)
 Assert (-not (Test-Path $link)) 'Uninstalling left the Start menu entry'
 Assert (-not (Test-Path $entry)) 'Windows still lists the app as installed'
