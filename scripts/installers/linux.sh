@@ -74,7 +74,7 @@ Comment=Transparent modular synth DAW
 Exec=/usr/bin/perception-studio %f
 Icon=perception-studio
 Terminal=false
-Categories=AudioVideo;Audio;Music;Synthesizer;
+Categories=AudioVideo;Audio;Music;
 StartupWMClass=Perception Studio
 DESKTOP
 chmod 0644 "$pkg/usr/share/applications/perception-studio.desktop"
