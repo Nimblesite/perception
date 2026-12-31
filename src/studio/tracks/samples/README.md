@@ -23,12 +23,14 @@ Recordings that can't be shared stay outside the repository, in `~/Music/Percept
 | --- | --- | --- |
 | `dubstep-kick.wav` | [Dubstep Kick 1](https://freesound.org/people/mrbossosity/sounds/773544/) by mrbossosity on Freesound. Ogg preview converted to mono 48 kHz WAV, with EQ and short fades | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |
 | `dubstep-snare.wav` | [Dubstep Snare #2 - Beefy](https://freesound.org/people/mrbossosity/sounds/774955/) by mrbossosity on Freesound. Ogg preview converted to mono 48 kHz WAV, with EQ and short fades | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |
+| `airlock-comms.wav` | Made here on 2026-12-08: [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) text to speech, run on this Mac, voice `bf_emma`, saying "Airlock nine depressurizing. Hull resonance nominal. Engaging spectral lock.", then a high-pass, compressor and loudness pass | The model is [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0) |
+| `cryo-whisper.wav` | Made here on 2026-12-08: [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) text to speech, run on this Mac, voice `af_nicole`, saying "Sector nine... cryogenic seal open... drifting past the outer hull...", then a high-pass, compressor and loudness pass | The model is [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0) |
 
 ## Origin not recorded yet
 
 These were committed without a note of where they came from. Whoever made or found them: move them to the table above.
 
 - `808-boom.wav`, `808-clap.wav`, `808-hat.wav`, `808-kick.wav`, `808-open-hat.wav`, `808-snare.wav`
-- `ai-sam.wav`, `ai-whisper.wav`, `airlock-comms.wav`, `cryo-whisper.wav`
+- `ai-sam.wav`, `ai-whisper.wav`
 - `bc-glitch.wav`, `bc-swell.wav`, `bc-tail.wav`, `elise-motif.wav`
 - `ai/`: 11 files. Ten carry a signed C2PA note saying Claude provided the file; `ai/glass-d4.wav` has none
