@@ -68,6 +68,7 @@ Every open issue has one row, under its GitHub label (`showstopper`, `critical`,
 
 | Issue | Why it is here | Plan |
 |---|---|---|
+| [#96](https://github.com/Nimblesite/perception/issues/96) There is no Solo button | Hearing one track takes a mute on every other, and as many presses to undo. The user's ask, next after the History page | [commands](studio/studio.md#human-centred-ui-daw-human) |
 | [#85](https://github.com/Nimblesite/perception/issues/85) The Timeline has no visible zoom | A long song is too small to read or edit. The user asked for this one early | [window layout](studio/studio.md#window-layout-daw-layout-fill) |
 | [#94](https://github.com/Nimblesite/perception/issues/94) Several tracks can't be selected and changed together | Muting or unmuting a whole song takes a click a track. The user asked for all tracks at once | [commands](studio/studio.md#human-centred-ui-daw-human) |
 | [#91](https://github.com/Nimblesite/perception/issues/91) The header's Track patch button is redundant | Timeline and Bus routing should be a two-way toggle: pressing a track already opens its patch | [patch windows](studio/studio.md#patch-windows-and-routing-interactions-daw-pages-patch-window) |
