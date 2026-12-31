@@ -49,7 +49,7 @@ In Perception Studio’s Add component picker, choose **Channel split** for a se
 
 Any module can carry an `enabled` parameter, 1 or 0. `ModuleSwitches` decides what a module gives while it is off:
 
-- A processor hands its input through. A panner hands it to every channel at full level.
+- An effect hands its input through, so switching off a gain or a reverb leaves the dry sound. An LFO rests at 1. A panner hands it to every channel at full level.
 - A module that only makes or carries sound is silent: oscillators, grain clouds, envelopes, Audio Output, Stereo, Split, Join, Route and Downmix. A notes module plays no notes.
 - A delay that closes a feedback loop is silent, because its input depends on its own output.
 - A hosted plug-in is not asked for sound. Its input passes when it has as many channels as the output; otherwise it is silent.
