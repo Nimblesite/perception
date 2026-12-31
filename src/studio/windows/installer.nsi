@@ -50,6 +50,9 @@ SectionEnd
 
 ; Only what was installed goes: the folder may hold files that are not ours, and the user's songs live elsewhere.
 Section Uninstall
+  ; Stop any background song watcher or saver still running from this install before removing daw.exe.
+  nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM "daw.exe"'
+  Pop $0
   !include "${LIST}"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"

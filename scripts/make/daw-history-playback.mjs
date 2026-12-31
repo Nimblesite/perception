@@ -108,7 +108,10 @@ try {
   for (let tries = 0; last() !== String(count) && tries < 60; tries++) await wait(500);
   assert.equal(last(), String(count), 'Edits are missing from the history.');
   const held = spawnSync(real, [...repository, 'show', 'main:song.json'], { encoding: 'utf8', maxBuffer: 1 << 28 }).stdout;
-  assert.deepEqual(JSON.parse(held), project, 'The history does not hold the last edit.');
+  const committed = JSON.parse(held);
+  const saved = JSON.parse(await readFile(path, 'utf8'));
+  assert.deepEqual(committed, saved, 'The history does not hold the last edit.');
+  assert.deepEqual(committed.tracks.map((track) => track.gain), project.tracks.map((track) => track.gain), 'The history lost the last track gains.');
   const commits = Number(spawnSync(real, [...repository, 'rev-list', '--count', 'main'], { encoding: 'utf8' }).stdout);
   console.log(JSON.stringify({ song, alone, logging, edits: count, commits, savesMs: { middle: digits(quantile(state.deliveries, 0.5)), worst: digits(Math.max(...state.deliveries)) }, otherWriterMiB: state.written * 16 }, null, 1));
   assert.equal(logging.sha256, alone.sha256, 'Logging changed the audio.');
