@@ -17,6 +17,7 @@ What Perception is, who it is for and how it is described come from the [Percept
 
 - [Perception Studio](studio/studio.md) [DAW]. Read [what track, patch, channel and bus mean](studio/studio.md#-critical-a-track-is-not-a-channel-daw-terms-) first [DAW-TERMS]
 - [AI notes: a note model that plays a sound source live](studio/live-notes.md) [LIVE-NOTES]
+- [Spectral Goldens: check how a song sounds without listening](studio/spectral-goldens.md) [DAW-GOLDENS]
 - [Patch editor and instrument builder](studio/patch-editor.md) [STUDIO-ROUTING-EDITOR] [STUDIO-INSTRUMENT]
 - [Perception Modular: one patch as a VST3 plug-in](studio/vst3-instrument.md) [STUDIO-VST]
 - [How Studio uses the synth package](studio/package.md) [PERCEPTION-SYNTH]
@@ -45,4 +46,4 @@ The device is compiled with the [embedded targets](https://github.com/Nimblesite
 ## Delivery plans
 
 - [Plan index: the backlog of plans, and the open bugs, each most important first](../plans/README.md) [PLAN-INDEX] [PLAN-INDEX-GRAPH]
-- [Perception Studio](../plans/studio/studio.md) · [advanced synthesis](../plans/synth/advanced.md) · [one engine (done)](../plans/synth/one-engine.md) · [released Osprey](../plans/repo-split/released-osprey.md) · [device](../plans/device/device.md) · [Pocket Orchestra](../plans/orchestra/pocket-orchestra.md)
+- [Perception Studio](../plans/studio/studio.md) · [Spectral Goldens](../plans/studio/spectral-goldens.md) · [advanced synthesis](../plans/synth/advanced.md) · [one engine (done)](../plans/synth/one-engine.md) · [released Osprey](../plans/repo-split/released-osprey.md) · [device](../plans/device/device.md) · [Pocket Orchestra](../plans/orchestra/pocket-orchestra.md)
