@@ -56,22 +56,23 @@ module EffectKernels
     171
     ```
     *)
-    // @bound lookahead in 1..1024
     export limiterStorage lookahead = satAdd 27 (satMul 3 lookahead)
 
     missingParam () = Error(message = MissingResource(detail = "Required render parameter is missing."))
 
-    slice (items, lo, hi) = Sequences::take (Sequences::drop (items, lo), satSub hi lo)
+    seg (items, lo, count) = Sequences::take (Sequences::drop (items, lo), count)
 
-    runCompressor (rate, held, xs, threshold, ratio, knee, attack, release, window, detector, makeup, mix) = match length xs == 0
+    nonEmpty (held, xs, run) = match length xs == 0
         true => Success(value = { held = held, samples = [] })
-        false =>
-            cfg = CompressorConfig(sampleRate = rate, threshold = threshold, ratio = ratio, knee = knee, attack = attack, release = release, window = window, detector = detector, makeup = makeup)
-            prior = { squares = [listGet held.delay 0 ?: 0.0], fast = listGet held.delay 1 ?: 0.0, slow = listGet held.delay 2 ?: 0.0 }
-            Outcomes::carried (Compressors::block ([xs], prior, cfg), \ran =>
-                Outcomes::carried (Compressors::applied (xs, ran.gains, mix), \samples =>
-                    st = [listGet ran.next.squares 0 ?: 0.0, ran.next.fast, ran.next.slow]
-                    Success(value = { held = held(delay = st), samples = samples })))
+        false => run ()
+
+    runCompressor (rate, held, xs, threshold, ratio, knee, attack, release, window, detector, makeup, mix) = nonEmpty (held, xs, \() =>
+        cfg = CompressorConfig(sampleRate = rate, threshold = threshold, ratio = ratio, knee = knee, attack = attack, release = release, window = window, detector = detector, makeup = makeup)
+        prior = { squares = [listGet held.delay 0 ?: 0.0], fast = listGet held.delay 1 ?: 0.0, slow = listGet held.delay 2 ?: 0.0 }
+        Outcomes::carried (Compressors::block ([xs], prior, cfg), \ran =>
+            Outcomes::carried (Compressors::applied (xs, ran.gains, mix), \samples =>
+                st = [listGet ran.next.squares 0 ?: 0.0, ran.next.fast, ran.next.slow]
+                Success(value = { held = held(delay = st), samples = samples }))))
 
     (** Render one mono block through `Compressors::block` carrying detector state across blocks [DAW-DYNAMICS].
     # Examples
@@ -93,24 +94,20 @@ module EffectKernels
     unpackLimiter (d, lookahead, base) = match (listGet d 0 ?: 0.0) >= 0.5
         false => base
         true =>
-            firEnd = 28
-            delEnd = satAdd firEnd (satSub lookahead 1)
+            delLen = satSub lookahead 1
+            delEnd = satAdd 28 delLen
             holdEnd = satAdd delEnd lookahead
-            avgEnd = satAdd holdEnd lookahead
-            base(fast = listGet d 1 ?: 1.0, slow = listGet d 2 ?: 1.0, avg = listGet d 3 ?: 1.0, firBufs = [slice (d, 4, firEnd)], delayBufs = [slice (d, firEnd, delEnd)], holdBuf = slice (d, delEnd, holdEnd), avgBuf = slice (d, holdEnd, avgEnd))
+            base(fast = listGet d 1 ?: 1.0, slow = listGet d 2 ?: 1.0, avg = listGet d 3 ?: 1.0, firBufs = [seg (d, 4, 24)], delayBufs = [seg (d, 28, delLen)], holdBuf = seg (d, delEnd, lookahead), avgBuf = seg (d, holdEnd, lookahead))
 
     packLimiter st =
         fir = listGet st.firBufs 0 ?: []
         del = listGet st.delayBufs 0 ?: []
         listConcat [1.0, st.fast, st.slow, st.avg] (listConcat fir (listConcat del (listConcat st.holdBuf st.avgBuf)))
 
-    // @bound lookahead in 1..1024
-    runLimiter (rate, held, xs, lookahead, ceiling, release) = match length xs == 0
-        true => Success(value = { held = held, samples = [] })
-        false =>
-            Outcomes::carried (Limiters::streamOpenSamples (1, rate, ceiling, lookahead, release), \base =>
-                Outcomes::carried (Limiters::streamBlock ([xs], unpackLimiter (held.delay, lookahead, base)), \ran =>
-                    Success(value = { held = held(delay = packLimiter ran.next), samples = listGet ran.channels 0 ?: [] })))
+    runLimiter (rate, held, xs, lookahead, ceiling, release) = nonEmpty (held, xs, \() =>
+        Outcomes::carried (Limiters::streamOpenSamples (1, rate, ceiling, lookahead, release), \base =>
+            Outcomes::carried (Limiters::streamBlock ([xs], unpackLimiter (held.delay, lookahead, base)), \ran =>
+                Success(value = { held = held(delay = packLimiter ran.next), samples = listGet ran.channels 0 ?: [] }))))
 
     (** Render one mono block through `Limiters::streamBlock` carrying 16× FIR and lookahead state across blocks [DAW-DYNAMICS].
     # Examples
@@ -123,11 +120,10 @@ module EffectKernels
     Success(2)
     ```
     *)
-    // @bound lookahead in 1..1024
     export limiterBlock (rate, snapshot, held, xs, lookahead) =
         Outcomes::carried (RenderInputs::settings (snapshot, held.identity, ["ceiling", "release"]), \values =>
             match values
-                [ceiling, release] => Ranges::guardLayout (length held.delay == limiterStorage lookahead, "Limiter storage does not match its lookahead.", \() => runLimiter (rate, held, xs, lookahead, ceiling, release))
+                [ceiling, release] => Ranges::guardLayout (lookahead >= 1 && lookahead <= 1024 && length held.delay == limiterStorage lookahead, "Limiter storage does not match its lookahead.", \() => runLimiter (rate, held, xs, lookahead, ceiling, release))
                 _ => missingParam ())
 
     bandState (d, k) = [[{ first = listGet d (satMul k 2) ?: 0.0, second = listGet d (satAdd (satMul k 2) 1) ?: 0.0 }]]
@@ -138,13 +134,11 @@ module EffectKernels
 
     packFormant bands = listConcat (bandPair (bands, 0)) (listConcat (bandPair (bands, 1)) (bandPair (bands, 2)))
 
-    runFormant (rate, held, xs, vowelPos, shiftOctaves, resonance, mix) = match length xs == 0
-        true => Success(value = { held = held, samples = [] })
-        false =>
-            cfg = FormantConfig(sampleRate = rate, vowelPos = vowelPos, shiftOctaves = shiftOctaves, resonance = resonance, mix = mix)
-            prior = [bandState (held.delay, 0), bandState (held.delay, 1), bandState (held.delay, 2)]
-            Outcomes::carried (FormantFilters::block ([xs], prior, cfg), \ran =>
-                Success(value = { held = held(delay = packFormant ran.next), samples = listGet ran.channels 0 ?: [] }))
+    runFormant (rate, held, xs, vowelPos, shiftOctaves, resonance, mix) = nonEmpty (held, xs, \() =>
+        cfg = FormantConfig(sampleRate = rate, vowelPos = vowelPos, shiftOctaves = shiftOctaves, resonance = resonance, mix = mix)
+        prior = [bandState (held.delay, 0), bandState (held.delay, 1), bandState (held.delay, 2)]
+        Outcomes::carried (FormantFilters::block ([xs], prior, cfg), \ran =>
+            Success(value = { held = held(delay = packFormant ran.next), samples = listGet ran.channels 0 ?: [] })))
 
     (** Render one mono block through `FormantFilters` using the node's 6-float biquad state [SYNTH-DSP].
     # Examples
