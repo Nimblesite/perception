@@ -57,6 +57,7 @@ Every open issue has one row, under its GitHub label (`showstopper`, `critical`,
 | [#71](https://github.com/Nimblesite/perception/issues/71) Play from exactly on an envelope point starts with NaN | An invalid number goes to the sound engine. A fix is ticked in the plan | [envelopes](studio/studio.md#midi-clip-envelopes-daw-midi-envelopes) |
 | [#77](https://github.com/Nimblesite/perception/issues/77) Switching off Audio Output does nothing | A switch that lies about the sound | [routing](studio/studio.md#patch-windows-and-routing-interactions-daw-pages-patch-window) |
 | [#78](https://github.com/Nimblesite/perception/issues/78) A reference track ignores its own patch | Its Gain and Enabled do nothing. Close to #77 | [reference](studio/studio.md#reference-mix-checks-daw-reference) |
+| [#84](https://github.com/Nimblesite/perception/issues/84) The LFO's Retrigger dial can't be turned | Every note restarts the LFO, so on short notes you can't hear it | [modulators](studio/studio.md#modulator-modules-daw-modulators) |
 | [#19](https://github.com/Nimblesite/perception/issues/19) The audio worker reports more sound played than time passed | After a stall the playhead runs ahead | [real-time play](studio/studio.md#real-time-play-daw-transport-live) |
 
 ### High [PLAN-INDEX-HIGH]
