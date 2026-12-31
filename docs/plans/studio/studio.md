@@ -204,15 +204,16 @@ Spec: [DAW-COMMANDS], [DAW-KEYS], [DAW-ACCESS], [DAW-STORE] in [Perception](../.
 - [x] What Ableton Live 12, Bitwig 6, FL Studio, Cubase and Logic do and where they stop
 - [x] The approach reviewed by three other agents, and their findings answered in the spec
 - [x] Starting on a point or midway keeps every curve, also when a knob moves (journey `midwayJourney` in `src/studio/test/section_envelopes.ospml`) [DAW-MIDI-ENVELOPES-SEEK]
-- [ ] **An editor that explains itself**: a coloured tab for every envelope in the clip, + Envelope, beats outside the clip shaded, live values on tabs [DAW-MIDI-ENVELOPES-EDITOR]
-- [ ] Knobs, dials and the lane's dot move with their envelopes while the song is heard (journey `liveKnobsJourney` in `src/studio/test/live_knobs.ospml`) [DAW-MIDI-ENVELOPES-LIVE]
+- [x] **An editor that explains itself**: a coloured row for every envelope in the clip, + Envelope, beats outside the clip shaded, live values on the rows (journey `clipPanelJourney` in `src/studio/test/clip_panel.ospml`) [DAW-MIDI-ENVELOPES-EDITOR]
+- [x] Knobs, dials and the lane's dot move with their envelopes while the song is heard (journey `liveKnobsJourney` in `src/studio/test/live_knobs.ospml`) [DAW-MIDI-ENVELOPES-LIVE]
 - [x] Controls found by name: renumbered, removed, put back, or one clip on two patches (journeys `envelopeControlsJourney` and `envelopeMissingJourney` in `src/studio/test/envelope_controls.ospml`) [DAW-MIDI-ENVELOPES-CONTROL]
 - [ ] The rest of the file format: mode, loop length, and a point's note [DAW-MIDI-ENVELOPES-FORMAT]
 - [x] Points move both ways, nudge by key and delete one at a time, from a target list, with one undo step per drag (journeys `envelopePointsJourney` and `envelopeTargetsJourney`) [DAW-MIDI-ENVELOPES-POINTS] [DAW-MIDI-ENVELOPES-SELECT] [DAW-MIDI-ENVELOPES-TARGET] [DAW-MIDI-ENVELOPES-UNDO]
 - [x] Line, bend, S and hold segments, stored in the project and played (journeys `envelopeCurvesJourney`, `envelopeFileJourney` and `envelopeToolsJourney`) [DAW-MIDI-ENVELOPES-CURVES]
 - [ ] Recording a knob and freehand drawing, with one fitter that matching reuses [DAW-MIDI-ENVELOPES-RECORD] [DAW-MIDI-ENVELOPES-FREEHAND] [DAW-MIDI-ENVELOPES-FIT]
 - [x] Wobble segments with a gliding rate (same journeys) [DAW-MIDI-ENVELOPES-WOBBLE]
-- [ ] Match a reference track's level or brightness [DAW-MIDI-ENVELOPES-MATCH]
+- [x] Match a recording: each envelope has one match, set with a source track selector and a value selector, proposed as a dashed curve, then accepted or cancelled; the points are stored in the clip and nothing follows the recording (#86; journeys `envelopeMatchJourney` and `matchLaneJourney`) [DAW-MIDI-ENVELOPES-MATCH]
+- [ ] Hear a proposed match before accepting it, match a chosen range instead of the part of the clip in view, and match a patch track from the lane [DAW-MIDI-ENVELOPES-MATCH]
 - [ ] Real units, and the other curves and notes behind the lane [DAW-MIDI-ENVELOPES-UNITS] [DAW-MIDI-ENVELOPES-OVERLAY]
 - [ ] Several points boxed, moved, copied and pasted [DAW-MIDI-ENVELOPES-SELECT]
 - [ ] Every jump in value ramped over 1 ms, a finer control step for fast wobbles, and an ear check of fast filter sweeps [DAW-MIDI-ENVELOPES-SMOOTH]
@@ -233,13 +234,13 @@ A clip owns its notes and envelopes; a track's own lists are worked out from its
 - [x] Projects with a repeated clip identity, a missing clip, an unplaced clip or overlapping placements are refused with the reason [DAW-CLIPS-CHECKED].
 - [ ] **Clips on the Timeline**: drawn on their track, selected, moved and deleted by pointer and keyboard; opening one shows it in the piano roll [DAW-CLIPS-PLACE].
 - [x] **Duplicate Clip** (journeys `clipCommandsJourney` and `clipEnvelopesJourney`): copies all the notes and envelopes into a new, independent clip [DAW-CLIPS-DUPLICATE] [DAW-CLIPS-COMMANDS].
-- [ ] **Select a clip** by clicking it; clip commands act on it [DAW-CLIPS-SELECT].
-- [ ] **Copy, Cut, Paste and Paste Shared** for whole clips, on the same track or another, into the first gap that fits [DAW-CLIPS-COPY] [DAW-CLIPS-TRACKS].
-- [ ] **Shared clips**: another instance of the same stored clip, named Duplicate Shared and Paste Shared everywhere in the app [DAW-CLIPS-SHARED] [DAW-CLIPS-COMMANDS].
+- [x] **Select a clip** by clicking it; clip commands act on it (journey `clipPasteJourney` in `src/studio/test/clip_paste.ospml`) [DAW-CLIPS-SELECT].
+- [x] **Copy, Cut, Paste and Paste Shared** for whole clips, on the same track or another, into the first gap that fits (same journey) [DAW-CLIPS-COPY] [DAW-CLIPS-TRACKS].
+- [x] **Shared clips**: another instance of the same stored clip, named Duplicate Shared and Paste Shared everywhere in the app [DAW-CLIPS-SHARED] [DAW-CLIPS-COMMANDS].
 - [ ] Note, velocity, envelope, name and length edits go to the stored clip, so every reused copy changes in one undo step [DAW-CLIPS-EDIT].
-- [ ] **Make Unique** separates one placement from the shared clip without changing the sound [DAW-CLIPS-UNIQUE].
-- [ ] On the Timeline: the link mark, the number of instances, the other instances outlined, and each clip's curves [DAW-CLIPS-SHOWN].
-- [ ] **The clip bar** over the piano roll: name, bars, "edits all 3 instances" and Make Unique [DAW-CLIPS-BAR].
+- [x] **Make Unique** separates one placement from the shared clip without changing the sound (same journey) [DAW-CLIPS-UNIQUE].
+- [x] On the Timeline: the link mark, the number of instances, the other instances outlined, and each clip's curves, drawn once per edit or zoom rather than per frame (`LaneCurves`; journey `clipPanelJourney`) [DAW-CLIPS-SHOWN].
+- [x] **The clip bar** over the piano roll: name, bars, "edits all 3 instances" and Make Unique [DAW-CLIPS-BAR].
 - [ ] Journey: duplicate a clip and reuse it three times across two tracks; edit notes and an envelope from different copies; check that every reused copy changed and the duplicate did not; move, delete and make unique; undo and redo each step; save and reopen; compare Play with Render [DAW-CLIPS].
 - [ ] Proofs that an edit through any placement gives the same project, and that Make Unique leaves the resolved notes unchanged (`make _synth-proofs`) [DAW-CLIPS-EDIT] [DAW-CLIPS-UNIQUE].
 
