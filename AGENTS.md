@@ -10,6 +10,7 @@
 ## 🎛️ Project
 - 🎼🚫 **Music is hand-written.** ❌ scripted or generated notes, patterns, arrangements or project files; every note in `src/studio/tracks/` is composed by hand. Use ollama models good at writing music
 - 🧵 **A track is not a channel** [DAW-TERMS] (`docs/specs/studio/studio.md`): track = one patch: at most one audio output, optional MIDI output, also works alone as a self-contained VST3; channel = audio stream (stereo or more inside); bus = channel with no track
+- 🔇 **Samples: this repo is public.** ❌ commit, push or upload anything ripped from someone else's song, or DAW library sounds (Ableton's included), edited or not. Every committed recording has its origin and licence in [the sample credits](src/studio/tracks/samples/README.md), in the same commit. Git ignores audio: `git add -f` only a credited file
 - 🎚️ `@osprey/synth` lives in `src/synth`; `@osprey/signal-flow` comes from the registry (`scripts/packages/osprey.lock`)
 - 🧪 `make ci` = compiler, canary, website. `make test` = canary: Studio's host-free journeys, ARC song renderer
 - 🚫 **GPUI is banned. FerroUI is the only legal UI host** [DAW-HOST-FERROUI]: no GPUI host, build, test, script or fallback, ever. Get it: `brew trust --formula nimblesite/tap/{osprey,osprey-pkg,osprey-native}`, `brew install nimblesite/tap/osprey-native` / `scoop install osprey-native`; run `osprey-native run --host ferroui`. Hosts = kits, never packages
