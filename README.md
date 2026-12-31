@@ -62,7 +62,7 @@ Everything builds from this checkout with released Osprey only: the compiler at 
 | `make test` | The canary: OSC, synth, Studio and Light Orchestra journeys, the ARC song renderer and, on macOS, the FerroUI smoke and golden replays |
 | `make lint` | Every check but the tests: warnings as errors, formatting, duplication |
 | `make ci` | Fetches the released compiler at `scripts/osprey-version`, lints, runs the canary, then builds the website |
-| `make website` | Builds the website into `src/studio/website/_site` |
+| `make website` | Builds the website and runs it at <http://localhost:8080> with live reload; `PORT=<n>` picks another port |
 | `make help` | Every target. Rarely used ones start with `_`, e.g. `make _synth-vst`, `make _synth-proofs`, `make _ir-lean-proofs` |
 
 GitHub CI (`.github/workflows/ci.yml`) runs three phases, once each:

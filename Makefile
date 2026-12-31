@@ -29,9 +29,9 @@ ci: packages
 	scripts/lint.sh
 	$(RUN) perception-ci
 
-## website: Build the website into src/studio/website/_site.
+## website: Build the website and run it at http://localhost:8080 with live reload, until Ctrl-C. PORT=<n> picks another port.
 website:
-	$(RUN) perception-website
+	$(MAKE) -C src/studio/website dev
 
 ## _issue-graph: Draw the open GitHub issues into target/issue-graph with Osprey's generator and check docs/plans/README.md against them (needs `gh auth login`).
 _issue-graph:
