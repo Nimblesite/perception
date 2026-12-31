@@ -30,6 +30,45 @@ liveFrom (song, from) =
         expect (after.notes, before.notes)
         expect (after.envelopes, before.envelopes)))
 
+// A long swept pad under short notes: at beats 3 and 6.5 the pad is sounding, at 9 nothing is.
+paddedSong () =
+    song = sungSong ()
+    song(tracks = mapList (song.tracks, \t => t(notes = [struck (50, 1.0, 7.0, 0.8), struck (62, 2.0, 0.5, 0.7), struck (64, 7.0, 0.5, 0.7)], placements = [], envelopes = [curveOf (-1, [ramp (0.0, 0.2), ramp (8.0, 1.0)])])), clips = [])
+
+// `count` frames of Master from the beat `from`, as Play starts there.
+masterFrom (song, from, count, check) = succeeds (daw::Playback::start (daw::Projects::excerpt (song, from, 20.0)), \playing =>
+    succeeds (daw::Playback::step (playing.score, playing, count), \heard => check heard.left))
+
+// Master from the same beat of a play that began at the start of the song.
+throughTo (song, from, count, check) = succeeds (daw::Arrangements::frame (song, from), \at => succeeds (daw::Playback::start song, \playing =>
+    succeeds (daw::Playback::step (song, playing, at), \before => succeeds (daw::Playback::step (song, before.playing, count), \heard => check heard.left))))
+
+frameOf (song, beat) = daw::Arrangements::frame (song, beat) ?: 0
+
+resumesAt (song, from) = throughTo (song, from, 3000, \through =>
+    expect (loudest through > 0.001, true)
+    masterFrom (song, from, 3000, \seeked => expect (matches (seeked, through), true)))
+
+// [DAW-TRANSPORT-LIVE] Play from the middle of a held note sounds it as it stands there: its age, phase and curves, no new attack.
+heldNotesJourney () = succeeds (daw::Clips::opened (paddedSong ()), \song =>
+    forEachList ([3.0, 6.5], \from => resumesAt (song, from))
+    // An LFO that starts with its note is where it had got to.
+    resumesAt (song(tracks = mapList (song.tracks, \t => t(instrument = tremoloPatch 0.5))), 6.5)
+    // A tempo change behind the start leaves the note as old as it was, to a frame, and it ends on its beat.
+    paced = song(tempos = [daw::TempoChange(beat = 2.0, tempo = 90.0)])
+    piece = daw::Projects::excerpt (paced, 3.0, 20.0)
+    trackAt (piece, 0, \voice => succeeds (daw::Projects::required (voice.notes, 0, "no note"), \note =>
+        expect (abs (toFloat (satSub (satAdd (frameOf (piece, note.start)) (frameOf (paced, 3.0))) (frameOf (paced, 1.0)))) <= 1.0, true)
+        expect (abs (note.start + note.length - 5.0) < 0.000001, true)))
+    // A note that has ended by then, or is only struck then, is as it was; one that ends on the beat is over.
+    starting = \from => match listGet (daw::Projects::excerpt (song, from, 20.0)).tracks 0
+        Error _ => []
+        Success voice => mapList (voice.notes, \n => [n.start, n.length])
+    expect (starting 3.0, [[-2.0, 7.0], [4.0, 0.5]])
+    expect (starting 2.0, [[-1.0, 7.0], [0.0, 0.5], [5.0, 0.5]])
+    expect (starting 8.0, [])
+    masterFrom (song, 9.0, 3000, \quiet => expect (loudest quiet, 0.0)))
+
 midwayJourney () =
     song = sweptSong ()
     forEachList ([0.0, 1.0, 3.5, 4.0, 5.25], \from =>

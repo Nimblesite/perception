@@ -159,7 +159,8 @@ module Arrangements
 
     cue (song, voice, note) = match frame (song, note.start)
         Error _ => Error(message = "${voice.name}: a note start is not finite.")
-        Success due => match due >= 0
+        // Play from the middle of a held note cues it before the piece; it is still down when the piece starts.
+        Success due => match due >= 0 || note.start + note.length > 0.0
             false => Error(message = "${voice.name}: a note starts before the piece.")
             true => ok (Cue(due = due, note = placed (song, voice, note)))
 
@@ -199,9 +200,16 @@ module Arrangements
     export same (one: Note, other: Note) = one.start == other.start && one.pitch == other.pitch && one.length == other.length && one.velocity == other.velocity
 
     // [DAW-TRANSPORT-LIVE-SPEED] A note starts sounding at its frame; a note a maker has kept is read, not made.
-    struck (song, voice, play, due) = match ui::Lists::find (play.made, \m => same (m.struck, due.note))
+    struck (song, voice, play, due, from) = match ui::Lists::find (play.made, \m => same (m.struck, due.note))
         Success made => ok (play(sounding = listAppend play.sounding (Sounding(cue = due, at = due.due, driver = RecordedNote, lanes = made.chord))))
-        Error _ => Outcomes::carried (started (song, voice, play.sends, due, play.sounding, play.shapes), \sound => ok (play(sounding = listAppend play.sounding sound)))
+        Error _ => Outcomes::carried (started (song, voice, play.sends, due, play.sounding, play.shapes), \sound => Outcomes::carried (aged (song, sound, due.due, from), \heard => ok (play(sounding = listAppend play.sounding heard))))
+
+    // [DAW-TRANSPORT-LIVE] A note struck before `from` runs unheard up to it, a second at a time, so it is heard at its age.
+    aged (song, sound, at, from) = match at < from
+        false => ok sound
+        true =>
+            next = min from (satAdd at song.sampleRate)
+            Outcomes::carried (SendRenders::window (sound, at, next, toFloat song.sampleRate), \on => aged (song, on, next, from))
 
     (** Only the instrument and its sends decide how a sounding note continues. *)
     export sameVoice (voice, prior) = structuralEquals (voice.instrument, prior.instrument) && structuralEquals (voice.sends, prior.sends) && structuralEquals (voice.envelopes, prior.envelopes)
@@ -229,9 +237,9 @@ module Arrangements
         Error _ => false
 
     // Notes due before `until` start sounding.
-    begun (song, voice, play, until) = match dueBefore (play, until)
+    begun (song, voice, play, from, until) = match dueBefore (play, until)
         false => ok play
-        true => Outcomes::carried (foldList (filterList (play.pending, \c => c.due < until), ok play, \(outcome, c) => Outcomes::carried (outcome, \held => struck (song, voice, held, c))), \next =>
+        true => Outcomes::carried (foldList (filterList (play.pending, \c => c.due < until), ok play, \(outcome, c) => Outcomes::carried (outcome, \held => struck (song, voice, held, c, from))), \next =>
             ok (next(pending = filterList (play.pending, \c => c.due >= until))))
 
     // A sounding note's sample at song frame `at`, silent before its block starts.
@@ -287,7 +295,7 @@ module Arrangements
 
     (** Advance one track over song frames `from` up to `until` into `buses`: notes due start sounding, each
         sounding note makes this block, each lane is summed and routed, and notes that have ended stop. *)
-    export advanceWindow (song, buses, voice, play, from, until) = PatchVoices::named (voice.name, Outcomes::carried (begun (song, voice, play, until), \began =>
+    export advanceWindow (song, buses, voice, play, from, until) = PatchVoices::named (voice.name, Outcomes::carried (begun (song, voice, play, from, until), \began =>
         Outcomes::carried (sounding (song, began, from, until), \next => mixedWindow (song, buses, voice, next, from, until))))
 
     silentWindow (song, buses, voice, next) =
