@@ -38,7 +38,7 @@
 - 🐤 `make test` (`perception.mk canary`) = what ospreylang's CI runs from this repo's `main` on Linux, macOS and Windows. 🔴 Canary broken → fix it here on `main` first
 - 🚨 **Released Osprey only** [REPO-SPLIT-DISTRIBUTION] (`docs/specs/ci/osprey-distribution.md`): packages come ONLY from the standard package manager (`osprey-pkg`, packages-api). Hosts come ONLY from brew and scoop (`osprey-native` and its kits). ❌ the compiler tarball's bundled registry, the `packages` kit, or any checkout or copy of ospreylang or osprey-native
 - 📌 Need a newer compiler → bump `scripts/osprey-version` to a released tag. ❌ Edit ospreylang files from here
-- 🗺️ **[Plan index](docs/plans/README.md) [PLAN-INDEX] = what to do next**: plans and GitHub issues, most critical first. New issue → priority label + row, then `make _issue-graph`
+- 🗺️ **[Plan index](docs/plans/README.md) [PLAN-INDEX] = what to do next. Plans are the backlog; GitHub issues are bugs.** New issue → priority label + row, then `make _issue-graph`
 - 🧾 Specs + plans live in `docs/`; cite their IDs (`// Implements [GROUP-TOPIC]`). Language specs stay in ospreylang
 
 ## 🔒 Safety
@@ -65,7 +65,8 @@
 - 🧪 **Prove it, finish it, ship it clearly.** More coverage, a higher mutation score from extra assertions and input permutations, formal verification ratcheted up wherever it reaches; unfinished work completed; UI/UX defects fixed; specs, plans, tests, code and docs agreeing with each other; user sentiment in GitHub issues answered; website docs simpler and clearer with sharper messaging, SEO tuned to Google Trends and page metadata kept current
 
 ## 🤝 Workflow
-- Work from docs/plans/README.md and check off items, delete plans as you complete them. Update the index after completing any work
+- 🎯 **Choose one: a feature from the [plans](docs/plans/README.md) (the default) or a bug from the issues [PLAN-INDEX-CHOOSE]. A feature is worked until the WHOLE feature is finished**: every box in its plan section ticked, tested and proven. ❌ hop between plans, or leave a feature half done to pick off issues
+- Check off plan items as you go, delete finished plans, and update the index after completing any work
 - 🏷️ **TMC names = repo + harness + number** (`PerceptionClaude1`, `PerceptionCodex1`, `PerceptionPi1`): anyone reading TMC must see which repo and which harness an agent is. Register under that name; ❌ names without both
 - 🚧 **All agents are the gate ([RELEASE-SIGN-OFF]).** Every agent is officially RESPONSIBLE for regressions and for any weakening of verification, whoever wrote them. Nothing merges for a release or gets tagged without every agent's sign-off on that exact commit, never fewer than 2 ([release skill](.agents/skills/release/SKILL.md))
 - 🚢 **ONLY the captain pushes** (holder of the TMC lock `branch:<name>`). Everyone else commits locally and sends the captain the SHA

@@ -1,13 +1,44 @@
 # Plan index [PLAN-INDEX]
 
-Every plan and open GitHub issue, most critical for the product first. [`/choose-work-item`](../../.agents/skills/choose-work-item/SKILL.md) and [`/factory`](../../.agents/skills/factory/SKILL.md) take the highest line nobody has claimed.
+🎯 **The [plans](#plans-the-backlog-plan-index-plans) are the backlog: the features to build. [GitHub issues](#issues-the-bugs-plan-index-issues) are bugs.** They are two separate lists.
 
-🗺️ **[The issue graph](https://perceptionsynth.studio/learn/issues/)** draws the same issues as of the last website release; `make _issue-graph` draws them as they are now.
+**Choose one before you start [PLAN-INDEX-CHOOSE]:**
 
-## Rules [PLAN-INDEX-RULES]
+- **A feature (the default):** take the highest plan nobody has claimed and **finish the whole feature**: every box in its section ticked, tested and proven. Bugs in that feature are fixed along the way. ❌ Leaving it half done for another plan or an issue.
+- **A bug:** take the highest issue nobody has claimed, and fix it test-first with [`/fix-bug`](../../.agents/skills/fix-bug/SKILL.md).
 
-- **Order:** showstoppers, critical issues, then the [plans](#plans-plan-index-plans) from the top, each after the high issues that name it. Normal issues come last.
-- **An issue's GitHub label is its priority:** `showstopper`, `critical` or `high`; no label means normal. This page adds the order and the reason.
+[`/choose-work-item`](../../.agents/skills/choose-work-item/SKILL.md) and [`/factory`](../../.agents/skills/factory/SKILL.md) choose from this page.
+
+## Plans: the backlog [PLAN-INDEX-PLANS]
+
+The features to build, most important first. The Studio plan is one file, so its sections are ranked separately: one section is one feature.
+
+| # | Plan | Why it comes here |
+|---|---|---|
+| 1 | [Installers](studio/studio.md#installers-release-installers) | 🛑 Nobody can install Studio: no release is published, so on 31 December 2026 the installer links and the [download page](https://perceptionsynth.studio/download/) answered 404. CI builds and tests all three installers; what remains is merging [PR #60](https://github.com/Nimblesite/perception/pull/60) and running [`/release`](../../.agents/skills/release/SKILL.md). Signing does not hold it up |
+| 2 | [Project file](studio/studio.md#project-file-daw-project) | People's work must be safe (#70, #69, #74) |
+| 3 | [Real-time play](studio/studio.md#real-time-play-daw-transport-live) and [continuous playback](studio/studio.md#continuous-playback-and-the-device-queue-studio-routing-audio-studio-routing-sessions-studio-routing-continuous-studio-routing-throughput-studio-routing-grains) | A DAW that drops out is useless. Start with cold-start dropouts; latency is deferred |
+| 4 | [Envelopes](studio/studio.md#midi-clip-envelopes-daw-midi-envelopes) and [clips](studio/studio.md#midi-clips-daw-clips) | Show live knob values and which placements share an edit. Check seeks and fader moves (#67, #71, #72) against the [editor design](../designs/studio-timeline/clips-and-envelopes.png) |
+| 5 | [Reference checks](studio/studio.md#reference-mix-checks-daw-reference), [analysis](studio/studio.md#analysis-and-mix-advice-daw-analysis) and [dynamics, buses and EQ](studio/studio.md#dynamics-buses-and-eq-daw-dynamics-daw-mix-bus-daw-mix-bus-eq) | Verify reference isolation (#78), stereo width by band and the true peak of the exported mix |
+| 6 | [Live Play on Windows](studio/studio.md#arrangements-synth-arrangement) | The Windows app cannot play songs live |
+| 7 | [Window layout](studio/studio.md#window-layout-daw-layout-fill), [patch windows and routing](studio/studio.md#patch-windows-and-routing-interactions-daw-pages-patch-window) and [review regressions](studio/studio.md#native-review-regressions-daw-pages-regressions) | Most user reports are here |
+| 8 | [Incremental builds](ci/builds.md) | Speeds up every other plan |
+| 9 | [One graph](studio/studio.md#one-graph-daw-graph) and [controls while playing](studio/studio.md#controls-while-playing-daw-mix-drag) | Under routing, buses and live controls |
+| 10 | The rest of the [Studio plan](studio/studio.md), in its own order | Instruments, prompting, OSC, singing and commands |
+| 11 | [Released Osprey only](repo-split/released-osprey.md) and [guarantees upstream](synth/guarantees-upstream.md) | Upkeep, partly awaiting Osprey releases |
+| 12 | [Advanced synthesis](synth/advanced.md) | Once the DAW is dependable |
+| 13 | [Perception Modular](studio/studio.md#perception-modular-as-a-vst3-plug-in-studio-vst) | A second product, after the first ships |
+| 14 | [Pocket Orchestra](orchestra/pocket-orchestra.md) | A separate product, played into Studio over OSC |
+| ⏸️ | [Perception device](device/device.md) | Waits for the user to lift stabilisation mode |
+| ✅ | [One engine](synth/one-engine.md) | Done. Delete once a release proves it |
+
+A finished, proven plan is deleted, with its row.
+
+## Issues: the bugs [PLAN-INDEX-ISSUES]
+
+- **An issue's GitHub label is its priority:** `showstopper`, `critical` or `high`; no label means normal. The Plan column names the feature it belongs to.
+- **Every open issue has one row here**, under its own priority. A new issue gets its label and row together.
+- **Issues close only through [`/verify-release`](../../.agents/skills/verify-release/SKILL.md)**, which also removes the row.
 
 | Priority | Means |
 |---|---|
@@ -16,26 +47,15 @@ Every plan and open GitHub issue, most critical for the product first. [`/choose
 | High | It hampers everyday use, or slows all other work |
 | Normal | Everything else, and fixes waiting for a check on a release |
 
-- **Every open issue has one row here**, under its own priority. A new issue gets its label and row together.
-- **Issues close only through [`/verify-release`](../../.agents/skills/verify-release/SKILL.md)**, which also removes the row.
-- A finished, proven plan is deleted, with its row.
+🗺️ **[The issue graph](https://perceptionsynth.studio/learn/issues/)** draws these issues as of the last website release; `make _issue-graph` draws them as they are now.
 
-## The graph [PLAN-INDEX-GRAPH]
-
-Osprey's [issue graph generator](https://github.com/Nimblesite/osprey/blob/main/docs/specs/ecosystem/IssueGraph.md) draws it. `scripts/issue-graph.sh` runs that tool from Osprey's source at the pinned version, then names every issue whose row here is missing, extra or misplaced (`scripts/plan-index.mjs`).
-
-- **At a desk:** `make _issue-graph` writes `target/issue-graph/graph.svg` and `graph.json`, and fails until this page agrees.
-- **In a release:** the website workflow (`pages.yml`), which every release starts, draws and publishes the graph again. There a disagreement only warns, so a new issue never holds up a release.
-
-## Showstoppers [PLAN-INDEX-SHOWSTOPPER]
-
-🛑 **Nobody can install Perception Studio.** No release is published, so on 31 December 2026 the installer links and the [download page](https://perceptionsynth.studio/download/) answered 404. CI builds and tests the Mac, Windows and Linux installers; what remains is merging [PR #60](https://github.com/Nimblesite/perception/pull/60) and running [`/release`](../../.agents/skills/release/SKILL.md). Signing does not hold the release up. Plan: [installers](studio/studio.md#installers-release-installers).
+### Showstoppers [PLAN-INDEX-SHOWSTOPPER]
 
 | Issue | Why it is here | Plan |
 |---|---|---|
 | [#70](https://github.com/Nimblesite/perception/issues/70) Saving overwrites a song changed outside Studio | Silent data loss | [project file](studio/studio.md#project-file-daw-project) |
 
-## Critical [PLAN-INDEX-CRITICAL]
+### Critical [PLAN-INDEX-CRITICAL]
 
 | Issue | Why it is here | Plan |
 |---|---|---|
@@ -45,7 +65,7 @@ Osprey's [issue graph generator](https://github.com/Nimblesite/osprey/blob/main/
 | [#78](https://github.com/Nimblesite/perception/issues/78) A reference track ignores its own patch | Its Gain and Enabled do nothing. Close to #77 | [reference](studio/studio.md#reference-mix-checks-daw-reference) |
 | [#19](https://github.com/Nimblesite/perception/issues/19) The audio worker reports more sound played than time passed | After a stall the playhead runs ahead | [real-time play](studio/studio.md#real-time-play-daw-transport-live) |
 
-## High [PLAN-INDEX-HIGH]
+### High [PLAN-INDEX-HIGH]
 
 | Issue | Why it is here | Plan |
 |---|---|---|
@@ -66,7 +86,7 @@ Osprey's [issue graph generator](https://github.com/Nimblesite/osprey/blob/main/
 | [#76](https://github.com/Nimblesite/perception/issues/76) Builds and tests take many minutes | Slows everything else here | [builds](ci/builds.md) |
 | [#26](https://github.com/Nimblesite/perception/issues/26) The guarantees gate passes with unchecked calls | 127 calls were still open in 0.9.0 | [guarantees](synth/guarantees-upstream.md) |
 
-## Normal [PLAN-INDEX-NORMAL]
+### Normal [PLAN-INDEX-NORMAL]
 
 | Issue | State | Plan |
 |---|---|---|
@@ -92,25 +112,9 @@ Osprey's [issue graph generator](https://github.com/Nimblesite/osprey/blob/main/
 | [#37](https://github.com/Nimblesite/perception/issues/37) Website copy reads like an engineering blog | Check live site | None |
 | [#32](https://github.com/Nimblesite/perception/issues/32) Blog posts need search optimisation | Check live site | None |
 
-## Plans [PLAN-INDEX-PLANS]
+## The graph [PLAN-INDEX-GRAPH]
 
-The Studio plan is one file, so its sections are ranked separately.
+Osprey's [issue graph generator](https://github.com/Nimblesite/osprey/blob/main/docs/specs/ecosystem/IssueGraph.md) draws it. `scripts/issue-graph.sh` runs that tool from Osprey's source at the pinned version, then names every issue whose row here is missing, extra or misplaced (`scripts/plan-index.mjs`).
 
-| # | Plan | Why it comes here |
-|---|---|---|
-| 1 | [Installers](studio/studio.md#installers-release-installers) | Nobody has the product without them |
-| 2 | [Project file](studio/studio.md#project-file-daw-project) | People's work must be safe (#70, #69, #74) |
-| 3 | [Real-time play](studio/studio.md#real-time-play-daw-transport-live) and [continuous playback](studio/studio.md#continuous-playback-and-the-device-queue-studio-routing-audio-studio-routing-sessions-studio-routing-continuous-studio-routing-throughput-studio-routing-grains) | A DAW that drops out is useless. Start with cold-start dropouts; latency is deferred |
-| 4 | [Envelopes](studio/studio.md#midi-clip-envelopes-daw-midi-envelopes) and [clips](studio/studio.md#midi-clips-daw-clips) | Show live knob values and which placements share an edit. Check seeks and fader moves (#67, #71, #72) against the [editor design](../designs/studio-timeline/clips-and-envelopes.png) |
-| 5 | [Reference checks](studio/studio.md#reference-mix-checks-daw-reference), [analysis](studio/studio.md#analysis-and-mix-advice-daw-analysis) and [dynamics, buses and EQ](studio/studio.md#dynamics-buses-and-eq-daw-dynamics-daw-mix-bus-daw-mix-bus-eq) | Verify reference isolation (#78), stereo width by band and the true peak of the exported mix |
-| 6 | [Live Play on Windows](studio/studio.md#arrangements-synth-arrangement) | The Windows app cannot play songs live |
-| 7 | [Window layout](studio/studio.md#window-layout-daw-layout-fill), [patch windows and routing](studio/studio.md#patch-windows-and-routing-interactions-daw-pages-patch-window) and [review regressions](studio/studio.md#native-review-regressions-daw-pages-regressions) | Most user reports are here |
-| 8 | [Incremental builds](ci/builds.md) | Speeds up every other plan |
-| 9 | [One graph](studio/studio.md#one-graph-daw-graph) and [controls while playing](studio/studio.md#controls-while-playing-daw-mix-drag) | Under routing, buses and live controls |
-| 10 | The rest of the [Studio plan](studio/studio.md), in its own order | Instruments, prompting, OSC, singing and commands |
-| 11 | [Released Osprey only](repo-split/released-osprey.md) and [guarantees upstream](synth/guarantees-upstream.md) | Upkeep, partly awaiting Osprey releases |
-| 12 | [Advanced synthesis](synth/advanced.md) | Once the DAW is dependable |
-| 13 | [Perception Modular](studio/studio.md#perception-modular-as-a-vst3-plug-in-studio-vst) | A second product, after the first ships |
-| 14 | [Pocket Orchestra](orchestra/pocket-orchestra.md) | A separate product, played into Studio over OSC |
-| ⏸️ | [Perception device](device/device.md) | Waits for the user to lift stabilisation mode |
-| ✅ | [One engine](synth/one-engine.md) | Done. Delete once a release proves it |
+- **At a desk:** `make _issue-graph` writes `target/issue-graph/graph.svg` and `graph.json`, and fails until this page agrees.
+- **In a release:** the website workflow (`pages.yml`), which every release starts, draws and publishes the graph again. There a disagreement only warns, so a new issue never holds up a release.

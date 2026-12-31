@@ -10,7 +10,8 @@ const TIERS = ['showstopper', 'critical', 'high', 'normal']
 const rows = (index) => {
   let tier
   return index.split('\n').flatMap((line) => {
-    if (line.startsWith('## ')) tier = TIERS.find((name) => line.slice(3).toLowerCase().startsWith(name))
+    const heading = line.match(/^##+ (.*)/)?.[1].toLowerCase()
+    if (heading) tier = TIERS.find((name) => heading.startsWith(name))
     const row = line.match(/^\| \[#(\d+)\]/)
     return row ? [{ number: Number(row[1]), tier }] : []
   })

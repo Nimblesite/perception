@@ -1,6 +1,6 @@
 ---
 name: factory
-description: Runs unattended for a set number of hours, looping choose-work-item (easy or hard) to pick, fix, test and commit one item after another, synchronized with every other factory agent on Too Many Cooks, then all agents switch to one release together. Use when the user says "factory", "run the factory", "work for N hours", or "grind through issues".
+description: Runs unattended for a set number of hours, looping choose-work-item (easy or hard) to finish one whole feature or bug after another, synchronized with every other factory agent on Too Many Cooks, then all agents switch to one release together. Use when the user says "factory", "run the factory", "work for N hours", or "grind through issues".
 argument-hint: "<hours> easy | hard [docs/plans/<file>.md | #<n> #<n> ...]"
 ---
 
@@ -54,14 +54,14 @@ Run the [one-branch step](../choose-work-item/SKILL.md#0-one-branch-first) of `c
 Each turn:
 
 1. **Sync:** read TMC messages. Past the deadline in `target/factory/deadline` → finish what you're doing, write what's left into its plan checklist or GitHub issue, send the captain "FACTORY[<F>] DONE <name> <last SHA | none>" and stop looping.
-2. **Choose:** next unclaimed item in the scope, claimed per [choose-work-item step 4](../choose-work-item/SKILL.md#4-claim); no scope or scope exhausted → `/choose-work-item <mode>`. Mode exhausted → switch modes.
+2. **Choose:** 🎯 an unfinished feature of yours comes first: take its next open box, and choose nothing new until the whole feature is finished [PLAN-INDEX-CHOOSE]. Otherwise the next unclaimed item in the scope, claimed per [choose-work-item step 4](../choose-work-item/SKILL.md#4-claim); no scope or scope exhausted → `/choose-work-item <mode>`. Mode exhausted → switch modes.
 3. **Do it.** Bugs through `/fix-bug`. Mid-item, run only the item's own test or repro.
 4. **Check once when done:** the tests that cover the code you touched, plus build, format and lint of the touched crate or package. Fix red, rerun only what failed, commit locally. ❌ weakened, skipped or deleted tests.
 5. **Hand over:** ONLY the captain pushes. Everyone else commits locally and sends the captain the SHA; the captain pushes in batches. A branch push never needs `make ci`.
 6. **Log:** one line in `target/factory/log.md`: item, SHA, `done` or `parked: <why>`.
 7. **Clean up:** kill the processes this item started and delete its temporary files and folders; check `df -h .` and CPU before the next item.
 
-Park an item that won't finish in ~2 hours or needs a user decision: commit what passes, patch the rest to `target/parked/`, comment its state on the issue, unclaim it. Physically blocked → iMessage the user, keep going.
+Park a bug that won't finish in ~2 hours. ❌ Park a feature for being big: keep going, box by box, and park it only when it is blocked. To park: commit what passes, patch the rest to `target/parked/`, write its state on the issue or in the plan, unclaim it. Physically blocked → iMessage the user, keep going.
 
 ## 3. Review
 
