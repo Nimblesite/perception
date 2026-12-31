@@ -4,9 +4,9 @@ namespace synth
 
 (** Chunked delay-line helpers and native block kernels for Reverb, Waveguide, Bowed and PhaseOperator.
 
-    Proof: its own code has none yet. Formulas it calls have proofs: [phaseCarrierPolarity, phaseInstantaneousZero, phaseModulatedPassAndAverage, physicalDecayAndOmega](../../proofs/synth/ProductionAudio.lean.in); [dampEndpointsAndDc, householderEnergyPreserving, householderInvolution, lossDcAndBrightness, schroederAllpassClosedForm](../../proofs/synth/ProductionDsp.lean.in); [interpolationEndpoints, interpolationInterior, interpolationWeights, phasePulse, wavePulseSegments, wavePulseZeroIndices](../../proofs/synth/ProductionFft.lean.in).
+    Proof: its own code has none yet. Formulas it calls have proofs: [chirpLossless, schroederLossless](../../proofs/synth/exact/ChirpStages.lean); [towardStays](../../proofs/synth/exact/Glides.lean); [neverGrows](../../proofs/synth/exact/LoopLosses.lean); [energyKept](../../proofs/synth/exact/Reflections.lean); [phaseCarrierPolarity, phaseInstantaneousZero, phaseModulatedPassAndAverage, physicalDecayAndOmega](../../proofs/synth/ProductionAudio.lean.in); [interpolationEndpoints, interpolationInterior, interpolationWeights, phasePulse, wavePulseSegments, wavePulseZeroIndices](../../proofs/synth/ProductionFft.lean.in).
 
-    Source: none recorded. *)
+    Source of those formulas: [Giannoulis, Massberg and Reiss, JAES 60(6), 2012](https://aes.org/publications/elibrary-page/?id=16354); [Regalia, Mitra and Vaidyanathan, 1988](https://doi.org/10.1109/5.3286). *)
 module BlockInstrumentKernels
     outsideLine = InvalidConfiguration(detail = "Delay read is outside the prepared line.")
 
@@ -96,7 +96,7 @@ module BlockInstrumentKernels
     // [DAW-TRANSPORT-LIVE-SPEED] Chunked delay lines with cap = floor(min_delay): every read in 0..n
     // addresses strictly inside the read-only pre-dropped input lists (`listGet a i`), and every write
     // list starts empty (`[]`), unlocking Osprey v0.49.0 fast_span unboxed flat read & write cursors.
-    fdnWrite (inS, p, sum) = PhysicalMath::flushed (inS + NonlinearMath::householder (p, sum, 4.0))
+    fdnWrite (inS, p, sum) = PhysicalMath::flushed (inS + Reflections::reflected (p, sum, 4.0))
 
     chunkCap delay = max 1 (floatToInt (floor delay) ?: 1)
 
@@ -104,8 +104,8 @@ module BlockInstrumentKernels
     diffuserChunk (xs, a, b, tp, diff, i, n, written, out) = match i < n
         true =>
             del = tapBlend (listGet a i ?: 0.0, listGet b i ?: 0.0, tp)
-            inner = NonlinearMath::schroederIn (listGet xs i ?: 0.0, del, diff)
-            diffuserChunk (xs, a, b, tp, diff, satAdd i 1, n, listAppend written inner, listAppend out (NonlinearMath::schroederOut (inner, del, diff)))
+            inner = ChirpStages::kept (diff, listGet xs i ?: 0.0, del)
+            diffuserChunk (xs, a, b, tp, diff, satAdd i 1, n, listAppend written inner, listAppend out (ChirpStages::passed (diff, inner, del)))
         false => { written = written, out = out }
 
     // One Schroeder diffuser over the whole block, in chunks no longer than its own delay.
@@ -125,10 +125,10 @@ module BlockInstrumentKernels
             v1 = tapBlend (listGet s1A i ?: 0.0, listGet s1B i ?: 0.0, tps.t1)
             v2 = tapBlend (listGet s2A i ?: 0.0, listGet s2B i ?: 0.0, tps.t2)
             v3 = tapBlend (listGet s3A i ?: 0.0, listGet s3B i ?: 0.0, tps.t3)
-            nd0 = NonlinearMath::damp (v0, d0, cfg.damp)
-            nd1 = NonlinearMath::damp (v1, d1, cfg.damp)
-            nd2 = NonlinearMath::damp (v2, d2, cfg.damp)
-            nd3 = NonlinearMath::damp (v3, d3, cfg.damp)
+            nd0 = Glides::toward (d0, v0, cfg.damp)
+            nd1 = Glides::toward (d1, v1, cfg.damp)
+            nd2 = Glides::toward (d2, v2, cfg.damp)
+            nd3 = Glides::toward (d3, v3, cfg.damp)
             p0 = nd0 * cfg.g0
             p1 = nd1 * cfg.g1
             p2 = nd2 * cfg.g2
@@ -248,7 +248,7 @@ module BlockInstrumentKernels
             y = match c.pickup == 0.0
                 true => read
                 false => read - tapBlend (listGet pA i ?: 0.0, listGet pB i ?: 0.0, pickTp)
-            lost = PhysicalMath::loss (read, lPrev, c.attenuation.gain, smooth)
+            lost = LoopLosses::lost (read, lPrev, c.attenuation.gain, smooth)
             dOut = c.dispersion * lost + aIn - c.dispersion * aOut
             write = PhysicalMath::flushed ((listGet xs i ?: 0.0) + dOut)
             guideChunk (xs, rA, rB, pA, pB, c, smooth, tp, pickTp, read, lost, dOut, satAdd i 1, n, listAppend written write, listAppend out y)
@@ -273,7 +273,7 @@ module BlockInstrumentKernels
             use tp <- Outcomes::carried (tapPrep (len, c.tuning))
             use pickTp <- Outcomes::carried (tapPrep (len, pickDelay))
             cap = chunkCap (pickFloat (c.pickup == 0.0, c.tuning, min c.tuning pickDelay))
-            Success(value = guideChunks (xs, held.delay, c, PhysicalMath::smoothing c.attenuation.brightness, tp, pickTp, cap, held.integratorOne, held.integratorTwo, held.phase, 0, count, []))
+            Success(value = guideChunks (xs, held.delay, c, LoopLosses::smoothing c.attenuation.brightness, tp, pickTp, cap, held.integratorOne, held.integratorTwo, held.phase, 0, count, []))
 
     // @bound capacity in 4..96000
     guideCoeffs (rate, snapshot, identity, capacity, prepared) = match prepared
@@ -305,7 +305,7 @@ module BlockInstrumentKernels
         true =>
             neckEnd = tapBlend (listGet nA i ?: 0.0, listGet nB i ?: 0.0, nTp)
             bridgeEnd = tapBlend (listGet bA i ?: 0.0, listGet bB i ?: 0.0, bTp)
-            lost = PhysicalMath::loss (bridgeEnd, lPrev, gain, smooth)
+            lost = LoopLosses::lost (bridgeEnd, lPrev, gain, smooth)
             bridgeRef = 0.0 - lost
             nutRef = 0.0 - neckEnd
             diff = vel - (bridgeRef + nutRef)
@@ -356,7 +356,7 @@ module BlockInstrumentKernels
             [frequency, decay, brightness, position, pressure, velocity] =>
                 use config <- Outcomes::carried (BowedStrings::configure (BowConfig(sampleRate = rate, frequency = frequency, decay = decay, brightness = brightness, position = position, pressure = pressure, velocity = velocity, capacity = capacity)))
                 use bow <- Outcomes::carried (bowMemory (held, config))
-                smooth = PhysicalMath::smoothing config.brightness
+                smooth = LoopLosses::smoothing config.brightness
                 loopD = config.sampleRate / config.frequency - smooth
                 cfg = { neckD = (1.0 - config.position) * loopD, bridgeD = config.position * loopD, gain = PhysicalMath::decayGain (config.decay, config.sampleRate / config.frequency, config.sampleRate), smooth = smooth, slope = PhysicalMath::bowSlope config.pressure, vel = config.velocity }
                 use ran <- Outcomes::carried (bowRun (bow, cfg, count))

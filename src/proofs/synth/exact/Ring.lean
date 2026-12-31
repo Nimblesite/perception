@@ -295,7 +295,7 @@ partial def read (type ρ : Expr) (seen : IO.Ref (Array Expr)) (e : Expr) : Meta
 open Lean Elab Tactic Meta in
 elab "ring" : tactic => withMainContext do
   let goal ← getMainGoal
-  let some (type, a, b) := (← instantiateMVars (← goal.getType)).eq? | throwError "ring: not an equality"
+  let some (type, a, b) := (← whnfR (← instantiateMVars (← goal.getType))).eq? | throwError "ring: not an equality"
   let seen ← IO.mkRef #[]
   let proof ← withLocalDeclD `ρ (← mkArrow (mkConst ``Nat) type) fun ρ => do
     let (h, p, n) ← read type ρ seen a

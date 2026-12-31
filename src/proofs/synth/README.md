@@ -13,7 +13,7 @@ Lean definitions and proved. ↑ [All proofs](../README.md)
 | `exact/` | Theorems about formula files that [generate the Osprey](../../../docs/specs/synth/dsp.md#formulas-written-in-lean-that-generate-the-osprey-synth-dsp-proofs-generated), the arithmetic they rest on, and the judge that refuses fakes. **New proofs go here** |
 
 Because `reflect/` reads the real source, editing `ffts.ospml` changes what the theorems are about.
-[scripts/proof/production-fft.sh](../../../scripts/proof/production-fft.sh) mutates the source 130 ways, and every
+[scripts/proof/production-fft.sh](../../../scripts/proof/production-fft.sh) mutates the source over 120 ways, and every
 mutation must break a theorem.
 
 **Run:** `make _synth-proofs` and `make _generated-proofs` (need elan, cargo, node; both run in CI), and `make _proof-mutants` (needs mutantkit).

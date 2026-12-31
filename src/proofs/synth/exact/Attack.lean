@@ -71,6 +71,11 @@ elab "#python " names:ident* : command => liftTermElabM do
       let shown ← given.toList.mapM fun x => return s!"{← x.fvarId!.getUserName}: {← kind x}"
       IO.print s!"def {info.name.getString!}({", ".intercalate shown}) -> {← kind e}:\n{← body e}\n\n"
 
+def small (x : Float) : Nat := x.abs.toUInt64.toNat % 9
+
+/-- Up to eight values. -/
+def several (v : Nat → Float) (i : Nat) : List Float := (List.range (small (v i))).map fun j => v (i + 31 * (j + 1))
+
 def finite (x : Float) : Bool := x.isFinite && x.abs < 1e12
 def apart (a b : Float) : Bool := finite a && finite b && (a - b).abs > 1e-6 * (1 + a.abs + b.abs)
 def above (a b : Float) : Bool := finite a && finite b && a > b + 1e-6 * (1 + a.abs + b.abs)
@@ -78,7 +83,6 @@ def notBelow (a b : Float) : Bool := finite a && finite b && !(a < b)
 def equal (a b : Float) : Bool := a == b
 def invert (a : Float) : Float := 1 / a
 
-def small (x : Float) : Nat := x.abs.toUInt64.toNat % 9
 def positive (x : Float) : Bool := x > 0
 
 /-- The statement's own operations are the machine's. -/
@@ -104,6 +108,7 @@ partial def broken (v : Expr) (next : IO.Ref Nat) (p : Expr) : MetaM Expr := do
     let type ← whnf type
     if type.isConstOf ``Float then return ← broken v next (rest.instantiate1 value)
     if type.isConstOf ``Nat then return ← broken v next (rest.instantiate1 (← mkAppM ``small #[value]))
+    if type.isAppOf ``List then return ← broken v next (rest.instantiate1 (← mkAppM ``several #[v, mkRawNatLit i]))
     if type.isConstOf ``Bool then return ← broken v next (rest.instantiate1 (← mkAppM ``positive #[value]))
     throwError "refute: cannot choose a {type}"
   | .letE _ _ value rest _ => broken v next (rest.instantiate1 value)
@@ -138,7 +143,8 @@ def search (test : (Nat → Float) → Bool) : Option Nat := (List.range 20000).
 /-- The formulas a statement names. -/
 def named (type : Expr) : MetaM (Array Name) := do
   let env ← getEnv
-  return (type.getUsedConstants.filter fun n => (`Exact.synth).isPrefixOf n && (env.find? n matches some (.defnInfo _))).qsort Name.lt
+  return (type.getUsedConstants.filter fun n => (`Exact.synth).isPrefixOf n && (env.find? n matches some (.defnInfo _)) &&
+    !((env.find? n).any fun info => info.type.getUsedConstants.contains ``List)).qsort Name.lt
 
 /-- Useless code in a formula's place: it always answers 0 or 1, or hands back one of its arguments. -/
 def useless (name : Name) : MetaM (Array (String × Expr)) := do
