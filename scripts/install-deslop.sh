@@ -1,24 +1,44 @@
 #!/usr/bin/env bash
 # The deslop duplication gate scripts/lint.sh runs, at the release it pins, SHA-256 verified, into <dir>.
+# Keep it at Deslop's latest release, the one the editor runs: an older release missed duplication the editor flagged.
+# Caches the verified archive in ~/.cache/perception/deslop so CI and local runs reuse it.
 # Usage: scripts/install-deslop.sh <dir>
+#        scripts/install-deslop.sh --check-latest   fails when a newer release than the pinned one is out
 set -euo pipefail
-version=0.41.0
-dest=${1:?usage: install-deslop.sh <dir>}
+version=0.54.0
+dest=${1:?usage: install-deslop.sh <dir> | --check-latest}
+if [ "$dest" = --check-latest ]; then
+    latest=$(curl -sSfLI --retry 3 -o /dev/null -w '%{url_effective}' https://github.com/Nimblesite/Deslop/releases/latest)
+    [ "${latest##*/}" = "v$version" ] || { echo "install-deslop: CI measures with Deslop v$version but ${latest##*/} is out: bump version, SHA-256 sums and .github/workflows/ci.yml" >&2; exit 1; }
+    exit 0
+fi
 case "$(uname -s)-$(uname -m)" in
-    Linux-x86_64) target=linux-x64 ;;
-    Linux-aarch64) target=linux-arm64 ;;
-    Darwin-arm64) target=macos-arm64 ;;
-    Darwin-x86_64) target=macos-x64 ;;
+    Linux-x86_64) target=linux-x64; sha=c12425bcd9d694af846f93e13867ffe28fcf8af4d03f556a1da542fc86d2d22d ;;
+    Linux-aarch64) target=linux-arm64; sha=9192139cb0a117f2b1a5d45cb1d9cec78f8426eebf41f4d7b8848e30ff6f48b2 ;;
+    Darwin-arm64) target=macos-arm64; sha=1b792ec958e1f7795d33f69dfb0bc0cad9e387051e97af02f6f6d6cd44882050 ;;
+    Darwin-x86_64) target=macos-x64; sha=e96064de2fda73e132b98776a4f7c19fbcde354e60cf7b714ba9749ed2d252b3 ;;
     *) echo "install-deslop: no deslop release for $(uname -s)-$(uname -m)" >&2; exit 1 ;;
 esac
 asset="deslop-$version-$target.tar.gz"
 url="https://github.com/Nimblesite/Deslop/releases/download/v$version/$asset"
+cache="$HOME/.cache/perception/deslop"
+archive="$cache/$asset"
+mkdir -p "$cache"
+verify() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        echo "$sha  $1" | sha256sum -c - >/dev/null 2>&1
+    else
+        echo "$sha  $1" | shasum -a 256 -c - >/dev/null 2>&1
+    fi
+}
+if ! verify "$archive"; then
+    curl -sSfL --retry 3 -o "$archive.part" "$url"
+    verify "$archive.part" || { rm -f "$archive.part"; echo "install-deslop: SHA-256 mismatch for $asset" >&2; exit 1; }
+    mv "$archive.part" "$archive"
+fi
 tmp=$(mktemp -d)
 trap 'rm -rf "${tmp:?}"' EXIT
-curl -sSfL --retry 3 -o "$tmp/$asset" "$url"
-curl -sSfL --retry 3 -o "$tmp/$asset.sha256" "$url.sha256"
-(cd "$tmp" && echo "$(awk '{print $1}' "$asset.sha256")  $asset" | shasum -a 256 -c - >/dev/null)
-tar -xzf "$tmp/$asset" -C "$tmp"
+tar -xzf "$archive" -C "$tmp"
 mkdir -p "$dest"
 install -m 0755 "$(find "$tmp" -type f -name deslop | head -n 1)" "$dest/deslop"
 "$dest/deslop" --version

@@ -60,6 +60,15 @@ echo "==> JavaScript"
 for file in "${scripts[@]}"; do node --check "$file"; done
 node --test scripts/devcontainer.test.mjs scripts/release.test.mjs scripts/plan-index.test.mjs scripts/unless-unchanged.test.mjs
 
-echo "==> Duplication (.deslop.toml gate)"
-[ "$(target/bin/deslop --version 2>/dev/null)" = "deslop $(sed -n 's/^version=//p' scripts/install-deslop.sh)" ] || scripts/install-deslop.sh target/bin
-target/bin/deslop . --nohtml --nojson --output target/deslop-report --log-to-console --log-level error --no-color
+echo "==> Duplication gate (.deslop.toml + CI Nimblesite/Deslop action at latest release)"
+deslop_ver=$(sed -n 's/^version=//p' scripts/install-deslop.sh)
+grep -qE '^max_duplication_percent[[:space:]]*=' .deslop.toml || { echo ".deslop.toml missing max_duplication_percent"; exit 1; }
+grep -qF "uses: Nimblesite/Deslop@v$deslop_ver" .github/workflows/ci.yml || { echo "ci.yml must run uses: Nimblesite/Deslop@v$deslop_ver matching scripts/install-deslop.sh"; exit 1; }
+! grep -qE 'no-fail-over:[[:space:]]*"?true"?' .github/workflows/ci.yml || { echo "ci.yml must not disable the Deslop fail-over gate"; exit 1; }
+scripts/install-deslop.sh --check-latest
+mkdir -p target
+if [ "${SKIP_DESLOP:-0}" != 1 ]; then
+  [ "$(target/bin/deslop --version 2>/dev/null)" = "deslop $deslop_ver" ] || scripts/install-deslop.sh target/bin
+  target/bin/deslop . --nohtml --nojson --output target/deslop-report --log-to-console --log-level error --no-color
+  sed -n '1,4p' target/deslop-report.txt
+fi
