@@ -80,7 +80,9 @@ The [rules and the measurements so far](../../specs/synth/gpu.md). An item is do
 ## Proofs attacked with Mutant Kit [SYNTH-DSP-PROOFS-MUTANTS]
 
 - [x] Mutant Kit 0.5.1 generates mutants for our modules: 5 in `interpolation`, 116 in `spectral_math`, 211 in `eq_math`.
-- [ ] A `make _proof-mutants` recipe runs each mutant through the proof gate, with a refuter that finds the input that breaks the statement.
+- [x] `make _proof-mutants` runs each mutant of the generated formulas through the theorems, with a refuter that finds the input that breaks the statement: 100% killed.
+- [x] `mutantkit fake-check` judges every theorem about a generated formula, and must refuse the planted fakes [SYNTH-DSP-PROOFS-FAKES].
+- [ ] The same for the older production proofs.
 - [ ] Every survivor in the proven modules killed by a stronger theorem or listed as not proven.
 - [ ] CI runs it on changed proven modules, and the kill score only goes up.
 
@@ -89,7 +91,9 @@ The [rules and the measurements so far](../../specs/synth/gpu.md). An item is do
 - [x] Every handmade model marked `EXPLANATORY ONLY` with its mismatch, which side is wrong, and why it cannot generate the code; `make _synth-proofs` fails without the note.
 - [x] `Waves::wrap` returned 1.0 for a tiny negative phase, found by checking `accumulatedPhaseDrift` against the code.
 - [ ] Prove the code itself and delete the model: `BlockRenderer::rampAt`, `BlockKernels::delayBlock` and `scanTry`, `BlockInstrumentKernels::shiftChunk`, `tapAt` and `tapSlice`, `WaveFiles::stereoFloat`, `Streams::packetFrames`.
-- [ ] A generator from Lean to Osprey, for code Osprey cannot prove itself.
+- [x] A generator from Lean to Osprey (`osprey math`), for code Osprey cannot prove itself [SYNTH-DSP-PROOFS-GENERATED].
+- [ ] Every synth module's formulas generated and proven, or its doc comment says why not. Done: `StereoImagers`, `Phasers`, `RingModulators`, `BitCrushers`.
+- [ ] The `reflect/` theorems moved to generated formulas, module by module.
 - [ ] Rounding bounds for the production proofs that hold in exact arithmetic only.
 
 ## Advanced synthesis delivery plan [STUDIO-ADVANCED-PLAN]

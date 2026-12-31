@@ -19,6 +19,7 @@ Each folder proves a different layer, from the math down to the machine code:
 | Folder | Proves | Run | In CI |
 | --- | --- | --- | --- |
 | [synth/](synth/README.md) | The Osprey bodies of the production DSP and Studio math, in exact arithmetic where the module says so | `make _synth-proofs` | ✅ |
+| [synth/exact/](synth/exact/) | The formulas in `src/synth/src/*.lean`, which the compiler generates the shipped Osprey from | `make _generated-proofs`, `make _proof-mutants` | ✅ proofs, mutants local |
 | [guarantees/](guarantees/README.md) | Every integer range a synth or OSC function promises holds at every call | `make _guarantees` | ✅ |
 | [ir/](ir/README.md) | The LLVM IR the released compiler emits for 18 functions gives the right answer for every input the function accepts | `make _ir-lean-proofs` | local only |
 

@@ -38,7 +38,7 @@ The code is correct by construction. A theorem counts only when it meets every r
 Where a proof is written, in order of preference:
 
 1. **On the Osprey source**, with Osprey's own guarantees and proofs.
-2. **In Lean, generating the Osprey**, only where the Osprey cannot be proved. The Lean definition is the original: the shipped `.ospml` is generated from it, says so at its top, is never edited by hand, and the build fails when the two differ.
+2. **In Lean, generating the Osprey** ([below](#formulas-written-in-lean-that-generate-the-osprey-synth-dsp-proofs-generated)), only where the Osprey cannot be proved. The Lean definition is the original. The compiler generates the Osprey from it in every build, and the generated file is never committed or edited, so the two cannot differ.
 
 Theorems about the compiler's output ([IR to Lean](https://www.ospreylang.dev/spec/irtolean/)) add to either one: they show that the compiled code still does what the source says.
 
@@ -47,6 +47,32 @@ Every module's doc comment points to its proof and to the paper behind it, where
 `mutantkit run` covers the whole proof and test suite together. The mutation score is recorded and only goes up.
 
 A lemma about general algebra may support such a theorem. It is a step in the proof and is never listed or counted as a result about Perception.
+
+#### Formulas written in Lean that generate the Osprey [SYNTH-DSP-PROOFS-GENERATED]
+
+A formula file is a `.lean` file among the synth's sources, such as [stereo_field.lean](../../../src/synth/src/stereo_field.lean). It is the only place the formula is written. The compiler's `osprey math` turns it into Osprey on every build, and the module calls the result.
+
+```mermaid
+flowchart LR
+  file[stereo_field.lean] -->|every build| code[Osprey that ships]
+  file -->|Float read as any ordered field| exact[Exact reading]
+  exact -->|theorems| kernel[Lean, then Osprey's kernel]
+  exact -->|at Float, closed by rfl| same[Same definition as the file]
+  exact -->|changed by Mutant Kit| refuted[An input makes a theorem false]
+```
+
+- **Why there are two readings.** Lean cannot reason about its `Float`. The proof build reads the same text again with `Float` standing for any type that has the operations, and Lean checks by `rfl` that this reading at `Float` is the definition in the file.
+- **What the theorems cover.** Every ordered field with the laws in [Exact.lean](../../../src/proofs/synth/exact/Exact.lean), the real numbers among them. [Model.lean](../../../src/proofs/synth/exact/Model.lean) proves that the rational numbers have the field laws, so those cannot contradict each other. The laws of `sin`, `cos`, `exp`, `log`, `sqrt` and `floor` are the known ones of the real numbers and have no such model yet.
+- **What they do not cover.** Rounding, `osprey math` itself, and the module around the formula: its state, loops and checks. Each module's doc comment names what is left.
+
+| Formula file | Theorems | Used by | Source |
+| --- | --- | --- | --- |
+| [stereo_field.lean](../../../src/synth/src/stereo_field.lean) | [`rebuilt`, `widthMovesSideOnly`, `power`](../../../src/proofs/synth/exact/StereoField.lean): width 1 changes nothing, width scales the side alone, and power splits into middle and side | `StereoImagers` | Blumlein, British patent 394325, 1933 |
+| [allpass_stages.lean](../../../src/synth/src/allpass_stages.lean) | [`firstAllpass`, `secondLossless`, `coefficientStable`](../../../src/proofs/synth/exact/AllpassStages.lean): no frequency gains or loses level, and the pole stays inside the unit circle | `Phasers`, `RingModulators` | [Regalia, Mitra and Vaidyanathan (1988)](https://doi.org/10.1109/5.3286) |
+| [sidebands.lean](../../../src/synth/src/sidebands.lean) | [`oneSideband`, `tremoloSpan`](../../../src/proofs/synth/exact/Sidebands.lean): a shifted cosine has no image, and a tremolo never adds level | `RingModulators` | [Weaver (1956)](https://doi.org/10.1109/jrproc.1956.275061); no source is recorded for the tremolo |
+| [quantizers.lean](../../../src/synth/src/quantizers.lean) | [`onGrid`, `halfStep`](../../../src/proofs/synth/exact/Quantizers.lean): the output is on the grid and within half a step of the dithered input | `BitCrushers` | [Widrow, Kollár and Liu (1996)](https://doi.org/10.1109/19.492748) |
+
+`make _generated-proofs` checks all of this and runs in CI. Osprey's documentation says its proof kernel wrongly accepted a proof of a false statement up to 0.51.2 ([osprey#946](https://github.com/Nimblesite/osprey/issues/946)), so a theorem counts only when Lean's kernel accepts it as well.
 
 #### Every proof matches the code [SYNTH-DSP-PROOFS-MATCH]
 
@@ -149,12 +175,20 @@ A proof can check and still say nothing. [Mutant Kit](https://github.com/Nimbles
 | The proof still passes | Survivor: strengthen the theorem, or write down that the line is not proven |
 | The proof stops checking and nobody can show an input | Undecided, never counted as a kill |
 
-Mutant Kit's own README says some planted fake proofs still get past it, so a clean run is evidence, not certainty. List a module's mutants with:
+Mutant Kit's own README says some planted fake proofs still get past it, so a clean run is evidence, not certainty. For the [generated formulas](#formulas-written-in-lean-that-generate-the-osprey-synth-dsp-proofs-generated), `make _proof-mutants` does all of it, and the score is 100%: a survivor or an undecided mutant fails the run. For the older proofs, list a module's mutants with:
 
 ```sh
 mutantkit list "$PWD" osprey-ml .ospml --source src/synth/src/interpolation.ospml \
   --generator mutantkit-ospreyast --compiler "$(bash scripts/osprey-compiler.sh)"
 ```
+
+##### Fake proofs are refused [SYNTH-DSP-PROOFS-FAKES]
+
+`mutantkit fake-check` asks whether a theorem still holds once the code is useless. Each formula that the theorem names is replaced with one that always answers 0, always answers 1, or hands back an argument. Each time, an input has to make the statement false. A theorem that only repeats the code is refused too. This refused 6 of our first 15 theorems. "The coefficient is between -1 and 1" held for a coefficient that is always 0; `coefficientStable` now also states the bilinear map.
+
+- **The judge is ours**, `#judge` in [Attack.lean](../../../src/proofs/synth/exact/Attack.lean), run through `mutantkit fake-check --judge`. Mutant Kit 0.7.0's own Lean judge refuses the type classes these theorems need, and could make no inputs for rational numbers.
+- **It is tested on every run** with [planted fakes](../../../src/proofs/synth/exact/planted/Planted.lean) that it must refuse.
+- **Limits:** it samples inputs in floating point, with a tolerance for rounding. Finding nothing wrong is evidence, not proof.
 
 #### Compile-time integer range guarantees [SYNTH-GUARANTEES]
 

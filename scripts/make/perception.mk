@@ -153,6 +153,18 @@ spectral-judge:
 	nice target/spectral/judge > target/spectral/renders.txt
 	uv run -q --no-project --with numpy==2.5.5 --with mpmath==1.4.1 python -I scripts/proof/spectral/analyse.py target/spectral/renders.txt
 
+## generated-proofs: [SYNTH-DSP-PROOFS-GENERATED] Theorems about the formula files (src/synth/src/*.lean) the compiler
+##                    generates the shipped Osprey from, replayed in Osprey's kernel (gc, arc, wasm, no axioms). Needs Lean, cargo and node.
+.PHONY: generated-proofs
+generated-proofs:
+	OSPREY_BIN="$(abspath $(BIN))" bash scripts/proof/generated.sh
+
+## proof-mutants: [SYNTH-DSP-PROOFS-FAKES] [SYNTH-DSP-PROOFS-MUTANTS] Mutant Kit refuses every generated-formula theorem
+##                 that stays true for useless code, then breaks the formulas. FORMULA=<stem> picks files. Needs Lean and mutantkit.
+.PHONY: proof-mutants
+proof-mutants:
+	bash scripts/proof/mutants.sh $(FORMULA)
+
 .PHONY: synth-proofs
 synth-proofs:
 	OSPREY_BIN="$(abspath $(BIN))" bash scripts/proof/production-fft.sh
