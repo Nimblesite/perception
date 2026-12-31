@@ -142,7 +142,7 @@ module SongKeeper
         Error _ => Error(message = "Studio sent an edit that is not valid JSON.")
         Success doc => match jsonEncode (Doc::field (doc, "song"))
             Error why => Error(message = why)
-            Success text => Success(value = Logged(number = 0, how = Doc::text (doc, "how"), prompt = Doc::text (doc, "prompt"), text = uniform text))
+            Success text => Success(value = { studio = Doc::flag (doc, "studio"), edit = Logged(number = 0, how = Doc::text (doc, "how"), prompt = Doc::text (doc, "prompt"), text = uniform text) })
 
     // How often a file that changes while it is being read is read again.
     again = 3
@@ -185,12 +185,15 @@ module SongKeeper
             SongMerge::texts (SongBases::under (song, held, last), held, last)
 
     // [DAW-STORE-MERGE] The edits put onto the file as it is now. A file written again meanwhile is read again.
-    kept (song, edits, tries) =
+    kept (song, edits, studio, tries) =
         held = SongCopies::onDisk song
         file = healed (song, held)
-        stack = foldList (edits, { seen = SongCopies::seen song, held = file.text, edits = [], clashes = file.clashes, changed = file.text != held }, stacked)
+        base = match studio
+            true => SongCopies::seen song
+            false => SongCopies::last song
+        stack = foldList (edits, { seen = base, held = file.text, edits = [], clashes = file.clashes, changed = file.text != held }, stacked)
         match tries > 0 && SongCopies::onDisk song != held
-            true => kept (song, edits, satSub tries 1)
+            true => kept (song, edits, studio, satSub tries 1)
             false =>
                 foreign = ui::Pick::either (SongCopies::foreign (song, held), held, "")
                 synth::Outcomes::carried (spared (song, held), \_ => synth::Outcomes::carried (saved (song, stack), \_ => Success(value = { foreign = foreign, stack = stack })))
@@ -213,10 +216,15 @@ module SongKeeper
         None => listReverse rows
         Some row => received (ui::Pick::either (trim row == "", rows, listPrepend rows row))
 
-    handed (song, engine, done, quiet, longest) =
+    // [DAW-STORE-WATCH] A separate daw keep can write a song but cannot acknowledge it for the open window.
+    noted (song, stack, studio) = match studio
+        true => SongCopies::remembered (song, stack.seen, stack.held)
+        false => SongCopies::rewrote (song, stack.held)
+
+    handed (song, engine, done, studio, quiet, longest) =
         use _ <- synth::Outcomes::carried (SongJournal::opened song)
         use mine <- synth::Outcomes::carried (journalled (song, logs (done.foreign, done.stack)))
-        use _ <- synth::Outcomes::carried (SongCopies::remembered (song, done.stack.seen, done.stack.held))
+        use _ <- synth::Outcomes::carried (noted (song, done.stack, studio))
         use _ <- synth::Outcomes::carried (launched (song, engine, mine, quiet, longest))
         Success(value = said (song, done))
 
@@ -224,8 +232,11 @@ module SongKeeper
         saver of its own, `engine`. The result is what is wrong with the history, if anything. *)
     export taken (song, engine, records, quiet, longest) = match records
         [] => Error(message = "Studio sent no edits.")
-        _ => synth::Outcomes::carried (synth::Outcomes::every (records, project), \edits =>
-            synth::Outcomes::carried (kept (song, edits, again), \done => handed (song, engine, done, quiet, longest)))
+        _ =>
+            use rows <- synth::Outcomes::carried (synth::Outcomes::every (records, project))
+            studio = ui::Lists::all (rows, \row => row.studio)
+            use done <- synth::Outcomes::carried (kept (song, mapList (rows, \row => row.edit), studio, again))
+            handed (song, engine, done, studio, quiet, longest)
 
     // Milliseconds between two looks at the file.
     glance = 700
@@ -240,7 +251,7 @@ module SongKeeper
 
     repaired song =
         use _ <- synth::Outcomes::carried (SongJournal::opened song)
-        use done <- synth::Outcomes::carried (kept (song, [], again))
+        use done <- synth::Outcomes::carried (kept (song, [], false, again))
         use _ <- synth::Outcomes::carried (journalled (song, logs (done.foreign, done.stack)))
         SongCopies::rewrote (song, done.stack.held)
 
