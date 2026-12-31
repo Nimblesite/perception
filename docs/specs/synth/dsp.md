@@ -208,6 +208,8 @@ mutantkit list "$PWD" osprey-ml .ospml --source src/synth/src/interpolation.ospm
 
 `make _guarantees` (`scripts/proof/guarantees.sh`, wired into CI) checks every `// @bound param in lo..hi` promise across `src/synth/src` and `src/osc/src` against every call, both inside and between modules, using ospreylang's proved `bounded` interval-arithmetic checker. Unread `@bound` comments, undecodable AST JSON lines, and out-of-range calls fail the build, a planted out-of-range call must be refused, and the counts of promises, of promises with a real upper limit (`finite`) and of proved cross-module calls may never drop below `src/proofs/guarantees/floor`.
 
+Each module with such a line starts with `// osprey: types=hm`: it tells Osprey 0.52.1 that its own checker does not read these lines, because this one does. It becomes `types=bounded` when Osprey can judge a module that uses its neighbours ([#1017](https://github.com/Nimblesite/osprey/issues/1017)).
+
 A call between modules whose argument range the checker cannot work out is printed as `open`, with its file, line, parameter and promised range. **An open call is not proved**: it relies on the callee's runtime check, which stays until the call is proved. `src/proofs/guarantees/ceiling` caps the open calls and only goes down; the goal is zero.
 
 To inspect a production theorem locally, run `make _synth-proofs`, then choose **Notation → Open proof library** in the Workbench. Open the theorem’s `.ndjson` file in `target/proof/production-fft/` and select its `ProductionFft` declaration to see the statement and checked axioms.
