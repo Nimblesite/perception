@@ -15,6 +15,7 @@ export async function live({ renderer, project, from = '0', beats, mode, env = {
   try {
     await writeFile(controls + '.1', '1\n0\n');
     await writeFile(controls, '1\n');
+    await writeFile(controls + '.at', '0\n');
     await writeFile(controls + '.loop', said(mode === 'loop'));
     await writeFile(controls + '.pass', said(mode === 'loop'));
     if (plan) await writeFile(controls + '.notes.0', plan);
@@ -39,6 +40,10 @@ export async function live({ renderer, project, from = '0', beats, mode, env = {
     }
     player.stdin.end();
     const code = await exited;
+    // [LIVE-NOTES-CONDUCTOR] Studio starts the OSC bridge even on songs without note modules.
+    if (code === 0 && (await readFile(controls + '.at', 'utf8')).trim() !== '-1') {
+      throw Error('Playback ended without telling the note player to stop.');
+    }
     const fault = await readFile(join(folder, 'fault.txt'), 'utf8').catch(() => '');
     return { frames, fates, pcm: Buffer.concat(blocks), code, fault };
   } finally {
