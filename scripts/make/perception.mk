@@ -21,12 +21,7 @@ CANARY_GOLDENS ?= $(filter Darwin,$(UNAME_S))
 canary:
 	$(if $(PERCEPTION_COVERAGE),mkdir -p $(dir $(PERCEPTION_COVERAGE)))
 	mkdir -p target/daw
-	$(BIN) src/osc --doctests
-	$(BIN) test src/osc/tests$(if $(PERCEPTION_COVERAGE), --coverage-json $(basename $(PERCEPTION_COVERAGE))-osc.json)
-	$(BIN) test src/synth/tests$(if $(PERCEPTION_COVERAGE), --coverage-json $(basename $(PERCEPTION_COVERAGE))-synth.json)
-	$(BIN) test src/studio/test$(if $(PERCEPTION_COVERAGE), --coverage-json $(PERCEPTION_COVERAGE))
-	$(BIN) test src/osprey/examples/pocket_orchestra/test
-	$(DAW_MAKE) _daw-renderer
+	$(DAW_MAKE) -j3 _canary-studio _canary-synth _daw-renderer
 	$(if $(filter Windows_NT,$(OS)),,node scripts/make/daw-loop-switch.mjs target/daw/daw src/studio/tracks/elise-motif.$(PROJECT_EXTENSION) 0 2)
 	$(if $(filter Windows_NT,$(OS)),,node scripts/make/daw-history-playback.mjs target/daw/daw src/studio/tracks/elise-motif.$(PROJECT_EXTENSION) 4 untimed)
 	$(if $(filter Windows_NT,$(OS)),,bash scripts/make/render-clock.sh target/daw/daw)
@@ -36,6 +31,17 @@ canary:
 	$(if $(filter Windows_NT,$(OS)),,python3 scripts/make/child-talks.py)
 	$(if $(filter Darwin,$(UNAME_S)),OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --smoke)
 	$(if $(CANARY_GOLDENS),$(MAKE) -f $(firstword $(MAKEFILE_LIST)) studio-goldens)
+
+# The canary's independent parts, built and tested side by side: one after another they fill a Mac runner's half hour.
+.PHONY: _canary-studio _canary-synth
+_canary-studio:
+	$(BIN) test src/studio/test$(if $(PERCEPTION_COVERAGE), --coverage-json $(PERCEPTION_COVERAGE))
+
+_canary-synth:
+	$(BIN) src/osc --doctests
+	$(BIN) test src/osc/tests$(if $(PERCEPTION_COVERAGE), --coverage-json $(basename $(PERCEPTION_COVERAGE))-osc.json)
+	$(BIN) test src/synth/tests$(if $(PERCEPTION_COVERAGE), --coverage-json $(basename $(PERCEPTION_COVERAGE))-synth.json)
+	$(BIN) test src/osprey/examples/pocket_orchestra/test
 
 ## studio-goldens: Every Studio screen drawn headless in the FerroUI host and compared with src/studio/goldens/ferroui [STUDIO-GOLDENS].
 .PHONY: studio-goldens
