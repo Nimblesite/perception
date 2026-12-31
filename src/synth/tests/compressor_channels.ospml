@@ -17,7 +17,7 @@ pressKeyed (threshold, ratio, knee, makeup, detector) = pressTimed (rate, thresh
 pressTimes = [0.01, 0.05, 0.05]
 
 // Every compressor setting: `times` holds the attack, release and RMS window in seconds.
-pressTimed (r, threshold, ratio, knee, makeup, detector, times) = synth::CompressorConfig(sampleRate = r, threshold = threshold, ratio = ratio, knee = knee, attack = listGet times 0 ?: 0.0, release = listGet times 1 ?: 0.0, window = listGet times 2 ?: 0.0, detector = detector, makeup = makeup)
+pressTimed (r, threshold, ratio, knee, makeup, detector, times) = synth::CompressorConfig(sampleRate = r, threshold = threshold, ratio = ratio, knee = knee, attack = sampleOf (times, 0), release = sampleOf (times, 1), window = sampleOf (times, 2), detector = detector, makeup = makeup)
 
 // Standard settings at another rate or with other times.
 pressAt (r, times) = pressTimed (r, -20.0, 4.0, 0.0, 0.0, 1.0, times)
@@ -33,7 +33,7 @@ pressCurve (level, c) = DynamicsMath::reduction (level, c.threshold, c.ratio, c.
 pressSettled (amplitude, frequency, c) = pressSettledTo ([pressTone (amplitude, frequency)], c, pressCurve (DynamicsMath::decibels (amplitude * 0.7071067811865476), c), 0.01)
 
 // The gain a held `channels` settles on reads `wanted` dB within `within`.
-pressSettledTo (channels, c, wanted, within) = pressGains (channels, c, \gains => near (DynamicsMath::decibels (listGet gains (pressFrames - 1) ?: 0.0), wanted, within))
+pressSettledTo (channels, c, wanted, within) = pressGains (channels, c, \gains => near (DynamicsMath::decibels (sampleOf (gains, pressFrames - 1)), wanted, within))
 
 pressSame (channels, other, c) = pressGains (channels, c, \gains => pressGains (other, c, \again => expect (again, gains)))
 
@@ -44,7 +44,7 @@ pressCurves () = mapList ([
 
 pressCurveJourney () = forEachList (pressCurves (), \c => forEachList ([0.01, 0.1, 0.3, 0.7, 1.0], \amplitude => forEachList ([500.0, 997.0, 3001.0], \frequency => pressSettled (amplitude, frequency, c))))
 
-pressNoHigher (fewer, more) = forEachList (toList (range (0, length fewer)), \i => expect ((listGet more i ?: 9.0) <= (listGet fewer i ?: 0.0), true))
+pressNoHigher (fewer, more) = eachIndex (length fewer, \i => expect ((listGet more i ?: 9.0) <= sampleOf (fewer, i), true))
 
 pressBounded (gains, c) = gainsWithin (gains, pressFrames, DynamicsMath::linear (pressMakeup c) * 1.000000001)
 
@@ -103,7 +103,7 @@ pressDirect () = forEachList ([0.0, 0.25, 0.5, 1.0], \detector => forEachList ([
     pressSettledTo ([pressLevel (amplitude, pressFrames), pressLevel (-1.0 * amplitude, pressFrames)], c, pressCurve (DynamicsMath::decibels amplitude, c), 0.001)))
 
 // `amp` for `onFrames`, then silence to `count`.
-stepPulse (count, onFrames, amp) = mapList (toList (range (0, count)), \i =>
+stepPulse (count, onFrames, amp) = indices (count, \i =>
     match i < onFrames
         true => amp
         false => 0.0)
@@ -116,7 +116,7 @@ pressBurst loud = stepPulse (pressFrames, loud, 0.9)
 pressSnap detector = pressTimed (rate, -30.0, 6.0, 0.0, 0.0, detector, [0.0, 0.05, 0.05])
 
 // The gains 50 ms after a lone 10 ms burst and after 400 ms of the same level under `c`, handed to `check`.
-pressLoneAndDense (c, check) = pressGains ([pressBurst 480], c, \lone => pressGains ([pressBurst 19200], c, \dense => check (listGet lone 2880 ?: 0.0) (listGet dense 21600 ?: 1.0)))
+pressLoneAndDense (c, check) = pressGains ([pressBurst 480], c, \lone => pressGains ([pressBurst 19200], c, \dense => check (sampleOf (lone, 2880)) (listGet dense 21600 ?: 1.0)))
 
 pressSnapped detector = pressLoneAndDense (pressSnap detector, \lone dense => expect (DynamicsMath::decibels lone - DynamicsMath::decibels dense >= 6.0, true))
 
@@ -238,7 +238,7 @@ impulseSample (at, peak, i) = match i == at
     true => peak
     false => 0.0
 
-impulseAtOffset (count, at, peak) = synth::Sequences::mapIndices (count, \i => impulseSample (at, peak, i))
+impulseAtOffset (count, at, peak) = indices (count, \i => impulseSample (at, peak, i))
 
 limImpulse (count, peak) = impulseAtOffset (count, 0, peak)
 
@@ -273,12 +273,12 @@ limLatencyAndRamp () =
                 nearAt (side, lat, 0.9, 0.0001)
                 gMid = listGet hot.gains 15 ?: 1.0
                 gPeak = listGet hot.gains lat ?: 1.0
-                gRel = listGet hot.gains 60 ?: 0.0
+                gRel = sampleOf (hot.gains, 60)
                 expect (gMid < 1.0 && gMid > gPeak && gPeak <= 0.4501 && gRel > gPeak, true))))
 
 limTruePeakAndChunks () =
     // Inter-sample peak wave: every sample <= 0.9, true peak > 1.0.
-    isp = synth::Sequences::mapIndices (64, ispAt)
+    isp = indices (64, ispAt)
     succeeds (limInit09 (), \st =>
         succeeds (synth::Limiters::streamBlock ([isp], st), \res =>
             minGain = foldList (res.gains, 1.0, smallerGain)
@@ -311,18 +311,11 @@ streamingLimiterJourney () =
     limTruePeakAndChunks ()
     limStreamRefusals ()
 
-// [DAW-DYNAMICS-MULTIBAND] Streaming Linkwitz-Riley crossovers and multiband compressor E2E journey:
-// bit-identical band splits and multiband compression across arbitrary block partitions on stereo/3ch
-// layouts, live per-band gain reduction readouts and refusals.
-ch0 channels = listGet channels 0 ?: []
-
-ch1 channels = listGet channels 1 ?: []
-
 nanMono () = [[floatDiv (0.0, 0.0)]]
 
-twoSines (n, a1, f1, a2, f2) = synth::Sequences::mapIndices (n, \i => sineAt (a1, f1, i) + sineAt (a2, f2, i))
+twoSines (n, a1, f1, a2, f2) = indices (n, \i => sineAt (a1, f1, i) + sineAt (a2, f2, i))
 
-bin16Tone (n, amp) = synth::Sequences::mapIndices (n, \i => amp * sin (floatDiv (6.283185307179586 * 16.0 * toFloat i, 1024.0)))
+bin16Tone (n, amp) = indices (n, \i => amp * sin (floatDiv (6.283185307179586 * 16.0 * toFloat i, 1024.0)))
 
 expectBounded (samples, limit) = expect (foldList (samples, true, \(ok, x) => ok && abs x <= limit), true)
 
@@ -338,7 +331,7 @@ cuts512 = [1, 3, 7, 13, 31, 64, 127, 266]
 
 cuts1024 = [1, 7, 31, 128, 257, 600]
 
-joinChannels (a, b) = synth::Sequences::mapIndices (length a, \k => listConcat (listGet a k ?: []) (listGet b k ?: []))
+joinChannels (a, b) = indices (length a, \k => listConcat (listGet a k ?: []) (listGet b k ?: []))
 
 badAlignChannels () = [[], [[0.5], [0.5, 0.5]]]
 
@@ -347,7 +340,7 @@ nanStereo () = [ch0 (nanMono ()), [0.5]]
 channelDiff (channels, from) =
     l = synth::Sequences::drop (ch0 channels, from)
     r = synth::Sequences::drop (ch1 channels, from)
-    synth::Sequences::mapIndices (length l, \i => (listGet l i ?: 0.0) - (listGet r i ?: 0.0))
+    indices (length l, \i => sampleOf (l, i) - sampleOf (r, i))
 
 expectStereoWide (channels, from, minDb) = expect (dynRms (channelDiff (channels, from), 0) > minDb, true)
 
@@ -419,13 +412,13 @@ streamGainChunks (channels, cuts, st0, stepFn) =
 
 streamBy (channels, cuts, start, initAcc, stepFn, combine) = foldChunks (cuts, start, initAcc, sliceStep (channels, stepFn), combine)
 
-xoverStreamChunks (channels, cuts, start) = streamBy (channels, cuts, start, mapList (start.bands, \_ => emptyLanes channels), \(blk, st) => synth::Crossovers::streamBlock (blk, st), \(bands, res) => synth::Sequences::mapIndices (length bands, \b => joinChannels (listGet bands b ?: [], listGet res.bands b ?: [])))
+xoverStreamChunks (channels, cuts, start) = streamBy (channels, cuts, start, mapList (start.bands, \_ => emptyLanes channels), \(blk, st) => synth::Crossovers::streamBlock (blk, st), \(bands, res) => indices (length bands, \b => joinChannels (listGet bands b ?: [], listGet res.bands b ?: [])))
 
 mbStreamChunks (channels, cuts, start) = streamBy (channels, cuts, start, { channels = emptyLanes channels, gains = emptyLanes start.configs }, \(blk, st) => synth::Multibands::streamBlock (blk, st), \(cur, res) => { channels = joinChannels (cur.channels, res.channels), gains = joinChannels (cur.gains, res.bandGains) })
 
 streamingMultibandJourney () =
     n = 256
-    rich = synth::Sequences::mapIndices (n, \i => sineAt (0.7, 80.0, i) + sineAt (0.4, 1000.0, i) + sineAt (0.3, 6000.0, i))
+    rich = indices (n, \i => sineAt (0.7, 80.0, i) + sineAt (0.4, 1000.0, i) + sineAt (0.3, 6000.0, i))
     stereo = [rich, sines (n, 0.5, 500.0)]
     cutsList = cuts256Pair
     // 3-band and 4-band streaming crossovers match Crossovers::split bit-for-bit across uneven cuts.
