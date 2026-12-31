@@ -91,7 +91,7 @@ The project is one graph of cables and a patch is a subgraph of it: tracks, buse
 - [x] **Song pages use the whole window**: the Timeline and Bus routing pages lay out to the region's real width and height via `SongLayout` (dynamic lane count, taller piano roll, responsive Signal flow grid and bottom-pinned Bus Inspector) (`0d2015c`, `src/studio/test/responsive_fill.ospml`).
 - [ ] **Wheel and pinch on the patch canvas**: two-finger scroll pans, pinch or Cmd-wheel zooms; needs the wheel and pinch events the host does not send yet. Dragging empty canvas, the arrow keys, the zoom bar and the scrollbars are built (`CanvasView`).
 - [x] **Visible zoom and pan controls on the patch canvas ([DAW-ZOOM-PAN-CONTROLS])**: zoom bar (−, percentage, +, Fit) and scrollbars on both axes, in the main window and in patch windows. A patch opens at 80%. Journey: `src/studio/test/canvas_zoom.ospml`.
-- [ ] **Visible zoom and pan controls on the Timeline lanes and the piano roll ([DAW-ZOOM-PAN-CONTROLS])**. Each needs:
+- [ ] **Visible zoom and pan controls on the Timeline lanes and the piano roll ([DAW-ZOOM-PAN-CONTROLS])** (#85, Timeline first). Each needs:
   - an on-surface zoom bar: −, the zoom percentage, + and Fit;
   - scrollbars on both axes;
   - panning by dragging empty canvas;

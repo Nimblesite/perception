@@ -64,6 +64,7 @@ Every open issue has one row, under its GitHub label (`showstopper`, `critical`,
 
 | Issue | Why it is here | Plan |
 |---|---|---|
+| [#85](https://github.com/Nimblesite/perception/issues/85) The Timeline has no visible zoom | A long song is too small to read or edit. The user asked for this one early | [window layout](studio/studio.md#window-layout-daw-layout-fill) |
 | [#69](https://github.com/Nimblesite/perception/issues/69) Show edits made to the open song outside Studio | The other half of #70 | [project file](studio/studio.md#project-file-daw-project) |
 | [#74](https://github.com/Nimblesite/perception/issues/74) Working files are written beside the song | A song should be one file | [project file](studio/studio.md#project-file-daw-project) |
 | [#67](https://github.com/Nimblesite/perception/issues/67) Knobs don't move with the sound | Automation is invisible | [envelopes](studio/studio.md#midi-clip-envelopes-daw-midi-envelopes) |
