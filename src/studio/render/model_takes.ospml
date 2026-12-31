@@ -42,8 +42,11 @@ module ModelTakes
         Outcomes::carried (Outcomes::carried (makeDir "${folder}/models", \_ => makeDir take), \_ => Outcomes::carried (writeFile "${take}/events.jsonl" events, \_ =>
             Outcomes::carried (script ("start", take, maker), \_ => ok take)))
 
-    // A setting turned while the song played is in the take but not in its key.
-    turnedBefore take = (fileSize "${take}/turned" ?: -1) >= 0
+    // A setting turned while the song played is in the take but not in its key. One turned after the whole take was made
+    // changed nothing.
+    turnedBefore (take, count) = match readFile "${take}/turned"
+        Success frame => (parseInt frame ?: 0) < count
+        Error _ => false
 
     // Two tracks that sound the same key the same take, and each model needs a folder of its own.
     unshared (models, take) = match length (filterList (models, \model => model.take == take))
@@ -54,14 +57,18 @@ module ModelTakes
     // one played by a note module, whose notes differ each time.
     opened (folder, models, count, index, maker, events, live) =
         take = unshared (models, "${folder}/models/${digest::Sha256::ofString "${maker}\n${events}"}")
-        match made take >= count && live == false && turnedBefore take == false
+        match made take >= count && live == false && turnedBefore (take, count) == false
             true => ok (ModelTake(track = index, take = take, live = live))
             false => Outcomes::carried (begun (folder, take, maker, events), \_ => ok (ModelTake(track = index, take = take, live = live)))
 
-    modelled (song, folder, models, count, index, voice) = match voice.instrument
-        PromptInstrument maker prompt seed drums settings moves => match named maker
+    nameable voice = match voice.instrument
+        PromptInstrument maker _ _ _ _ _ => match named maker
+            true => ok voice
             false => Error(message = "${voice.name}: \"${maker}\" is not the name of a model.")
-            true => Outcomes::carried (told (song, index, prompt, seed, drums, settings, moves, length voice.players > 0), \events => Outcomes::carried (opened (folder, models, count, index, maker, events, length voice.players > 0), \take => ok [take]))
+        _ => ok voice
+
+    modelled (song, folder, models, count, index, voice) = match voice.instrument
+        PromptInstrument maker prompt seed drums settings moves => Outcomes::carried (told (song, index, prompt, seed, drums, settings, moves, length voice.players > 0), \events => Outcomes::carried (opened (folder, models, count, index, maker, events, length voice.players > 0), \take => ok [take]))
         _ => ok []
 
     started (song, folder, models, count, index) = Outcomes::carried (Projects::required (song.tracks, index, missing), \voice => modelled (song, folder, models, count, index, voice))
@@ -80,9 +87,11 @@ module ModelTakes
             _stopped = stop models
             Error(message = why)
 
-    (** Start every prompt-driven track's model on its own track context; `count` is the song's length in frames. *)
-    export start (song, folder, count) = foldList (ArrangeMath::indices song.tracks, ok [], \(outcome, index) => Outcomes::carried (outcome, \models =>
-        Outcomes::carried (orStopped (models, started (song, folder, models, count, index)), \model => ok (listConcat models model))))
+    (** Start every prompt-driven track's model on its own track context; `count` is the song's length in frames. Every
+        name is checked before any model starts. *)
+    export start (song, folder, count) = Outcomes::carried (Outcomes::every (song.tracks, nameable), \_ =>
+        foldList (ArrangeMath::indices song.tracks, ok [], \(outcome, index) => Outcomes::carried (outcome, \models =>
+            Outcomes::carried (orStopped (models, started (song, folder, models, count, index)), \model => ok (listConcat models model)))))
 
     logged (take, why) = "The AI instrument stopped: ${why} ${readFile "${take}/log.txt" ?: ""}"
 
@@ -141,23 +150,26 @@ module ModelTakes
         PromptInstrument _ _ _ _ settings _ => settings
         _ => []
 
+    // The frame of a take's first turn.
+    marked (take, frame) = match fileSize "${take}/turned"
+        Success _ => ok 0
+        Error _ => Outcomes::carried (writeFile "${take}/turned" "${frame}", \_ => ok 0)
+
     turn (model, before, after, frame) = match filterList (after, \v => newer (before, v))
         [] => ok 0
-        values => Outcomes::carried (writeFile "${model.take}/turned" "", \_ => said (model.take, join (mapList (values, \v => turnLine (v.key, v.value, frame))) ""))
+        values => Outcomes::carried (marked (model.take, frame), \_ => said (model.take, join (mapList (values, \v => turnLine (v.key, v.value, frame))) ""))
 
     turnedOn (model, before, after, frame) =
         use was <- Outcomes::carried (Projects::required (before.tracks, model.track, missing))
         use now <- Outcomes::carried (Projects::required (after.tracks, model.track, missing))
-        match made model.take > frame
-            true => ok 0
-            false => turn (model, dialled was, dialled now, frame)
+        turn (model, dialled was, dialled now, max (made model.take) frame)
 
     // [DAW-TRANSPORT-LOOP] A written track repeats its take each pass. One with a note module hears new notes in every
     // pass, so its take runs on: `passed` is the frames played before the pass in flight.
     offset (model, passed) = ui::Pick::either (model.live, passed, 0)
 
     (** [SYNTH-ADVANCED-NEURAL-SETTINGS] Tell each model the dials turned since the last block, heard from `frame` of the
-        pass on. A take made ahead of the play keeps the sound it has; the new setting is in the next one. *)
+        pass on, or from the first frame not made yet. A take made whole keeps the sound it has. *)
     export turned (models, before, after, passed, frame) = Outcomes::carried (SendRenders::collect (models, \model => turnedOn (model, before, after, satAdd (offset (model, passed)) frame)), \_ => ok models)
 
     // The model a track started with plays until the next Play; its dials move meanwhile.

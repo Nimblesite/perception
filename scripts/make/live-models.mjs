@@ -1,6 +1,6 @@
 // [SYNTH-ADVANCED-NEURAL-INSTRUMENT] An AI instrument played live, with the `tone` model: turning its dials, giving a track
 // a model, taking it away or changing it never stops the song; a loop hears a note module's new notes in every pass; a slow
-// model is made ahead to the last frame played; and no model outlives its play. live-models.mjs <daw>
+// model is made ahead to the last frame played; a bad name is refused before any model starts; and no model outlives its play. live-models.mjs <daw>
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -80,20 +80,23 @@ const tests = {
     const tone = await model('tone'), magenta = await model('magenta_rt2');
     const still = finished('tone', await play('tone', [track(tone)]));
     const plucked = finished('pluck', await play('pluck', [track(pluck.instrument)]));
-    const at = 100_000;
     const quiet = await model('tone', [{ key: 'level', value: 0.05 }]);
-    const turned = finished('a turned dial', await play('turned', [track(tone)], { onBlock: publishing(at, [track(quiet)]) }));
-    check(turned.frames === still.frames, `a turned dial played ${turned.frames} of ${still.frames} frames`);
-    check(turned.pcm.subarray(0, at * 8).equals(still.pcm.subarray(0, at * 8)), 'a dial was heard before it was turned');
-    const [before, after] = [still, turned].map(({ pcm }) => loudness(pcm, 5 * BEAT, 6 * BEAT));
-    check(after < before / 3 && after > 0, `the level was turned from 0.2 to 0.05 but went from ${before} to ${after}`);
+    // Before a play starts the model is two seconds ahead: a dial turned within them is heard once they are over.
+    for (const at of [20_000, 100_000]) {
+      const turned = finished('a turned dial', await play('turned', [track(tone)], { onBlock: publishing(at, [track(quiet)]) }));
+      check(turned.frames === still.frames, `a turned dial played ${turned.frames} of ${still.frames} frames`);
+      check(turned.pcm.subarray(0, at * 8).equals(still.pcm.subarray(0, at * 8)), 'a dial was heard before it was turned');
+      const [before, after] = [still, turned].map(({ pcm }) => loudness(pcm, 7 * BEAT, 8 * BEAT));
+      check(after < before / 3 && after > 0, `the level was turned from 0.2 to 0.05 at ${at} but went from ${before} to ${after}`);
+    }
+    const at = 100_000;
     for (const [name, from, to, same] of [
       ['another model', tone, magenta, still], ['a model taken away', tone, pluck.instrument, still], ['a model given', pluck.instrument, tone, plucked],
     ]) {
       const heard = finished(name, await play(name, [track(from)], { onBlock: publishing(at, [track(to)]) }));
       check(heard.pcm.equals(same.pcm), `${name}: the playing sound changed before the next Play`);
     }
-    await ended(4);
+    await ended(5);
   },
   async 'a send'({ play, ended }) {
     const buses = [{ name: 'Room', output: '', gain: 1, equaliser: { low: 0, mid: 0, high: 0 }, compressor: { threshold: 0, ratio: 1, knee: 0, attack: 0.01, release: 0.1, sidechain: '' } }];
@@ -155,7 +158,12 @@ const tests = {
   async 'a refused model'({ play, ended }) {
     const heard = await play('refused', [track(await model('tone')), track({ ...(await model('tone')), maker: '../evil' }, { name: 'Second' })]);
     check(heard.code !== 0 && heard.fault.includes('is not the name of a model'), `an evil model name ended with ${heard.code}: ${heard.fault}`);
-    await ended(1);
+    await ended(0);
+  },
+  async 'a model that stops'({ play, ended }) {
+    const heard = await play('stopping', [track(await model('tone')), track({ ...(await model('tone')), maker: 'missing_model' }, { name: 'Second' })]);
+    check(heard.code !== 0 && heard.fault.includes('The AI instrument stopped'), `a missing model ended with ${heard.code}: ${heard.fault}`);
+    await ended(2);
   },
   // [DAW-MACOS-INSTALL] The installed app has no checkout around it.
   async 'the installed app'({ play, ended }) {
@@ -169,10 +177,13 @@ const tests = {
 };
 
 try {
-  const results = await Promise.allSettled(Object.entries(tests).map(async ([name, test]) => {
+  const run = async ([name, test]) => {
     await test(await runner(name)).catch((why) => { throw Error(`live-models: ${name}: ${why.message}`); });
     console.log(`live-models: ${name}`);
-  }));
+  };
+  // A turned dial is heard only from a model fast enough to play live, so the first test has the machine to itself.
+  const [dials, ...others] = Object.entries(tests);
+  const results = [...await Promise.allSettled([run(dials)]), ...await Promise.allSettled(others.map(run))];
   for (const { reason } of results) if (reason) console.error(reason.message);
   if (results.some(({ reason }) => reason)) process.exitCode = 1;
 } finally {
