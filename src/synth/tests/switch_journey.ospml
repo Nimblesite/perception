@@ -19,42 +19,41 @@ switchAfter (action, run, last) = match action
 
 switchPlay (graphs, last) = (foldList (graphs, { held = GraphClips::origin 48000.0, blocks = [] }, \(run, graph) => switchBlock (run, graph, last))).blocks
 
+expectNearSamples (xs, count, wantAt) = forEachList (toList (range (0, count)), \i => near (listGet xs i ?: 9.0, wantAt i, 0.000000001))
+
 // On, off, on: off is `dry` (the sine on each of `wide` lanes) or silence, and on again is what playing on would be.
-switchRow (name, nodes, cables, off, last, wide, dry) =
-    graph = built (nodes, cables)
+switchRow (name, graph, off, last, wide, dry) =
     plain = switchPlay ([graph, graph, graph], last)
     turned = switchPlay ([graph, switchedOffAt (graph, off), graph], last)
-    want = toList (map (range (0, satMul 64 wide), \i => dry * sineWave (440.0, satAdd 64 (intDiv i wide))))
+    count = satMul 64 wide
     expect ([name, "${length turned}"], [name, "3"])
     expect ([name, "${absSum (listGet plain 1 ?: []) > 0.1}"], [name, "true"])
     forEachList ([0, 2], \block => expect ([name, "${block} ${structuralEquals (listGet turned block ?: [], listGet plain block ?: [])}"], [name, "${block} true"]))
     silent = listGet turned 1 ?: []
-    expect ([name, "${length silent}"], [name, "${length want}"])
-    forEachList (toList (range (0, length want)), \i => near (listGet silent i ?: 9.0, listGet want i ?: 9.0, 0.000000001))
+    expect ([name, "${length silent}"], [name, "${count}"])
+    expectNearSamples (silent, count, \i => dry * sineWave (440.0, satAdd 64 (intDiv i wide)))
 
 // Sound carriers go silent; a panner hands its input on unpanned.
 switchJourney () =
     tone = Components::sine (1, 440.0)
     wide = Components::stereo 2
     out = Components::stereoOutput 4
-    c124 = [cable (1, 2), cable (2, 4)]
-    c1234 = [cable (1, 2), cable (2, 3), cable (3, 4)]
     lane = \(from, outlet, to, inlet) => Components::route (from, outlet, to, inlet)
-    switchRow ("output", [tone, Components::output 4], [cable (1, 4)], 4, 4, 1, 0.0)
-    forEachList ([{ name = "stereo output", off = 4 }, { name = "stereo", off = 2 }], \r => switchRow (r.name, [tone, wide, out], c124, r.off, 4, 2, 0.0))
-    switchRow ("panner", [tone, Components::panner (2, 2, -0.6), out], c124, 2, 4, 2, 1.0)
+    switchRow ("output", serialGraph [tone, Components::output 4], 4, 4, 1, 0.0)
+    forEachList ([{ name = "stereo output", off = 4 }, { name = "stereo", off = 2 }], \r => switchRow (r.name, serialGraph [tone, wide, out], r.off, 4, 2, 0.0))
+    switchRow ("panner", serialGraph [tone, Components::panner (2, 2, -0.6), out], 2, 4, 2, 1.0)
     // Every effect hands its input on, whatever it does to it when on.
     effects = [Components::gain (2, 0.25), Components::lowpass (2, 300.0, 0.7), Components::delay (2, 17), Components::reverb (2, 1.5), Components::shaper (2, 1.0, 8.0), Components::allpass (2, 0.5), Components::resonator (2, 440.0), Components::formant (2, 1.0), Components::shifter (2, 50.0), Components::strikeComb (2, 220.0, 512)]
-    dry = switchPlay ([built ([tone, Components::output 4], [cable (1, 4)])], 4)
-    chain = \n => switchPlay ([built ([tone, disabled n, Components::output 4], c124)], 4)
+    dry = switchPlay ([serialGraph [tone, Components::output 4]], 4)
+    chain = \n => switchPlay ([serialGraph [tone, disabled n, Components::output 4]], 4)
     forEachList (effects, \n => expect ([synth::Descriptors::title n.processor, "${structuralEquals (chain n, dry)}"], [synth::Descriptors::title n.processor, "true"]))
     opened = built ([tone, Components::lfo (7, 3.0), disabled (Components::modulatedGain (2, 1, 0.5)), Components::output 4], [cable (1, 2), lane (7, 0, 2, 1), cable (2, 4)])
     sameStructure (switchPlay ([opened], 4), dry)
-    switchRow ("route", [tone, wide, Components::routeChannels (3, 2, [1, 0]), out], c1234, 3, 4, 2, 0.0)
-    switchRow ("downmix", [tone, wide, Components::downmix 3, Components::output 4], c1234, 3, 4, 1, 0.0)
+    switchRow ("route", serialGraph [tone, wide, Components::routeChannels (3, 2, [1, 0]), out], 3, 4, 2, 0.0)
+    switchRow ("downmix", serialGraph [tone, wide, Components::downmix 3, Components::output 4], 3, 4, 1, 0.0)
     halves = [tone, wide, Components::split (3, 2), Components::join (5, 2), out]
     joined = [cable (1, 2), cable (2, 3), lane (3, 0, 5, 0), lane (3, 1, 5, 1), cable (5, 4)]
-    forEachList ([3, 5], \off => switchRow ("split and join", halves, joined, off, 4, 2, 0.0))
+    forEachList ([3, 5], \off => switchRow ("split and join", built (halves, joined), off, 4, 2, 0.0))
     switchedNotes ()
     switchedEcho ()
     switchedPlugIn ()
@@ -82,17 +81,16 @@ switchedEcho () =
     first = listGet (switchPlay ([switchedOffAt (graph, 6)], 4)) 0 ?: []
     expect (structuralEquals (first, listGet (switchPlay ([graph], 4)) 0 ?: []), false)
     expect (length first, 64)
-    forEachList (toList (range (0, 64)), \i => near (listGet first i ?: 9.0, sineWave (440.0, i), 0.000000001))
+    expectNearSamples (first, 64, \i => sineWave (440.0, i))
 
 // A plug-in that is off is never asked for its sound: an effect passes its input, an instrument is silent.
 switchedPlugIn () =
     host = hostDescriptor ()
-    nodes = \n => [Components::sine (1, 440.0), Components::stereo 5, n, Components::stereoOutput 4]
-    hosted = built (nodes (hostedAs (2, host(inputChannels = 2, notes = false))), [cable (1, 5), cable (5, 2), cable (2, 4)])
+    hosted = serialGraph [Components::sine (1, 440.0), Components::stereo 5, hostedAs (2, host(inputChannels = 2, notes = false)), Components::stereoOutput 4]
     expect (length (switchPlay ([hosted], 4)), 0)
     passed = listGet (switchPlay ([switchedOffAt (hosted, 2)], 4)) 0 ?: []
     expect (length passed, 128)
-    forEachList (toList (range (0, 128)), \i => near (listGet passed i ?: 9.0, sineWave (440.0, intDiv i 2), 0.000000001))
-    alone = built ([hostedAs (2, host(notes = false)), Components::stereoOutput 4], [cable (2, 4)])
+    expectNearSamples (passed, 128, \i => sineWave (440.0, intDiv i 2))
+    alone = serialGraph [hostedAs (2, host(notes = false)), Components::stereoOutput 4]
     expect (length (switchPlay ([alone], 4)), 0)
     sameStructure (switchPlay ([switchedOffAt (alone, 2)], 4), [synth::Sequences::zeros 128])
