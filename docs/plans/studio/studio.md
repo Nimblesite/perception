@@ -91,6 +91,7 @@ The project is one graph of cables and a patch is a subgraph of it: tracks, buse
 - [x] **Song pages use the whole window**: the Timeline and Bus routing pages lay out to the region's real width and height via `SongLayout` (dynamic lane count, taller piano roll, responsive Signal flow grid and bottom-pinned Bus Inspector) (`0d2015c`, `src/studio/test/responsive_fill.ospml`).
 - [ ] **Wheel and pinch on the patch canvas**: two-finger scroll pans, pinch or Cmd-wheel zooms; needs the wheel and pinch events the host does not send yet. Dragging empty canvas, the arrow keys, the zoom bar and the scrollbars are built (`CanvasView`).
 - [x] **Visible zoom and pan controls on the patch canvas ([DAW-ZOOM-PAN-CONTROLS])**: zoom bar (−, percentage, +, Fit) and scrollbars on both axes, in the main window and in patch windows. A patch opens at 80%. Journey: `src/studio/test/canvas_zoom.ospml`.
+- [x] **The Timeline zoom bar and scrollbar (#85)**: a magnifying glass with −, the zoom, + and Fit in the Arrangement heading, and a scrollbar under the lanes ([lane_zoom.ospml](../../../src/studio/src/lane_zoom.ospml)).
 - [ ] **Visible zoom and pan controls on the Timeline lanes and the piano roll ([DAW-ZOOM-PAN-CONTROLS])** (#85, Timeline first). Each needs:
   - an on-surface zoom bar: −, the zoom percentage, + and Fit;
   - scrollbars on both axes;
@@ -259,7 +260,9 @@ A clip owns its notes and envelopes; a track's own lists are worked out from its
 - [x] Analog-matched response near Nyquist (`EqMath::matchedBell`, `EqMath::matchedHighShelf`, `Equalisers::analogFiltered` — Vicanek matched-z poles with zero Nyquist cramping), a linear-phase mode for mastering with its latency reported (`synth::LinearPhaseEqs`), mid/side and left/right per band (`synth::StereoEqs`), dynamic EQ keyed by a sidechain (`synth::DynamicEqs`), and smooth parameter changes without zipper noise or filter blow-up under automation (`Equalisers::glided`) [DAW-MIX-BUS-EQ].
 - [ ] Spectrum overlay with the curve drawn on the Mix page and a band dragged on the curve [DAW-MIX-BUS-EQ].
 - [x] EQ tests: magnitude and phase response on swept sines at many frequencies, gains and Qs within 0.01 dB of the analytic curve, flat at 0 dB within 1e-9, stable at the extremes [DAW-MIX-BUS-EQ].
-- [ ] EQ settings in daw.td round-tripping through the project, and Lean proofs of the EqMath bodies once ospreylang reflects them (osprey#463) [DAW-MIX-BUS-EQ].
+- [x] Up to eight parametric EQ bands on any bus, saved in the project (`Bus.bands`), heard live and in renders, the same in blocks of any size ([bus_bands.ospml](../../../src/studio/src/bus_bands.ospml)) [DAW-MIX-BUS-EQ].
+- [ ] Bus EQ bands added and turned in the Mix inspector [DAW-MIX-BUS-EQ].
+- [ ] Lean proofs of the EqMath bodies once ospreylang reflects them (osprey#463) [DAW-MIX-BUS-EQ].
 - [ ] Natively heard on the full codex render [DAW-MIX-BUS].
 
 ## Reference mix checks [DAW-REFERENCE]

@@ -62,7 +62,7 @@ module BusMix
             Error _ => Error(message = "Bus ${bus.name}: sidechain ${bus.compressor.sidechain} is not a track in the song.")
 
     // A bus's EQ and compressor state as the last block left it, or at rest before its first.
-    stateOf (states, name) = ui::Lists::find (states, \s => s.name == name) ?: BusState(limiterGain = 1.0, name = name, leftBand = rest, rightBand = rest, level = 0.0)
+    stateOf (states, name) = ui::Lists::find (states, \s => s.name == name) ?: BusState(limiterGain = 1.0, bandRuns = [], name = name, leftBand = rest, rightBand = rest, level = 0.0)
 
     feedCable (buses, left, right, busGain, cable: ChannelCable) =
         scale = ArrangeMath::scaled (busGain, cable.level)
@@ -94,7 +94,7 @@ module BusMix
             peak = foldList (pair.right, foldList (pair.left, 0.0, synth::DynamicsMath::truePeak), synth::DynamicsMath::truePeak)
             { left = pair.left, right = pair.right, gain = pair.gain, peak = peak, scale = 1.0 }
 
-    // EQ, then the compressor's gain on both sides, then into every outgoing cable at bus gain * cable level.
+    // The three-band EQ, then the compressor's gain on both sides, then into every outgoing cable at bus gain * cable level.
     joined (rate, cables, mastering, bus, group, key) =
         held = stateOf (mastering.states, bus.name)
         count = length group.left
@@ -108,7 +108,7 @@ module BusMix
         right = eqGainLoop (lowPole, highPole, bass, mid, treble, group.right, gain.samples, 0, length group.right, held.rightBand.low, held.rightBand.band, 0.0, [])
         // [DAW-MIX-MUTE] A muted bus runs on unheard, so it comes back in place.
         audio = sent (rate, bus(gain = ui::Pick::either (bus.muted, 0.0, bus.gain)), held.limiterGain, left, right)
-        next = BusState(limiterGain = audio.gain, name = bus.name, leftBand = left.held, rightBand = right.held, level = gain.level)
+        next = BusState(limiterGain = audio.gain, bandRuns = group.bandRuns, name = bus.name, leftBand = left.held, rightBand = right.held, level = gain.level)
         heard = [Level(name = Meters::busName bus.name, peak = audio.peak), Level(name = Meters::reductionName bus.name, peak = 1.0 - audio.gain * synth::DynamicsMath::linear next.level)]
         Mastering(buses = destined (mastering.buses, cables, bus(gain = audio.scale), audio.left, audio.right), states = listAppend (filterList (mastering.states, \s => s.name != bus.name)) next, levels = listConcat mastering.levels heard)
 
@@ -116,7 +116,8 @@ module BusMix
         Error _ => Success(value = mastering)
         Success group => match ArrangeMath::busValid (bus.gain, bus.equaliser.low, bus.equaliser.mid, bus.equaliser.high, bus.compressor.ratio, bus.compressor.knee, bus.compressor.attack, bus.compressor.release)
             false => Error(message = "Bus ${bus.name}: gain must be 0 to 4, EQ -24 to 24 dB, ratio 1 to 20, knee 0 to 24 dB, attack and release 0 to 2 s.")
-            true => synth::Outcomes::carried (detector (mastering.buses, bus), \key => Success(value = joined (rate, cables, mastering, bus, group, key)))
+            true => synth::Outcomes::carried (detector (mastering.buses, bus), \key =>
+                synth::Outcomes::carried (BusBands::run (rate, bus, group, (stateOf (mastering.states, bus.name)).bandRuns), \banded => Success(value = joined (rate, cables, mastering, bus, banded, key))))
 
     (** One block of every group, from its inputs through every outgoing cable: each group's EQ, compressor and gain
         run once in upstream-first order, continuing from `states`, and the result carries this block's states on. *)

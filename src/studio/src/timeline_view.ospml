@@ -97,13 +97,19 @@ module TimelineView
 
     viewed (editor, zoom, start) = editor(laneZoom = zoom, laneStart = start, laneTraces = tracesIn (editor.song, zoom, start, editor.laneTop, (SongLayout::timeline editor).lanesSpan), laneCurves = curvesIn (editor.song, zoom, start, editor.laneTop, (SongLayout::timeline editor).lanesSpan))
 
-    (** The lanes zoomed by `factor` about the playhead: above 1 closer, below 1 wider, 0 the whole song. Only
+    (** The lanes zoomed by `factor` about the playhead, or the middle of the view when that is out of it: above 1 closer, below 1 wider, 0 the whole song. Only
         the view changes: not the song, the playhead, the selection or the undo history. *)
     export zoomedBy (editor, factor) =
         duration = beats editor
         window = laneWindow (editor, duration)
         zoom = ui::Pick::either (factor <= 0.0, 1.0, TimelineGeometry::zoomed (editor.laneZoom, factor, duration))
-        viewed (editor, zoom, TimelineGeometry::zoomFirst (cursor editor, window.origin, window.span, TimelineGeometry::laneSpan (duration, zoom), duration))
+        at = cursor editor
+        // Out of view, the playhead would pull the lanes away from what is being looked at.
+        anchor = ui::Pick::either (at >= window.origin && at <= window.origin + window.span, at, window.origin + window.span / 2.0)
+        viewed (editor, zoom, TimelineGeometry::zoomFirst (anchor, window.origin, window.span, TimelineGeometry::laneSpan (duration, zoom), duration))
+
+    (** The lanes from `beat`, at the same zoom. *)
+    export panned (editor, beat) = viewed (editor, editor.laneZoom, beat)
 
     (** The lanes moved, when they must, so the playhead and the piano roll's two bars stay in view. *)
     export following editor =
@@ -280,12 +286,14 @@ module TimelineView
 
     arrangement (editor, m, duration) =
         window = laneWindow (editor, duration)
-        heading = [label ("Arrangement", 24.0, 160.0, 18.0, ink (), 0, 4), label ("${length editor.song.tracks} tracks", 154.0, 163.0, 13.0, dim (), 0, 4), label ("Bars 1–${satAdd (DawSession::bar (editor.song, duration)) 1}", m.barsRight, 163.0, 13.0, dim (), 2, 4), label ("TRACKS", 24.0, 200.0, 12.0, dim (), 0, 3)]
+        heading = [label ("Arrangement", 24.0, 160.0, 18.0, ink (), 0, 4), label ("${length editor.song.tracks} tracks", 154.0, 163.0, 13.0, dim (), 0, 4), label ("TRACKS", 24.0, 200.0, 12.0, dim (), 0, 3)]
+        // A narrow window has no room for the bar count beside the clip buttons.
+        count = ui::Pick::either (m.barsRight > 870.0, [label ("Bars 1–${satAdd (DawSession::bar (editor.song, duration)) 1}", m.barsRight - LaneZoom::width - 12.0, 163.0, 13.0, dim (), 2, 4)], [])
         rows = foldList (visible editor, [], \(all, index) =>
             match listGet editor.song.tracks index
                 Error _ => all
                 Success voice => listConcat all (lane (editor, m, index, voice)))
-        ui::Lists::flatten [heading, ClipPanel::toolbar (editor, m), ruler (editor, m, duration, window.origin, window.span), rows, TempoFlags::shapes (m, editor.song.tempos, window), markers (editor, m, window.origin, window.span)]
+        ui::Lists::flatten [heading, count, LaneZoom::shapes (editor, m), ClipPanel::toolbar (editor, m), ruler (editor, m, duration, window.origin, window.span), rows, TempoFlags::shapes (m, editor.song.tempos, window), markers (editor, m, window.origin, window.span)]
 
     scroll (editor, m) = ui::Pick::either (scrolls editor, [box (m.scrollX, 221.0, 5.0, m.lanesH, panelInk (), 6), box (m.scrollX, TimelineGeometry::thumbTopIn (toFloat editor.laneTop, trackCount editor, m.lanesH), 5.0, TimelineGeometry::thumbHeightIn (toFloat m.rows, trackCount editor, m.lanesH), dim (), 7)], [])
 
@@ -315,7 +323,9 @@ module TimelineView
         m = SongLayout::timeline editor
         match x >= m.scrollHit && x < m.inspLeft && y >= 221.0 && y < m.lanesBottom && scrolls editor
             true => Success(value = ScrollLanes(top = whole (TimelineGeometry::scrollTopIn (y, toFloat m.rows, trackCount editor, m.lanesH))))
-            false => marked (editor, m, x, y)
+            false => match LaneZoom::at (editor, m, x, y)
+                Success action => Success(value = action)
+                Error _ => marked (editor, m, x, y)
 
     lanePick (editor, m, x, y) =
         within = floatToInt (TimelineGeometry::rowAt (y, rowHeight)) ?: -1
