@@ -53,12 +53,14 @@ module SendRenders
                 Success prior => ok (listConcat prior samples)
                 Error _ => Error(message = "A send lane is missing."))
 
+    gathered (plan, ports, progress, held, clips) = Outcomes::carried (collect (ArrangeMath::indices ports, \i => extend (plan.graph, clips, ports, progress.captureLanes, i)), \buffers => ok (Capture(captureState = held, captureLanes = buffers)))
+
     block (plan, ports, progress, count) = match count > 0
         false => ok progress
         true => Outcomes::carried (PatchVoices::told (synth::GraphClips::nextPrepared (plan, progress.captureState, count)), \step =>
             match step
                 synth::BlockWaiting _ _ => Error(message = "An external plug-in needs its audio worker.")
-                synth::BlockReady held clips => Outcomes::carried (collect (ArrangeMath::indices ports, \i => extend (plan.graph, clips, ports, progress.captureLanes, i)), \buffers => ok (Capture(captureState = held, captureLanes = buffers))))
+                synth::BlockReady held clips => gathered (plan, ports, progress, held, clips))
 
     scaleLoop (samples, gain, i, count, acc) = match i < count
         true => scaleLoop (samples, gain, satAdd i 1, count, listAppend acc (ArrangeMath::scaled (listGet samples i ?: 0.0, gain)))
@@ -212,13 +214,45 @@ module SendRenders
             false => foldList (PatchVoices::counts (count, 2048), ok (silence patch), \(result, size) => Outcomes::carried (result, \prior => accumulated (patch, rate, prior, size)))
 
     // [DAW-MIDI-ENVELOPES] A fixed control clock relative to note onset also survives device block splits.
+    controlFrames = 64
+
+    // The patch as its envelopes turn it on each tick of that clock between `offset` and `offset + count`.
+    stepsOf (patch, offset, count, rate, steps) = match count <= 0
+        true => ok steps
+        false =>
+            into = offset % controlFrames
+            size = min count (satSub controlFrames into)
+            Outcomes::carried (Sections::adjusted (patch, satSub offset into, rate), \timed =>
+                stepsOf (patch, satAdd offset size, satSub count size, rate, listAppend steps { plan = timed.plan, frames = size }))
+
+    // [DAW-TRANSPORT-LIVE-SPEED] Only the modules an envelope turns are stepped; the rest of the patch plays whole blocks.
+    turnedBlock (patch, steps, rate, prior, count) = match prior.captureState
+        ScalarNote _ => turnedWhole (patch, steps, rate, prior)
+        MultichannelNote clock =>
+            // A control resting on one value all block long is no longer moving.
+            plan = foldList (synth::Sequences::take (steps, 1), patch.plan, \(_, step) => step.plan)
+            movers = synth::GraphSweeps::moving (plan, steps)
+            match synth::GraphSweeps::separable (plan, movers)
+                false => turnedWhole (patch, steps, rate, prior)
+                true => Outcomes::carried (PatchVoices::told (synth::GraphSweeps::block (plan, steps, movers, clock, count)), \ran =>
+                    Outcomes::carried (gathered (plan, patch.ports, Capture(captureState = clock, captureLanes = prior.captureLanes), ran.held, ran.clips), \next =>
+                        ok (Capture(captureState = MultichannelNote(clock = next.captureState), captureLanes = next.captureLanes))))
+
+    turnedWhole (patch, steps, rate, prior) = foldList (steps, ok prior, \(result, step) =>
+        Outcomes::carried (result, \held => accumulated (patch(plan = step.plan), rate, held, step.frames)))
+
+    // A device block may end inside a tick. The next one finishes that tick alone, so modules that count control
+    // frames from the start of their block always count from the note's onset.
+    wholeSteps into = match into == 0
+        true => 2048
+        false => satSub controlFrames into
+
     swept (patch, offset, count, rate, prior) = match count <= 0
         true => ok prior
         false =>
-            age = satSub offset (offset % 64)
-            size = min count (satSub 64 (offset % 64))
-            Outcomes::carried (Sections::adjusted (patch, age, rate), \timed =>
-                Outcomes::carried (accumulated (timed, rate, prior, size), \next =>
+            size = min count (wholeSteps (offset % controlFrames))
+            Outcomes::carried (stepsOf (patch, offset, size, rate, []), \steps =>
+                Outcomes::carried (turnedBlock (patch, steps, rate, prior, size), \next =>
                     swept (patch, satAdd offset size, satSub count size, rate, next)))
 
     performance (patch, offset, count, rate) = match patch.clock.curves

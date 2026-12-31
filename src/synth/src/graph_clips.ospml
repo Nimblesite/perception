@@ -5,45 +5,6 @@ namespace synth
 module GraphClips
     emptyObservation = Observation(revision = 0, samplePosition = 0, parameters = [], components = [])
 
-    orderOf (order, id, idx) = match listGet order idx
-        Error _ => -1
-        Success current => match current == id
-            true => idx
-            false => orderOf (order, id, satAdd idx 1)
-
-    inletZeroSource (graph, id) = match Seek::first (graph.cables, \c => c.destination == id && c.inlet == 0)
-        Error _ => -1
-        Success cable => cable.source
-
-    // [SYNTH-RENDER-BLOCK] A delay fed from itself or later in `plan.order` closes a feedback cycle.
-    isLooped (plan, n) = match n.processor
-        Delay _ =>
-            myIdx = orderOf (plan.order, n.identity, 0)
-            myIdx >= 0 && orderOf (plan.order, inletZeroSource (plan.graph, n.identity), 0) >= myIdx
-        _ => false
-
-    (** Whether `plan` has any delay node scheduled ahead of (or at) its own input, closing a feedback loop [SYNTH-RENDER-BLOCK].
-    # Examples
-    ```osprey
-    looped = Graph(modulations = [], nodes = [Components::mixer 1, Components::delay (2, 1), Components::output 3], cables = [Cable(source = 2, outlet = 0, destination = 1, inlet = 0), Cable(source = 2, outlet = 0, destination = 1, inlet = 1), Cable(source = 1, outlet = 0, destination = 2, inlet = 0), Cable(source = 1, outlet = 0, destination = 3, inlet = 0)])
-    straight = Graph(modulations = [], nodes = [Components::sine (1, 440.0), Components::delay (2, 4), Components::output 3], cables = [Cable(source = 1, outlet = 0, destination = 2, inlet = 0), Cable(source = 2, outlet = 0, destination = 3, inlet = 0)])
-    check g = match Graphs::prepare g
-        Valid plan => GraphClips::hasLooped plan
-        Invalid _ => false
-    print (try "${check looped} ${check straight}" ?: "arithmetic fault")
-    ```
-    ```output
-    true false
-    ```
-    *)
-    export hasLooped plan = Seek::count (plan.graph.nodes, \n => isLooped (plan, n)) > 0
-
-    isExternal n = match n.processor
-        External _ _ => true
-        _ => false
-
-    hasExternal graph = Seek::count (graph.nodes, \item => isExternal item) > 0
-
     (** Whether a component keeps DSP memory between blocks.
     # Examples
     ```osprey
@@ -136,7 +97,7 @@ module GraphClips
 
     processed (plan, clips, held, frames, n, channels, remaining, useSnap, snap) =
         use saved <- Outcomes::carried (kernels (held, n, channels))
-        match isLooped (plan, n)
+        match GraphLoops::isLooped (plan, n)
             true => loopedDelay (plan, clips, held, frames, n, channels, saved, remaining, useSnap, snap)
             false =>
                 use rendered <- Outcomes::carried (runKernel (plan, held.graphRate, clips, n, frames, saved, useSnap, snap))
@@ -267,7 +228,24 @@ module GraphClips
             true => scheduled (plan, clips, held, frames, remaining, useSnap, snap)
             false => Outcomes::carried (RenderInputs::component (plan, identity), \n => node (plan, clips, held, frames, n, remaining, useSnap, snap))
 
-    loopedNodes plan = filterList (plan.graph.nodes, \n => isLooped (plan, n))
+    settledNode (action, identity) = match action
+        BlockWaiting _ _ => Error(message = InvalidConfiguration(detail = "A hosted plug-in cannot follow a moving control inside a block."))
+        BlockReady held clips => Outcomes::carried (ClipInputs::completed (clips, identity), \clip => Success(value = { held = held, clip = clip }))
+
+    (** Render one scheduled component from its finished inputs, leaving the rest of the graph alone.
+    # Examples
+    ```osprey
+    graph = Graph(modulations = [], nodes = [Components::sine (1, 440.0)], cables = [])
+    print (try "${Outcomes::carried (GraphClips::single (Prepared(graph = graph, order = [1], feedback = []), [], GraphClips::origin 48000.0, 4, 1), \ran => Success(value = length ran.clip.clipSamples))}" ?: "arithmetic fault")
+    ```
+    ```output
+    Success(4)
+    ```
+    *)
+    export single (plan, clips, held, frames, identity) = Outcomes::carried (RenderInputs::component (plan, identity), \n =>
+        Outcomes::carried (node (plan, clips, held, frames, n, [], false, emptyObservation), \action => settledNode (action, identity)))
+
+    loopedNodes plan = filterList (plan.graph.nodes, \n => GraphLoops::isLooped (plan, n))
 
     withNodeKernels (held, n, next) =
         use ch <- Outcomes::carried (ClipLayouts::channels n)
@@ -278,7 +256,16 @@ module GraphClips
         use limit <- Outcomes::carried outcome
         withNodeKernels (held, n, \saved => Success(value = foldList (saved, limit, \(best, s) => Ranges::smallerInt (best, length s.delay))))
 
-    spanLimit (plan, held, frames) = foldList (loopedNodes plan, Success(value = frames), \(acc, n) => delayLimit (held, n, acc))
+    (** The most frames, up to `frames`, that feedback delays can hand on before they need this block's own sound.
+    # Examples
+    ```osprey
+    print "${GraphClips::spanLimit (Prepared(graph = Graphs::empty, order = [], feedback = []), GraphClips::origin 48000.0, 256)}"
+    ```
+    ```output
+    Success(256)
+    ```
+    *)
+    export spanLimit (plan, held, frames) = foldList (loopedNodes plan, Success(value = frames), \(acc, n) => delayLimit (held, n, acc))
 
     advanceDelayChannels (srcClip, saved, frames, ch, acc) = match listGet saved ch
         Error _ => Success(value = acc)
@@ -294,9 +281,28 @@ module GraphClips
             use next <- Outcomes::carried (advanceDelayChannels (srcClip, saved, frames, 0, []))
             Success(value = stored (held, n, ChannelMemory(channels = next))))
 
-    advanceLooped (plan, spanClips, held, frames) = foldList (loopedNodes plan, Success(value = held), \(acc, n) => advanceLoopedNode (plan, spanClips, frames, acc, n))
+    (** Feed each feedback delay the sound its input made in the last `frames` frames.
+    # Examples
+    ```osprey
+    print (try "${Outcomes::carried (GraphClips::advanceLooped (Prepared(graph = Graphs::empty, order = [], feedback = []), [], GraphClips::origin 48000.0, 256), \held => Success(value = held.graphPosition))}" ?: "arithmetic fault")
+    ```
+    ```output
+    Success(0)
+    ```
+    *)
+    export advanceLooped (plan, spanClips, held, frames) = foldList (loopedNodes plan, Success(value = held), \(acc, n) => advanceLoopedNode (plan, spanClips, frames, acc, n))
 
-    mergeClip (rest, c) = match Seek::first (rest, \r => r.clipNode == c.clipNode)
+    (** A clip followed by the later stretch of the same node's sound, when `rest` holds one.
+    # Examples
+    ```osprey
+    clip = NodeClip(clipNode = 1, clipChannels = 1, clipSamples = [0.5], clipNotes = [])
+    print "${(GraphClips::mergeClip ([clip(clipSamples = [1.0])], clip)).clipSamples}"
+    ```
+    ```output
+    [0.5, 1.0]
+    ```
+    *)
+    export mergeClip (rest, c) = match Seek::first (rest, \r => r.clipNode == c.clipNode)
         Error _ => c
         Success r => c(clipSamples = listConcat c.clipSamples r.clipSamples, clipNotes = listConcat c.clipNotes r.clipNotes)
 
@@ -324,9 +330,9 @@ module GraphClips
         whenReady (runSpans (plan, [], advanced, remaining, useSnap, snap), \(finalHeld, restClips) =>
             Success(value = BlockReady(held = finalHeld, clips = mapList (spanClips, \c => mergeClip (restClips, c)))))
 
-    runPlan (plan, clips, held, frames, useSnap, snap) = match hasLooped plan
+    runPlan (plan, clips, held, frames, useSnap, snap) = match GraphLoops::hasLooped plan
         false => scheduled (plan, clips, held, frames, plan.order, useSnap, snap)
-        true => match hasExternal plan.graph
+        true => match GraphLoops::hasExternal plan.graph
             true => Error(message = InvalidConfiguration(detail = "Hosted external plug-ins cannot sit in a feedback cycle."))
             false => runSpans (plan, clips, held, frames, useSnap, snap)
 

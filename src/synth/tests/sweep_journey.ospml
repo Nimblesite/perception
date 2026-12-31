@@ -1,0 +1,54 @@
+import synth::Components
+import synth::GraphClips
+import synth::GraphSweeps
+
+// [DAW-MIDI-ENVELOPES] A sine through an LFO-swept filter, a reverb and a feedback echo, into a gain. The settings are
+// one envelope tick's values for the gain, the filter's cutoff and the reverb's mix.
+mixedAt (p, mix) = match p.key == "mix"
+    true => p(initial = mix)
+    false => p
+
+echoing (gain, cutoff, mix) =
+    wet = Components::reverb (3, 1.2)
+    built ([Components::sine (1, 220.0), Components::modulatedLowpass (2, cutoff, 0.7), wet(parameters = mapList (wet.parameters, \p => mixedAt (p, mix))), Components::lfo (4, 3.0), Components::mixer 5, Components::delay (6, 97), Components::gain (7, gain), Components::output 8],
+    [cable (1, 2), Components::route (4, 0, 2, 1), cable (2, 3), cable (3, 5), Components::route (6, 0, 5, 1), cable (5, 6), cable (5, 7), cable (7, 8)])
+
+// The whole graph rendered once per tick: the slow way, and what every shortcut must equal.
+stepwise (steps, held) = foldList (steps, { held = held, samples = [] }, \(run, step) =>
+    outcomeOr (GraphClips::nextPrepared (step.plan, run.held, step.frames), "a tick of the whole graph", run, \action => readyOr (action, run)))
+
+readyOr (action, run) = match action
+    synth::BlockWaiting _ _ => run
+    synth::BlockReady held clips => { held = held, samples = listConcat run.samples (clipFrom (clips, 8)).clipSamples }
+
+ticked settings = mapList (settings, \s => { plan = planFor (echoing (s.gain, s.cutoff, s.mix)), frames = s.frames })
+
+// Two blocks in a row, so the state one leaves is heard in the next.
+sweptAlike (settings, movers) =
+    steps = ticked settings
+    frames = foldList (settings, 0, \(sum, s) => satAdd sum s.frames)
+    plan = (listGet steps 0 ?: { plan = planFor (echoing (1.0, 900.0, 0.3)), frames = 0 }).plan
+    found = GraphSweeps::moving (plan, steps)
+    expect (mapList (found, \n => n.identity), movers)
+    expect (GraphSweeps::separable (plan, found), true)
+    slow = stepwise (steps, GraphClips::origin 48000.0)
+    slower = stepwise (steps, slow.held)
+    detailOr (GraphSweeps::block (plan, steps, found, GraphClips::origin 48000.0, frames), "a swept block", \one =>
+        detailOr (GraphSweeps::block (plan, steps, found, one.held, frames), "a second swept block", \two =>
+            expect ((clipFrom (one.clips, 8)).clipSamples, slow.samples)
+            expect ((clipFrom (two.clips, 8)).clipSamples, slower.samples)
+            expect (two.held.graphPosition, satMul 2 frames)
+            expect (absSum slower.samples > 1.0, true)))
+
+// [DAW-TRANSPORT-LIVE-SPEED] Stepping only the modules an envelope turns plays exactly what stepping them all plays.
+sweepJourney () =
+    still = { gain = 0.8, cutoff = 900.0, mix = 0.3, frames = 64 }
+    sweptAlike ([still, still, still], [])
+    sweptAlike ([still, still(gain = 0.7), still(gain = 0.2), still(gain = 0.8)], [7])
+    sweptAlike ([still(frames = 32), still(cutoff = 1500.0), still(cutoff = 4000.0, mix = 0.9), still(mix = 0.0, frames = 32)], [2, 3])
+    sweptAlike (mapList (toList (range (0, 16)), \i => still(gain = 0.05 * toFloat i, cutoff = 400.0 + 100.0 * toFloat i)), [2, 7])
+    plan = planFor (echoing (1.0, 900.0, 0.3))
+    whole = [{ plan = plan, frames = 64 }]
+    forEachList ([0, 63, 65, 4096], \frames => renderRefused (GraphSweeps::block (plan, whole, GraphSweeps::moving (plan, whole), GraphClips::origin 48000.0, frames)))
+    expect (GraphSweeps::separable (plan, [Components::delay (6, 97)]), false)
+    expect (GraphSweeps::separable (plan, [Components::midiNote (9, 60.0, 0.8, 128.0)]), false)

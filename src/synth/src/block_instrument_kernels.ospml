@@ -97,13 +97,26 @@ module BlockInstrumentKernels
     chunkCap delay = max 1 (floatToInt (floor delay) ?: 1)
 
     // @bound i in 0..9223372036854775807
-    reverbChunk (xs, df0A, df0B, df1A, df1B, s0A, s0B, s1A, s1B, s2A, s2B, s3A, s3B, tps, cfg, d0, d1, d2, d3, i, n, wd0, wd1, w0, w1, w2, w3, out) = match i < n
+    diffuserChunk (xs, a, b, tp, diff, i, n, written, out) = match i < n
         true =>
-            dry = listGet xs i ?: 0.0
-            del0 = tapBlend (listGet df0A i ?: 0.0, listGet df0B i ?: 0.0, tps.td0)
-            inn0 = NonlinearMath::schroederIn (dry, del0, cfg.diff)
-            del1 = tapBlend (listGet df1A i ?: 0.0, listGet df1B i ?: 0.0, tps.td1)
-            inn1 = NonlinearMath::schroederIn (NonlinearMath::schroederOut (inn0, del0, cfg.diff), del1, cfg.diff)
+            del = tapBlend (listGet a i ?: 0.0, listGet b i ?: 0.0, tp)
+            inner = NonlinearMath::schroederIn (listGet xs i ?: 0.0, del, diff)
+            diffuserChunk (xs, a, b, tp, diff, satAdd i 1, n, listAppend written inner, listAppend out (NonlinearMath::schroederOut (inner, del, diff)))
+        false => { written = written, out = out }
+
+    // One Schroeder diffuser over the whole block, in chunks no longer than its own delay.
+    // @bound count in 0..9223372036854775807
+    diffuserLoop (xs, line, tp, diff, cap, off, count, out) = match off < count
+        true =>
+            n = min (satSub count off) cap
+            view = tapSlice (line, tp)
+            step = diffuserChunk (listDrop xs off, view.a, view.b, tp, diff, 0, n, [], out)
+            diffuserLoop (xs, shiftChunk (line, n, step.written), tp, diff, cap, satAdd off n, count, step.out)
+        false => { line = DelayLine(samples = line), samples = out }
+
+    // @bound i in 0..9223372036854775807
+    reverbChunk (xs, ds, s0A, s0B, s1A, s1B, s2A, s2B, s3A, s3B, tps, cfg, d0, d1, d2, d3, i, n, w0, w1, w2, w3, out) = match i < n
+        true =>
             v0 = tapBlend (listGet s0A i ?: 0.0, listGet s0B i ?: 0.0, tps.t0)
             v1 = tapBlend (listGet s1A i ?: 0.0, listGet s1B i ?: 0.0, tps.t1)
             v2 = tapBlend (listGet s2A i ?: 0.0, listGet s2B i ?: 0.0, tps.t2)
@@ -117,26 +130,25 @@ module BlockInstrumentKernels
             p2 = nd2 * cfg.g2
             p3 = nd3 * cfg.g3
             sum = p0 + p1 + p2 + p3
-            inS = cfg.inj * NonlinearMath::schroederOut (inn1, del1, cfg.diff)
-            y = Interpolation::linear (dry, (v0 - v1 + v2 - v3) * 0.5, cfg.mix)
-            reverbChunk (xs, df0A, df0B, df1A, df1B, s0A, s0B, s1A, s1B, s2A, s2B, s3A, s3B, tps, cfg, nd0, nd1, nd2, nd3, satAdd i 1, n, listAppend wd0 inn0, listAppend wd1 inn1, listAppend w0 (fdnWrite (inS, p0, sum)), listAppend w1 (fdnWrite (inS, p1, sum)), listAppend w2 (fdnWrite (inS, p2, sum)), listAppend w3 (fdnWrite (inS, p3, sum)), listAppend out y)
-        false => { wd0 = wd0, wd1 = wd1, w0 = w0, w1 = w1, w2 = w2, w3 = w3, d0 = d0, d1 = d1, d2 = d2, d3 = d3, out = out }
+            inS = cfg.inj * (listGet ds i ?: 0.0)
+            y = Interpolation::linear (listGet xs i ?: 0.0, (v0 - v1 + v2 - v3) * 0.5, cfg.mix)
+            reverbChunk (xs, ds, s0A, s0B, s1A, s1B, s2A, s2B, s3A, s3B, tps, cfg, nd0, nd1, nd2, nd3, satAdd i 1, n, listAppend w0 (fdnWrite (inS, p0, sum)), listAppend w1 (fdnWrite (inS, p1, sum)), listAppend w2 (fdnWrite (inS, p2, sum)), listAppend w3 (fdnWrite (inS, p3, sum)), listAppend out y)
+        false => { w0 = w0, w1 = w1, w2 = w2, w3 = w3, d0 = d0, d1 = d1, d2 = d2, d3 = d3, out = out }
 
     prepTaps pairs = Outcomes::every (pairs, \pair => tapPrep (pair.len, pair.delay))
 
+    // The feedback lines read the finished diffusers `ds`, so their chunks run to the shortest feedback line.
     // @bound count in 0..9223372036854775807
-    reverbLoop (xs, df0, df1, s0, s1, s2, s3, tps, cfg, cap, d0, d1, d2, d3, off, count, out) = match off < count
+    reverbLoop (xs, ds, s0, s1, s2, s3, tps, cfg, cap, d0, d1, d2, d3, off, count, out) = match off < count
         true =>
             n = min (satSub count off) cap
-            vd0 = tapSlice (df0, tps.td0)
-            vd1 = tapSlice (df1, tps.td1)
             vs0 = tapSlice (s0, tps.t0)
             vs1 = tapSlice (s1, tps.t1)
             vs2 = tapSlice (s2, tps.t2)
             vs3 = tapSlice (s3, tps.t3)
-            step = reverbChunk (listDrop xs off, vd0.a, vd0.b, vd1.a, vd1.b, vs0.a, vs0.b, vs1.a, vs1.b, vs2.a, vs2.b, vs3.a, vs3.b, tps, cfg, d0, d1, d2, d3, 0, n, [], [], [], [], [], [], out)
-            reverbLoop (xs, shiftChunk (df0, n, step.wd0), shiftChunk (df1, n, step.wd1), shiftChunk (s0, n, step.w0), shiftChunk (s1, n, step.w1), shiftChunk (s2, n, step.w2), shiftChunk (s3, n, step.w3), tps, cfg, cap, step.d0, step.d1, step.d2, step.d3, satAdd off n, count, step.out)
-        false => { reverb = ReverbState(lines = [DelayLine(samples = s0), DelayLine(samples = s1), DelayLine(samples = s2), DelayLine(samples = s3)], damped = [d0, d1, d2, d3], diffusers = [DelayLine(samples = df0), DelayLine(samples = df1)]), samples = out }
+            step = reverbChunk (listDrop xs off, listDrop ds off, vs0.a, vs0.b, vs1.a, vs1.b, vs2.a, vs2.b, vs3.a, vs3.b, tps, cfg, d0, d1, d2, d3, 0, n, [], [], [], [], out)
+            reverbLoop (xs, ds, shiftChunk (s0, n, step.w0), shiftChunk (s1, n, step.w1), shiftChunk (s2, n, step.w2), shiftChunk (s3, n, step.w3), tps, cfg, cap, step.d0, step.d1, step.d2, step.d3, satAdd off n, count, step.out)
+        false => { lines = [DelayLine(samples = s0), DelayLine(samples = s1), DelayLine(samples = s2), DelayLine(samples = s3)], damped = [d0, d1, d2, d3], samples = out }
 
     // @bound count in 0..9223372036854775807
     reverbRun (xs, l0, l1, l2, l3, df0, df1, cfg, d0, d1, d2, d3, count) = match count == 0
@@ -145,7 +157,10 @@ module BlockInstrumentKernels
             use taps <- Outcomes::carried (prepTaps [{ len = length df0.samples, delay = cfg.dd0 }, { len = length df1.samples, delay = cfg.dd1 }, { len = length l0.samples, delay = cfg.fd0 }, { len = length l1.samples, delay = cfg.fd1 }, { len = length l2.samples, delay = cfg.fd2 }, { len = length l3.samples, delay = cfg.fd3 }])
             match taps
                 [td0, td1, t0, t1, t2, t3] =>
-                    Success(value = reverbLoop (xs, df0.samples, df1.samples, l0.samples, l1.samples, l2.samples, l3.samples, { td0 = td0, td1 = td1, t0 = t0, t1 = t1, t2 = t2, t3 = t3 }, cfg, chunkCap cfg.dd0, d0, d1, d2, d3, 0, count, []))
+                    one = diffuserLoop (xs, df0.samples, td0, cfg.diff, chunkCap cfg.dd0, 0, count, [])
+                    two = diffuserLoop (one.samples, df1.samples, td1, cfg.diff, chunkCap cfg.dd1, 0, count, [])
+                    tank = reverbLoop (xs, two.samples, l0.samples, l1.samples, l2.samples, l3.samples, { t0 = t0, t1 = t1, t2 = t2, t3 = t3 }, cfg, chunkCap cfg.fd0, d0, d1, d2, d3, 0, count, [])
+                    Success(value = { reverb = ReverbState(lines = tank.lines, damped = tank.damped, diffusers = [one.line, two.line]), samples = tank.samples })
                 _ => Error(message = outsideLine)
 
     pickFloat (flag, yes, no) = match flag
