@@ -68,6 +68,7 @@ Every open issue has one row, under its GitHub label (`showstopper`, `critical`,
 | Issue | Why it is here | Plan |
 |---|---|---|
 | [#85](https://github.com/Nimblesite/perception/issues/85) The Timeline has no visible zoom | A long song is too small to read or edit. The user asked for this one early | [window layout](studio/studio.md#window-layout-daw-layout-fill) |
+| [#91](https://github.com/Nimblesite/perception/issues/91) The header's Track patch button is redundant | Timeline and Bus routing should be a two-way toggle: pressing a track already opens its patch | [patch windows](studio/studio.md#patch-windows-and-routing-interactions-daw-pages-patch-window) |
 | [#69](https://github.com/Nimblesite/perception/issues/69) Show edits made to the open song outside Studio | The other half of #70 | [project file](studio/studio.md#project-file-daw-project) |
 | [#74](https://github.com/Nimblesite/perception/issues/74) Working files are written beside the song | A song should be one file | [project file](studio/studio.md#project-file-daw-project) |
 | [#90](https://github.com/Nimblesite/perception/issues/90) The clip buttons are in the wrong place | Needs a new design, agreed with #87's | [clips](studio/studio.md#midi-clips-daw-clips) |
