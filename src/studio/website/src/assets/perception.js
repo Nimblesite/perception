@@ -1,42 +1,4 @@
 (() => {
-  // 0. Single-Nav Dropdown Submenu (Learn)
-  const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)");
-  document.querySelectorAll("[data-dropdown]").forEach((group) => {
-    const trigger = group.querySelector("[data-dropdown-trigger]");
-    const menu = group.querySelector("[data-dropdown-menu]");
-    if (!trigger || !menu) return;
-    let openedByHover = false;
-    const setOpen = (open) => {
-      trigger.setAttribute("aria-expanded", String(open));
-      menu.hidden = !open;
-      if (!open) openedByHover = false;
-    };
-    trigger.addEventListener("click", (event) => {
-      event.stopPropagation();
-      if (openedByHover) {
-        openedByHover = false;
-        return;
-      }
-      setOpen(menu.hidden);
-    });
-    group.addEventListener("mouseenter", () => {
-      if (!finePointer.matches) return;
-      if (menu.hidden) {
-        setOpen(true);
-        openedByHover = true;
-      }
-    });
-    group.addEventListener("mouseleave", () => {
-      if (finePointer.matches) setOpen(false);
-    });
-    document.addEventListener("click", (event) => {
-      if (!group.contains(event.target)) setOpen(false);
-    });
-    document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") setOpen(false);
-    });
-  });
-
   // 1. Studio film and screenshots
   const tabButtons = document.querySelectorAll("[data-view-tab]");
   const tabPanels = document.querySelectorAll("[data-view-panel]");

@@ -2,7 +2,7 @@
 
 What gets worked on next in Perception: every plan and every open GitHub issue, most critical for the product first. [`/choose-work-item`](../../.agents/skills/choose-work-item/SKILL.md) and [`/factory`](../../.agents/skills/factory/SKILL.md) read this page first and take the highest line nobody has claimed.
 
-🗺️ **[The issue graph](https://perceptionsynth.studio/plans/graph.svg)** draws the same issues with their priorities and links, as they stood at the last website release. `make _issue-graph` draws them as they are now.
+🗺️ **[The issue graph](https://perceptionsynth.studio/learn/issues/)** draws the same issues with their priorities and links, as they stood at the last website release. `make _issue-graph` draws them as they are now.
 
 ## Rules [PLAN-INDEX-RULES]
 
