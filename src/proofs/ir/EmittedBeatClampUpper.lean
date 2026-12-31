@@ -2,6 +2,7 @@
    for `BeatSlicers::clampUpper (value, upper)`: returns `value` when `value <= upper`, else `upper`. -/
 import LlvmSubset
 import Emitted
+import EveryInput
 
 namespace EmittedBeatClampUpper
 open LlvmSubset
@@ -20,5 +21,9 @@ theorem belowAndAtUpper :
 theorem aboveUpper :
     [answer 17 16, answer 100 16, answer 0 (-1), answer 9223372036854775807 48000] =
     [some (.int 16), some (.int 16), some (.int (-1)), some (.int 48000)] := by kernel_rfl
+
+/-- For every 64-bit signed input: `value` up to `upper`, else `upper`. -/
+theorem every (value upper : Int) : answer value upper =
+    some (.int (if intLe (asSigned 64 value) (asSigned 64 upper) then value else upper)) := by every_input
 
 end EmittedBeatClampUpper

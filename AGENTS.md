@@ -3,9 +3,16 @@
 **Perception:** the transparent modular DAW in Osprey: Perception Studio (DAW + modular patch editor), song renderer, FerroUI host, VST3 worker (temporary, isolated), Perception Modular (one patch as a VST3, planned), website. 🌐 <https://perceptionsynth.studio/>
 
 ## 📐 Formal verification first
-- ✅ **Prove it** in [Osprey's proof kernel](https://www.ospreylang.dev/docs/proofs/formal-verification/) (`make _synth-proofs`, no axioms); compiled code via [IR→Lean](https://www.ospreylang.dev/spec/irtolean/) (`make _ir-lean-proofs`). Tests cover only what proofs can't
+- 🏗️ **Correct by construction** [SYNTH-DSP-PROOFS-RULES] (`docs/specs/synth/dsp.md`). Five rules, no exceptions:
+  1. **The definitions ARE the code**, or generate it. ❌ proofs about a handmade model, copy or simplification of the code passed off as proofs of the code. **Osprey first, Lean second:** prove the Osprey itself; only where that's impossible, define and prove it in Lean and GENERATE the Osprey from it
+     - 🏷️ **A proof about a handmade model that isn't compiled into a module is marked `EXPLANATORY ONLY`**, with a note saying why it can't generate the code. It lives in `src/proofs/synth/Explanatory.lean` and never counts as a proof of Perception
+     - ⚖️ **Every proof MUST match the actual code, or say exactly where and why it doesn't. In most cases ONE IS WRONG:** find out which, say so, and fix it. Code wrong → fix the code, test first. Proof wrong → fix or delete the proof. ❌ leave a mismatch unexplained
+  2. **Proofs are directly on those definitions**, for every input, no axioms, replayed in [Osprey's proof kernel](https://www.ospreylang.dev/docs/proofs/formal-verification/) (`make _synth-proofs`); compiled code via [IR→Lean](https://www.ospreylang.dev/spec/irtolean/) (`make _ir-lean-proofs`). ❌ chosen inputs dressed up as a theorem, ❌ a theorem that only repeats the code, ❌ an assumption the code doesn't meet
+  3. **Every proof passes [Mutant Kit](https://github.com/Nimblesite/mutantkit)'s bullshit detector** (`mutantkit fake-check`: REAL, never FAKE or UNDECIDED), and `mutantkit run` covers the whole proof and test suite for a high mutation score that only goes ⬆️ [SYNTH-DSP-PROOFS-MUTANTS]. Survivor = hole: strengthen the theorem or stop claiming it. ❌ a new or changed proof without its mutants run
+  4. **Statements come from academic research**, cited by paper, section and equation next to the theorem. ❌ properties pulled out of your arse
+  5. **Every module's doc comment points to its proof and its academic paper** wherever they exist, and says plainly when there is no proof yet
+- Tests cover only what proofs can't
 - 🎯 **Goldens are change detectors, not oracles**, until proven. Judge changed output against the exact signal (spectral analysis, exact arithmetic, proofs); keep the more correct, regenerate the golden. ❌ revert code to match a golden
-- 🧬 **Use [Mutant Kit](https://github.com/Nimblesite/mutantkit) to check that the proofs are NOT BULLSHIT** [SYNTH-DSP-PROOFS-MUTANTS]. A proof counts only if breaking the code it speaks about breaks the proof. Every survivor = a hole: strengthen the theorem or stop claiming it. ❌ a new or changed proof without its mutants run
 
 ## 🎛️ Project
 - 🎼🚫 **Music is hand-written.** ❌ scripted or generated notes, patterns, arrangements or project files; every note in `src/studio/tracks/` is composed by hand. Use ollama models good at writing music

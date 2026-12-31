@@ -2,6 +2,7 @@
    `HostResponses::count remaining`: clamps VST3 worker chunk frames at 256 (`min(remaining, 256)`). -/
 import LlvmSubset
 import Emitted
+import EveryInput
 
 namespace EmittedHostChunkCount
 open LlvmSubset
@@ -21,5 +22,9 @@ theorem atAndAboveCap :
      answer (-9223372036854775808)] =
     [some (.int 256), some (.int 256), some (.int 256), some (.int 256),
      some (.int (-9223372036854775808))] := by kernel_rfl
+
+/-- For every 64-bit signed input: what remains below 256, else 256. -/
+theorem every (remaining : Int) : answer remaining =
+    some (.int (if intLt (asSigned 64 remaining) 256 then remaining else 256)) := by every_input
 
 end EmittedHostChunkCount

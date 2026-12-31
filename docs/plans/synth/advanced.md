@@ -84,6 +84,14 @@ The [rules and the measurements so far](../../specs/synth/gpu.md). An item is do
 - [ ] Every survivor in the proven modules killed by a stronger theorem or listed as not proven.
 - [ ] CI runs it on changed proven modules, and the kill score only goes up.
 
+## Proofs that match the code [SYNTH-DSP-PROOFS-MATCH]
+
+- [x] Every handmade model marked `EXPLANATORY ONLY` with its mismatch, which side is wrong, and why it cannot generate the code; `make _synth-proofs` fails without the note.
+- [x] `Waves::wrap` returned 1.0 for a tiny negative phase, found by checking `accumulatedPhaseDrift` against the code.
+- [ ] Prove the code itself and delete the model: `BlockRenderer::rampAt`, `BlockKernels::delayBlock` and `scanTry`, `BlockInstrumentKernels::shiftChunk`, `tapAt` and `tapSlice`, `WaveFiles::stereoFloat`, `Streams::packetFrames`.
+- [ ] A generator from Lean to Osprey, for code Osprey cannot prove itself.
+- [ ] Rounding bounds for the production proofs that hold in exact arithmetic only.
+
 ## Advanced synthesis delivery plan [STUDIO-ADVANCED-PLAN]
 
 Acceptance ([SYNTH-ADVANCED-VERIFY], the [acceptance matrix](../../specs/synth/advanced.md#acceptance-contract-synth-advanced-verify)) and handoff ([SYNTH-ADVANCED-DELIVERY]). Results are recorded for the stated workload, backend and host; a module is marked production only with measured evidence.

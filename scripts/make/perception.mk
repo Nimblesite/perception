@@ -126,13 +126,9 @@ _vst_worker_test:
 _vst_worker_live_latency:
 	python3 src/toolchain/hosts/synth_vst/build.py --live-latency
 
-## synth-proofs: [SYNTH-DSP-PROOFS] Every Synthesis theorem, then every production FFT, spectral-frame and
+## synth-proofs: [SYNTH-DSP-PROOFS] The EXPLANATORY ONLY models, then every production FFT, spectral-frame and
 ##               waveshaper theorem derived from src/synth and src/studio, replays in the Osprey kernel built
 ##               for gc, arc and wasm32 with no axioms; each source mutation is rejected. Needs Lean (elan), cargo and node.
-SYNTHESIS_THEOREMS := weightedOverlapAdd travelingWavePropagation additivePeriod overlapNormalizationNecessary interpolatorFactor interpolatorEndpoints interpolatorConstant zeroPulseIndices hannEndpoints
-SYNTHESIS_THEOREMS += allpassMagnitude allpassRecurrence antiderivativeAverage antiderivativeOffset antiderivativeConstantCurve hannQuarterEnergy hannEighthEnergy
-SYNTHESIS_THEOREMS += radixTwoSplit radixTwoUpper realBinConjugate binAdditive binHomogeneous
-SYNTHESIS_THEOREMS += accumulatedPhaseDrift blockPhaseDrift accumulatorClosedForm blockPartitionExact blockLoopIsScan delayLineBlock shiftLineBlock chunkedTapExact anchoredRampPartition rampRunSplit waveguideHistoryTap stereoPacketSplit stereoFrameAt balancedMasterTail
 ## guarantees: [SYNTH-GUARANTEES] Every `// @bound p in lo..hi` promise in src/synth/src holds for every call the
 ##             checker can bound, inside a module and between modules; promises and proved calls only rise. Needs jq.
 .PHONY: guarantees
@@ -157,7 +153,6 @@ spectral-judge:
 	uv run -q --no-project --with numpy==2.5.5 --with mpmath==1.4.1 python -I scripts/proof/spectral/analyse.py target/spectral/renders.txt
 
 .PHONY: synth-proofs
-synth-proofs: export SYNTHESIS_THEOREMS := $(SYNTHESIS_THEOREMS)
 synth-proofs:
 	OSPREY_BIN="$(abspath $(BIN))" bash scripts/proof/production-fft.sh
 

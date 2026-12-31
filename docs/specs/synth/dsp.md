@@ -22,26 +22,71 @@ Research candidates include bandlimited/corrected oscillators, wavetable/additiv
 | Spectral analysis and resynthesis | Allen and Rabiner derive short-time Fourier synthesis. Smith gives the weighted overlap-add condition. For `SpectralMath.hann` applied twice, the squared periodic Hann windows sum to `3N/(8H)` for hop `H = N/4` or `N/8`. Its reciprocal reconstructs unchanged frames wherever all overlapping windows contribute. Stream boundaries need their own padding or normalization argument. [Allen and Rabiner (1977)](https://web.ece.ucsb.edu/Faculty/Rabiner/ece259/Reprints/122_unified_approach_to_STFT.pdf) · [Smith, Weighted Overlap Add](https://www.dsprelated.com/freebooks/SASP/Weighted_Overlap_Add.html) |
 | Nonlinear waveshaping | Parker, Zavalishin and Le Bivic (DAFx16), §2, integrate a memoryless transfer curve along a linearly interpolated input. At distinct sample values this gives the divided difference of an antiderivative used by `Waveshapers.shaped`. The midpoint approximation for nearly equal inputs needs a separate error bound for each curve. [Reducing the Aliasing of Nonlinear Waveshaping Using Continuous-Time Convolution](https://dafx.de/paper-archive/2016/dafxpapers/20-DAFx-16_paper_41-PN.pdf) |
 
-The Osprey kernel checks `Synthesis.weightedOverlapAdd` in `make _synth-proofs` ([`production-fft.sh`](../../../scripts/proof/production-fft.sh), [`Synthesis.lean`](../../../src/proofs/synth/Synthesis.lean)). It proves the reconstruction direction of Smith’s equation (9.44) for any finite list of overlapping window products whose sum is one. The proof factors the sample out of the sum by distributivity and applies the unit law. The periodic Hann uses half the amplitude of the unscaled raised cosine. For hop N/4, `hannQuarterEnergy` pairs opposite shifts and applies the sum-of-squares identity and the trigonometric unit-circle identity. The four squared unscaled amplitudes sum to six, so the squared Hann amplitudes sum to 6/4. For hop N/8, `hannEighthEnergy` applies the same result separately to even and odd shifts, giving 12/4. The reciprocal gains are respectively 2/3 and 1/3, as in `SpectralStreams.overlapScale`. Both sums assume full window coverage. [Smith, squared-window condition (9.45)](https://www.dsprelated.com/freebooks/SASP/Weighted_Overlap_Add.html) · [NIST DLMF, trigonometric identity (4.21.12)](https://dlmf.nist.gov/4.21.E12)
+These sources state the mathematics. Proofs that Perception's own code follows them are listed under [the production proofs](#proofs-of-handwritten-osprey-bodies-synth-dsp-proofs-production). Models written only to explain the mathematics are listed under [explanatory models](#explanatory-models-synth-dsp-proofs-explanatory) and prove nothing about the code.
 
-The same gate checks the following results in exact arithmetic.
+#### What counts as a proof [SYNTH-DSP-PROOFS-RULES]
 
-- `Synthesis.travelingWavePropagation` follows Smith’s sampled solution (7.3). For arbitrary rail signals at any nonnegative site, a time step carries the right-going value one site right and the left-going value one site left. The time indices have a successor and a predecessor that undoes that successor. This covers integer-grid transport inside an ideal delay line; `DelayLines.tap` also interpolates fractional positions. [Smith, Sampled Traveling-Wave Solution](https://www.dsprelated.com/freebooks/pasp/Digital_Waveguide_Models.html)
-- `Synthesis.additivePeriod` follows Puckette’s finite Fourier sum. For any finite set of partials that repeat after a common phase advance, their sum with a constant offset repeats after that advance. This gives the period-preservation step in additive table construction, conditional on each partial repeating. It makes no smallest-period or floating-point equality claim. [Puckette, Periodic Signals](https://msp.ucsd.edu/techniques/latest/book-html/node14.html)
-- `overlapNormalizationNecessary` supplies the converse of the reconstruction result above. Feeding the constant unit signal through the overlapping frames forces the sum of their window products to equal one. Together the two proofs give both directions of equation (9.44). [Smith, Weighted Overlap Add](https://www.dsprelated.com/freebooks/SASP/Weighted_Overlap_Add.html)
-- `interpolatorFactor`, `interpolatorEndpoints` and `interpolatorConstant` establish Smith’s one-multiply rearrangement of equation (5.1), exact recovery at both endpoints, and constant-sample preservation at any fraction. The graph’s fractional delays and grain reader use this rearrangement in `Interpolation.linear`. [Smith, Linear Interpolation](https://www.dsprelated.com/freebooks/pasp/Linear_Interpolation.html)
-- `zeroPulseIndices` substitutes zero for both indices in Smart’s windowed modulation terms. Each product vanishes, leaving the corresponding phase-distortion branch of `PhaseOperators.shaped`. This algebraic result treats each branch’s base phase, window and sinusoid as its evaluated value. [Smart, equations (7)–(9)](https://www.dafx.de/paper-archive/2025/DAFx25_paper_48.pdf)
-- `hannEndpoints` substitutes the cosine values at zero and one turn in the raised cosine. With Osprey’s symmetric grain convention the last index is duration minus one. The periodic spectral window instead completes its turn at index N, outside the frame. [Smith, Hann window, equation (4.18)](https://www.dsprelated.com/freebooks/sasp/Hann_Hanning_Raised_Cosine.html)
-- `allpassRecurrence` factors the two products in `Allpasses.next` into Smith’s one-multiply difference equation. `allpassMagnitude` shows that on the unit circle the numerator of (5.2) is a unit rotation of the conjugate denominator. Their magnitudes are equal for every frequency and real coefficient, giving unity gain wherever the denominator is nonzero. [Smith, First-Order Allpass Interpolation](https://www.dsprelated.com/freebooks/pasp/First_Order_Allpass_Interpolation.html)
-- `antiderivativeAverage` applies the fundamental theorem of calculus to the oriented integral in Parker et al. (8), then reverses both differences to recover (9) as used in `Waveshapers.shaped`. Two corollaries check that adding a constant to the primitive leaves the quotient unchanged (`antiderivativeOffset`), and that a constant transfer curve returns its gain (`antiderivativeConstantCurve`). The integral derivation assumes distinct inputs. The implemented threshold and midpoint fallback require separate numerical analysis. [Parker, Zavalishin and Le Bivic, §2.2–2.3](https://www.dafx.de/paper-archive/2016/dafxpapers/20-DAFx-16_paper_41-PN.pdf)
-- `accumulatedPhaseDrift` and `blockPhaseDrift` bound the rounding drift of oscillator and LFO phase [SYNTH-RENDER-BLOCK]. The per-sample renderer accumulates `wrap (phase + step)`; the wrap subtracts an integer exactly (Sterbenz), so each sample adds one rounding error, and after `n` samples the bound is `n` of them: it grows with the song (Higham's recursive-summation bound). The block renderer computes `wrap (start + i * step)`: a sample's error is its block start's carried drift plus one rounded product and one rounded sum, independent of `i`, so the bound grows once per block, not once per sample. Both theorems are stated over any ordered error measure with the triangle inequality; the per-operation bounds are IEEE 754's correct rounding (unit roundoff 2^-53). [Higham, Accuracy and Stability of Numerical Algorithms, §2.2, §4.2](https://epubs.siam.org/doi/book/10.1137/1.9780898718027)
+The code is correct by construction. A theorem counts only when it meets every rule in this table. A theorem about a handmade model never counts: it is marked `EXPLANATORY ONLY` or deleted.
 
-- `accumulatorClosedForm` shows that in exact arithmetic `n` additions of `step` to `start` are `start + n * step`, so the per-sample and block renderers aim at one ideal phase and differ only by rounding. `blockPartitionExact` shows block size never changes that ideal signal: sample `i` of the block starting `B` samples in is sample `B + i` of one long block. `blockLoopIsScan` shows the block renderer's state-threading loop is the per-sample scan for any step function and any arithmetic, so a block kernel that calls the reference's own per-sample operations in the same order (the filter's `VoiceMath` integrators, the modal bank's coupled form) is bit-identical to the per-sample renderer, IEEE rounding included [SYNTH-RENDER-BLOCK].
-The FFT proofs use a finite polynomial for each frequency bin. `radixTwoSplit` separates even and odd samples at the squared root of unity; `radixTwoUpper` negates the odd contribution for the upper bin. `realBinConjugate` conjugates each term of a real-input transform, the identity underlying half-spectrum storage. `binAdditive` and `binHomogeneous` establish superposition by distributing bin weights over each input. These proofs cover exact arithmetic. [Smith, decimation in time (A.1)](https://www.dsprelated.com/freebooks/mdft/Decimation_Time.html) · [Radix 2 FFT](https://www.dsprelated.com/freebooks/mdft/Radix_2_FFT.html) · [Symmetry](https://www.dsprelated.com/freebooks/mdft/Symmetry.html) · [Linearity](https://www.dsprelated.com/freebooks/mdft/Linearity.html)
+| Rule | Counts | Does not count |
+| --- | --- | --- |
+| **The definitions are the code** | Definitions generated from the shipped source or the compiler's output, or definitions the shipped code is generated from | A model, copy or simplification of the code written by hand |
+| **The proof is directly on them** | A statement about those definitions for every input, with no axioms, replayed in Osprey's kernel | Chosen inputs, a statement that only repeats the code, or an assumption the code does not meet |
+| **It survives the bullshit detector** | `mutantkit fake-check` says REAL, and breaking the code breaks the theorem under `mutantkit run` | FAKE, UNDECIDED, or a mutant that survives |
+| **It comes from research** | The equation or property of a published source, cited by section and number beside the theorem | A property someone made up |
+
+Where a proof is written, in order of preference:
+
+1. **On the Osprey source**, with Osprey's own guarantees and proofs.
+2. **In Lean, generating the Osprey**, only where the Osprey cannot be proved. The Lean definition is the original: the shipped `.ospml` is generated from it, says so at its top, is never edited by hand, and the build fails when the two differ.
+
+Theorems about the compiler's output ([IR to Lean](https://www.ospreylang.dev/spec/irtolean/)) add to either one: they show that the compiled code still does what the source says.
+
+Every module's doc comment points to its proof and to the paper behind it, wherever they exist: `Proof:` names the theorems and links their file, `Source:` links the paper with its section or equation. A module with no proof says `Proof: none yet`, so a reader never has to guess.
+
+`mutantkit run` covers the whole proof and test suite together. The mutation score is recorded and only goes up.
+
+A lemma about general algebra may support such a theorem. It is a step in the proof and is never listed or counted as a result about Perception.
+
+#### Every proof matches the code [SYNTH-DSP-PROOFS-MATCH]
+
+A proof matches the actual code, or says exactly where and why it does not. When the two disagree, one of them is usually wrong. Find out which:
+
+- **The code is wrong:** write a failing test, then fix the code.
+- **The proof is wrong:** correct it, or delete it.
+- **Neither is wrong:** say why they differ. The usual reason is that the proof uses exact arithmetic and the code rounds.
+
+Many production proofs below assume laws of exact arithmetic, such as `(a + b) + c = a + (b + c)`, which binary64 numbers do not obey. They show that the formula is right. They do not bound the rounding, and their modules say "in exact arithmetic only".
+
+#### Explanatory models [SYNTH-DSP-PROOFS-EXPLANATORY]
+
+[`Explanatory.lean`](../../../src/proofs/synth/Explanatory.lean) holds every theorem about a handmade model. Nothing in it is compiled into a module. Each theorem's comment starts with `EXPLANATORY ONLY` and gives:
+
+- `Code:` the code it explains.
+- `Mismatch:` where the two disagree, and which is wrong.
+- `Cannot generate the code:` why the shipped code cannot be generated from it.
+- `Proof on the code:` the theorem about the code itself, or "none yet".
+
+`make _synth-proofs` still checks them, prints them as `EXPLANATORY ONLY`, and fails when a note is missing. Delete a model once the code it explains is proved.
+
+Comparing each model with its code found these errors:
+
+| Model | What was wrong |
+| --- | --- |
+| `accumulatedPhaseDrift` | **The code.** The model says wrapping a phase is exact. For a tiny negative phase, `Waves.wrap` returned 1.0, outside its promised range of 0 up to but not including 1. It now returns 0.0. |
+| `blockPhaseDrift` | The model. The renderer no longer starts each block from a rounded phase. It keeps one anchor and a whole frame count. |
+| `blockPartitionExact` | The model. Regrouping rounded additions changes the result. Blocks agree because the code adds whole frame counts and multiplies once. |
+| `delayLineBlock` | The model. It passes audio through a delay with no storage. The code returns an error. |
+| `blockLoopIsScan` | The model. It leaves out that a step can fail. |
+| `chunkedTapExact`, `waveguideHistoryTap` | The model. Both describe an older way of reading delay lines. |
+| `stereoPacketSplit`, `stereoFrameAt` | The model. Each packet is a whole WAV file with its own header. |
+| `interpolatorEndpoints`, `hannEndpoints`, `additivePeriod` | The model. The code returns end values directly, and adds partials in the opposite order. |
 
 #### Proofs of handwritten Osprey bodies [SYNTH-DSP-PROOFS-PRODUCTION]
 
 The synthesis CI gate parses the shipped `ranges.ospml`, `delay_lines.ospml`, `wavetables.ospml`, `table_math.ospml`, `spectral_math.ospml`, `ffts.ospml`, `spectral_frames.ospml`, `strike_combs.ospml`, `allpasses.ospml`, `nonlinear_math.ospml`, `waveshapers.ospml`, `interpolation.ospml`, `phase_math.ospml`, `phase_operators.ospml`, `grain_math.ospml`, `grain_windows.ospml`, `spectral_streams.ospml`, `voice_math.ospml`, `physical_math.ospml`, `dynamics_math.ospml`, `wave_math.ospml` and `eq_math.ospml` from the synth package, plus `fit_math.ospml` and the DAW’s `arrange_math.ospml`, `timeline_geometry.ospml`, `canvas_geometry.ospml`, and `dial_math.ospml`, with the Osprey ML frontend. It translates the canonical syntax trees of `Ranges.within`, `withinOrZero`, `audioRate` and `finite`, `FitMath.clip`, `normalised`, `denormalised`, `macroValue`, `logarithmic` and `logarithmicControl`, `Ffts.added`, `subtracted`, `rotated`, `combined`, `quartet` and `conjugate`, plus `SpectralFrames.scaled`, `turned` and `rotation`, `StrikeCombs.delay`, `StrikeCombs.next`, `Allpasses.next`, the waveshaper’s curve, integral and sample selection, Zavalishin SVF (`VoiceMath`), Householder/Schroeder/Hilbert/SSB (`NonlinearMath`), Gold–Rader coupled resonator and Karplus–Strong loss/delay (`PhysicalMath`), Giannoulis–Massberg–Reiss soft-knee compressor/gate (`DynamicsMath`), downmix/mixing/panning/rate (`WaveMath`), Bristow–Johnson biquad filters (`EqMath`), and timeline geometry (`TimelineGeometry`), into definitions for the proof kernel. Unqualified helper calls resolve within the source module. The gate rejects a module declaration that shadows a mapped primitive or a call to a local helper whose body was omitted. Unsupported syntax stops the gate. The translator and its mappings for list constructors, records and primitive calls are part of the trust boundary.
+
+These entries only repeat the code, so they detect changes and are not counted as proofs: `eqNotchSymmetric`, `rotationArithmetic`, `butterflyHalves`, `quartetCorrect`, `conjugateComponents`, `scaledComponents`, `rotationConjugate`, `strikeDifference`, `allpassStateStep`, `shaperBypass`, `phasePulse`, `windowedModulation`, `heardTimeClamped`, `dialMovement`, `overlapNormalization`, `additiveSample`, `advertisedSizesAccepted`, `wavefolderPair`.
 
 | Production proof | Property checked for every input |
 | --- | --- |

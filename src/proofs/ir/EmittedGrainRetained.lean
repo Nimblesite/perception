@@ -3,6 +3,7 @@
    `count < capacity`, else `capacity`. -/
 import LlvmSubset
 import Emitted
+import EveryInput
 
 namespace EmittedGrainRetained
 open LlvmSubset
@@ -21,5 +22,9 @@ theorem underCapacity :
 theorem atAndOverCapacity :
     [answer 1024 1024, answer 2048 1024, answer 9223372036854775807 1048576] =
     [some (.int 1024), some (.int 1024), some (.int 1048576)] := by kernel_rfl
+
+/-- For every 64-bit signed input: `count` below `capacity`, else `capacity`. -/
+theorem every (count capacity : Int) : answer count capacity =
+    some (.int (if intLt (asSigned 64 count) (asSigned 64 capacity) then count else capacity)) := by every_input
 
 end EmittedGrainRetained

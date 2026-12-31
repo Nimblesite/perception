@@ -3,6 +3,7 @@
    else 0. -/
 import LlvmSubset
 import Emitted
+import EveryInput
 
 namespace EmittedOscStamp
 open LlvmSubset
@@ -21,5 +22,9 @@ theorem rejectedStamps :
     [answer (-1), answer (-2147483648), answer (-9223372036854775808),
      answer 4294967296, answer 9223372036854775807] =
     [some (.int 0), some (.int 0), some (.int 0), some (.int 0), some (.int 0)] := by kernel_rfl
+
+/-- For every 64-bit signed input: 0 to 4294967295 and nothing else. -/
+theorem every (value : Int) : answer value =
+    some (.int (if intLe 0 (asSigned 64 value) && intLe (asSigned 64 value) 4294967295 then 1 else 0)) := by every_input
 
 end EmittedOscStamp

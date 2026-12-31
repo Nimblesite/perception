@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# [SYNTH-DSP-PROOFS] Replay the Synthesis theorems, then derive the production FFT, spectral-frame and
+# [SYNTH-DSP-PROOFS] Replay the EXPLANATORY ONLY models and the algebra steps, then derive the production FFT, spectral-frame and
 # waveshaper theorems from src/synth and src/studio, in the Osprey kernel built for gc, arc and wasm32.
 # Run by `make _synth-proofs` with the released compiler in OSPREY_BIN; every theorem must PASS with no axioms.
 set -euo pipefail
@@ -22,7 +22,6 @@ grain="${source%/*}/grain_windows.ospml"
 grain_math="${source%/*}/grain_math.ospml"
 streams="${source%/*}/spectral_streams.ospml"
 checker="$out/kernel/check-batch"
-: "${SYNTHESIS_THEOREMS:?set by synth-proofs in scripts/make/perception.mk}"
 : "${OSPREY_BIN:?the released compiler, set by synth-proofs in scripts/make/perception.mk}"
 mkdir -p "$out"
 wasm_runner=$(bash "$root/scripts/proof/proof-kernel.sh" "$OSPREY_BIN" "$out/kernel")
@@ -48,6 +47,8 @@ lean_bin=$(lake env which lean)
 lean() { LEAN_PATH="$out:$lean_path" "$lean_bin" --root="$out" "$@"; }
 cp "$tools/Synthesis.lean" "$out/Synthesis.lean"
 lean -o "$out/Synthesis.olean" "$out/Synthesis.lean"
+cp "$tools/Explanatory.lean" "$out/Explanatory.lean"
+lean -o "$out/Explanatory.olean" "$out/Explanatory.lean"
 reflect
 lean -o "$out/ProductionFft.olean" "$out/ProductionFft.lean"
 check_export() {
@@ -59,24 +60,22 @@ check_export() {
         printf '%s\t%s\n' "$out/$file" "$name" | "$checker.$backend"
     fi
 }
-for theorem in $SYNTHESIS_THEOREMS; do
-    name="Synthesis.$theorem"
-    LEAN_PATH="$out:$lean_path" "$exporter" Synthesis -- "$name" > "$out/$theorem.ndjson"
+# Every theorem of a module replays in the three kernels, printed under what it counts as.
+replay() {
+    local label=$1 module=$2 theorem=$3 backend result name="$2.$3"
+    LEAN_PATH="$out:$lean_path" "$exporter" "$module" -- "$name" > "$out/$theorem.ndjson"
     for backend in gc arc wasm; do
         result=$(check_export "$backend" "$theorem.ndjson" "$name")
-        echo "$backend $result"
+        echo "$label$backend $result"
         test "$result" = "PASS $name | axioms: none"
     done
-done
-for theorem in validatedTransformSchedule mixSuperposition mixPower panEqualPower panHardLeft negativeFrameRejected advertisedSizesAccepted shaperSymmetricInterval hardClipPositiveInterval tanhUpperPlateau upperClipRails wavefolderPair rotationComponents rotationUnitPower realSamplesConjugate addedDftBin grainAsrBoundarySamples grainAsrInterior windowedModulation windowedZeroIndex supportedTransformDepths transformSchedule overlapNecessary hannEnergyEighth hannEnergyQuarter delayPropagation delayFullTraversal heardTimeClamped dialMovement canvasGrabOffset macroLow macroHigh macroMonotone macroInRange envelopeSustain envelopeReleased stridedQuartet additiveSample additivePeriod rotationArithmetic butterflyHalves combinedCorrect quartetCorrect conjugateComponents conjugateTwice combinedDftBins scaledComponents scaledDftBin rotationConjugate strikeDifference strikePeriodicNull allpassStateStep allpassFactoredStep allpassTransfer allpassSteadyMagnitude shaperBypass shaperMidpoint shaperQuotient shaperIntervalAverage shaperCurvePair shaperPrimitiveOffset shaperConstantSegment interpolationEndpoints interpolationInterior interpolationWeights interpolationConstant wavePulseZeroIndices phasePulse wavePulseSegments grainHannEndpoints grainHannInterior grainHannBoundarySamples overlapNormalization overlapReconstructs svfConservation svfBandpassCircuit svfLowpassCircuit svfIntegratorEquilibrium svfIntegratorInvolution householderInvolution householderEnergyPreserving schroederAllpassClosedForm dampEndpointsAndDc dcBlockRejectsDc hilbertZeroCoeff shiftedQuadratureAxes coupledEnergyDecay lossDcAndBrightness waveguideDelayIdentity compressorBelowKnee compressorAboveKnee compressorLowerKneeJoin compressorUpperKneeJoin compressorMakeupUnity dynamicsEndpoints monoDownmixIdentities mixerLinearity playbackRateUnity panGainStereoLeft eqBellUnity eqAllPassMirror eqNotchSymmetric eqBandPassZeros eqFirstOrderComplementary eqTiltUnity timelineLaneStep timelineMeterEndpoints eqFlatUnity onePoleEquilibrium balanceCentreUnity excerptShiftInvariant heardSecondsStalled builtInVoiceSustain passBeatAndRangeEnd rangesWithinBounds rangesWithinOrZero rangesAudioRate rangesFinite fitClipBounds fitNormaliseRoundtrip fitLogarithmicEndpoints eqSecondOrderZeros dynamicsMeanSquareEquilibrium timelineRollBounds dynamicsExpansionGate dynamicsSmoothedDetector dynamicsParallelBlend dynamicsLimiterRequired dynamicsMovingAverageSteady dynamicsLimiterCeilingGuard dynamicsInstantCoefficient dynamicsProgrammedAndHeld dynamicsTapStepAndMac eqTdf2SteadyState spectralBandGain spectralFormantAndEnvelope spectralLogBlendEndpoints spectralPeakOffsetSymmetry spectralPolarOrthogonal tableNyquistFadeGuard tableCountGainFade tableStiffRatioAndTilt tableParityAndPeakSafe tableSquareEvenZerosAndOctave eqShelfUnity eqResponseDcAndNyquist eqAlphaAndAmplitude waveshaperZeroAndLowerRails nonlinearDcCoeffUnity physicalPitchInBandGuard physicalDecayAndOmega waveSecondsExact spectralDonorWeightBounds spectralBinAndHopAdvance grainEqualPowerPan grainDensityGuard grainUniformEndpoints grainSpreadClamps grainWeightedAndPlaced phaseCarrierPolarity phaseModulatedPassAndAverage phaseInstantaneousZero; do
-    name="ProductionFft.$theorem"
-    LEAN_PATH="$out:$lean_path" "$exporter" ProductionFft -- "$name" > "$out/$theorem.ndjson"
-    for backend in gc arc wasm; do
-        result=$(check_export "$backend" "$theorem.ndjson" "$name")
-        echo "$backend $result"
-        test "$result" = "PASS $name | axioms: none"
-    done
-done
+}
+# [SYNTH-DSP-PROOFS-EXPLANATORY] A handmade model says so, and says how it differs from the code and why it cannot
+# generate it. An unmarked theorem in that file is a step another one uses.
+marked=$(python3 -I "$root/scripts/proof/explanatory.py" "$tools/Explanatory.lean")
+for theorem in $marked; do replay "EXPLANATORY ONLY " Explanatory "$theorem"; done
+for theorem in $(sed -n 's/^theorem \([A-Za-z0-9]*\).*/\1/p' "$tools/Synthesis.lean"); do replay "STEP " Synthesis "$theorem"; done
+for theorem in validatedTransformSchedule mixSuperposition mixPower panEqualPower panHardLeft negativeFrameRejected advertisedSizesAccepted shaperSymmetricInterval hardClipPositiveInterval tanhUpperPlateau upperClipRails wavefolderPair rotationComponents rotationUnitPower realSamplesConjugate addedDftBin grainAsrBoundarySamples grainAsrInterior windowedModulation windowedZeroIndex supportedTransformDepths transformSchedule overlapNecessary hannEnergyEighth hannEnergyQuarter delayPropagation delayFullTraversal heardTimeClamped dialMovement canvasGrabOffset macroLow macroHigh macroMonotone macroInRange envelopeSustain envelopeReleased stridedQuartet additiveSample additivePeriod rotationArithmetic butterflyHalves combinedCorrect quartetCorrect conjugateComponents conjugateTwice combinedDftBins scaledComponents scaledDftBin rotationConjugate strikeDifference strikePeriodicNull allpassStateStep allpassFactoredStep allpassTransfer allpassSteadyMagnitude shaperBypass shaperMidpoint shaperQuotient shaperIntervalAverage shaperCurvePair shaperPrimitiveOffset shaperConstantSegment interpolationEndpoints interpolationInterior interpolationWeights interpolationConstant wavePulseZeroIndices phasePulse wavePulseSegments grainHannEndpoints grainHannInterior grainHannBoundarySamples overlapNormalization overlapReconstructs svfConservation svfBandpassCircuit svfLowpassCircuit svfIntegratorEquilibrium svfIntegratorInvolution householderInvolution householderEnergyPreserving schroederAllpassClosedForm dampEndpointsAndDc dcBlockRejectsDc hilbertZeroCoeff shiftedQuadratureAxes coupledEnergyDecay lossDcAndBrightness waveguideDelayIdentity compressorBelowKnee compressorAboveKnee compressorLowerKneeJoin compressorUpperKneeJoin compressorMakeupUnity dynamicsEndpoints monoDownmixIdentities mixerLinearity playbackRateUnity panGainStereoLeft eqBellUnity eqAllPassMirror eqNotchSymmetric eqBandPassZeros eqFirstOrderComplementary eqTiltUnity timelineLaneStep timelineMeterEndpoints eqFlatUnity onePoleEquilibrium balanceCentreUnity excerptShiftInvariant heardSecondsStalled builtInVoiceSustain passBeatAndRangeEnd rangesWithinBounds rangesWithinOrZero rangesAudioRate rangesFinite fitClipBounds fitNormaliseRoundtrip fitLogarithmicEndpoints eqSecondOrderZeros dynamicsMeanSquareEquilibrium timelineRollBounds dynamicsExpansionGate dynamicsSmoothedDetector dynamicsParallelBlend dynamicsLimiterRequired dynamicsMovingAverageSteady dynamicsLimiterCeilingGuard dynamicsInstantCoefficient dynamicsProgrammedAndHeld dynamicsTapStepAndMac eqTdf2SteadyState spectralBandGain spectralFormantAndEnvelope spectralLogBlendEndpoints spectralPeakOffsetSymmetry spectralPolarOrthogonal tableNyquistFadeGuard tableCountGainFade tableStiffRatioAndTilt tableParityAndPeakSafe tableSquareEvenZerosAndOctave eqShelfUnity eqResponseDcAndNyquist eqAlphaAndAmplitude waveshaperZeroAndLowerRails nonlinearDcCoeffUnity physicalPitchInBandGuard physicalDecayAndOmega waveSecondsExact spectralDonorWeightBounds spectralBinAndHopAdvance grainEqualPowerPan grainDensityGuard grainUniformEndpoints grainSpreadClamps grainWeightedAndPlaced phaseCarrierPolarity phaseModulatedPassAndAverage phaseInstantaneousZero; do replay "" ProductionFft "$theorem"; done
 
 # Feed real source edits through the same parser. A syntax/translation error
 # is an infrastructure failure; only rejection at the named theorem counts.

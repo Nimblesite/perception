@@ -2,15 +2,17 @@
 
 **Verdict: the block renderer (B) is the more correct output. The per-sample renderer's goldens (A) were never proven; they only recorded what the code did.** In all 16 cases B is closer to the exact signal, by 6 to 70 dB. For one case (pulse at 1000 Hz) B is bit-exact: zero error. Both renders have the same spectrum as the exact signal, with identical spurious (aliasing) floors. The only difference is floating-point rounding, 220 to 300 dB below full scale, and A has more of it.
 
-## Proofs (Lean, no axioms, replayed by `make _synth-proofs` in the Osprey kernel for gc, arc and wasm)
+## Explanatory models, not proofs of the renderer
 
-| Theorem | What it proves |
+These theorems are about handmade models ([`Explanatory.lean`](../../src/proofs/synth/Explanatory.lean)), marked `EXPLANATORY ONLY`. The verdict above rests on the measurement below, not on them. The renderer has also changed since this report: it keeps one phase anchor and a whole frame count, so `blockPhaseDrift` describes an older version.
+
+| Model | What it says about the model |
 |---|---|
 | `accumulatorClosedForm` | In exact arithmetic, adding `step` to `start` `n` times gives `start + n*step`. A and B aim at one ideal phase, so every difference between them is rounding. |
 | `accumulatedPhaseDrift` | A's `wrap(phase + step)` adds one rounding per sample. The bound after `n` samples is `n` roundings, so it grows with song length. |
 | `blockPhaseDrift` | B's `wrap(start + i*step)`: a sample's error is the drift its block carried in plus one rounded product and one rounded sum, whatever `i` is. The bound grows once per block, not once per sample. |
 | `blockPartitionExact` | Block size never changes the ideal signal: sample `i` of the block that starts `B` samples in is sample `B + i` of one long block. |
-| `blockLoopIsScan` | B's state-threading loop equals the per-sample scan for any step function and any arithmetic. The filter and modal block kernels call the reference's own `VoiceMath` and coupled-form operations in the same order, so they are bit-identical to A, IEEE rounding included. |
+| `blockLoopIsScan` | B's state-threading loop equals the per-sample scan for any step function and any arithmetic. The filter and modal block kernels call the reference's own `VoiceMath` and coupled-form operations in the same order, which is why the outputs are expected to match; the theorem does not prove it of the code. |
 
 The per-operation bounds (unit roundoff 2^-53, exact wrap by Sterbenz) are IEEE 754's correct rounding. A bit-level Z3 check on binary64 with real arithmetic did not finish within 10 minutes per query, so they are cited, not re-proved here.
 

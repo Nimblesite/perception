@@ -2,6 +2,7 @@
    emits for `Hosted::later (first, second)`: returns `first` when `first > second`, else `second`. -/
 import LlvmSubset
 import Emitted
+import EveryInput
 
 namespace EmittedHostedLater
 open LlvmSubset
@@ -21,5 +22,9 @@ theorem firstLater :
 theorem secondOrEqual :
     [answer 3 10, answer 7 7, answer (-10) (-2), answer (-9223372036854775808) 0] =
     [some (.int 10), some (.int 7), some (.int (-2)), some (.int 0)] := by kernel_rfl
+
+/-- For every 64-bit signed input: the later of the two. -/
+theorem every (first second : Int) : answer first second =
+    some (.int (if intLt (asSigned 64 second) (asSigned 64 first) then first else second)) := by every_input
 
 end EmittedHostedLater
