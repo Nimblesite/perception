@@ -34,19 +34,21 @@ module MatchLane
 
     place (left, top, width) = MatchSpot(spotLeft = left, spotTop = top, spotWidth = width)
 
+    atPanel (m, dx, dy, width) = place (panelLeft m + dx, panelTop m + dy, width)
+
     button m = place (buttonLeft m, buttonTop m, buttonWidth)
 
-    sourceBox m = place (panelLeft m + 120.0, panelTop m + 38.0, panelWidth - 136.0)
+    sourceBox m = atPanel (m, 120.0, 38.0, panelWidth - 136.0)
 
-    sourceRow (m, at) = place (panelLeft m + 120.0, panelTop m + 38.0 + rowHeight * toFloat (satAdd at 1), panelWidth - 136.0)
+    sourceRow (m, at) = atPanel (m, 120.0, 38.0 + rowHeight * toFloat (satAdd at 1), panelWidth - 136.0)
 
-    loudBox m = place (panelLeft m + 120.0, panelTop m + 70.0, 100.0)
+    loudBox m = atPanel (m, 120.0, 70.0, 100.0)
 
-    brightBox m = place (panelLeft m + 226.0, panelTop m + 70.0, 100.0)
+    brightBox m = atPanel (m, 226.0, 70.0, 100.0)
 
-    cancelBox m = place (panelLeft m + panelWidth - 156.0, panelTop m + 130.0, 66.0)
+    cancelBox m = atPanel (m, panelWidth - 156.0, 130.0, 66.0)
 
-    acceptBox m = place (panelLeft m + panelWidth - 82.0, panelTop m + 130.0, 66.0)
+    acceptBox m = atPanel (m, panelWidth - 82.0, 130.0, 66.0)
 
     on (spot: MatchSpot, x, y) = x >= spot.spotLeft && x < spot.spotLeft + spot.spotWidth && y >= spot.spotTop && y < spot.spotTop + rowHeight
 
@@ -66,8 +68,10 @@ module MatchLane
         Success t => t.name
         Error _ => "no track"
 
+    sameSlot (c: MatchChoice, track, slot) = c.matchTrack == track && c.matchSlot == slot
+
     // Each envelope has one match: the one it was last given, or the first recording's loudness.
-    choiceFor (editor, first) = match ui::Lists::find (editor.matches, \(c: MatchChoice) => c.matchTrack == editor.track && c.matchSlot == editor.sectionSlot && ui::Lists::any (recordings editor, \r => r.at == c.matchSource))
+    choiceFor (editor, first) = match ui::Lists::find (editor.matches, \(c: MatchChoice) => sameSlot (c, editor.track, editor.sectionSlot) && ui::Lists::any (recordings editor, \r => r.at == c.matchSource))
         Success c => c
         Error _ => MatchChoice(matchTrack = editor.track, matchSlot = editor.sectionSlot, matchSource = first, matchValue = level ())
 
@@ -80,19 +84,17 @@ module MatchLane
 
     // ---- proposing and accepting ----
 
-    shifted (curve: daw::SectionEnvelope, by) = curve(points = mapList (curve.points, \(p: daw::SectionPoint) => p(beat = p.beat + by)))
-
     measured (editor, voice: daw::Track, choice: MatchChoice) = Outcomes::carried (span editor, \s =>
         Outcomes::carried (daw::EnvelopeMatch::matchTrack (editor.song, nameOf (editor, choice.matchSource), choice.matchValue, s.from, s.until - s.from, tolerance, editor.sectionSlot, SectionLane::nameAt (voice, editor.sectionSlot)), \r =>
-            Success(value = MatchOffer(offerCurves = [shifted (r.curve, s.from)], offerFrom = s.from, offerUntil = s.until, offerWords = "${r.points} points, never more than ${daw::EnvelopeMatch::tenthsText r.maxError} ${r.unit} off"))))
+            Success(value = MatchOffer(offerCurves = [daw::Clips::shifted (r.curve, s.from)], offerFrom = s.from, offerUntil = s.until, offerWords = "${r.points} points, never more than ${daw::EnvelopeMatch::tenthsText r.maxError} ${r.unit} off"))))
 
     // Remember the envelope's choice and measure it, or say why it can't be followed.
     chosen (editor, voice: daw::Track, choice: MatchChoice) =
         offer = match measured (editor, voice, choice)
             Success found => found
             Error why => MatchOffer(offerCurves = [], offerFrom = 0.0, offerUntil = 0.0, offerWords = why)
-        others = filterList (editor.matches, \(c: MatchChoice) => !(c.matchTrack == choice.matchTrack && c.matchSlot == choice.matchSlot))
-        Runtime::step (editor(matches = listAppend others choice, proposal = Matching(matchChoice = choice, matchListed = false, matchOffer = offer)))
+        others = filterList (editor.matches, \(c: MatchChoice) => !sameSlot (c, choice.matchTrack, choice.matchSlot))
+        withList (editor(matches = listAppend others choice), choice, offer, false)
 
     opened (editor, voice) = match recordings editor
         [] => Runtime::step (editor(message = "Match copies the movement of a recording, and no other track has one. Add an audio track first."))
@@ -144,20 +146,24 @@ module MatchLane
                     true => sourced (editor, m, voice, choice, offer, x, y)
                     false => pressed (editor, m, voice, choice, offer, x, y)
 
+    withList (editor, choice, offer, listed) = Runtime::step (editor(proposal = Matching(matchChoice = choice, matchListed = listed, matchOffer = offer)))
+
     // With the source list open, a press chooses a row or closes the list.
     sourced (editor, m, voice, choice: MatchChoice, offer, x, y) =
         rows = Sequences::mapIndexed (recordings editor, \(i, r) => { at = r.at, spot = sourceRow (m, i) })
         match ui::Lists::find (rows, \r => on (r.spot, x, y))
             Success r => chosen (editor, voice, choice(matchSource = r.at))
-            Error _ => Runtime::step (editor(proposal = Matching(matchChoice = choice, matchListed = false, matchOffer = offer)))
+            Error _ => withList (editor, choice, offer, false)
+
+    valuePicked (m, x, y) = match on (loudBox m, x, y)
+        true => level ()
+        false => ui::Pick::either (on (brightBox m, x, y), brightness (), "")
 
     pressed (editor, m, voice, choice: MatchChoice, offer, x, y) = match on (sourceBox m, x, y)
-        true => Runtime::step (editor(proposal = Matching(matchChoice = choice, matchListed = true, matchOffer = offer)))
-        false => match on (loudBox m, x, y)
-            true => chosen (editor, voice, choice(matchValue = level ()))
-            false => match on (brightBox m, x, y)
-                true => chosen (editor, voice, choice(matchValue = brightness ()))
-                false => answered (editor, m, voice, offer, x, y)
+        true => withList (editor, choice, offer, true)
+        false => match valuePicked (m, x, y)
+            "" => answered (editor, m, voice, offer, x, y)
+            value => chosen (editor, voice, choice(matchValue = value))
 
     answered (editor, m, voice, offer, x, y) = match on (acceptBox m, x, y)
         true => accepted (editor, voice, offer)
@@ -173,19 +179,18 @@ module MatchLane
 
     dashed (editor, m, curve) = Scenes::path ([ui::Polygon(corners = SectionShapes::cornersOf (SectionLane::traced (editor, m, curve)), closed = false)], ui::Line(width = 2.0, dashes = [6.0, 4.0], bevel = false), ui::Solid(tint = Scenes::hex (16777215, 1.0)), 11)
 
-    barsOf (editor, s) =
-        first = satAdd (DawSession::bar (editor.song, s.from)) 1
-        last = satAdd (DawSession::bar (editor.song, s.until - 0.001)) 1
-        ui::Pick::either (first == last, "bar ${first}", "bars ${first}–${last}")
+    barsOf (editor, s) = ClipPanel::barsLabel (editor, s.from, s.until, false)
 
     // What will happen, to which control, from what and where.
     sentence (editor, control, choice: MatchChoice) =
-        heard = ui::Pick::either (choice.matchValue == level (), "how loud", "how bright")
-        ending = ui::Pick::either (choice.matchValue == level (), "is", "sounds")
+        source = TimelineView::abbreviate (nameOf (editor, choice.matchSource), 26)
+        subject = match choice.matchValue == level ()
+            true => "how loud ${source} is"
+            false => "how bright ${source} sounds"
         bars = match span editor
             Success s => barsOf (editor, s)
             Error _ => "no bars"
-        "Copies ${heard} ${TimelineView::abbreviate (nameOf (editor, choice.matchSource), 26)} ${ending} into ${control}, once, over ${bars}."
+        "Copies ${subject} into ${control}, once, over ${bars}."
 
     row (m, choice: MatchChoice, i, r) =
         spot = sourceRow (m, i)
@@ -208,9 +213,14 @@ module MatchLane
     (** The Match button and, while it is open, its panel and the proposed curve dashed over the lane. *)
     export shapes (editor, m, voice) = ui::Pick::either (editor.sectionSlot == SectionLane::velocity, [], drawn (editor, m, SectionLane::labelOf (voice, editor.sectionSlot)))
 
-    drawn (editor, m, control) = match editor.proposal
-        NoProposal => plate (button m, "Match a recording…", false, TimelineView::ink (), 6)
-        Matching choice listed offer => listConcat (plate (button m, "Match a recording…", true, TimelineView::ink (), 6)) (panel (editor, m, control, choice, listed, offer))
+    drawn (editor, m, control) =
+        open = match editor.proposal
+            NoProposal => false
+            Matching _ _ _ => true
+        trigger = plate (button m, "Match a recording…", open, TimelineView::ink (), 6)
+        match editor.proposal
+            NoProposal => trigger
+            Matching choice listed offer => listConcat trigger (panel (editor, m, control, choice, listed, offer))
 
     area (spot: MatchSpot, name, selected) = TimelineView::area (name, spot.spotLeft, spot.spotTop, spot.spotWidth, rowHeight, selected)
 

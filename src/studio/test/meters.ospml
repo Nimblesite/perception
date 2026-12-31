@@ -14,6 +14,8 @@ turnedTo (song, gain) = song(tracks = mapList (song.tracks, \track => track(gain
 
 padsReduction () = daw::Meters::reductionName "pads"
 
+masterMatchesPeak played = expect (levelOf (played, "master"), synth::TableMath::larger (loudest played.left, loudest played.right))
+
 // [DAW-DYNAMICS] A block reports how far the pads compressor holds its bus down as the block ends: 0 for no
 // reduction, toward 1 as the gain falls toward nothing, exactly what the compressor carries into the next block.
 // A reduction is never past full scale, so it never counts as an overload.
@@ -32,7 +34,7 @@ blockLevelsJourney () =
     playBlock (song, 6000, \plain =>
         expect (mapList (plain.levels, \l => l.name), ["track:0", "track:1", "track:2", "track:3", "bus:pads", padsReduction (), "master"])
         reductionHeld (plain, true)
-        expect (levelOf (plain, "master"), synth::TableMath::larger (loudest plain.left, loudest plain.right))
+        masterMatchesPeak plain
         forEachList (["track:0", "track:1", "track:2", "track:3", "bus:pads", "master"], \name => expect (levelOf (plain, name) > 0.0, true))
         kickUp = song(tracks = synth::Sequences::mapIndexed (song.tracks, \(index, track) => ui::Pick::either (index == 1, track(gain = 3.0), track)))
         playBlock (kickUp, 6000, \louder =>
@@ -41,9 +43,8 @@ blockLevelsJourney () =
         playBlock (turnedTo (playedSong 1.0, 1.0), 6000, \even => reductionHeld (even, false))
         playBlock (turnedTo (song, 4.0), 6000, \hot =>
             reductionHeld (hot, true)
-            expect (levelOf (hot, padsReduction ()) > levelOf (plain, padsReduction ()), true)
-            expect (levelOf (hot, "master") > 1.0, true)
-            expect (levelOf (hot, "master"), synth::TableMath::larger (loudest hot.left, loudest hot.right))
+            expect ([levelOf (hot, padsReduction ()) > levelOf (plain, padsReduction ()), levelOf (hot, "master") > 1.0], bothConnected ())
+            masterMatchesPeak hot
             counted = daw::Meters::heard ([], hot.levels)
             forEachList (hot.levels, \l => expect ((daw::Meters::of (counted, l.name)).over, ui::Pick::either (l.peak > 1.0, 1, 0)))))
     // Before any note sounds every meter is at rest.
@@ -55,11 +56,16 @@ glowAndMaster () = [true, false, true]
 
 masterOnly () = [false, false, true]
 
+noneThree () = [false, false, false]
+
 noneRed () = [false, false, false, false]
 
 glowAndMasterOfFour () = [true, false, false, true]
 
-overs meters = mapList (meters, \m => m.over)
+metersAre (meters, wantLevels, wantOvers, wantReds) =
+    expect (mapList (meters, \m => m.level), wantLevels)
+    expect (mapList (meters, \m => m.over), wantOvers)
+    expect (mapList (meters, \m => m.red), wantReds)
 
 reds meters = mapList (meters, \m => m.red)
 
@@ -73,38 +79,27 @@ metersJourney () =
     sum = daw::Level(name = daw::Meters::master, peak = 1.2)
     once = daw::Meters::heard ([], [glow, pad, sum])
     expect (mapList (once, \m => m.name), ["track:0", "track:1", "master"])
-    expect (overs once, [1, 0, 1])
+    expect (mapList (once, \m => m.over), [1, 0, 1])
     twice = daw::Meters::heard (once, [glow(peak = 0.2), pad(peak = 1.0), sum(peak = 1.0001)])
-    expect (overs twice, [1, 0, 2])
-    expect (mapList (twice, \m => m.level), [1.008, 1.0, 1.2])
-    expect (reds twice, [false, false, false])
+    metersAre (twice, [1.008, 1.0, 1.2], [1, 0, 2], noneThree ())
     text = daw::Meters::text twice
-    expect (text, "1008\t1\ttrack:0\n1000\t0\ttrack:1\n1200\t2\tmaster\nend\n")
-    expect (daw::Meters::text [], "\nend\n")
-    expect (daw::Meters::file "/songs/live/controls", "/songs/live/controls.levels")
+    expect ([text, daw::Meters::text [], daw::Meters::file "/songs/live/controls"], ["1008\t1\ttrack:0\n1000\t0\ttrack:1\n1200\t2\tmaster\nend\n", "\nend\n", "/songs/live/controls.levels"])
     read = daw::Meters::read text
     expect (structuralEquals (read, twice), true)
     forEachList (["", "\nend\n", "end", "1008\t1\ttrack:0\n", "1008\t1\ttrack:0\nen", "1008\ttrack:0\nend\n"], \half => countOf (daw::Meters::read half, 0))
     rested = daw::Meters::rested twice
-    expect (mapList (rested, \m => m.level), [0.0, 0.0, 0.0])
-    expect (overs rested, [1, 0, 2])
+    metersAre (rested, [0.0, 0.0, 0.0], [1, 0, 2], noneThree ())
     expect ((daw::Meters::of (twice, "bus:none")).over, 0)
     // Studio: new blocks past full scale light a meter; it stays lit through quieter readings and no reading.
     lit = daw::Meters::seen ([], read)
-    expect (reds lit, glowAndMaster ())
-    expect (reds (daw::Meters::seen (lit, daw::Meters::read (daw::Meters::text rested))), glowAndMaster ())
+    expect ([reds lit, reds (daw::Meters::seen (lit, daw::Meters::read (daw::Meters::text rested)))], [glowAndMaster (), glowAndMaster ()])
     expect (structuralEquals (daw::Meters::seen (lit, []), lit), true)
     // A click clears only that meter; the same count leaves it clear, a higher one lights it again.
     clicked = daw::Meters::cleared (lit, "track:0")
-    expect (reds clicked, masterOnly ())
-    expect (reds (daw::Meters::cleared (lit, "bus:none")), glowAndMaster ())
-    expect (reds (daw::Meters::seen (clicked, read)), masterOnly ())
-    again = daw::Meters::seen (clicked, daw::Meters::heard (twice, [glow]))
-    expect (reds again, glowAndMaster ())
+    expect ([reds clicked, reds (daw::Meters::cleared (lit, "bus:none")), reds (daw::Meters::seen (clicked, read)), reds (daw::Meters::seen (clicked, daw::Meters::heard (twice, [glow])))], [masterOnly (), glowAndMaster (), masterOnly (), glowAndMaster ()])
     // A new play counts from nothing and keeps what was red, so its first block past full scale shows.
     rewound = daw::Meters::rewound clicked
-    expect (overs rewound, [0, 0, 0])
-    expect (reds rewound, masterOnly ())
+    metersAre (rewound, [0.0, 0.0, 0.0], [0, 0, 0], masterOnly ())
     expect (reds (daw::Meters::seen (rewound, daw::Meters::heard ([], [glow, pad]))), glowAndMaster ())
 
 // The editor one display frame after the renderer wrote `text` as its levels.
@@ -115,67 +110,74 @@ levelsSaid (editor, text) =
 // Which of the song's three tracks and Master are held red.
 redsOf editor = mapList (["track:0", "track:1", "track:2", "master"], \name => (daw::Meters::of (editor.meters, name)).red)
 
+rectFitsArea (area, x, y, w, h) = x - w / 2.0 >= area.accessLeft && x + w / 2.0 <= area.accessLeft + area.accessWidth && y - h / 2.0 >= area.accessTop - 0.000000001 && y + h / 2.0 <= area.accessTop + area.accessHeight + 0.000000001
+
 // Whether a red overload lamp rect sits inside `area` (stays lit after Stop as well as while Playing).
 redLampInside (area, shape) = match shape
-    ui::Rect x y w h _ colour _ => colour == ui::Scenes::rgb (236, 70, 70) && w > 0.0 && abs (w - h) < 0.001 && x - w / 2.0 >= area.accessLeft && x + w / 2.0 <= area.accessLeft + area.accessWidth && y - h / 2.0 >= area.accessTop - 0.000000001 && y + h / 2.0 <= area.accessTop + area.accessHeight + 0.000000001
+    ui::Rect x y w h _ colour _ => colour == ui::Scenes::rgb (236, 70, 70) && w > 0.0 && abs (w - h) < 0.001 && rectFitsArea (area, x, y, w, h)
     _ => false
 
 // Whether a non-zero lavender live-level bar sits inside `area` while Playing.
 lavenderInside (area, shape) = match shape
-    ui::Rect x y w h _ colour _ => colour == synth::TimelineView::lavender () && w > 0.0 && h > 0.0 && x - w / 2.0 >= area.accessLeft && x + w / 2.0 <= area.accessLeft + area.accessWidth && y - h / 2.0 >= area.accessTop - 0.000000001 && y + h / 2.0 <= area.accessTop + area.accessHeight + 0.000000001
+    ui::Rect x y w h _ colour _ => colour == synth::TimelineView::lavender () && w > 0.0 && h > 0.0 && rectFitsArea (area, x, y, w, h)
     _ => false
+
+mixHasShape (editor, pred) = ui::Lists::any (synth::MixView::shapes editor, pred)
 
 // Row `index`'s red overload lamp inside its track card on the Routing canvas.
 rowLit (editor, index) =
     area = Semantics::element (synth::MixView::access editor, "Mix track ${satAdd index 1}")
-    ui::Lists::any (synth::MixView::shapes editor, \shape => redLampInside (area, shape))
+    mixHasShape (editor, \shape => redLampInside (area, shape))
 
-drawn (editor, shape) = ui::Lists::any (synth::MixView::shapes editor, \seen => structuralEquals (seen, shape))
+drawn (editor, shape) = mixHasShape (editor, \seen => structuralEquals (seen, shape))
 
 // A tap at the middle of the Mix page's area `label` is `action`.
 tapIs (editor, label, fraction, action) =
     at = Semantics::point (Semantics::element (synth::MixView::access editor, label), fraction)
     succeeds (synth::DawSession::tappedAt (editor, at.pointX, at.pointY), \got => expect (got, action))
 
+clearTapIs (editor, label, fraction, name) = tapIs (editor, label, fraction, synth::ClearMeter(name = name))
+
+masterEntry (level, over) = [daw::Meter(name = daw::Meters::master, level = level, over = over, red = true)]
+
 // Play starts its meters from nothing but keeps a red one red, and empties the last play's levels file.
 staleMeters ready =
     _stale = writeFile "${liveFolder ()}/controls.levels" "900\t7\tmaster\nend\n"
-    ready(meters = [daw::Meter(name = daw::Meters::master, level = 0.9, over = 7, red = true)])
+    ready(meters = masterEntry (0.9, 7))
+
+quietReading () = "200\t1\ttrack:0\n999\t0\ttrack:1\n1000\t0\ttrack:2\n150\t1\tmaster\nend\n"
 
 // While the song plays, Studio reads the renderer's levels each frame: the glow track at 1.008 and Master turn
 // red on the Mix page and stay red through quieter and half-written readings, the quieter tracks never do, a
 // click on a meter clears it alone, and it lights again only on a new block past full scale.
 studioMetersJourney playing =
-    expect (structuralEquals (playing.meters, [daw::Meter(name = daw::Meters::master, level = 0.0, over = 0, red = true)]), true)
-    expect (readFile "${liveFolder ()}/controls.levels" ?: "unreadable", "")
+    expect ([structuralEquals (playing.meters, masterEntry (0.0, 0)), (readFile "${liveFolder ()}/controls.levels" ?: "unreadable") == ""], bothConnected ())
     dark = synth::DawSession::unlit (playing, daw::Meters::master)
     page = dark(page = synth::MixPage, track = 0)
-    expect (redsOf page, noneRed ())
-    expect (redsOf (levelsSaid (page, "")), noneRed ())
+    expect ([redsOf page, redsOf (levelsSaid (page, ""))], [noneRed (), noneRed ()])
     heard = levelsSaid (page, "1008\t1\ttrack:0\n400\t0\ttrack:1\n300\t0\ttrack:2\n1008\t1\tmaster\nend\n")
     expect (redsOf heard, glowAndMasterOfFour ())
     forEachList ([{ index = 0, lit = true }, { index = 1, lit = false }, { index = 2, lit = false }], \row => expect (rowLit (heard, row.index), row.lit))
     expect (rowLit (page, 0), false)
-    later = levelsSaid (levelsSaid (heard, "200\t1\ttrack:0\n999\t0\ttrack:1\n1000\t0\ttrack:2\n150\t1\tmaster\nend\n"), "9999\t9\ttrack:1\n")
+    later = levelsSaid (levelsSaid (heard, quietReading ()), "9999\t9\ttrack:1\n")
     expect (redsOf later, glowAndMasterOfFour ())
     expect ((daw::Meters::of (later.meters, "track:0")).level, 0.2)
     // Clicks: each row's meter and Master's own; elsewhere on the row still picks the track.
-    tapIs (later, "Mix track 1", 0.85, synth::ClearMeter(name = "track:0"))
-    tapIs (later, "Mix track 3", 0.85, synth::ClearMeter(name = "track:2"))
+    forEachList ([{ label = "Mix track 1", frac = 0.85, name = "track:0" }, { label = "Mix track 3", frac = 0.85, name = "track:2" }, { label = "Clear Master level", frac = 0.5, name = "master" }], \row => clearTapIs (later, row.label, row.frac, row.name))
     tapIs (later, "Mix track 2", 0.71, synth::PickTrack(index = 1, bar = -1))
-    tapIs (later, "Clear Master level", 0.5, synth::ClearMeter(name = "master"))
     cleared = synth::DawSession::unlit (later, "track:0")
-    expect (redsOf cleared, [false, false, false, true])
+    expect ([redsOf cleared, redsOf (levelsSaid (cleared, quietReading ()))], [[false, false, false, true], [false, false, false, true]])
     expect (rowLit (cleared, 0), false)
-    expect (redsOf (levelsSaid (cleared, "200\t1\ttrack:0\n999\t0\ttrack:1\n1000\t0\ttrack:2\n150\t1\tmaster\nend\n")), [false, false, false, true])
     expect (redsOf (levelsSaid (cleared, "1100\t2\ttrack:0\n999\t0\ttrack:1\n1000\t0\ttrack:2\n150\t1\tmaster\nend\n")), glowAndMasterOfFour ())
     expect (redsOf (synth::DawSession::unlit (cleared, "master")), noneRed ())
     groupBusMetersJourney dark
 
+busClearLabel name = "Clear bus ${name} level"
+
 // Whether a shape that is `inside` group bus `name`'s meter area is drawn on the Routing canvas.
 busDraws (editor, name, inside) =
-    area = Semantics::element (synth::MixView::access editor, "Clear bus ${name} level")
-    ui::Lists::any (synth::MixView::shapes editor, \shape => inside (area, shape))
+    area = Semantics::element (synth::MixView::access editor, busClearLabel name)
+    mixHasShape (editor, \shape => inside (area, shape))
 
 // Whether each of the three group buses (`pads`, `drums`, `fx`) has its red overload lamp lit.
 busLamps editor = mapList (["pads", "drums", "fx"], \name => busDraws (editor, name, redLampInside))
@@ -192,61 +194,59 @@ routedThree tracks = match tracks
 checkThreeBuses heard =
     forEachList ([0, 1, 2], \selected =>
         view = heard(track = selected)
-        expect (busLamps view, glowAndMaster ())
-        expect (busFilled (view, "drums"), true)
-        expect (busFilled (view(songTicket = ""), "drums"), false)
-        expect (busLamps (view(songTicket = "")), glowAndMaster ())
-        tapIs (view, "Clear bus pads level", 0.5, synth::ClearMeter(name = "bus:pads"))
-        tapIs (view, "Clear bus drums level", 0.5, synth::ClearMeter(name = "bus:drums"))
-        tapIs (view, "Clear bus fx level", 0.5, synth::ClearMeter(name = "bus:fx")))
+        expect ([busLamps view, busLamps (view(songTicket = ""))], [glowAndMaster (), glowAndMaster ()])
+        expect ([busFilled (view, "drums"), busFilled (view(songTicket = ""), "drums")], [true, false])
+        forEachList (["pads", "drums", "fx"], \name => clearTapIs (view, busClearLabel name, 0.5, "bus:${name}")))
 
 // Confirm each bus meter area stays inside the bus band [246, 900] with positive height and zero vertical overlap.
 checkBusBounds (count, areas) =
-    forEachList (toList (range (0, count)), \i =>
+    forEachList (synth::Sequences::indices count, \i =>
         area = listGet areas i ?: noArea ()
         expect (area.accessHeight > 0.0 && area.accessTop >= 246.0 && area.accessTop + area.accessHeight <= 900.0, true))
-    forEachList (toList (range (0, satSub count 1)), \i =>
+    forEachList (synth::Sequences::indices (satSub count 1), \i =>
         above = listGet areas i ?: noArea ()
         below = listGet areas (satAdd i 1) ?: noArea ()
         expect (above.accessTop + above.accessHeight <= below.accessTop, true))
 
+mixWithBuses (dark, buses, tracks) =
+    score = dark.song
+    dark(page = synth::MixPage, track = 2, song = score(buses = buses, tracks = tracks))
+
 // Verify `count` buses all fit in the bus column with disjoint click areas and live meter ink inside each area.
 checkBusStrip (dark, tracks, base, count) =
-    many = mapList (toList (range (0, count)), \i => base(name = "b${i}"))
-    score = dark.song
+    many = mapList (synth::Sequences::indices count, \i => base(name = "b${i}"))
     hot = "1080\t1\tbus:b0\n600\t0\tbus:b${satSub count 1}\nend\n"
-    crowded = levelsSaid (dark(page = synth::MixPage, track = 2, song = score(buses = many, tracks = tracks)), hot)
-    areas = mapList (toList (range (0, count)), \i => Semantics::element (synth::MixView::access crowded, "Clear bus b${i} level"))
-    expect (busDraws (crowded, "b0", redLampInside), true)
-    expect (busFilled (crowded, "b${satSub count 1}"), true)
+    crowded = levelsSaid (mixWithBuses (dark, many, tracks), hot)
+    areas = mapList (synth::Sequences::indices count, \i => Semantics::element (synth::MixView::access crowded, busClearLabel "b${i}"))
+    expect ([busDraws (crowded, "b0", redLampInside), busFilled (crowded, "b${satSub count 1}")], bothConnected ())
     checkBusBounds (count, areas)
-    forEachList ([0, intDiv count 2, satSub count 1], \i => tapIs (crowded, "Clear bus b${i} level", 0.5, synth::ClearMeter(name = "bus:b${i}")))
+    forEachList ([0, intDiv count 2, satSub count 1], \i => clearTapIs (crowded, busClearLabel "b${i}", 0.5, "bus:b${i}"))
 
 // Packed bus counts (9, 32, and 64 — above the 58-row 5px rail threshold) all stay disjoint above Master.
 crowdedBusesJourney (dark, tracks, base) = forEachList ([9, 32, 64], \count => checkBusStrip (dark, tracks, base, count))
+
+unlitLamps (editor, name, want) =
+    next = synth::DawSession::unlit (editor, name)
+    expect (busLamps next, want)
+    next
 
 // [DAW-TRANSPORT-OVERLOAD] Every group bus in the song shows a simultaneous live level meter on the Mix page
 // regardless of which track is selected (including a track routed straight to Master), holds red past 0 dBFS
 // independently, clears on a click on its own meter, and fits many buses above Master without overlap.
 groupBusMetersJourney dark =
-    score = dark.song
     base = padsBus (4.0, "")
-    three = [base, base(name = "drums"), base(name = "fx")]
-    tracks = routedThree score.tracks
-    page = dark(page = synth::MixPage, track = 2, song = score(buses = three, tracks = tracks))
+    tracks = routedThree dark.song.tracks
+    page = mixWithBuses (dark, [base, base(name = "drums"), base(name = "fx")], tracks)
     heard = levelsSaid (page, "1120\t1\tbus:pads\n420\t0\tbus:drums\n1050\t1\tbus:fx\n850\t0\tmaster\nend\n")
     checkThreeBuses heard
-    tapIs (heard(track = 0), "Clear pads level", 0.5, synth::ClearMeter(name = "bus:pads"))
-    padsCleared = synth::DawSession::unlit (heard, "bus:pads")
-    expect (busLamps padsCleared, [false, false, true])
-    bothCleared = synth::DawSession::unlit (padsCleared, "bus:fx")
-    expect (busLamps bothCleared, [false, false, false])
+    clearTapIs (heard(track = 0), "Clear pads level", 0.5, "bus:pads")
+    bothCleared = unlitLamps (unlitLamps (heard, "bus:pads", [false, false, true]), "bus:fx", noneThree ())
     drumsHot = levelsSaid (bothCleared, "400\t1\tbus:pads\n1040\t1\tbus:drums\n300\t1\tbus:fx\n800\t0\tmaster\nend\n")
     expect (busLamps drumsHot, [false, true, false])
     crowdedBusesJourney (dark, tracks, base)
 
 // The Routing inspector's reduction readout for the selected track's bus.
-reductionShown (editor, words) = ui::Lists::any (synth::MixView::shapes editor, \shape =>
+reductionShown (editor, words) = mixHasShape (editor, \shape =>
     match shape
         ui::Lettering text _ _ _ _ _ _ _ => text == words
         _ => false)
@@ -260,8 +260,5 @@ reductionJourney playing =
     expect (reductionShown (bused, "Reduction 0.0 dB"), true)
     forEachList ([{ said = "0", words = "Reduction 0.0 dB" }, { said = "500", words = "Reduction 6.0 dB" }, { said = "292", words = "Reduction 3.0 dB" }, { said = "900", words = "Reduction 20.0 dB" }, { said = "999", words = "Reduction 60.0 dB" }, { said = "109", words = "Reduction 1.0 dB" }], \row =>
         heard = levelsSaid (bused, "${row.said}\t0\treduction:pads\n700\t0\tbus:pads\nend\n")
-        expect (reductionShown (heard, row.words), true)
-        expect ((daw::Meters::of (heard.meters, padsReduction ())).red, false)
-        expect (reductionShown (heard(songTicket = ""), row.words), false)
-        expect (reductionShown (heard(track = 1), row.words), false))
+        expect ([reductionShown (heard, row.words), (daw::Meters::of (heard.meters, padsReduction ())).red, reductionShown (heard(songTicket = ""), row.words), reductionShown (heard(track = 1), row.words)], [true, false, false, false]))
     readings (synth::TimelineGeometry::reductionTenths, [0.0, 0.5, 0.9, 0.99, 0.2057, 0.4377], [0.0, 60.0, 200.0, 400.0, 20.0, 50.0])

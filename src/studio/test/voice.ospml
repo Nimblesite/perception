@@ -9,9 +9,11 @@ firstCable = "Cable 0:0 to 1:0"
 nextParameters = "Next parameters"
 previousParameters = "Previous parameters"
 
+graphOf d = (Drive::holding d).graph
+
 // Choose a module by a press near the top of its card before exercising a module-specific action.
 inspectorSelected (session, identity) =
-    n = match synth::Graphs::node ((Drive::holding session).graph, identity)
+    n = match synth::Graphs::node (graphOf session, identity)
         synth::Invalid _ => ""
         synth::Valid found => synth::EditorView::componentName (Drive::holding session, found)
     canvas = ui::Pick::either (length (sceneAccess (session, synth::PatchSurface)) > 0, synth::PatchSurface, synth::Surface)
@@ -25,7 +27,7 @@ inspectorSelected (session, identity) =
 inspectorAction (session, identity, label) = Drive::press (inspectorSelected (session, identity), label)
 
 // The `identity`th node of the driven graph, which must be valid.
-nodeHeld (d, identity, check) = valid (synth::Graphs::node ((Drive::holding d).graph, identity), check)
+nodeHeld (d, identity, check) = valid (synth::Graphs::node (graphOf d, identity), check)
 
 // The module holds one parameter `key`, at `value`.
 holds (n, key, value) = expect (length (filterList (n.parameters, \p => p.key == key && p.initial == value)), 1)
@@ -59,11 +61,15 @@ lettersAre (shape, label) = match shape
 // The driven editor shows its component palette.
 paletteOpen (d) = heldIs (d, \held => held.paletteShown, true)
 
-// The driven editor drags a cable.
-wiring (d) = heldIs (d, \held => held.wireDragging, true)
+// Whether the driven editor drags a cable.
+wiringIs (d, on) = heldIs (d, \held => held.wireDragging, on)
 
-// The driven editor drags no cable.
-notWiring (d) = heldIs (d, \held => held.wireDragging, false)
+wiring d = wiringIs (d, true)
+
+notWiring d = wiringIs (d, false)
+
+// The driven editor's selected cable index.
+selectedCableIs (d, index) = heldIs (d, \held => held.selectedCable, index)
 
 // The driven editor's module count and cable count.
 nodesAndCables (d, nodes, cables) =
@@ -78,9 +84,11 @@ expectPanelDial (driven, shown, hidden) =
     expect (panelLetters (driven, [shown, hidden]), [true, false])
     expect (lettersOf (driven, ["Cutoff"]), [true])
 
+emptySineFilter () = chained (openedEditor ["--empty"], ["sine", "filter"])
+
 // [STUDIO-ROUTING-EDITOR] One selected module, compact controls, unchanged graph actions.
 inspectorJourney () =
-    filter = chained (openedEditor ["--empty"], ["sine", "filter"])
+    filter = emptySineFilter ()
     viewShows (filter, "Filter 1", true)
     expectPanelDial (filter, "Cutoff", "Frequency")
     viewShows (filter, "Select 1", false)
@@ -100,7 +108,9 @@ inspectorJourney () =
 
 near (actual, expected) = expect (actual - expected < 0.0001 && expected - actual < 0.0001, true)
 
-zeroStereoResponse () = "4F535631020000000200000000000000" + join (mapList (toList (range (0, 8)), \_ => "0001000000000000" + join (mapList (toList (range (0, 512)), \_ => "00000000")) "")) ""
+repeatText (count, chunk, sep) = join (mapList (toList (range (0, count)), \_ => chunk)) sep
+
+zeroStereoResponse () = "4F535631020000000200000000000000" + repeatText (8, "0001000000000000" + repeatText (512, "00000000", ""), "")
 
 studioIntegratedJourney () =
     opened = editorLaunched []
@@ -160,17 +170,19 @@ insertedDescribed (added, editor) = valid (synth::Graphs::node (editor.graph, 5)
         dial = Semantics::element (added.drivenSeen.renderedAccess, "${synth::EditorView::componentName (editor, n)} ${(synth::ParameterModes::describe p).title}")
         expect ("${p.key} ${dial.accessValue} ${dial.accessMin} ${dial.accessMax}", "${p.key} ${p.initial} ${p.minimum} ${p.maximum}")))
 
+readingCase (unit, key, value, want) = { unit = unit, key = key, value = value, want = want }
+
 // [DAW-CONTROLS-DIAL] A dial reads hundredths unless its value carries three to five decimals or sits under 0.01,
 // with a true minus sign and its unit.
 readingsShown () = forEachList ([
-{ unit = synth::Hertz, key = "frequency", value = 440.0, want = "440.00 Hz" },
-{ unit = synth::Ratio, key = "mix", value = 0.125, want = "0.125" },
-{ unit = synth::Ratio, key = "mix", value = 0.25, want = "0.25" },
-{ unit = synth::Ratio, key = "pan", value = -0.5, want = "−0.50" },
-{ unit = synth::Seconds, key = "attack", value = 0.005, want = "0.005 s" },
-{ unit = synth::Ratio, key = "mix", value = 3.14159265, want = "3.14" },
-{ unit = synth::Ratio, key = "drive", value = 2.0, want = "2.00×" },
-{ unit = synth::Seconds, key = "release", value = 0.0, want = "0.00 s" }], \c =>
+readingCase (synth::Hertz, "frequency", 440.0, "440.00 Hz"),
+readingCase (synth::Ratio, "mix", 0.125, "0.125"),
+readingCase (synth::Ratio, "mix", 0.25, "0.25"),
+readingCase (synth::Ratio, "pan", -0.5, "−0.50"),
+readingCase (synth::Seconds, "attack", 0.005, "0.005 s"),
+readingCase (synth::Ratio, "mix", 3.14159265, "3.14"),
+readingCase (synth::Ratio, "drive", 2.0, "2.00×"),
+readingCase (synth::Seconds, "release", 0.0, "0.00 s")], \c =>
     p = synth::Parameter(key = c.key, label = c.key, unit = c.unit, minimum = -1000.0, maximum = 1000.0, initial = c.value, automatable = true)
     expect ("${c.value}: ${synth::Dials::reading p}", "${c.value}: ${c.want}"))
 
@@ -251,23 +263,23 @@ spacedFilter driven =
 
 // [STUDIO-ROUTING-CABLES] Physical press/move/release, cancellation and direct removal.
 cableGestureJourney () =
-    disconnected = spacedFilter (chained (openedEditor ["--empty"], ["sine", "filter"]))
+    disconnected = spacedFilter (emptySineFilter ())
     oscillator = controlPoint (disconnected, canvasOutput00, 0.5)
     filter = controlPoint (disconnected, canvasInput10, 0.5)
     armed = grabbedAt (disconnected, oscillator.pointX, oscillator.pointY)
-    wiring armed
+    wiringIs (armed, true)
     preview = Drive::pointer (armed, 450.0, 300.0, true)
     cablesOf (preview, 0)
     heldIs (preview, \held => held.wireX, 450.0)
     cancelled = Drive::pointer (preview, 450.0, 300.0, false)
-    notWiring cancelled
+    wiringIs (cancelled, false)
     cablesOf (cancelled, 0)
     source = grabbedAt (cancelled, oscillator.pointX, oscillator.pointY)
     connected = clickAt (source, filter.pointX, filter.pointY)
     cablesOf (connected, 1)
-    notWiring connected
+    wiringIs (connected, false)
     selected = studioTap (connected, firstCable)
-    expect ((Drive::holding selected).selectedCable, 0)
+    selectedCableIs (selected, 0)
     offeredIn (selected, "Delete selected cable", true)
     removed = studioTap (selected, "Delete selected cable")
     cablesOf (removed, 0)
@@ -277,7 +289,7 @@ cableGestureJourney () =
     chosen = studioTap (clicked, firstCable)
     deleted = Drive::key (chosen, "backspace", true)
     cablesOf (deleted, 0)
-    expect ((Drive::holding deleted).selectedCable, -1)
+    selectedCableIs (deleted, -1)
     samePart (deleted, disconnected, \held => held.graph.nodes)
 
 // The original Filter's purple/cyan sockets are backed by real graph routes and audio.

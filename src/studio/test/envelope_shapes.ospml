@@ -14,63 +14,69 @@ everyShape () = [daw::ShapeLine, daw::ShapeBend(bend = 0.98), daw::ShapeBend(ben
 
 valueAt (curve, beat) = daw::Sections::value (curve, beat)
 
-steps (count, check) = forEachList (toList (range (0, count)), check)
+steps (count, check) = forEachList (synth::Sequences::indices count, check)
+
+shapeNear (a, b, tol) = abs (a - b) < tol
 
 monotone shape = match shape
     daw::ShapeHold => false
     daw::ShapeWobble _ _ _ _ _ _ => false
     _ => true
 
+sample200 (curve, i) = valueAt (curve, 1.0 + 2.5 * toFloat i / 200.0)
+
 // A curve starts on its first point, ends on its last, stays between 0 and 1, and only a wobble turns back.
 curveKept (shape, low, high) =
     curve = curveOf (-1, [knot (1.0, low, shape), ramp (3.5, high)])
     expect (valueAt (curve, 3.5), high)
     steps (201, \i =>
-        here = valueAt (curve, 1.0 + 2.5 * toFloat i / 200.0)
+        here = sample200 (curve, i)
         expect (here >= 0.0 && here <= 1.0, true))
     match monotone shape
         false => expect (true, true)
         true =>
-            expect (abs (valueAt (curve, 1.0) - low) < 0.000001, true)
+            expect (shapeNear (valueAt (curve, 1.0), low, 0.000001), true)
             steps (200, \i =>
-                here = valueAt (curve, 1.0 + 2.5 * toFloat i / 200.0)
-                next = valueAt (curve, 1.0 + 2.5 * toFloat (satAdd i 1) / 200.0)
-                expect ((next - here) * (high - low) >= -0.000000001, true))
+                expect ((sample200 (curve, satAdd i 1) - sample200 (curve, i)) * (high - low) >= -0.000000001, true))
+
+framed middle = listConcat [ramp (0.0, 0.3)] (listConcat middle [ramp (5.0, 0.9), ramp (6.0, 0.1)])
 
 // A point put on a segment, or a start from its middle, leaves every beat of the curve as it was.
 splitKept (shape, u) =
-    whole = [ramp (0.0, 0.3), knot (1.0, 0.2, shape), ramp (5.0, 0.9), ramp (6.0, 0.1)]
     a = knot (1.0, 0.2, shape)
     b = ramp (5.0, 0.9)
+    whole = framed [a]
     parts = daw::Segments::split (shape, u)
-    cut = [ramp (0.0, 0.3), knot (1.0, 0.2, parts.left), knot (1.0 + 4.0 * u, daw::Segments::top (a, b, u), parts.right), ramp (5.0, 0.9), ramp (6.0, 0.1)]
+    cut = framed [knot (1.0, 0.2, parts.left), knot (1.0 + 4.0 * u, daw::Segments::top (a, b, u), parts.right)]
     seeked = daw::Sections::after ([curveOf (-1, whole)], 1.0 + 4.0 * u)
+    wholeCurve = curveOf (-1, whole)
+    cutCurve = curveOf (-1, cut)
     steps (120, \i =>
         beat = 6.0 * toFloat i / 120.0
-        expect ([toString i, "${abs (valueAt (curveOf (-1, cut), beat) - valueAt (curveOf (-1, whole), beat)) < 0.000001}"], [toString i, "true"])
+        target = valueAt (wholeCurve, beat)
+        expect ([toString i, "${shapeNear (valueAt (cutCurve, beat), target, 0.000001)}"], [toString i, "true"])
         match beat >= 1.0 + 4.0 * u
             false => expect (true, true)
-            true => expect (abs (daw::Sections::level (seeked, beat - 1.0 - 4.0 * u) - valueAt (curveOf (-1, whole), beat)) < 0.000001, true))
+            true => expect (shapeNear (daw::Sections::level (seeked, beat - 1.0 - 4.0 * u), target, 0.000001), true))
 
 envelopeCurvesJourney () =
     forEachList (everyShape (), \shape =>
-        forEachList ([[0.0, 1.0], [1.0, 0.0], [0.25, 0.8]], \ends => curveKept (shape, listGet ends 0 ?: 0.0, listGet ends 1 ?: 0.0))
+        forEachList ([{ lo = 0.0, hi = 1.0 }, { lo = 1.0, hi = 0.0 }, { lo = 0.25, hi = 0.8 }], \ends => curveKept (shape, ends.lo, ends.hi))
         forEachList ([0.125, 0.4, 0.5, 0.93], \u => splitKept (shape, u)))
     // The curve passes through a bend's handle, and a handle put back in the middle is a line again.
     a = knot (0.0, 0.2, daw::ShapeLine)
     b = ramp (4.0, 0.8)
     forEachList ([-0.2, -0.05, 0.1, 0.25], \lift =>
         bent = a(shape = synth::SectionShapes::lifted (a, b, lift))
-        expect (abs (valueAt (curveOf (-1, [bent, b]), 2.0) - 0.5 - lift) < 0.000001, true)
+        expect (shapeNear (valueAt (curveOf (-1, [bent, b]), 2.0), 0.5 + lift, 0.000001), true)
         expect (synth::SectionShapes::lifted (bent, b, 0.0 - lift), daw::ShapeLine))
     // Speeding up from quarters to sixteenth triplets over 4 bars turns 56 cycles, with no jump where it is cut.
     expect (daw::Segments::turned (16.0, 16.0, 1.0, 6.0), 56.0)
     // A wobble carries on from the one before it, and starts afresh after anything else.
     fast = wobble (daw::WobbleSine, 1.0, 1.5, 1.5, 0.0, true)
-    pair = curveOf (-1, [knot (0.0, 1.0, fast), knot (1.0, 1.0, fast), ramp (2.0, 1.0)])
-    expect (abs (valueAt (pair, 1.0)) < 0.000001, true)
-    alone = curveOf (-1, [ramp (0.0, 1.0), knot (1.0, 1.0, fast), ramp (2.0, 1.0)])
-    expect (valueAt (alone, 1.0), 1.0)
+    carryCurve = \first => curveOf (-1, [first, knot (1.0, 1.0, fast), ramp (2.0, 1.0)])
+    expect (shapeNear (valueAt (carryCurve (knot (0.0, 1.0, fast)), 1.0), 0.0, 0.000001), true)
+    expect (valueAt (carryCurve (ramp (0.0, 1.0)), 1.0), 1.0)
 
 // ---- the file ----
 
@@ -90,12 +96,11 @@ envelopeFileJourney () =
     old = "[{\"slot\":-1,\"points\":[{\"beat\":0,\"amount\":0},{\"beat\":4,\"amount\":1}]}]"
     fileWith (old, \text => curvesIn (text, \found => expect (found, [curveOf (-1, [ramp (0.0, 0.0), ramp (4.0, 1.0)])])))
     // What cannot be played is refused, and nothing is dropped.
-    refused = \shape => fileWith ("[{\"slot\":-1,\"points\":[{\"beat\":0,\"amount\":0,\"shape\":${shape}},{\"beat\":4,\"amount\":1}]}]", \text => refusedShape text)
+    refused = \shape => fileWith ("[{\"slot\":-1,\"points\":[{\"beat\":0,\"amount\":0,\"shape\":${shape}},{\"beat\":4,\"amount\":1}]}]", refusedShape)
     forEachList (["1", "{}", "{\"kind\":\"ShapeSpline\"}", "{\"kind\":\"ShapeLine\",\"bend\":0.5}", "{\"kind\":\"ShapeBend\"}", "{\"kind\":\"ShapeBend\",\"bend\":\"0.5\"}", "{\"kind\":\"ShapeBend\",\"bend\":1}", "{\"kind\":\"ShapeEase\",\"easeFrom\":0.5,\"easeUntil\":0.5}", "{\"kind\":\"ShapeEase\",\"easeFrom\":-0.1,\"easeUntil\":1}"], refused)
     waved = \(wave, depth, rate, phase, carries) => "{\"kind\":\"ShapeWobble\",\"wave\":\"${wave}\",\"depth\":${depth},\"fromRate\":${rate},\"toRate\":1,\"phase\":${phase},\"carries\":${carries}}"
     forEachList ([waved ("WobbleSquare", "0.5", "1", "0", "true"), waved ("WobbleSine", "1.5", "1", "0", "true"), waved ("WobbleSine", "0.5", "17", "0", "true"), waved ("WobbleSine", "0.5", "0", "0", "true"), waved ("WobbleSine", "0.5", "1", "1", "true"), waved ("WobbleSine", "0.5", "1", "0", "1")], refused)
-    fileWith ("[{\"slot\":-1,\"off\":1,\"points\":[{\"beat\":0,\"amount\":0},{\"beat\":4,\"amount\":1}]}]", refusedShape)
-    fileWith ("[{\"slot\":-1,\"loop\":4,\"points\":[{\"beat\":0,\"amount\":0},{\"beat\":4,\"amount\":1}]}]", refusedShape)
+    forEachList (["\"off\":1", "\"loop\":4"], \extra => fileWith ("[{\"slot\":-1,${extra},\"points\":[{\"beat\":0,\"amount\":0},{\"beat\":4,\"amount\":1}]}]", refusedShape))
 
 // The song's file with its first track's envelopes written as `curves`.
 fileWith (curves, check) =
@@ -112,11 +117,13 @@ refusedShape text = match daw::SongFiles::decode text
 
 // ---- the sound ----
 
-ones count = mapList (toList (range (0, count)), \_ => 1.0)
+ones count = mapList (synth::Sequences::indices count, \_ => 1.0)
 
 gainsOf (voice, from, until) = listGet (daw::Sections::shaped (timeline [voice], voice, from, until, [ones (satSub until from)])) 0 ?: []
 
 leap samples = (foldList (samples, { prior = listGet samples 0 ?: 0.0, most = 0.0 }, \(held, x) => { prior = x, most = max held.most (abs (x - held.prior)) })).most
+
+flatCurve (slot, from, until) = curveOf (slot, [ramp (0.0, from), ramp (8.0, until)])
 
 envelopeSoundJourney () =
     track = keysTrack ()
@@ -126,26 +133,23 @@ envelopeSoundJourney () =
     forEachList (jumps, \points =>
         voice = plain(envelopes = [curveOf (-1, points)])
         whole = gainsOf (voice, 0, 6000)
-        expect (length whole, 6000)
-        expect (leap whole < 0.05, true)
-        expect (abs ((listGet whole 5999 ?: 0.0) - daw::Sections::level (voice.envelopes, 1.0)) < 0.000001, true)
+        expect ([length whole, ui::Pick::either (leap whole < 0.05, 1, 0)], [6000, 1])
+        expect (shapeNear (listGet whole 5999 ?: 0.0, daw::Sections::level (voice.envelopes, 1.0), 0.000001), true)
         forEachList ([64, 511, 2048], \size => expect (blocked (voice, size, 6000), whole)))
     // Switched off, or for a control the patch lacks, an envelope changes no sample; switched on, it does.
-    silent = curveOf (-1, [ramp (0.0, 0.0), ramp (8.0, 0.0)])
+    silent = flatCurve (-1, 0.0, 0.0)
     succeeds (trackPart (timeline [plain], plain, 2048), \dry =>
         expect (loudest dry > 0.0, true)
-        forEachList ([silent(off = true), curveOf (97, [ramp (0.0, 0.0), ramp (8.0, 1.0)])], \curve =>
+        forEachList ([silent(off = true), flatCurve (97, 0.0, 1.0)], \curve =>
             voice = plain(envelopes = [curve])
             succeeds (trackPart (timeline [voice], voice, 2048), \heard => expect (heard, dry)))
         quiet = plain(envelopes = [silent])
         succeeds (trackPart (timeline [quiet], quiet, 2048), \heard => expect (loudest heard, 0.0)))
 
-blocked (voice, size, stop) = foldList (toList (range (0, satAdd (intDiv stop size) 1)), [], \(all, i) =>
+blocked (voice, size, stop) = foldList (synth::Sequences::indices (satAdd (intDiv stop size) 1), [], \(all, i) =>
     from = min stop (satMul i size)
     until = min stop (satAdd from size)
-    match from < until
-        true => listConcat all (gainsOf (voice, from, until))
-        false => all)
+    ui::Pick::either (from < until, listConcat all (gainsOf (voice, from, until)), all))
 
 // ---- the tools ----
 
@@ -157,51 +161,56 @@ shapeAt (driven, at) = listGet (shapesIn (driven, 0)) at ?: daw::ShapeHold
 
 offered (driven, name) = Drive::offers (driven.drivenSeen.renderedAccess, name)
 
+firstCurve driven = listGet (envelopesOf driven) 0 ?: curveOf (-1, [])
+
+shapeDragged (driven, x1, y1, x2, y2) = swept (driven, at (x1, y1), at (x2, y2))
+
 envelopeToolsJourney () =
     opened = laneOpened ("section-shapes", controlled [onGain (1, "Gain", 0)], "Level")
-    line = swept (opened.lane, at (0.0, 0.0), at (8.0, 1.0))
+    line = shapeDragged (opened.lane, 0.0, 0.0, 8.0, 1.0)
     // The handle in the middle bends the line, follows the pointer, and one Undo puts it back.
-    bent = swept (line, at (4.0, 0.5), at (4.0, 0.8))
+    bent = shapeDragged (line, 4.0, 0.5, 4.0, 0.8)
     pointsAre (bent, [[0.0, 0.0], [8.0, 1.0]])
-    expect (abs (valueAt (listGet (envelopesOf bent) 0 ?: curveOf (-1, []), 4.0) - 0.8) < 0.02, true)
+    expect (shapeNear (valueAt (firstCurve bent, 4.0), 0.8, 0.02), true)
     expect (shapesIn (Drive::press (bent, "Undo"), 0), [daw::ShapeLine, daw::ShapeLine])
     // Escape drops a bend in hand; a press on the handle alone changes nothing.
     pressed = penned (line, line, 4.0, 0.5, true)
     escaped = Drive::key (penned (pressed, line, 4.0, 0.9, true), "escape", true)
     sameSong (penned (escaped, line, 4.0, 0.9, false), line)
-    sameSong (swept (line, at (4.0, 0.5), at (4.0, 0.5)), line)
+    sameSong (shapeDragged (line, 4.0, 0.5, 4.0, 0.5), line)
     // A point added on the bent curve leaves it as it was.
-    curve = listGet (envelopesOf bent) 0 ?: curveOf (-1, [])
+    curve = firstCurve bent
     there = valueAt (curve, 2.0)
-    added = swept (bent, at (2.0, there), at (2.0, there))
-    grown = listGet (envelopesOf added) 0 ?: curveOf (-1, [])
+    added = shapeDragged (bent, 2.0, there, 2.0, there)
+    grown = firstCurve added
     expect (length grown.points, 3)
-    steps (33, \i => expect (abs (valueAt (grown, toFloat i / 4.0) - valueAt (curve, toFloat i / 4.0)) < 0.000001, true))
-    shapeToolsStep (opened.path, swept (line, at (0.0, 0.0), at (0.0, 0.0)))
+    steps (33, \i => expect (shapeNear (valueAt (grown, toFloat i / 4.0), valueAt (curve, toFloat i / 4.0), 0.000001), true))
+    shapeToolsStep (opened.path, shapeDragged (line, 0.0, 0.0, 0.0, 0.0))
 
 shapeTool () = "Envelope shape"
 
 fasterEnd () = "Faster wobble end"
 
+triWobble (fromRate, toRate) = wobble (daw::WobbleTriangle, 0.5, fromRate, toRate, 0.0, true)
+
 // The shape button goes round every shape; the last point, which starts no segment, offers none.
 shapeToolsStep (path, picked) =
-    expect (offered (picked, shapeTool ()), true)
-    expect (offered (swept (picked, at (8.0, 1.0), at (8.0, 1.0)), shapeTool ()), false)
+    expect ([offered (picked, shapeTool ()), offered (shapeDragged (picked, 8.0, 1.0, 8.0, 1.0), shapeTool ())], [true, false])
     round = foldList ([daw::ShapeBend(bend = 0.6), daw::ShapeEase(easeFrom = 0.0, easeUntil = 1.0), daw::ShapeHold, wobble (daw::WobbleSine, 0.5, 1.0, 1.0, 0.0, true), daw::ShapeLine], picked, \(driven, want) =>
         next = studioTap (driven, shapeTool ())
         expect (shapeAt (next, 0), want)
         next)
     expect (shapesIn (round, 0), shapesIn (picked, 0))
-    waving = foldList (toList (range (0, 4)), picked, \(driven, _) => studioTap (driven, shapeTool ()))
+    waving = foldList (synth::Sequences::indices 4, picked, \(driven, _) => studioTap (driven, shapeTool ()))
     // Its start and end rates move apart, stop at the ends of the list, and its waves go round.
     sped = foldList ([fasterEnd (), fasterEnd (), "Slower wobble start", "Wobble wave"], waving, \(driven, name) => studioTap (driven, name))
-    expect (shapeAt (sped, 0), wobble (daw::WobbleTriangle, 0.5, 0.5, 2.0, 0.0, true))
-    fastest = foldList (toList (range (0, 14)), sped, \(driven, _) => studioTap (studioTap (driven, fasterEnd ()), "Slower wobble start"))
-    expect (shapeAt (fastest, 0), wobble (daw::WobbleTriangle, 0.5, 0.25, 12.0, 0.0, true))
+    expect (shapeAt (sped, 0), triWobble (0.5, 2.0))
+    fastest = foldList (synth::Sequences::indices 14, sped, \(driven, _) => studioTap (studioTap (driven, fasterEnd ()), "Slower wobble start"))
+    expect (shapeAt (fastest, 0), triWobble (0.25, 12.0))
     // The foot of the waves is dragged for their depth, and the wobble opens again as it was saved.
-    deep = swept (sped, at (4.0, 0.0), at (4.0, 0.25))
+    deep = shapeDragged (sped, 4.0, 0.0, 4.0, 0.25)
     match shapeAt (deep, 0)
-        daw::ShapeWobble _ depth _ _ _ _ => expect (abs (depth - 0.25) < 0.02, true)
+        daw::ShapeWobble _ depth _ _ _ _ => expect (shapeNear (depth, 0.25, 0.02), true)
         _ => expect ("no wobble", "a wobble")
     sameSong (editorLaunched ["--song", path], deep)
     envelopeSwitchStep deep
@@ -211,13 +220,10 @@ envelopeSwitchStep deep =
     offs = \driven => mapList (envelopesOf driven, \c => c.off)
     idle = Drive::key (deep, "escape", true)
     off = studioTap (idle, "Envelope on")
-    expect (offs off, [true])
-    expect (offs (studioTap (off, "Envelope on")), [false])
-    expect (offs (Drive::press (off, "Undo")), [false])
-    gain = swept (aimedOn (idle, "Level", "Gain"), at (0.0, 0.95), at (8.0, 0.95))
+    expect ([offs off, offs (studioTap (off, "Envelope on")), offs (Drive::press (off, "Undo"))], [[true], [false], [false]])
+    gain = shapeDragged (aimedOn (idle, "Level", "Gain"), 0.0, 0.95, 8.0, 0.95)
     expect (offs (studioTap (gain, "Envelope on")), [false, true])
     level = aimedOn (gain, "Gain", "Level")
-    chosen = swept (level, at (6.1, 0.95), at (6.1, 0.95))
+    chosen = shapeDragged (level, 6.1, 0.95, 6.1, 0.95)
     expect ([(Drive::holding chosen).sectionSlot, length (envelopesOf chosen)], [1, 2])
-    expect (offered (level, "Envelope point · Bar 3 · beat 1.0 · 0.0 dB"), true)
-    expect (offered (chosen, "Envelope point · Bar 1 · beat 1.0 · 95%"), false)
+    expect ([offered (level, "Envelope point · Bar 3 · beat 1.0 · 0.0 dB"), offered (chosen, "Envelope point · Bar 1 · beat 1.0 · 95%")], [true, false])

@@ -226,7 +226,8 @@ module Sections
 module Clips
     noteBy (note: Note, by) = note(start = note.start + by)
 
-    curveBy (curve: SectionEnvelope, by) = curve(points = mapList (curve.points, \(p: SectionPoint) => p(beat = p.beat + by)))
+    (** `curve` with every point shifted by `by` beats. *)
+    export shifted (curve: SectionEnvelope, by) = curve(points = mapList (curve.points, \(p: SectionPoint) => p(beat = p.beat + by)))
 
     opens (curve: SectionEnvelope) = match listGet curve.points 0
         Success p => p.beat
@@ -283,7 +284,7 @@ module Clips
 
     notesAt (song: Arrangement, p: Placement) = placed (song, p, \(c: MidiClip) => mapList (c.clipNotes, \(n: Note) => noteBy (n, p.placedAt)))
 
-    curvesAt (song: Arrangement, all, p: Placement) = placed (song, p, \(c: MidiClip) => mapList (c.clipEnvelopes, \(e: SectionEnvelope) => curveBy (aimed (all, e), p.placedAt)))
+    curvesAt (song: Arrangement, all, p: Placement) = placed (song, p, \(c: MidiClip) => mapList (c.clipEnvelopes, \(e: SectionEnvelope) => shifted (aimed (all, e), p.placedAt)))
 
     laidTrack (song: Arrangement, track: Track) =
         all = known (song, track)
@@ -320,25 +321,29 @@ module Clips
         curves = filterList (track.envelopes, \(e: SectionEnvelope) => opens e >= p.placedAt && opens e < until)
         match structuralEquals (notes, notesAt (before, p)) && structuralEquals (curves, curvesAt (before, known (before, track), p))
             true => held
-            false => held(clips = mapList (held.clips, \(c: MidiClip) => ui::Pick::either (c.clipId == p.placedClip, c(clipNotes = mapList (notes, \(n: Note) => noteBy (n, 0.0 - p.placedAt)), clipEnvelopes = mapList (curves, \(e: SectionEnvelope) => curveBy (e, 0.0 - p.placedAt))), c)))
+            false => held(clips = mapList (held.clips, \(c: MidiClip) => ui::Pick::either (c.clipId == p.placedClip, c(clipNotes = mapList (notes, \(n: Note) => noteBy (n, 0.0 - p.placedAt)), clipEnvelopes = mapList (curves, \(e: SectionEnvelope) => shifted (e, 0.0 - p.placedAt))), c)))
 
     (** An identity no stored clip has. *)
     export nextId (song: Arrangement) = satAdd (foldList (song.clips, 0, \(most, c: MidiClip) => max most c.clipId)) 1
+
+    (** The empty gap around `beat` between neighbouring placements on `track`. *)
+    export gapBounds (song: Arrangement, placements: List<Placement>, beat: float) = { low = foldList (placements, 0.0, \(most, p: Placement) => ui::Pick::either (ending (song, p) <= beat, max most (ending (song, p)), most)), high = foldList (placements, 1000000000.0, \(least, p: Placement) => ui::Pick::either (p.placedAt > beat, min least p.placedAt, least)) }
 
     // One new clip for each gap between clips that has something in it, filling whole bars after the last clip.
     filled (song: Arrangement, track: Track, notes: List<Note>, curves: List<SectionEnvelope>) = match length notes == 0 && length curves == 0
         true => song(tracks = listAppend song.tracks track)
         false =>
             first = foldList (curves, foldList (notes, 1000000000.0, \(low, n: Note) => min low n.start), \(low, e: SectionEnvelope) => min low (opens e))
-            low = foldList (track.placements, 0.0, \(most, p: Placement) => ui::Pick::either (ending (song, p) <= first, max most (ending (song, p)), most))
-            high = foldList (track.placements, 1000000000.0, \(least, p: Placement) => ui::Pick::either (p.placedAt > first, min least p.placedAt, least))
+            gap = gapBounds (song, track.placements, first)
+            low = gap.low
+            high = gap.high
             // With no clip after it the gap takes everything, a start that is no number too, so the reader can refuse it.
             open = high >= 1000000000.0
             later = \beat => !open && beat >= high
             mine = filterList (notes, \(n: Note) => !later n.start)
             bends = filterList (curves, \(e: SectionEnvelope) => !later (opens e))
             last = foldList (bends, foldList (mine, low, \(most, n: Note) => max most (n.start + n.length)), \(most, e: SectionEnvelope) => max most (closes e))
-            clip = MidiClip(clipId = nextId song, clipName = track.name, clipBeats = min (high - low) (bars (song, last - low)), clipNotes = mapList (mine, \(n: Note) => noteBy (n, 0.0 - low)), clipEnvelopes = mapList (bends, \(e: SectionEnvelope) => curveBy (e, 0.0 - low)))
+            clip = MidiClip(clipId = nextId song, clipName = track.name, clipBeats = min (high - low) (bars (song, last - low)), clipNotes = mapList (mine, \(n: Note) => noteBy (n, 0.0 - low)), clipEnvelopes = mapList (bends, \(e: SectionEnvelope) => shifted (e, 0.0 - low)))
             wider = song(clips = listAppend song.clips clip)
             placedTrack = track(placements = inOrder (listAppend track.placements (Placement(placedClip = clip.clipId, placedAt = low))))
             filled (wider, placedTrack, filterList (notes, \(n: Note) => later n.start), filterList (curves, \(e: SectionEnvelope) => later (opens e)))
@@ -397,7 +402,7 @@ module Clips
                 id = nextId song
                 parts = mapList (c.clipEnvelopes, \(e: SectionEnvelope) => { left = Segments::before (e, cut), right = Segments::from (e, cut) })
                 left = c(clipId = id, clipBeats = cut, clipNotes = filterList (c.clipNotes, \(n: Note) => n.start < cut), clipEnvelopes = whole (mapList (parts, \x => x.left)))
-                right = c(clipId = satAdd id 1, clipBeats = c.clipBeats - cut, clipNotes = mapList (filterList (c.clipNotes, \(n: Note) => n.start >= cut), \(n: Note) => noteBy (n, 0.0 - cut)), clipEnvelopes = mapList (whole (mapList (parts, \x => x.right)), \(e: SectionEnvelope) => curveBy (e, 0.0 - cut)))
+                right = c(clipId = satAdd id 1, clipBeats = c.clipBeats - cut, clipNotes = mapList (filterList (c.clipNotes, \(n: Note) => n.start >= cut), \(n: Note) => noteBy (n, 0.0 - cut)), clipEnvelopes = mapList (whole (mapList (parts, \x => x.right)), \(e: SectionEnvelope) => shifted (e, 0.0 - cut)))
                 wider = song(clips = listConcat song.clips [left, right])
                 placing (wider, index, \(t: Track) => ui::Lists::flatten (synth::Sequences::mapIndexed (t.placements, \(i, o: Placement) => ui::Pick::either (i == at, [Placement(placedClip = id, placedAt = p.placedAt), Placement(placedClip = satAdd id 1, placedAt = beat)], [o])))))
 

@@ -65,15 +65,19 @@ module EditorView
         Error why => Faults::detail why
         Success term => "Plays ${join (mapList (Formulas::notes (term, 16), heard), " ")}"
 
+    windowButton (label, action) = Ui::button (label, "", action)
+
     pluginWindow (editor, n) = match daw::SoundModels::makerOf n == ""
         false => []
-        true => match ui::Lists::find (editor.editorWindows, \w => w.windowNode == n.identity && w.windowTrack == editor.patchTrack && w.windowProject == editor.songPath)
-            Error _ => [Ui::button ("Open plug-in window", "", OpenPluginWindow(identity = n.identity))]
-            Success w =>
-                focus = match w.windowCycle > 1
-                    true => Ui::button ("Focus plug-in window", "", OpenPluginWindow(identity = n.identity))
-                    false => Ui::caption "Opening plug-in window…"
-                [focus, Ui::button ("Close plug-in window", "", ClosePluginWindow(identity = n.identity))]
+        true =>
+            open = OpenPluginWindow(identity = n.identity)
+            match ui::Lists::find (editor.editorWindows, \w => w.windowNode == n.identity && w.windowTrack == editor.patchTrack && w.windowProject == editor.songPath)
+                Error _ => [windowButton ("Open plug-in window", open)]
+                Success w =>
+                    focus = match w.windowCycle > 1
+                        true => windowButton ("Focus plug-in window", open)
+                        false => Ui::caption "Opening plug-in window…"
+                    [focus, windowButton ("Close plug-in window", ClosePluginWindow(identity = n.identity))]
 
     component (editor, n) =
         parameters = match (length n.parameters == 0)
@@ -203,7 +207,9 @@ module EditorView
     // Every module but the selected one.
     others editor = filterList (editor.graph.nodes, \n => n.identity != editor.selected)
 
-    nodeOrder editor = listConcat (others editor) (filterList (editor.graph.nodes, \n => n.identity == editor.selected))
+    selectedNodes editor = filterList (editor.graph.nodes, \n => n.identity == editor.selected)
+
+    nodeOrder editor = listConcat (others editor) (selectedNodes editor)
 
     (** The card under a canvas position. Hit testing follows complete card layers, so covered controls cannot steal a click. *)
     export nodeAt (editor, px, py) = match graphArea (editor, CanvasView::screenY (editor, py))
@@ -222,13 +228,13 @@ module EditorView
         Error _ => false
 
     // The module's socket under the pointer: an output, else an input, with the side it is on.
+    socketHit (editor, index, ports, output, px, py) = Outcomes::carried (hitPort (editor, index, ports, output, px, py), \port => Success(value = { output = output, port = port }))
+
     ordinaryPort (editor, n, px, py) =
         index = EditorLayout::position (editor, n.identity)
-        match hitPort (editor, index, n.outputs, true, px, py)
-            Success port => Success(value = { output = true, port = port })
-            Error _ => match hitPort (editor, index, n.inputs, false, px, py)
-                Success port => Success(value = { output = false, port = port })
-                Error _ => Error(message = "No socket here.")
+        match socketHit (editor, index, n.outputs, true, px, py)
+            Success hit => Success(value = hit)
+            Error _ => socketHit (editor, index, n.inputs, false, px, py)
 
     (** The module whose socket is under the pointer, else the module whose card is: a socket is a hand-sized
         target and is never lost to a card that overlaps it [STUDIO-ROUTING-CABLES]. *)
@@ -282,7 +288,7 @@ module EditorView
     libraryAt (editor, px, py) = listGet (library editor) (ui::Pick::either (areaAt (libraryRows editor, px, py) < 0, -1, satAdd editor.paletteTop (areaAt (libraryRows editor, px, py))))
 
     (** The open library owns its rectangle, including controls covered by its overlay. *)
-    export paletteAt (editor, px, py) = editor.paletteShown && px >= 0.0 && px < 196.0 && py >= 66.0 && py < 789.0 + ui::Machines::number (editor.skin, "spareHeight")
+    export paletteAt (editor, px, py) = editor.paletteShown && px >= 0.0 && px < 196.0 && graphArea (editor, py)
 
     (** The new module, chosen, put in the first clear space and brought into view. *)
     export placeAdded editor =
@@ -314,9 +320,11 @@ module EditorView
         false => editor
         true => whenAdded (editor, kind, \added => EditorLayout::drag (added(dragging = added.selected, paletteShown = false, grabX = 0.0, grabY = 0.0), CanvasView::canvasX (added, px), CanvasView::canvasY (added, py), false))
 
+    onCanvas (editor, px, py, run) = run (CanvasView::canvasX (editor, px), CanvasView::canvasY (editor, py))
+
     (** Palette drops, card dragging and cable edits, from a pointer in screen points, all change the same patch. *)
     export pointed (editor, px, py, down) = match editor.wireDragging
-        true => CableCanvas::drag (editor, CanvasView::canvasX (editor, px), CanvasView::canvasY (editor, py), down)
+        true => onCanvas (editor, px, py, \(x, y) => CableCanvas::drag (editor, x, y, down))
         false => ordinaryPointer (editor, px, py, down)
 
     ordinaryPointer (editor, px, py, down) = match editor.dragging >= 0 || editor.paletteDrag != "" || graphArea (editor, py)
@@ -329,7 +337,7 @@ module EditorView
             false => dropModule (editor, px, py)
         false => match down && editor.dragging < 0 && paletteAt (editor, px, py)
             true => libraryPressed (editor, px, py)
-            false => graphPointer (editor, CanvasView::canvasX (editor, px), CanvasView::canvasY (editor, py), down)
+            false => onCanvas (editor, px, py, \(x, y) => graphPointer (editor, x, y, down))
 
     // The pointer over the patch itself, in canvas units.
     graphPointer (editor, x, y, down) = match editor.dragging >= 0
@@ -432,16 +440,12 @@ module EditorView
     // The Timeline and Mix pages draw the song instead of the patch, on the same surface.
     songPage editor =
         open = length editor.song.tracks > 0
-        body = match editor.page
-            MixPage => MixView::shapes editor
-            HistoryPage => HistoryView::shapes editor
-            _ => TimelineView::shapes editor
-        areas = match editor.page
-            MixPage => MixView::access editor
-            HistoryPage => HistoryView::access editor
-            _ => ui::Lists::flatten [TimelineView::laneAccess editor, LaneZoom::areas editor, TimelineView::clipAccess editor, ClipPanel::areas editor, TimelineView::inspectorAreas editor, SectionLane::areas editor]
-        shapes = listConcat (Header::bar editor) (Header::page (editor, ui::Pick::either (open, body, [])))
-        Ui::described (SpriteArt::scene (pageZoom, SongLayout::width editor, SongLayout::height editor, shapes, Surface), listConcat (Header::songAreas editor) (ui::Pick::either (open, areas, [])))
+        page = match editor.page
+            MixPage => { body = MixView::shapes editor, areas = MixView::access editor }
+            HistoryPage => { body = HistoryView::shapes editor, areas = HistoryView::access editor }
+            _ => { body = TimelineView::shapes editor, areas = ui::Lists::flatten [TimelineView::laneAccess editor, LaneZoom::areas editor, TimelineView::clipAccess editor, ClipPanel::areas editor, TimelineView::inspectorAreas editor, SectionLane::areas editor] }
+        shapes = listConcat (Header::bar editor) (Header::page (editor, ui::Pick::either (open, page.body, [])))
+        Ui::described (SpriteArt::scene (pageZoom, SongLayout::width editor, SongLayout::height editor, shapes, Surface), listConcat (Header::songAreas editor) (ui::Pick::either (open, page.areas, [])))
 
     canvas editor = match editor.page
         PatchPage => match editor.instrumentShown
@@ -475,11 +479,13 @@ module EditorView
 
     inspector editor =
         style = ui::Frames::inset (16, 12, 16, 12)
-        selected = filterList (editor.graph.nodes, \n => n.identity == editor.selected)
+        selected = selectedNodes editor
         about = match selected
             [] => notesPanel editor
             _ => mapList (selected, \n => component (editor, n))
-        title = listGet (mapList (selected, \n => componentName (editor, n))) 0 ?: ui::Pick::either (editor.selected == NoteCards::identity, EditorState::title NoteCards::kind, "Patch")
+        title = match selected
+            [n, ..._] => componentName (editor, n)
+            [] => ui::Pick::either (editor.selected == NoteCards::identity, EditorState::title NoteCards::kind, "Patch")
         heading = Ui::row [Ui::styled (title, ui::Heading, ui::Primary), ui::Spacer, Ui::button ("Close", "dismiss", ShowDetails)]
         local = theme ()
         Ui::themed (local(spacing = [4, 8, 8, 16, 24, 32]), Ui::framed (style(frameTextSize = 12, frameControlHeight = 28), Ui::column (listPrepend about heading)))
@@ -502,13 +508,15 @@ module EditorView
     (** The stored editor after a step taken on its paneled view: the panel stays as stored unless the step itself opened or closed it. *)
     export unpaneled (before, after) = after(detailsShown = ui::Pick::either (after.detailsShown == (paneled before).detailsShown, before.detailsShown, after.detailsShown))
 
+    over (editor, dialog) = Ui::layer [workspace editor, dialog]
+
     content editor =
         match editor.outputEdit
-            SongTiming bpm since meter => Ui::layer [workspace editor, SongTimingEditor::form (editor, bpm, since, meter)]
-            OpenFailed path why => Ui::layer [workspace editor, Ui::dialog ("Could not open song", Ui::column [Ui::text "Perception Studio could not open this song file.", Ui::caption path, Ui::caption why, Ui::row [Ui::button ("Open Song…", "", OpenTrack(index = -2)), Ui::button ("Dismiss", "", CloseOutput)]], CloseOutput)]
-            PluginSettings folder => Ui::layer [workspace editor, Ui::dialog ("Settings", Ui::column [Ui::field ("VST3 folder", folder, "Folder containing VST3 plug-ins", PluginPath), Ui::caption editor.message, Ui::row [Ui::button ("Cancel", "", CloseOutput), Ui::button ("Save settings", "", SaveSettings)]], CloseOutput)]
-            NamingGroup proposed => Ui::layer [workspace editor, RoutingPicker::form (editor, proposed)]
-            CommandPalette query => Ui::layer [workspace editor, Palette::form (editor, query)]
+            SongTiming bpm since meter => over (editor, SongTimingEditor::form (editor, bpm, since, meter))
+            OpenFailed path why => over (editor, Ui::dialog ("Could not open song", Ui::column [Ui::text "Perception Studio could not open this song file.", Ui::caption path, Ui::caption why, Ui::row [Ui::button ("Open Song…", "", OpenTrack(index = -2)), Ui::button ("Dismiss", "", CloseOutput)]], CloseOutput))
+            PluginSettings folder => over (editor, Ui::dialog ("Settings", Ui::column [Ui::field ("VST3 folder", folder, "Folder containing VST3 plug-ins", PluginPath), Ui::caption editor.message, Ui::row [Ui::button ("Cancel", "", CloseOutput), Ui::button ("Save settings", "", SaveSettings)]], CloseOutput))
+            NamingGroup proposed => over (editor, RoutingPicker::form (editor, proposed))
+            CommandPalette query => over (editor, Palette::form (editor, query))
             _ => Ui::contextMenu (PromptView::over (editor, workspace editor), listConcat (menus editor) (MixView::menus editor))
 
     workspace editor =

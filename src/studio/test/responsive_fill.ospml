@@ -13,21 +13,24 @@ tenTrackSong () =
     song = timeline tracks
     song(buses = [bus])
 
+emptySketch () = ui::Sketch(sketchWidth = 0.0, sketchHeight = 0.0, sketchZoom = 0.0, sketchAtlas = [], sketchShapes = [], sketchAccess = [])
+
 // The sketch of the scene bound to `wanted`, or an empty dummy sketch if missing.
 sceneSketch (d, wanted) =
     sketches = (ui::Surfaces::seen (d.drivenSurface, d.drivenProgram)).walkSketches
     match listGet (filterList (daw::ArrangeMath::indices d.drivenSeen.renderedScenes, \index => boundTo (d, listGet d.drivenSeen.renderedScenes index ?: -1, wanted))) 0
-        Error _ => ui::Sketch(sketchWidth = 0.0, sketchHeight = 0.0, sketchZoom = 0.0, sketchAtlas = [], sketchShapes = [], sketchAccess = [])
+        Error _ => emptySketch ()
         Success index => match listGet sketches index
-            Error _ => ui::Sketch(sketchWidth = 0.0, sketchHeight = 0.0, sketchZoom = 0.0, sketchAtlas = [], sketchShapes = [], sketchAccess = [])
+            Error _ => emptySketch ()
             Success found => found.sketchedAs
+
+// Click `(x, y)` on `wanted`.
+clickSurface (d, wanted, x, y) = sceneEvent (sceneEvent (d, wanted, ui::Hosting::pointer, x, y, true, false), wanted, ui::Hosting::pointer, x, y, false, false)
 
 // Click the centre of accessible area `label` on `wanted`.
 tapAccess (d, wanted, label) =
     area = uitest::Semantics::element (sceneAccess (d, wanted), label)
-    x = area.accessLeft + area.accessWidth / 2.0
-    y = area.accessTop + area.accessHeight / 2.0
-    sceneEvent (sceneEvent (d, wanted, ui::Hosting::pointer, x, y, true, false), wanted, ui::Hosting::pointer, x, y, false, false)
+    clickSurface (d, wanted, area.accessLeft + area.accessWidth / 2.0, area.accessTop + area.accessHeight / 2.0)
 
 // Every Rect in `shapes` has non-negative width and height (never inverted on narrow windows).
 noInvertedRects shapes = forEachList (shapes, \shape =>
@@ -61,14 +64,20 @@ gridBelow (shape, minY, minRight) = match shape
 
 isTrackLane a = startsWith a.accessLabel "Track " && a.accessLabel != "Track patch" && a.accessLabel != "Track gain" && a.accessLabel != "Track pan"
 
-// Verify Timeline fills `(w, h)` at 1:1 fixed scale: exact lane count, fixed 31px row height, pinned inspector & footer,
-// overview clear of BPM, and live header clicks (Loop, Edit BPM) working at the rendered access coordinates.
-checkTimelineSize (d, w, h, expectedLanes) =
+checkedSurface (d, w, h) =
     sized = regionViewed (d, synth::Surface, w, h)
     sketch = sceneSketch (sized, synth::Surface)
     expect ([sketch.sketchWidth, sketch.sketchHeight, sketch.sketchZoom], [w, h, -1.0])
     noInvertedRects sketch.sketchShapes
     expect (ui::Lists::any (sketch.sketchShapes, \s => ruleAt (s, h - 31.0, w - 1.0)), true)
+    { sized = sized, sketch = sketch }
+
+// Verify Timeline fills `(w, h)` at 1:1 fixed scale: exact lane count, fixed 31px row height, pinned inspector & footer,
+// overview clear of BPM, and live header clicks (Loop, Edit BPM) working at the rendered access coordinates.
+checkTimelineSize (d, w, h, expectedLanes) =
+    view = checkedSurface (d, w, h)
+    sized = view.sized
+    sketch = view.sketch
     tracks = filterList (sketch.sketchAccess, isTrackLane)
     expect (length tracks, expectedLanes)
     forEachList (tracks, \t => expect ([t.accessWidth, t.accessHeight], [w - 308.0, 31.0]))
@@ -85,12 +94,10 @@ checkTimelineSize (d, w, h, expectedLanes) =
 // Verify Routing fills `(w, h)` at 1:1 fixed scale with zero inverted meters, unstretched clip lamps, full canvas grid,
 // pinned 308 px inspector, and working track & Master clicks at the rendered access coordinates.
 checkMixSize (d, w, h) =
-    sized = regionViewed (d, synth::Surface, w, h)
-    sketch = sceneSketch (sized, synth::Surface)
-    expect ([sketch.sketchWidth, sketch.sketchHeight, sketch.sketchZoom], [w, h, -1.0])
-    noInvertedRects sketch.sketchShapes
+    view = checkedSurface (d, w, h)
+    sized = view.sized
+    sketch = view.sketch
     expect (ui::Lists::any (sketch.sketchShapes, stretchedLamp), false)
-    expect (ui::Lists::any (sketch.sketchShapes, \s => ruleAt (s, h - 31.0, w - 1.0)), true)
     expect (ui::Lists::any (sketch.sketchShapes, \s => gridBelow (s, h - 100.0, w - 310.0)), true)
     master = uitest::Semantics::element (sketch.sketchAccess, "Clear Master level")
     expect (master.accessLeft + master.accessWidth <= w - 308.0, true)
@@ -133,9 +140,11 @@ firstTop (found, shape, words) = match shape
     ui::Lettering text _ y _ _ _ _ _ => ui::Pick::either (found < 0.0 && text == words, y, found)
     _ => found
 
+pastLegend (mx, my, k, spareH, x, y) = mx + k * x >= 1500.0 && my + k * y >= 789.0 + spareH
+
 legendStep (step, mx, my, k, spareH) = match step
-    ui::LineTo x y => mx + k * x >= 1500.0 && my + k * y >= 789.0 + spareH
-    ui::MoveTo x y => mx + k * x >= 1500.0 && my + k * y >= 789.0 + spareH
+    ui::LineTo x y => pastLegend (mx, my, k, spareH, x, y)
+    ui::MoveTo x y => pastLegend (mx, my, k, spareH, x, y)
     _ => false
 
 legendFill (shape, spareH) = match shape
@@ -152,23 +161,18 @@ responsiveFillJourney () =
     succeeds (daw::Projects::saved (tenTrackSong (), daw::SongFiles::named "${place}/song"), \_ =>
         session = editorLaunched ["--song", daw::SongFiles::named "${place}/song"]
         // Timeline at compact (1152x756), design (1440x940), 1080p (1920x1080), and 1440p (2560x1440).
-        t1 = checkTimelineSize (session, 1152.0, 756.0, 4)
-        t2 = checkTimelineSize (t1, 1440.0, 940.0, 7)
-        t3 = checkTimelineSize (t2, 1920.0, 1080.0, 9)
-        t4 = checkTimelineSize (t3, 2560.0, 1440.0, 10)
+        sizes = [{ w = 1152.0, h = 756.0, lanes = 4 }, { w = 1440.0, h = 940.0, lanes = 7 }, { w = 1920.0, h = 1080.0, lanes = 9 }, { w = 2560.0, h = 1440.0, lanes = 10 }]
+        t4 = foldList (sizes, session, \(d, s) => checkTimelineSize (d, s.w, s.h, s.lanes))
         // Detached patch window open: resizing the song window STILL invalidates and redraws the song scene!
         lane = uitest::Semantics::element (sceneAccess (t4, synth::Surface), "Track 2")
-        apart = sceneEvent (sceneEvent (t4, synth::Surface, ui::Hosting::pointer, 100.0, lane.accessTop + 15.0, true, false), synth::Surface, ui::Hosting::pointer, 100.0, lane.accessTop + 15.0, false, false)
+        apart = clickSurface (t4, synth::Surface, 100.0, lane.accessTop + 15.0)
         expect ((Drive::holding apart).patchWindowSerial > 0, true)
         resizedApart = regionViewed (apart, synth::Surface, 1920.0, 1080.0)
         expect ((sceneSketch (resizedApart, synth::Surface)).sketchWidth, 1920.0)
         // Mix at every size.
         mix = tapAccess (resizedApart, synth::Surface, "Bus routing")
         pageIs (mix, synth::MixPage)
-        m1 = checkMixSize (mix, 1152.0, 756.0)
-        m2 = checkMixSize (m1, 1440.0, 940.0)
-        m3 = checkMixSize (m2, 1920.0, 1080.0)
-        _m4 = checkMixSize (m3, 2560.0, 1440.0)
+        _m4 = foldList (sizes, mix, \(d, s) => checkMixSize (d, s.w, s.h))
         checkPatchFill ())
 
 // The tracks the song window offers as lanes.

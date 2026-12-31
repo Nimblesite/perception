@@ -27,10 +27,14 @@ module ClipPanel
 
     nameLeft (m, uses) = m.rollLeft + ui::Pick::either (uses > 1, 26.0, 0.0)
 
-    barsOf (editor, c) =
-        first = satAdd (DawSession::bar (editor.song, c.place.placedAt)) 1
-        last = satAdd (DawSession::bar (editor.song, c.place.placedAt + c.clip.clipBeats - 0.001)) 1
-        ui::Pick::either (first == last, "Bar ${first}", "Bars ${first}–${last}")
+    (** Format a `[from, until)` beat span as `"Bar N"` / `"Bars A–B"` (or lowercase). *)
+    export barsLabel (editor, from, until, cap) =
+        first = satAdd (DawSession::bar (editor.song, from)) 1
+        last = satAdd (DawSession::bar (editor.song, until - 0.001)) 1
+        stem = ui::Pick::either (cap, "Bar", "bar")
+        ui::Pick::either (first == last, "${stem} ${first}", "${stem}s ${first}–${last}")
+
+    barsOf (editor, c) = barsLabel (editor, c.place.placedAt, c.place.placedAt + c.clip.clipBeats, true)
 
     (** What an edit to a clip played in `uses` places changes. *)
     export scope uses = match uses
@@ -60,7 +64,8 @@ module ClipPanel
         reach = reachOf editor
         own = controls (reach, voice)
         every = listConcat own (filterList ([-1, SectionLane::velocity], \slot => !(listContains own slot)))
-        { reach = reach, own = own, rows = ui::Lists::slice (every, 0, min (length every) (satSub (room m) 1)), hidden = max 0 (satSub (length every) (satSub (room m) 1)) }
+        limit = satSub (room m) 1
+        { reach = reach, own = own, rows = ui::Lists::slice (every, 0, min (length every) limit), hidden = max 0 (satSub (length every) limit) }
 
     rowTop (m, at) = m.velGridTop + rowHeight * toFloat at
 
@@ -174,29 +179,32 @@ module ClipPanel
     (** The clip buttons beside the song's track count. *)
     export toolbar (editor, m) = ui::Lists::flatten (mapList (fitting m, \t => plate (t.words, t.left, toolTop, t.width, ClipLane::ready (editor, t.edit))))
 
+    barText (words, x, top, size, colour, anchor) = TimelineView::label (words, x, top, size, colour, anchor, 3)
+
     (** The bar over the piano roll: which clip this is, and what else an edit to it changes. *)
-    export bar (editor, m, voice: daw::Track) = listConcat [TimelineView::label ("Clip editor", 24.0, barTop m + 3.0, 18.0, TimelineView::ink (), 0, 3), TimelineView::label (voice.name, m.rollRight, barTop m + 6.0, 13.0, TimelineView::dim (), 2, 3)] (clipFacts (editor, m))
+    export bar (editor, m, voice: daw::Track) = listConcat [barText ("Clip editor", 24.0, barTop m + 3.0, 18.0, TimelineView::ink (), 0), barText (voice.name, m.rollRight, barTop m + 6.0, 13.0, TimelineView::dim (), 2)] (clipFacts (editor, m))
 
     clipFacts (editor, m) = match ClipLane::shown editor
-        Error _ => [TimelineView::label ("No clip here", m.rollLeft, barTop m + 6.0, 13.0, TimelineView::dim (), 0, 3)]
+        Error _ => [barText ("No clip here", m.rollLeft, barTop m + 6.0, 13.0, TimelineView::dim (), 0)]
         Success c => named (editor, m, c)
 
     named (editor, m, c) =
         accent = TimelineView::accent ()
-        words = [TimelineView::label (titled c.clip, nameLeft (m, c.uses), barTop m + 3.0, 18.0, accent, 0, 3), TimelineView::label (facts (editor, c), factsLeft (m, c), barTop m + 6.0, 13.0, TimelineView::ink (), 0, 3)]
+        words = [barText (titled c.clip, nameLeft (m, c.uses), barTop m + 3.0, 18.0, accent, 0), barText (facts (editor, c), factsLeft (m, c), barTop m + 6.0, 13.0, TimelineView::ink (), 0)]
         match c.uses > 1
             false => words
             true => ui::Lists::flatten [words, link (m.rollLeft, barTop m + 10.0, accent, 4), plate ("Make Unique", uniqueLeft (editor, m, c), barTop m, 100.0, true)]
+
+    isSilent r = r.word == "Off" || r.word == "Missing"
 
     // A filled disc is an envelope that plays, a ring one that does not.
     mark r =
         colour = SectionShapes::colour r.slot
         disc = Scenes::disc (17.0, r.top + 10.0, 4.5, colour, 7)
-        ui::Pick::either (r.word == "Off" || r.word == "Missing", [disc, Scenes::disc (17.0, r.top + 10.0, 3.0, TimelineView::panelInk (), 8)], [disc])
+        ui::Pick::either (isSilent r, [disc, Scenes::disc (17.0, r.top + 10.0, 3.0, TimelineView::panelInk (), 8)], [disc])
 
     row (editor, r) =
-        silent = r.word == "Off" || r.word == "Missing"
-        colour = ui::Pick::either (r.own && !silent, SectionShapes::colour r.slot, TimelineView::dim ())
+        colour = ui::Pick::either (r.own && !(isSilent r), SectionShapes::colour r.slot, TimelineView::dim ())
         words = [TimelineView::label (TimelineView::abbreviate (r.words, 11), 30.0, r.top + 3.0, 12.0, ui::Pick::either (r.slot == editor.sectionSlot, TimelineView::ink (), colour), 0, 7), TimelineView::label (r.word, listRight - 5.0, r.top + 4.0, 11.0, colour, 2, 7)]
         lit = ui::Pick::either (r.slot == editor.sectionSlot, [TimelineView::box (4.0, r.top, listRight - 4.0, rowHeight - 1.0, Scenes::rgb (70, 48, 74), 5), TimelineView::box (4.0, r.top, 2.0, rowHeight - 1.0, SectionShapes::colour r.slot, 6)], [])
         ui::Lists::flatten [lit, words, ui::Pick::either (r.own, mark r, [])]
@@ -215,7 +223,8 @@ module ClipPanel
     export envelopes (editor, m, voice) =
         list = slots (editor, m, voice)
         add = ui::Pick::either (list.hidden > 0, "+ Envelope · ${list.hidden} more", "+ Envelope")
-        ui::Lists::flatten [outside (editor, m), MatchLane::shapes (editor, m, voice), ui::Lists::flatten (mapList (rowsOf (editor, m, voice), \r => row (editor, r))), [TimelineView::label (add, 13.0, addTop (editor, m, voice) + 3.0, 12.0, TimelineView::accent (), 0, 7)]]
+        rows = ui::Lists::flatten (mapList (rowsOf (editor, m, voice), \r => row (editor, r)))
+        ui::Lists::flatten [outside (editor, m), MatchLane::shapes (editor, m, voice), rows, [TimelineView::label (add, 13.0, addTop (editor, m, voice) + 3.0, 12.0, TimelineView::accent (), 0, 7)]]
 
     // ---- the inspector ----
 

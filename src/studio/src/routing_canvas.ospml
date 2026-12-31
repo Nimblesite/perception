@@ -79,9 +79,11 @@ module RoutingCanvas
         used = toFloat colCount * busW + toFloat (satSub colCount 1) * gap
         { startX = midLeft + (midSpan - used) / 2.0, busW = busW, gap = gap }
 
+    boardSpan (m, floor) = FitMath::clip (m.boardBottom - m.busTop, floor, 10000.0)
+
     placeColumn (m, cm, col, buses) =
         n = length buses
-        busSpan = FitMath::clip (m.boardBottom - m.busTop, 80.0, 10000.0)
+        busSpan = boardSpan (m, 80.0)
         dense = toFloat n * 76.0 > busSpan
         pitch = ui::Pick::either (dense, floatDiv (busSpan, toFloat n), 76.0)
         cardH = ui::Pick::either (dense, FitMath::clip (pitch - 1.0, 3.0, 64.0), 64.0)
@@ -109,15 +111,21 @@ module RoutingCanvas
 
     (** Master box placement pinned to the right edge of the canvas. *)
     export masterBox m =
-        span = FitMath::clip (m.boardBottom - m.busTop, 88.0, 10000.0)
+        span = boardSpan (m, 88.0)
         y = m.busTop + FitMath::clip ((span - 88.0) * 0.35, 0.0, 260.0)
         { x = m.masterX, y = y, w = m.masterW, h = 88.0, inY = y + 44.0 }
+
+    rowTop (m, local) = m.trackTop + toFloat local * m.trackPitch
+
+    rowCentre (m, local) = rowTop (m, local) + m.trackRowH / 2.0
+
+    visibleTracks (editor, win) = ui::Lists::slice (editor.song.tracks, win.offset, win.end)
 
     trackTopY (m, win, index) = match index < win.offset
         true => m.trackTop - 10.0
         false => match index >= win.end
             true => m.trackBottom + 10.0
-            false => m.trackTop + toFloat (satSub index win.offset) * m.trackPitch + m.trackRowH / 2.0
+            false => rowCentre (m, satSub index win.offset)
 
     trackIndex (tracks: List<daw::Track>, name) = ui::Lists::position (tracks, \t => t.name == name)
 
@@ -132,16 +140,18 @@ module RoutingCanvas
             Success b => { x = b.x + b.w, y = b.outY, col = b.col, visible = true }
             Error _ => { x = m.trackRight, y = m.busTop, col = 0, visible = false }
 
+    masterJack (m, colCount) =
+        mb = masterBox m
+        { x = mb.x, y = mb.inY, col = colCount }
+
     (** Input jack coordinates for a bus or Master destination. *)
     export destJack (m, boxes, colCount, dest, isKey) = match dest == daw::ChannelCables::master
-        true =>
-            mb = masterBox m
-            { x = mb.x, y = mb.inY, col = colCount }
+        true => masterJack (m, colCount)
         false => match findBus (boxes, dest)
             Success b => { x = b.x, y = ui::Pick::either (isKey, b.keyY, b.inY), col = b.col }
-            Error _ =>
-                mb = masterBox m
-                { x = mb.x, y = mb.inY, col = colCount }
+            Error _ => masterJack (m, colCount)
+
+    audioDest (m, layout, dest) = destJack (m, layout.boxes, layout.colCount, dest, false)
 
     bypassSpan (boxes, srcCol, destCol) =
         between = filterList (boxes, \b => b.col > srcCol && b.col < destCol)
@@ -166,7 +176,7 @@ module RoutingCanvas
     (** Geometry of cable `idx` in `cables`. *)
     export cableGeom (editor, m, win, layout, cable: daw::ChannelCable, idx) =
         src = sourceJack (editor, m, win, layout.boxes, cable.fromBus, cable.source)
-        dst = destJack (m, layout.boxes, layout.colCount, cable.destination, false)
+        dst = audioDest (m, layout, cable.destination)
         geom = cableSteps (m, layout.boxes, src.x, src.y, src.col, dst.x, dst.y, dst.col, idx)
         { src = src, dst = dst, steps = geom.steps, midX = geom.midX, midY = geom.midY }
 
@@ -187,12 +197,16 @@ module RoutingCanvas
     (** Whether cable `idx` currently displays an interactive dB badge on the canvas. *)
     export showsBadge (editor, cable: daw::ChannelCable, idx, visible) = visible && (editor.selectedCable == idx || (!cable.fromBus && cable.source == selectedName editor))
 
+    framedBox (x, y, w, h, r, fill, edge, lw, depth) = [EditorView::rounded (x, y, w, h, r, ui::Fill, Dials::paint fill, depth), EditorView::rounded (x, y, w, h, r, ui::Line(width = lw, dashes = [], bevel = false), Dials::paint edge, satAdd depth 1)]
+
+    litBox (x, y, w, h, r, lit) = framedBox (x, y, w, h, r, ui::Pick::either (lit, cardLit (), cardFill ()), ui::Pick::either (lit, EditorView::ink Audio, cardEdge ()), ui::Pick::either (lit, 1.5, 1.0), 5)
+
     badge (cx, cy, level, picked) =
         words = decibels level
         w = 56.0
         h = 18.0
         edge = ui::Pick::either (picked, TimelineView::ink (), EditorView::ink Audio)
-        [EditorView::rounded (cx - w / 2.0, cy - h / 2.0, w, h, 9.0, ui::Fill, Dials::paint (pillFill ()), 11), EditorView::rounded (cx - w / 2.0, cy - h / 2.0, w, h, 9.0, ui::Line(width = ui::Pick::either (picked, 1.8, 1.0), dashes = [], bevel = false), Dials::paint edge, 12), TimelineView::label (words, cx, cy - 6.0, 10.0, TimelineView::ink (), 1, 13)]
+        listAppend (framedBox (cx - w / 2.0, cy - h / 2.0, w, h, 9.0, pillFill (), edge, ui::Pick::either (picked, 1.8, 1.0), 11)) (TimelineView::label (words, cx, cy - 6.0, 10.0, TimelineView::ink (), 1, 13))
 
     drawAudioCable (editor, m, win, layout, cables, cable, idx) = match isMoving (editor, cable)
         true => []
@@ -210,7 +224,7 @@ module RoutingCanvas
         _ => match listGet cables editor.selectedCable
             Error _ => []
             Success cable =>
-                dst = destJack (m, layout.boxes, layout.colCount, cable.destination, false)
+                dst = audioDest (m, layout, cable.destination)
                 [Scenes::disc (dst.x - 10.0, dst.y, 7.5, EditorView::ink Audio, 13), Scenes::disc (dst.x - 10.0, dst.y, 3.5, TimelineView::ink (), 14)]
 
     inHandShapes (editor, m, win, layout) = match editor.mixFader
@@ -255,8 +269,8 @@ module RoutingCanvas
     // They stand clear of the card's middle, where a press must pick the track.
     trackMute = 126.0
 
-    trackMuteAreas (editor, m, win) = EditorView::indexed (ui::Lists::slice (editor.song.tracks, win.offset, win.end), [], \(voice, local) =>
-        TimelineView::channelAreas (voice.name, voice.muted, TimelineView::soloOn (editor, false, voice.name), m.trackX + trackMute, m.trackTop + toFloat local * m.trackPitch + m.trackRowH / 2.0 - 8.5))
+    trackMuteAreas (editor, m, win) = EditorView::indexed (visibleTracks (editor, win), [], \(voice, local) =>
+        TimelineView::channelAreas (voice.name, voice.muted, TimelineView::soloOn (editor, false, voice.name), m.trackX + trackMute, rowCentre (m, local) - 8.5))
 
     roomy boxes = filterList (boxes, \b => !b.dense)
 
@@ -268,21 +282,16 @@ module RoutingCanvas
     nameInk (editor, isBus, name) = ui::Pick::either (TimelineView::hushed (editor, isBus, name), TimelineView::dim (), TimelineView::ink ())
 
     trackCard (editor, m, win, index, voice) =
-        top = m.trackTop + toFloat (satSub index win.offset) * m.trackPitch
-        cy = top + m.trackRowH / 2.0
-        chosen = index == editor.track
-        fill = ui::Pick::either (chosen, cardLit (), cardFill ())
-        edge = ui::Pick::either (chosen, EditorView::ink Audio, cardEdge ())
-        ui::Lists::flatten [[EditorView::rounded (m.trackX, top, m.trackW, m.trackRowH, 7.0, ui::Fill, Dials::paint fill, 5), EditorView::rounded (m.trackX, top, m.trackW, m.trackRowH, 7.0, ui::Line(width = ui::Pick::either (chosen, 1.5, 1.0), dashes = [], bevel = false), Dials::paint edge, 6), text (TimelineView::abbreviate (voice.name, 10), m.trackX + 8.0, cy - 6.0, 12.0, nameInk (editor, false, voice.name), 0), text (shortDb voice.gain, m.trackX + 121.0, cy - 5.0, 10.0, TimelineView::dim (), 2)], TimelineView::channelButtons (voice.muted, TimelineView::soloOn (editor, false, voice.name), m.trackX + trackMute, cy - 8.5), MixView::sizedMeter (editor, daw::Meters::trackName index, m.trackX + 168.0, cy - 2.5, 36.0, 9.0), CableCanvas::jack (m.trackRight, cy, 5.5, Audio, 10)]
+        local = satSub index win.offset
+        top = rowTop (m, local)
+        cy = rowCentre (m, local)
+        ui::Lists::flatten [litBox (m.trackX, top, m.trackW, m.trackRowH, 7.0, index == editor.track), [text (TimelineView::abbreviate (voice.name, 10), m.trackX + 8.0, cy - 6.0, 12.0, nameInk (editor, false, voice.name), 0), text (shortDb voice.gain, m.trackX + 121.0, cy - 5.0, 10.0, TimelineView::dim (), 2)], TimelineView::channelButtons (voice.muted, TimelineView::soloOn (editor, false, voice.name), m.trackX + trackMute, cy - 8.5), MixView::sizedMeter (editor, daw::Meters::trackName index, m.trackX + 168.0, cy - 2.5, 36.0, 9.0), CableCanvas::jack (m.trackRight, cy, 5.5, Audio, 10)]
 
-    scrollCues (m, win) =
-        up = match win.offset > 0
-            false => []
-            true => [EditorView::rounded (m.trackX, m.trackTop - 22.0, m.trackW, 18.0, 6.0, ui::Fill, Dials::paint (pillFill ()), 7), text ("↑ ${win.offset} more above", m.trackX + m.trackW / 2.0, m.trackTop - 19.0, 10.0, TimelineView::lavender (), 1)]
-        down = match win.below > 0
-            false => []
-            true => [EditorView::rounded (m.trackX, m.trackBottom + 2.0, m.trackW, 18.0, 6.0, ui::Fill, Dials::paint (pillFill ()), 7), text ("↓ ${win.below} more below", m.trackX + m.trackW / 2.0, m.trackBottom + 5.0, 10.0, TimelineView::lavender (), 1)]
-        listConcat up down
+    scrollCue (show, x, y, w, words) = match show
+        false => []
+        true => [EditorView::rounded (x, y, w, 18.0, 6.0, ui::Fill, Dials::paint (pillFill ()), 7), text (words, x + w / 2.0, y + 3.0, 10.0, TimelineView::lavender (), 1)]
+
+    scrollCues (m, win) = listConcat (scrollCue (win.offset > 0, m.trackX, m.trackTop - 22.0, m.trackW, "↑ ${win.offset} more above")) (scrollCue (win.below > 0, m.trackX, m.trackBottom + 2.0, m.trackW, "↓ ${win.below} more below"))
 
     keyChars b = max 8 (floatToInt ((b.w - 46.0) / 5.2) ?: 14)
 
@@ -335,13 +344,11 @@ module RoutingCanvas
             listConcat (listPrepend (MixView::sizedMeter (editor, daw::Meters::busName b.bus.name, b.x + 10.0, TimelineGeometry::busMeterY (b.y, b.pitch), b.w - 32.0, b.pitch)) caption) (busJacks b)
         false =>
             lit = ui::Lists::any (selectedBuses (editor, cables), \name => name == b.bus.name)
-            fill = ui::Pick::either (lit, cardLit (), cardFill ())
-            edge = ui::Pick::either (lit, EditorView::ink Audio, cardEdge ())
-            ui::Lists::flatten [[EditorView::rounded (b.x, b.y, b.w, b.h, 8.0, ui::Fill, Dials::paint fill, 5), EditorView::rounded (b.x, b.y, b.w, b.h, 8.0, ui::Line(width = ui::Pick::either (lit, 1.5, 1.0), dashes = [], bevel = false), Dials::paint edge, 6), text (TimelineView::abbreviate (b.bus.name, 12), b.x + 14.0, b.y + 8.0, 13.0, nameInk (editor, true, b.bus.name), 0), text (busCaption b.bus, b.x + 14.0, b.y + 25.0, 10.0, TimelineView::dim (), 0)], DeviceArt::knob (b.x + b.w - 22.0, b.y + 21.0, 10.0, gainTurn b.bus.gain, 7), MixView::sizedMeter (editor, daw::Meters::busName b.bus.name, b.x + 14.0, b.y + 49.0, b.w - busMute - 32.0, 9.0), TimelineView::channelButtons (b.bus.muted, TimelineView::soloOn (editor, true, b.bus.name), b.x + b.w - busMute, b.y + 43.0), busJacks b, busKeyJack b, busReduction (editor, b)]
+            ui::Lists::flatten [litBox (b.x, b.y, b.w, b.h, 8.0, lit), [text (TimelineView::abbreviate (b.bus.name, 12), b.x + 14.0, b.y + 8.0, 13.0, nameInk (editor, true, b.bus.name), 0), text (busCaption b.bus, b.x + 14.0, b.y + 25.0, 10.0, TimelineView::dim (), 0)], DeviceArt::knob (b.x + b.w - 22.0, b.y + 21.0, 10.0, gainTurn b.bus.gain, 7), MixView::sizedMeter (editor, daw::Meters::busName b.bus.name, b.x + 14.0, b.y + 49.0, b.w - busMute - 32.0, 9.0), TimelineView::channelButtons (b.bus.muted, TimelineView::soloOn (editor, true, b.bus.name), b.x + b.w - busMute, b.y + 43.0), busJacks b, busKeyJack b, busReduction (editor, b)]
 
     masterCard (editor, m) =
         mb = masterBox m
-        ui::Lists::flatten [[EditorView::rounded (mb.x, mb.y, mb.w, mb.h, 8.0, ui::Fill, Dials::paint (cardFill ()), 5), EditorView::rounded (mb.x, mb.y, mb.w, mb.h, 8.0, ui::Line(width = 1.2, dashes = [], bevel = false), Dials::paint (cardEdge ()), 6), text (masterTitle (), mb.x + 16.0, mb.y + 12.0, 16.0, TimelineView::ink (), 0), text ("STEREO OUT", mb.x + 16.0, mb.y + 34.0, 10.0, TimelineView::dim (), 0)], masterTruePeakShape (editor, mb), MixView::sizedMeter (editor, daw::Meters::master, mb.x + 16.0, mb.y + 62.0, mb.w - 44.0, 9.0), CableCanvas::jack (mb.x, mb.inY, 6.0, Audio, 10), SpectrumView::masterCard (editor, mb)]
+        ui::Lists::flatten [framedBox (mb.x, mb.y, mb.w, mb.h, 8.0, cardFill (), cardEdge (), 1.2, 5), [text (masterTitle (), mb.x + 16.0, mb.y + 12.0, 16.0, TimelineView::ink (), 0), text ("STEREO OUT", mb.x + 16.0, mb.y + 34.0, 10.0, TimelineView::dim (), 0)], masterTruePeakShape (editor, mb), MixView::sizedMeter (editor, daw::Meters::master, mb.x + 16.0, mb.y + 62.0, mb.w - 44.0, 9.0), CableCanvas::jack (mb.x, mb.inY, 6.0, Audio, 10), SpectrumView::masterCard (editor, mb)]
 
     masterMeterArea m =
         mb = masterBox m
@@ -355,25 +362,20 @@ module RoutingCanvas
     (** All canvas shapes (left of the docked inspector): grid, bar, cables, jacks, plug grip, cards. *)
     export shapes (editor, m) =
         use cables, win, layout <- laid (editor, m)
-        visibleTracks = ui::Lists::slice (editor.song.tracks, win.offset, win.end)
-        tracks = EditorView::indexed (visibleTracks, [], \(voice, local) => trackCard (editor, m, win, satAdd win.offset local, voice))
+        tracks = EditorView::indexed (visibleTracks (editor, win), [], \(voice, local) => trackCard (editor, m, win, satAdd win.offset local, voice))
         buses = ui::Lists::flatten (mapList (layout.boxes, \b => busCard (editor, cables, b)))
         wires = EditorView::indexed (cables, [], \(c, i) => drawAudioCable (editor, m, win, layout, cables, c, i))
         keys = EditorView::indexed (layout.boxes, [], \(b, i) => drawSidechain (editor, m, win, layout, b, i))
         ui::Lists::flatten [grid m, toolbar (editor, m, cables), headings (m, layout), TimelineView::clearSolos (editor, clearLeft m, clearTop m), wires, keys, tracks, scrollCues (m, win), buses, masterCard (editor, m), plugGripShapes (editor, m, layout, cables), inHandShapes (editor, m, win, layout)]
 
-    scrollAreas (m, win) =
-        up = ui::Pick::either (win.offset > 0, [TimelineView::area (scrollUpLabel (), m.trackX, m.trackTop - 22.0, m.trackW, 18.0, false)], [])
-        down = ui::Pick::either (win.below > 0, [TimelineView::area (scrollDownLabel (), m.trackX, m.trackBottom + 2.0, m.trackW, 18.0, false)], [])
-        listConcat up down
+    scrollArea (show, label, x, y, w) = ui::Pick::either (show, [TimelineView::area (label, x, y, w, 18.0, false)], [])
 
-    trackAreas (editor, m, win) = mapList (toList (range (win.offset, win.end)), \index =>
-        top = m.trackTop + toFloat (satSub index win.offset) * m.trackPitch
-        TimelineView::area ("Mix track ${satAdd index 1}", m.trackX, top, m.trackW, m.trackRowH, index == editor.track))
+    scrollAreas (m, win) = listConcat (scrollArea (win.offset > 0, scrollUpLabel (), m.trackX, m.trackTop - 22.0, m.trackW)) (scrollArea (win.below > 0, scrollDownLabel (), m.trackX, m.trackBottom + 2.0, m.trackW))
 
-    trackOutputAreas (editor, m, win) = EditorView::indexed (ui::Lists::slice (editor.song.tracks, win.offset, win.end), [], \(voice, local) =>
-        cy = m.trackTop + toFloat local * m.trackPitch + m.trackRowH / 2.0
-        [TimelineView::area ("Track ${voice.name} output", m.trackRight - 11.0, cy - 11.0, 22.0, 22.0, false)])
+    trackAreas (editor, m, win) = mapList (toList (range (win.offset, win.end)), \index => TimelineView::area ("Mix track ${satAdd index 1}", m.trackX, rowTop (m, satSub index win.offset), m.trackW, m.trackRowH, index == editor.track))
+
+    trackOutputAreas (editor, m, win) = EditorView::indexed (visibleTracks (editor, win), [], \(voice, local) =>
+        [TimelineView::area ("Track ${voice.name} output", m.trackRight - 11.0, rowCentre (m, local) - 11.0, 22.0, 22.0, false)])
 
     busJackAreas boxes = ui::Lists::flatten (mapList (boxes, \b => [TimelineView::area ("Bus ${b.bus.name} input", 0.0 + b.x - b.inReach, 0.0 + b.inY - b.inReach, 2.0 * b.inReach, 2.0 * b.inReach, false), TimelineView::area ("Bus ${b.bus.name} output", 0.0 + b.x + b.w - b.outReach, 0.0 + b.outY - b.outReach, 2.0 * b.outReach, 2.0 * b.outReach, false)]))
 
@@ -392,7 +394,7 @@ module RoutingCanvas
         _ => match listGet cables editor.selectedCable
             Error _ => []
             Success c =>
-                dst = destJack (m, layout.boxes, layout.colCount, c.destination, false)
+                dst = audioDest (m, layout, c.destination)
                 [TimelineView::area ("Pull plug ${cableName c}", dst.x - 20.0, dst.y - 12.0, 24.0, 24.0, false)]
 
     addBusArea m = TimelineView::area (addBusLabel (), m.canvasW - 118.0, 148.0, 98.0, 28.0, false)
