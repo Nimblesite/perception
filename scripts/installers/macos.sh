@@ -23,16 +23,7 @@ exec 3>&1 1>&2
 app="$out/disk/Perception Studio.app"
 ditto "$built" "$app"
 for key in CFBundleShortVersionString CFBundleVersion; do plutil -replace $key -string "$version" "$app/Contents/Info.plist"; done
-identity=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: .*(M8F8L5N745)\)".*/\1/p' | head -1)
-sign=(--force --sign "${identity:--}")
-[[ -z $identity ]] || sign+=(--timestamp --options runtime)
-# Inside out: a signature covers what is already signed within it.
-codesign "${sign[@]}" "$app/Contents/MacOS/"*.dylib
-for program in "$app/Contents/MacOS/"*; do
-    [[ $program == *.dylib || $program == */"Perception Studio" ]] || codesign "${sign[@]}" --entitlements src/studio/entitlements.plist "$program"
-done
-codesign "${sign[@]}" --entitlements src/studio/entitlements.plist "$app"
-codesign --verify --deep --strict "$app"
+identity=$(bash scripts/installers/sign.sh "$app" "Developer ID Application: .*(M8F8L5N745)" --timestamp --options runtime)
 
 ln -s /Applications "$out/disk/Applications"
 hdiutil create -quiet -volname "Perception Studio $version" -srcfolder "$out/disk" -fs HFS+ -format UDZO "$image"
