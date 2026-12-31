@@ -44,16 +44,17 @@ Build (compile every program, lint everything but Osprey, website — whose site
 
 ## Release [RELEASE-INSTALLERS]
 
-**A release is Perception Studio's installers: one for Mac and one for Windows.** It is what a musician downloads, installs and opens. It is never source code: no source archive is uploaded to a release, and a release without both installers is not published.
+**A release is Perception Studio's installers: one for Mac, one for Windows and one for Linux.** It is what a musician downloads, installs and opens. It is never source code: no source archive is uploaded to a release, and a release with any installer missing is not published.
 
 | Installer | What it does | Built and proven by |
 |---|---|---|
 | `Perception-Studio-macos-arm64.dmg` | A disk image: drag Perception Studio to Applications. Apple silicon, macOS 12 or later [DAW-MACOS-INSTALL] | `scripts/installers/macos.sh` copies the app out of the image and runs `src/studio/bundle-check.sh` on it |
 | `Perception-Studio-windows-x64-setup.exe` | A setup program for the person who runs it, with a Start menu entry and an uninstaller. 64-bit Windows [DAW-WINDOWS-INSTALL] | `scripts/installers/windows.sh`, then `windows-check.ps1` installs it, opens it, renders a song and uninstalls it |
+| `Perception-Studio-linux-x64.deb` | A Debian/Ubuntu package with a desktop entry, application icon and `perception-studio` command. 64-bit x86_64 Linux [DAW-LINUX-INSTALL] | `scripts/installers/linux.sh`, then `linux-check.sh` installs it, opens it headless, renders a song and uninstalls it |
 
-`.github/workflows/installers.yml` builds both, for every pull request in CI and again for a release. The names carry no version, so the website's links to the latest release never change; the installers themselves say their version. GitHub adds its own "Source code" links to the page of every release of a repository and offers no way to remove them. They are not part of the release, and nothing we publish links to them.
+`.github/workflows/installers.yml` builds all three, for every pull request in CI and again for a release. The names carry no version, so the website's links to the latest release never change; the installers themselves say their version. GitHub adds its own "Source code" links to the page of every release of a repository and offers no way to remove them. They are not part of the release, and nothing we publish links to them.
 
-**The website is released with it.** The release's last step publishes [perceptionsynth.studio](https://perceptionsynth.studio/) from `main` (`pages.yml`), whose [download page](https://perceptionsynth.studio/download/) gives both installers.
+**The website is released with it.** The release's last step publishes [perceptionsynth.studio](https://perceptionsynth.studio/) from `main` (`pages.yml`), whose [download page](https://perceptionsynth.studio/download/) gives all three installers.
 
 ### Signing [RELEASE-SIGNING]
 
@@ -65,12 +66,12 @@ Installers are signed with Nimblesite's developer certificates and notarized whe
 
 ### Starting one [RELEASE-DISPATCH]
 
-Pushing a tag `vX.Y.Z` starts `.github/workflows/release.yml`. A machine that may not push tags starts it by hand on `main` with a new tag, and the workflow makes the tag once its checks pass and both installers are built. Both ways it refuses:
+Pushing a tag `vX.Y.Z` starts `.github/workflows/release.yml`. A machine that may not push tags starts it by hand on `main` with a new tag, and the workflow makes the tag once its checks pass and all three installers are built. Both ways it refuses:
 
 - a tag that is not a whole version, such as `v1.2.3-rc.1`
 - a commit that is not on `main`
 - a commit CI has not passed on, itself or as the head of the pull request it was merged from. An answer from GitHub that cannot be read is not a pass
-- anything but exactly the two installers
+- anything but exactly the three installers
 
 A start by hand also refuses a tag that exists and any branch but `main`. A release that failed after its tag was made is started by hand with that tag as its ref. `scripts/release.test.mjs` runs these checks in lint.
 

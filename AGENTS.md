@@ -17,7 +17,7 @@
 - 📜 Log via the standard Osprey effect package. ❌ logs in the repo root
 
 ## 📦 A release is installers [RELEASE-INSTALLERS]
-- 🚨 **RELEASE = INSTALLERS: one for Mac, one for Windows.** Nobody using Perception Studio builds it. ❌ a release without both. ❌ ever upload source code, a source archive or a bundle of the repository to a release
+- 🚨 **RELEASE = INSTALLERS: one for Mac, one for Windows and one for Linux.** Nobody using Perception Studio builds it. ❌ a release with any installer missing. ❌ ever upload source code, a source archive or a bundle of the repository to a release
 - 🖊️ Sign and notarize with Nimblesite's certificates wherever possible [RELEASE-SIGNING]
 - 🌐 The website goes out with every release: its [download page](https://perceptionsynth.studio/download/) gives the installers. [How](docs/specs/ci/ci.md)
 
@@ -65,6 +65,7 @@
 - 🧪 **Prove it, finish it, ship it clearly.** More coverage, a higher mutation score from extra assertions and input permutations, formal verification ratcheted up wherever it reaches; unfinished work completed; UI/UX defects fixed; specs, plans, tests, code and docs agreeing with each other; user sentiment in GitHub issues answered; website docs simpler and clearer with sharper messaging, SEO tuned to Google Trends and page metadata kept current
 
 ## 🤝 Workflow
+- Work from docs/plans/README.md and check off items, delete plans as you complete them. Update the index after completing any work
 - 🏷️ **TMC names = repo + harness + number** (`PerceptionClaude1`, `PerceptionCodex1`, `PerceptionPi1`): anyone reading TMC must see which repo and which harness an agent is. Register under that name; ❌ names without both
 - 🚧 **All agents are the gate ([RELEASE-SIGN-OFF]).** Every agent is officially RESPONSIBLE for regressions and for any weakening of verification, whoever wrote them. Nothing merges for a release or gets tagged without every agent's sign-off on that exact commit, never fewer than 2 ([release skill](.agents/skills/release/SKILL.md))
 - 🚢 **ONLY the captain pushes** (holder of the TMC lock `branch:<name>`). Everyone else commits locally and sends the captain the SHA

@@ -86,6 +86,10 @@ The [Windows installer](../ci/ci.md) puts Perception Studio in the user's own pr
 
 The [Mac installer](../ci/ci.md) is a disk image: drag **Perception Studio** to Applications and open it from Spotlight. From a checkout, `make studio` builds the same app and installs it. The first launch copies the example project into Application Support so reinstalling Perception preserves edits to it. Set `SONG=<project.pcp>` to open another project after installation.
 
+## Install on Linux [DAW-LINUX-INSTALL]
+
+The [Linux installer](../ci/ci.md) is a `.deb` package for 64-bit x86_64 Debian and Ubuntu (`sudo apt install ./Perception-Studio-linux-x64.deb`). It installs Perception Studio under `/opt/perception-studio`, links `/usr/bin/perception-studio`, and adds a desktop entry and application icon. The first launch copies the example song to `${XDG_DATA_HOME:-$HOME/.local/share}/Perception Studio`; upgrading or uninstalling leaves the songs there alone. Studio runs in the FerroUI host, opens, edits and saves songs and renders them to WAV with nothing else installed. Not on Linux yet: live Play, VST3 plug-ins, AI instruments, singing and the prompt box's microphone, whose helpers run only on macOS.
+
 ## Built around the person using it [DAW-HUMAN]
 
 Each screen serves one task: writing a part, hearing it, mixing it or routing it. Each rule below is checked in the app.

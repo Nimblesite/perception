@@ -5,7 +5,7 @@
 <p align="center">
   <a href="https://perceptionsynth.studio/"><b>Website</b></a> ·
   <a href="https://perceptionsynth.studio/learn/">Learn</a> ·
-  <a href="https://perceptionsynth.studio/download/"><b>Download for Mac and Windows</b></a> ·
+  <a href="https://perceptionsynth.studio/download/"><b>Download for Mac, Windows and Linux</b></a> ·
   <a href="docs/specs/README.md">Specs</a> ·
   <a href="docs/plans/studio/studio.md">Plan</a> ·
   <a href="https://www.ospreylang.dev/">Osprey language</a>
@@ -28,7 +28,7 @@
   <tr>
     <td valign="top"><b>🔌 VST3, isolated</b><br>Your plug-ins run in a separate worker, so a crash never takes the song down.</td>
     <td valign="top"><b>📡 Open Sound Control</b><br>A bounds-checked OSC 1.0 codec. Every track and bus control is an address.</td>
-    <td valign="top"><b>🖥️ Native everywhere</b><br>The FerroUI GPU host on macOS and Windows, and headless for tests.</td>
+    <td valign="top"><b>🖥️ Native everywhere</b><br>The FerroUI GPU host on macOS, Windows and Linux, and headless for tests.</td>
   </tr>
 </table>
 
@@ -47,7 +47,7 @@
 
 ## Install
 
-[Download the installer](https://perceptionsynth.studio/download/) for Mac or Windows. Every [release](docs/specs/ci/ci.md) is those two installers. You need nothing below unless you work on Perception itself.
+[Download the installer](https://perceptionsynth.studio/download/) for Mac, Windows or Linux. Every [release](docs/specs/ci/ci.md) is those three installers. You need nothing below unless you work on Perception itself.
 
 ## Build and test
 

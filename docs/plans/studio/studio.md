@@ -439,6 +439,7 @@ A release is these, never source code ([spec](../../specs/ci/ci.md)).
 
 - [x] Mac installer: a disk image, checked by installing from it [DAW-MACOS-INSTALL].
 - [x] Windows installer: installs, opens, renders and uninstalls on a clean PATH in CI [DAW-WINDOWS-INSTALL].
+- [ ] Linux installer: a `.deb` package, installed, opened headless, rendered and uninstalled on a clean PATH in CI [DAW-LINUX-INSTALL].
 - [ ] Mac installer signed with Nimblesite's Developer ID certificate and notarized; needs the Account Holder to create the certificate [RELEASE-SIGNING].
 - [ ] Windows installer signed; needs a code-signing certificate [RELEASE-SIGNING].
 - [ ] VST3 plug-ins, AI instruments, singing and voice prompts on Windows [DAW-WINDOWS-INSTALL].

@@ -29,7 +29,7 @@ Osprey's [issue graph generator](https://github.com/Nimblesite/osprey/blob/main/
 
 ## Showstoppers [PLAN-INDEX-SHOWSTOPPER]
 
-🛑 **Nobody can install Perception Studio.** No release is published, so on 31 December 2026 both installer links and the [download page](https://perceptionsynth.studio/download/) answered 404. CI builds and tests the installers; what remains is merging [PR #60](https://github.com/Nimblesite/perception/pull/60) and running [`/release`](../../.agents/skills/release/SKILL.md). Signing does not hold the release up. Plan: [installers](studio/studio.md#installers-release-installers).
+🛑 **Nobody can install Perception Studio.** No release is published, so on 31 December 2026 the installer links and the [download page](https://perceptionsynth.studio/download/) answered 404. CI builds and tests the Mac, Windows and Linux installers; what remains is merging [PR #60](https://github.com/Nimblesite/perception/pull/60) and running [`/release`](../../.agents/skills/release/SKILL.md). Signing does not hold the release up. Plan: [installers](studio/studio.md#installers-release-installers).
 
 | Issue | Why it is here | Plan |
 |---|---|---|
@@ -70,6 +70,7 @@ Osprey's [issue graph generator](https://github.com/Nimblesite/osprey/blob/main/
 
 | Issue | State | Plan |
 |---|---|---|
+| [#83](https://github.com/Nimblesite/perception/issues/83) Studio always opens Broken Circuitry; reopen last project and add Recent Projects | To do | [project file](studio/studio.md#project-file-daw-project) |
 | [#80](https://github.com/Nimblesite/perception/issues/80) No splitter between the patch canvas and the module panel | To do | [window layout](studio/studio.md#window-layout-daw-layout-fill) |
 | [#68](https://github.com/Nimblesite/perception/issues/68) No splitter between the arrangement and the piano roll | To do, with #80 | [window layout](studio/studio.md#window-layout-daw-layout-fill) |
 | [#73](https://github.com/Nimblesite/perception/issues/73) Tempo labels overlap | To do | [tempo changes](studio/studio.md#tempo-changes-daw-tempo-changes) |
