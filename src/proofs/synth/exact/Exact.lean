@@ -49,6 +49,8 @@ instance (n : Nat) : OfNat R n := ⟨Ops.nat n⟩
 instance : OfScientific R := ⟨Ops.sci⟩
 instance (a b : R) : Decidable (a ≤ b) := Ops.decLe a b
 instance (a b : R) : Decidable (a < b) := Ops.decLt a b
+instance : Max R := ⟨fun a b => if a ≤ b then b else a⟩
+instance : Min R := ⟨fun a b => if a ≤ b then a else b⟩
 def sqrt (x : R) : R := Ops.sqrt x
 def exp (x : R) : R := Ops.exp x
 def log (x : R) : R := Ops.log x

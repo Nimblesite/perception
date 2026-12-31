@@ -51,6 +51,13 @@ for stem in "${stems[@]}"; do
     names=$(sed -n 's/^def \([A-Za-z0-9]*\).*/\1/p' "$out/Formula_$stem.lean" | sed "s/^/Exact.$(cat space)./" | tr '\n' ' ')
     printf 'import Attack\nimport Formula_%s\n#python %s\n' "$stem" "$names" > lean/print.lean
     lean lean/print.lean > "$stem.py"
+    # A comparison whose two branches agree at a tie has a mutant that changes nothing. It is skipped only where Lean has
+    # just checked `private theorem <formula>Tie`, which says so.
+    while read -r formula; do
+        awk -v def="def $formula(" -v why="    # mutantkit: ignore core/relational.boundary -- both branches agree at a tie: ${formula}Tie" \
+            'index($0, def) == 1 { inside = 1 } inside && / if \(/ { print why; inside = 0 } { print }' "$stem.py" > marked.py
+        mv marked.py "$stem.py"
+    done < <(sed -n 's/^private theorem \([A-Za-z0-9]*\)Tie .*/\1/p' "$out/$name.lean")
     { printf 'import Attack\n'; cat "$out/$name.lean"; sed -n 's/^theorem \([A-Za-z0-9]*\).*/\1/p' "$out/$name.lean" | sed "s/^/#refute Exact.$(cat space)./"; } > lean/refute.lean
     bash "$self" build "$stem"
     sed 's/^#refute/#judge/' lean/refute.lean > lean/judge.lean

@@ -3,7 +3,7 @@ namespace synth
 
 (** Searching a list for one item.
 
-    Proof: none yet.
+    Proof: its own code has none yet. Formulas it calls have proofs: [advertisedSizesAccepted, negativeFrameRejected, validatedTransformSchedule](../../proofs/synth/ProductionTransform.lean.in).
 
     Source: none recorded. *)
 module Seek
@@ -237,10 +237,13 @@ module Graphs
             true => Invalid(fault = OccupiedInput)
             false => Valid(value = graph(cables = listAppend graph.cables cable))
 
-    // Explicit delay nodes publish old state first and consume incoming cables after the schedule.
-    delayed processor = match processor
+    isDelay processor = match processor
         Delay _ => true
         _ => false
+
+    // [SYNTH-RENDER-BLOCK] A cable into a delay that the delay itself feeds closes a loop: the delay publishes its old
+    // state first and consumes the cable after the schedule. Any other delay waits for its source like every component.
+    closing (inputs, cable, destination) = isDelay destination.component.processor && mapContains (visitInputs (inputs, [cable.source], Map())) (toString cable.destination)
 
     indexNode (outcome, n) = match outcome
         Invalid fault => Invalid(fault = fault)
@@ -250,13 +253,13 @@ module Graphs
                 Invalid fault => Invalid(fault = fault)
                 Valid component => Valid(value = mapSet nodes (toString n.identity) (RankedNode(component = component, ordinal = mapLength nodes)))
 
-    linked (routes, cable, source, destination) =
+    linked (inputs, routes, cable, source, destination) =
         key = "${cable.destination}/${cable.inlet}"
         match mapContains routes.occupiedInlets key
             true => Invalid(fault = OccupiedInput)
             false =>
                 next = routes(occupiedInlets = mapSet routes.occupiedInlets key true)
-                match delayed destination.component.processor
+                match closing (inputs, cable, destination)
                     true => Valid(value = next(delayedInputs = listPrepend next.delayedInputs cable))
                     false => Valid(value = depended (next, source, destination))
 
@@ -279,7 +282,7 @@ module Graphs
     // [DAW-MODULATORS] A modulated component waits for its modulator, so a loop through modulation is a cycle.
     indexModulation (nodes, outcome, m) = indexLink (nodes, outcome, m.source, m.destination, \(s, d) => Modulations::checked (s, d, m), \(r, s, d) => Valid(value = depended (r, s, d)))
 
-    indexCable (nodes, outcome, cable) = indexLink (nodes, outcome, cable.source, cable.destination, \(s, d) => joinedPorts (s, d, cable), \(r, s, d) => linked (r, cable, s, d))
+    indexCable (nodes, inputs, outcome, cable) = indexLink (nodes, outcome, cable.source, cable.destination, \(s, d) => joinedPorts (s, d, cable), \(r, s, d) => linked (inputs, r, cable, s, d))
 
     // A leftist min-heap preserves the first ready node in declaration order, including after fan-in.
     depth heap = match heap
@@ -328,7 +331,8 @@ module Graphs
         Invalid fault => Invalid(fault = fault)
         Valid nodes =>
             emptyRoutes = RouteIndex(occupiedInlets = Map(), destinations = Map(), dependencies = Map(), delayedInputs = [])
-            cabled = foldList (graph.cables, Valid(value = emptyRoutes), \(outcome, cable) => indexCable (nodes, outcome, cable))
+            inputs = inputSources (listConcat graph.cables (mapList (graph.modulations, \m => Cable(source = m.source, outlet = m.outlet, destination = m.destination, inlet = -1))))
+            cabled = foldList (graph.cables, Valid(value = emptyRoutes), \(outcome, cable) => indexCable (nodes, inputs, outcome, cable))
             match Modulations::distinct graph.modulations
                 false => Invalid(fault = OccupiedInput)
                 true => foldList (graph.modulations, cabled, \(outcome, m) => indexModulation (nodes, outcome, m))
