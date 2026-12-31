@@ -60,11 +60,49 @@ module GraphSweeps
         start = held.graphPosition
         origin = Success(value = { held = held, at = 0, channels = 1, parts = [] })
         use run <- Outcomes::carried (foldList (steps, origin, \(outcome, step) => Outcomes::carried (outcome, \run => stepped (step, inputs, start, run, identity))))
-        Success(value = { held = run.held, clip = NodeClip(clipNode = identity, clipChannels = run.channels, clipSamples = Sequences::flattened run.parts, clipNotes = []) })
+        Success(value = { held = run.held, clip = NodeClip(clipNode = identity, clipChannels = run.channels, clipSamples = foldList (run.parts, [], \(all, part) => Sequences::laid (part, all)), clipNotes = []) })
 
-    rendered (plan, steps, movers, frames, sofar, identity) = match Seek::count (movers, \n => n.identity == identity) > 0
-        true => moved (plan, steps, sofar.clips, sofar.held, identity)
-        false => GraphClips::single (plan, sofar.clips, sofar.held, frames, identity)
+    dialled (p: Parameter, mix) = match p.key == "mix"
+        true => p(initial = mix)
+        false => p
+
+    // Named: an unnamed record here is laid out as another type that has `parameters`, and the reader crashes.
+    mixed (n: Node, mix) = n(parameters = mapList (n.parameters, \p => dialled (p, mix)))
+
+    remixed (other, identity) = match other.identity == identity
+        true => mixed (other, 1.0)
+        false => other
+
+    // The step's mix, or -1, which no mix is, when the component has none.
+    mixAt (step, identity) = match Graphs::node (step.plan.graph, identity)
+        Invalid _ => -1.0
+        Valid n => match Graphs::parameterNamed (n, "mix")
+            Error _ => -1.0
+            Success p => p.initial
+
+    // A reverb's mix only blends its finished tank with its input, so one whose mix alone moves makes its tank once.
+    blends (plan, steps, n) = n.processor == Reverb && Seek::count (plan.graph.modulations, \m => m.destination == n.identity) == 0 && Seek::count (steps, \step => Ranges::within (mixAt (step, n.identity), 0.0, 1.0) && steady (mixed (n, mixAt (step, n.identity)), step)) == length steps
+
+    // @bound i in 0..9223372036854775807
+    blendLoop (dry, wet, mix, i, count, acc) = match i < count
+        true => blendLoop (dry, wet, mix, satAdd i 1, count, listAppend acc (Interpolation::linear (listGet dry i ?: 0.0, listGet wet i ?: 0.0, mix)))
+        false => acc
+
+    blendedStep (dry, wet, run, step, identity) = { at = satAdd run.at step.frames, samples = blendLoop (listDrop dry run.at, listDrop wet run.at, mixAt (step, identity), 0, step.frames, run.samples) }
+
+    // `Interpolation::linear` gives its second side untouched at 1, so a mix of 1 is the tank alone.
+    blended (plan, steps, sofar, frames, n) =
+        full = plan.graph(nodes = mapList (plan.graph.nodes, \other => remixed (other, n.identity)))
+        use dry <- Outcomes::carried (ClipInputs::routed (plan.graph, sofar.clips, n.identity, 0))
+        use wet <- Outcomes::carried (GraphClips::single (plan(graph = full), sofar.clips, sofar.held, frames, n.identity))
+        out = foldList (steps, { at = 0, samples = [] }, \(run, step) => blendedStep (dry.clipSamples, wet.clip.clipSamples, run, step, n.identity))
+        Success(value = { held = wet.held, clip = wet.clip(clipSamples = out.samples) })
+
+    rendered (plan, steps, movers, frames, sofar, identity) = match Seek::first (movers, \n => n.identity == identity)
+        Error _ => GraphClips::single (plan, sofar.clips, sofar.held, frames, identity)
+        Success n => match blends (plan, steps, n)
+            true => blended (plan, steps, sofar, frames, n)
+            false => moved (plan, steps, sofar.clips, sofar.held, identity)
 
     // A source whose sound was supplied has its clip already.
     component (plan, steps, movers, frames, sofar, identity) = match Seek::count (sofar.clips, \clip => clip.clipNode == identity) > 0

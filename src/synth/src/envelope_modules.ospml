@@ -93,15 +93,39 @@ module EnvelopeModules
 
     weight (amount, velocity) = 1.0 - amount + amount * velocity
 
-    sampled (config, shape, notes, held, index) =
-        gate = foldList (filterList (notes, \note => note.offset == index), held.heldKernel, \(g, note) => event (config, g, note))
-        next = gate(envelope = Envelopes::next (config, gate.envelope))
-        held(heldKernel = next, kernelSamples = listPrepend held.kernelSamples (pow (next.envelope.level, shape.power) * weight (shape.amount, next.velocity)))
+    heard (shape, gate) = pow (gate.envelope.level, shape.power) * weight (shape.amount, gate.velocity)
 
-    // @bound frames in 1..32768
-    curve (config, shape, notes, gate, frames) =
-        rendered = foldList (toList (range (0, frames)), ClipKernel(heldKernel = gate, kernelSamples = []), \(held, index) => sampled (config, shape, notes, held, index))
-        Success(value = rendered(kernelSamples = listReverse rendered.kernelSamples))
+    // An idle envelope, and one at its sustain level, stay as they are until a note.
+    resting (config, envelope) = envelope.stage == Idle || envelope.stage == Sustain && envelope.level == config.sustain
+
+    // @bound i in 0..32768
+    filled (value, i, stop, acc) = match i < stop
+        true => filled (value, satAdd i 1, stop, listAppend acc value)
+        false => acc
+
+    // [DAW-TRANSPORT-LIVE-SPEED] The samples from `i` to `stop`, where no note falls after the first.
+    // @bound i in 0..32768
+    run (config, shape, gate, i, stop, acc) = match i < stop
+        false => ClipKernel(heldKernel = gate, kernelSamples = acc)
+        true => match resting (config, gate.envelope)
+            true => ClipKernel(heldKernel = gate, kernelSamples = filled (heard (shape, gate), i, stop, acc))
+            false =>
+                next = gate(envelope = Envelopes::next (config, gate.envelope))
+                run (config, shape, next, satAdd i 1, stop, listAppend acc (heard (shape, next)))
+
+    sooner (soon, offset, after) = match offset > after && offset < soon
+        true => offset
+        false => soon
+
+    // Every note on frame `i` is taken before that frame sounds.
+    // @bound i in 0..32768
+    curve (config, shape, notes, gate, i, frames, acc) = match i < frames
+        false => ClipKernel(heldKernel = gate, kernelSamples = acc)
+        true =>
+            struck = foldList (filterList (notes, \note => note.offset == i), gate, \(g, note) => event (config, g, note))
+            stop = foldList (notes, frames, \(soon, note) => sooner (soon, note.offset, i))
+            ran = run (config, shape, struck, i, stop, [])
+            curve (config, shape, notes, ran.heldKernel, stop, frames, listConcat acc ran.kernelSamples)
 
     (** One block of the curve from the notes routed to inlet 0; the voice carries into the next block, so any partition plays the same curve.
     # Examples
@@ -122,4 +146,4 @@ module EnvelopeModules
             use shape <- Outcomes::carried (shaping n)
             match HostPackets::clipNotes (frames, clip.clipNotes)
                 false => Error(message = InvalidConfiguration(detail = "Invalid or unordered envelope note events."))
-                true => curve (config, shape, clip.clipNotes, gate, frames)
+                true => Success(value = curve (config, shape, clip.clipNotes, gate, 0, frames, []))
