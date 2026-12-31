@@ -53,6 +53,7 @@ Every open issue has one row, under its GitHub label (`showstopper`, `critical`,
 
 | Issue | Why it is here | Plan |
 |---|---|---|
+| [#97](https://github.com/Nimblesite/perception/issues/97) Playback jitters and drags at heavy passages | The renderer falls behind at the same bars on every play. Likely cause found, fix in progress | [real-time play](studio/studio.md#real-time-play-daw-transport-live) |
 | [#95](https://github.com/Nimblesite/perception/issues/95) An unmuted track goes silent again | One click toggled mute several times, and an old copy of the file could undo it. The fix is on the release branch: check it in the release | [project file](studio/studio.md#project-file-daw-project) |
 | [#72](https://github.com/Nimblesite/perception/issues/72) Moving a control sends envelopes and the reference track back to their start | Any fader move while playing from mid-song breaks the song. A fix is ticked in the plan: check the reference track part | [envelopes](studio/studio.md#midi-clip-envelopes-daw-midi-envelopes) |
 | [#71](https://github.com/Nimblesite/perception/issues/71) Play from exactly on an envelope point starts with NaN | An invalid number goes to the sound engine. A fix is ticked in the plan | [envelopes](studio/studio.md#midi-clip-envelopes-daw-midi-envelopes) |
