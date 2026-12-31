@@ -101,12 +101,12 @@ The Studio plan is one file, so its sections are ranked separately.
 | 1 | [Installers](studio/studio.md#installers-release-installers) | Nobody has the product without them |
 | 2 | [Project file](studio/studio.md#project-file-daw-project) | People's work must be safe (#70, #69, #74) |
 | 3 | [Real-time play](studio/studio.md#real-time-play-daw-transport-live) and [continuous playback](studio/studio.md#continuous-playback-and-the-device-queue-studio-routing-audio-studio-routing-sessions-studio-routing-continuous-studio-routing-throughput-studio-routing-grains) | A DAW that drops out is useless. Start with cold-start dropouts; latency is deferred |
-| 4 | [Live Play on Windows](studio/studio.md#arrangements-synth-arrangement) | The Windows app cannot play songs live |
-| 5 | [Envelopes](studio/studio.md#midi-clip-envelopes-daw-midi-envelopes) and [clips](studio/studio.md#midi-clips-daw-clips) | In progress now |
-| 6 | [Window layout](studio/studio.md#window-layout-daw-layout-fill), [patch windows and routing](studio/studio.md#patch-windows-and-routing-interactions-daw-pages-patch-window) and [review regressions](studio/studio.md#native-review-regressions-daw-pages-regressions) | Most user reports are here |
-| 7 | [Incremental builds](ci/builds.md) | Speeds up every other plan |
-| 8 | [One graph](studio/studio.md#one-graph-daw-graph) and [controls while playing](studio/studio.md#controls-while-playing-daw-mix-drag) | Under routing, buses and live controls |
-| 9 | [Dynamics, buses and EQ](studio/studio.md#dynamics-buses-and-eq-daw-dynamics-daw-mix-bus-daw-mix-bus-eq), [reference checks](studio/studio.md#reference-mix-checks-daw-reference) and [analysis](studio/studio.md#analysis-and-mix-advice-daw-analysis) | Finishing a mix |
+| 4 | [Envelopes](studio/studio.md#midi-clip-envelopes-daw-midi-envelopes) and [clips](studio/studio.md#midi-clips-daw-clips) | Show live knob values and which placements share an edit. Check seeks and fader moves (#67, #71, #72) against the [editor design](../designs/studio-timeline/clips-and-envelopes.png) |
+| 5 | [Reference checks](studio/studio.md#reference-mix-checks-daw-reference), [analysis](studio/studio.md#analysis-and-mix-advice-daw-analysis) and [dynamics, buses and EQ](studio/studio.md#dynamics-buses-and-eq-daw-dynamics-daw-mix-bus-daw-mix-bus-eq) | Verify reference isolation (#78), stereo width by band and the true peak of the exported mix |
+| 6 | [Live Play on Windows](studio/studio.md#arrangements-synth-arrangement) | The Windows app cannot play songs live |
+| 7 | [Window layout](studio/studio.md#window-layout-daw-layout-fill), [patch windows and routing](studio/studio.md#patch-windows-and-routing-interactions-daw-pages-patch-window) and [review regressions](studio/studio.md#native-review-regressions-daw-pages-regressions) | Most user reports are here |
+| 8 | [Incremental builds](ci/builds.md) | Speeds up every other plan |
+| 9 | [One graph](studio/studio.md#one-graph-daw-graph) and [controls while playing](studio/studio.md#controls-while-playing-daw-mix-drag) | Under routing, buses and live controls |
 | 10 | The rest of the [Studio plan](studio/studio.md), in its own order | Instruments, prompting, OSC, singing and commands |
 | 11 | [Released Osprey only](repo-split/released-osprey.md) and [guarantees upstream](synth/guarantees-upstream.md) | Upkeep, partly awaiting Osprey releases |
 | 12 | [Advanced synthesis](synth/advanced.md) | Once the DAW is dependable |
