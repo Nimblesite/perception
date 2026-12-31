@@ -22,7 +22,9 @@ kit_osprey=$(tr -d '[:space:]v' < scripts/osprey-version)
 compiler=$(bash scripts/osprey-compiler.sh)
 OSPREY_BIN=$compiler
 OSPREY_NATIVE_HOME=${OSPREY_NATIVE_HOME:-$HOME/.osprey/hosts}
-export OSPREY_BIN OSPREY_NATIVE_HOME
+OSPREY_CC=${OSPREY_CC:-$(command -v clang || command -v cc)}
+OSPREY_AR=${OSPREY_AR:-$(command -v llvm-ar || command -v ar)}
+export OSPREY_BIN OSPREY_NATIVE_HOME OSPREY_CC OSPREY_AR
 osprey-native hosts add ferroui
 kit="$OSPREY_NATIVE_HOME/ferroui/$(osprey-native --version | tr -d '\r' | awk '{print $2}')"
 grep -q "\"osprey\": \"$kit_osprey\"" "$kit/kit.json" || { echo "the FerroUI kit is not for osprey $kit_osprey: $(cat "$kit/kit.json")" >&2; exit 1; }
