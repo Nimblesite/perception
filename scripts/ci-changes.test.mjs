@@ -28,7 +28,7 @@ test('isolated subsystems trigger only the suites that depend on them', () => {
   assert.deepEqual(enabled(['scripts/installers/vst3-macos.sh']), ['packages', 'vst']);
   assert.deepEqual(enabled(['scripts/installers/apple-sign.sh']), ['packages', 'studio', 'vst']);
   assert.deepEqual(enabled(['src/studio/plugin/windows/installer.nsi', 'scripts/installers/vst3-windows.sh']), ['packages', 'win_installer']);
-  assert.deepEqual(enabled(['src/studio/plugin/main.ospml', 'scripts/installers/vst3.py', 'scripts/make/vst3-plugin.mjs']), ['osprey_lint', 'packages', 'vst']);
+  assert.deepEqual(enabled(['src/studio/plugin/main.ospml', 'scripts/installers/vst3.py', 'scripts/make/vst3-plugin.mjs', 'scripts/make/vst3-host.py']), ['osprey_lint', 'packages', 'vst', 'win_installer']);
   assert.deepEqual(enabled(['src/studio/goldens/ferroui/empty-studio.png']), ['packages', 'studio']);
   assert.deepEqual(enabled(['src/studio/test/song_history.ospml']), ['canary', 'osprey_lint', 'packages']);
 });

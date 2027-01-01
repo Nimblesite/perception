@@ -41,7 +41,7 @@ const RULES = [
   [/^src\/(?:synth|osc)\/hunt\//, ['osprey_lint']],
   [/^src\/(?:synth|osc)\//, SYNTH_ALL],
   [/^(?:src\/studio\/plugin\/windows\/|scripts\/installers\/vst3-windows)/, ['win_installer']],
-  [/^(?:src\/studio\/plugin\/|scripts\/installers\/vst3\.py$|scripts\/make\/vst3-plugin\.mjs$)/, ['osprey_lint', 'vst']],
+  [/^(?:src\/studio\/plugin\/|scripts\/installers\/vst3\.py$|scripts\/make\/vst3-(?:plugin\.mjs|host\.py)$)/, ['osprey_lint', 'vst', 'win_installer']],
   [/^(?:src\/studio\/windows\/|scripts\/installers\/windows)/, ['win_installer']],
   [/^(?:src\/studio\/linux\/|scripts\/installers\/linux)/, ['linux_installer']],
   [/^scripts\/installers\/vst3-macos\.sh$/, ['vst']],
