@@ -94,6 +94,13 @@ type Conducted { phrases: List<Phrase> next: Int made: Int late: Int took: Int l
 type LiveStream { playing: Playing startBeat: Float controlVersion: Int controlScore: Arrangement noteFolders: List<String> meters: List<Meter> metered: Int looping: Bool pass: Int dip: Float readers: List<PlanReader> models: List<ModelTake> }
 # [STUDIO-VST-PORTS] A key pressed `keyAt` frames into a block, or let go: velocity 0, as MIDI has it.
 type PlayedKey { keyAt: Int keyPitch: Int keyVelocity: Float }
+# [STUDIO-VST-AUTOMATION] [STUDIO-VST-STATE] One self-contained plug-in patch, its fixed-slot parameters and host edit gestures.
+type ModularParam { paramSlot: Int paramName: String paramValue: Float paramSteps: Int paramSlug: String }
+type ModularEvent { editKind: String editSlot: Int editValue: Float }
+type ModularPatch { pluginRouting: Routing pluginGraph: Graph pluginEditing: Int }
+type ModularStep { stepPlugin: ModularPatch stepEvent: ModularEvent }
+type ModularTurn { turnPlugin: ModularPatch turnEvents: List<ModularEvent> }
+type ModularRestored { restoredPlugin: ModularPatch restoredError: String }
 type Played { playing: Playing left: List<Float> right: List<Float> levels: List<Level> }
 # [DAW-TRANSPORT-OVERLOAD] A block's peak on one track, bus or Master, and the meter that shows it: its loudest block since it was last written, the blocks past full scale so far, and whether it is held red.
 type Level { name: String peak: Float }
