@@ -1,3 +1,4 @@
+// osprey: types=hm
 // [SYNTH-ADVANCED-SPECTRAL-PITCH] Peak-locked phase-vocoder pitch shifting with formant control.
 namespace synth
 
@@ -5,7 +6,11 @@ namespace synth
     along unchanged in shape (Laroche and Dolson, 1999), so a partial keeps its whole window lobe and its level.
     The peak's phase advances at its new frequency; the bins around it keep their analysed phase offset from it
     (identity phase locking), so overlapping frames add rather than cancel. The formant envelope then moves by
-    `formant` [SYNTH-ADVANCED-SPECTRAL-FORMANT]. Formulas: spectral_math.ospml. *)
+    `formant` [SYNTH-ADVANCED-SPECTRAL-FORMANT]. Formulas: spectral_math.ospml.
+
+    Proof: the compiled code, for every input, [EmittedSpectralAtMost](../../proofs/ir/EmittedSpectralAtMost.lean).
+
+    Source: [Laroche and Dolson, WASPAA 1999](https://www.ee.columbia.edu/~dpwe/papers/LaroD99-pvoc.pdf). *)
 module SpectralPeaks
     // [DAW-TRANSPORT-LIVE-SPEED] Flat float-list pitch shifting and spectral envelopes: one forward peak scan,
     // one region descriptor per peak (sorted by shifted start, typically 1-40 instead of N bins), and a
@@ -202,6 +207,15 @@ module SpectralPeaks
                 true => enterActive (regions, regCount, j, satAdd nextIdx 1, insertOrdered (active, reg))
                 false => { nextIdx = nextIdx, active = active }
 
+    // The magnitude of the source bin `reg` reads at output bin `j`.
+    levelOf (ctx, reg, j) = listGet ctx.mags (satSub j reg.moved) ?: 0.0
+
+    // That source bin's phase, locked to its peak's.
+    phaseOf (ctx, reg, j) = SpectralMath::lockedPhase (reg.pPhase, listGet ctx.phases (satSub j reg.moved) ?: 0.0, reg.pAnal)
+
+    // An output bin nothing lands in: silent, still turning at its own frequency.
+    silentBin (ctx, j) = { bin = ctx.zero, motion = Complex(re = resting (ctx, j), im = 0.0) }
+
     // @bound j in 0..9223372036854775807
     // @bound idx in 0..9223372036854775807
     // @bound activeLen in 0..9223372036854775807
@@ -210,12 +224,11 @@ module SpectralPeaks
         true => match listGet active idx
             Error _ => { re = sumRe, im = sumIm }
             Success reg =>
-                k = satSub j reg.moved
-                level = listGet ctx.mags k ?: 0.0
+                level = levelOf (ctx, reg, j)
                 match level == 0.0
                     true => sumRegions (ctx, j, active, satAdd idx 1, activeLen, sumRe, sumIm)
                     false =>
-                        phase = SpectralMath::lockedPhase (reg.pPhase, listGet ctx.phases k ?: 0.0, reg.pAnal)
+                        phase = phaseOf (ctx, reg, j)
                         sumRegions (ctx, j, active, satAdd idx 1, activeLen, sumRe + SpectralMath::polarRe (level, phase), sumIm + SpectralMath::polarIm (level, phase))
 
     // @bound j in 0..9223372036854775807
@@ -232,14 +245,13 @@ module SpectralPeaks
 
     // @bound j in 0..9223372036854775807
     stepBin (ctx, j, active) = match active
-        [] => { bin = ctx.zero, motion = Complex(re = resting (ctx, j), im = 0.0) }
+        [] => silentBin (ctx, j)
         [reg] =>
-            k = satSub j reg.moved
-            level = listGet ctx.mags k ?: 0.0
+            level = levelOf (ctx, reg, j)
             match level == 0.0
-                true => { bin = ctx.zero, motion = Complex(re = resting (ctx, j), im = 0.0) }
+                true => silentBin (ctx, j)
                 false =>
-                    phase = SpectralMath::lockedPhase (reg.pPhase, listGet ctx.phases k ?: 0.0, reg.pAnal)
+                    phase = phaseOf (ctx, reg, j)
                     finishBin (ctx, j, 0.0 + SpectralMath::polarRe (level, phase), 0.0 + SpectralMath::polarIm (level, phase))
         _ =>
             summed = sumRegions (ctx, j, active, 0, length active, 0.0, 0.0)

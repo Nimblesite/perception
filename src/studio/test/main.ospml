@@ -142,7 +142,16 @@ showsIn (d, text, shown) = expect (Drive::shows (d, text), shown)
 
 offeredIn (d, label, shown) = expect (Semantics::offered (d.drivenSeen.renderedAccess, label), shown)
 
+// The driven editor offers each of `labels`.
+offeredAll (d, labels) = forEachList (labels, \label => offeredIn (d, label, true))
+
 viewShows (d, text, shown) = expect (Views::shows (d.drivenSeen, text), shown)
+
+// The driven editor's song path, which must be `path`.
+songPathIs (d, path) = expect ((Drive::holding d).songPath, path)
+
+// No output edit is open in the driven editor.
+outputClosed (d) = expect ((Drive::holding d).outputEdit, synth::OutputClosed)
 
 // A text that says something.
 nonEmpty (text) = expect (text != "", true)
@@ -158,12 +167,15 @@ succeeds (outcome, check) = match outcome
         expect (false, true)
     Success value => check value
 
+// The command run on the host's shell through its process callback.
+shellRan (command) = daw::Shell::hosted (\() => daw::Shell::ran (20, command))
+
 // A command that ends with 0 passes; any other ending is an error that names the command.
 commandEndings () =
     ended = \outcome => match outcome
         Success code => "passed ${code}"
         Error why => why
-    ran = \command => ended (daw::Shell::hosted (\() => daw::Shell::ran (20, command)))
+    ran = \command => ended (shellRan command)
     expect (ended (daw::Shell::verdict ("cp a b", Error(message = "No such process"))), "No such process: cp a b")
     expect ([ran "true", ran "sh -c 'exit 7'"], ["passed 0", "Exit 7: sh -c 'exit 7'"])
 
@@ -192,7 +204,7 @@ piece (identity, component, settings) = daw::PatchNode(identity = identity, comp
 cabled (source, outlet, destination, inlet) = daw::PatchCable(source = source, outlet = outlet, destination = destination, inlet = inlet)
 
 // A track as it is created: named around its instrument, at unity gain, centred, on no bus, with nothing else.
-freshTrack (name, instrument) = daw::Track(name = name, instrument = instrument, gain = 1.0, pan = 0.0, bus = "", sends = [], positions = [], notes = [], players = [])
+freshTrack (name, instrument) = daw::Track(name = name, muted = false, instrument = instrument, gain = 1.0, pan = 0.0, bus = "", sends = [], positions = [], notes = [], players = [], envelopes = [], placements = [], audioFile = "", audioOffset = 0)
 
 // A track holding `nodes` and `cables` as its patch, from an attack of 10 ms to a release of `release`.
 patchTrack (name, nodes, cables, release) = freshTrack (name, daw::PatchInstrument(routing = daw::Routing(controls = [], modulations = [], nodes = nodes, cables = cables, attack = 0.01, release = release)))
@@ -207,9 +219,19 @@ serial (count) = mapList (toList (range (1, count)), chainCable)
 setting (key, value, follow) = daw::Setting(key = key, value = value, follow = follow)
 
 // The keys patch: a sine an octave above the note through a struck gain of half, into the output.
-keysTrack () = chainTrack ("keys", [piece (1, "sine", [setting ("frequency", 2.0, daw::Pitched)]), piece (2, "gain", [setting ("gain", 0.5, daw::Struck)]), piece (3, "output", [])], 0.1)
+keysTrack () = chainTrack ("keys", keysNodes (), 0.1)
+
+keysNodes () = [piece (1, "sine", [setting ("frequency", 2.0, daw::Pitched)]), piece (2, "gain", [setting ("gain", 0.5, daw::Struck)]), piece (3, "output", [])]
 
 bellTrack () = freshTrack ("bell", daw::BellInstrument(decay = 2.0, brightness = 0.5))
+
+// The keys track playing `notes`.
+keysPlaying notes =
+    track = keysTrack ()
+    track(notes = notes)
+
+// Bells on even places and keys on odd ones.
+bellOrKeys i = ui::Pick::either (i % 2 == 0, bellTrack (), keysTrack ())
 
 timeline tracks = arrangedSong (120.0, 48000, tracks)
 
@@ -339,8 +361,9 @@ journeyTest ("a module left unwired in the patch is silent, an unplugged input h
 projectPatchJourney () =
     note = struck (72, 32.0, 0.5, 0.25)
     original = keysTrack ()
-    track = original(notes = [note], pan = -0.25)
-    song = timeline [bellTrack (), track]
+    song = timeline [bellTrack (), original(notes = [note], pan = -0.25)]
+    // The track as the song holds it, its note in a clip.
+    track = listGet song.tracks 1 ?: original
     succeeds (daw::TrackPatches::patch track, \graph =>
         patchPlays (track, struck (72, 0.0, 1.0, 1.0), \heard => octaveTuned (heard, 72.0))
         keysTuned graph
@@ -404,9 +427,7 @@ projectGrainJourney () =
     lost = sourced ("grainCloud", 1, "/nonexistent/osprey-grain.wav")
     lostTrack = patchTrack ("lost", [lost], [], 0.1)
     encoded ((timeline [lostTrack]), \source => expect (contains source "\"asset\":\"/nonexistent/osprey-grain.wav\"", true))
-    match daw::TrackPatches::patch lostTrack
-        Error _ => expect (true, true)
-        Success _ => expect ("an error", "a missing sample")
+    errs (daw::TrackPatches::patch lostTrack)
 
 // A patch's one node: `component`, struck at `seed`, reading `asset`.
 sourced (component, seed, asset) = daw::PatchNode(identity = 1, component = component, size = 0, seed = seed, asset = asset, settings = [])
@@ -473,6 +494,12 @@ song () = timeline [scored (bellTrack ()), scored (keysTrack ()), pluckTrack ()]
 
 // The test song saves to `path` without fault.
 songSaved path = succeeds (daw::Projects::saved (song (), path), \_ => expect (true, true))
+
+// The test song saved as `name` under the suite's output folder, which is that project's path.
+songSavedAs name =
+    path = daw::SongFiles::named "${outputFolder ()}/${name}"
+    songSaved path
+    path
 
 trackAt (arrangement, index, check) = reads (listGet arrangement.tracks index, check)
 
@@ -557,10 +584,10 @@ mixFromRow (editor, action, path) = match action
     _ => expect (false, true)
 
 saveJourney arrangement =
-    path = "${outputFolder ()}/project.json"
+    path = projectFile (outputFolder ())
     outputMade ()
     succeeds (daw::Projects::saved (arrangement, path), \written => succeeds (readFile written, \source => decoded (source, \back => encoded (back, \again => encoded (arrangement, \text => expect (again, text))))))
-    failsWith (daw::Projects::saved (arrangement, "target/it's.json"), "A project path cannot contain a quote.")
+    failsWith (daw::Projects::saved (arrangement, daw::SongFiles::named "target/it's"), "A project path cannot contain a quote.")
     old = synth::EditorState::initial ()
     reopened = synth::DawSession::loaded (old(patchTrack = 1), path)
     expect (reopened.patchTrack, -1)
@@ -568,11 +595,9 @@ saveJourney arrangement =
     patch = (synth::DawSession::shown (selected, synth::PatchPage)).stepStore
     expect (patch.patchTrack, 1)
     gives (daw::TrackPatches::picked (arrangement, 1), patch.graph)
-    row = Semantics::element (synth::MixView::access reopened, "Mix track 2")
-    center = Semantics::point (row, 0.5)
+    center = accessPoint (synth::MixView::access reopened, "Mix track 2", 0.5)
     succeeds (synth::MixView::rowAt (reopened, center.pointX, center.pointY), \got => expect (got, synth::PickTrack(index = 1, bar = -1)))
-    gain = Semantics::element (synth::MixView::access selected, "Track gain")
-    mid = Semantics::point (gain, 0.5)
+    mid = accessPoint (synth::MixView::access selected, "Track gain", 0.5)
     succeeds (synth::MixView::rowAt (selected, mid.pointX, mid.pointY), \action => mixFromRow (selected, action, path))
 
 projectJourney () =
@@ -583,10 +608,13 @@ projectJourney () =
     hosted timingJourney
 
 timingJourney () =
-    path = "${outputFolder ()}/timing.json"
-    songSaved path
+    path = songSavedAs "timing"
     session = editorLaunched ["--song", path]
     overviewScrubs session
+    overviewSeeks path
+    loopsSection path
+    unwritable = songSavedAs "unwritable"
+    playRefused unwritable
     editing = studioTap (session, "Edit BPM")
     invalid = Drive::press (Drive::choose (editing, "BPM", "401"), "Apply timing")
     expect ((Drive::holding invalid).song.tempo, (Drive::holding session).song.tempo)
@@ -608,8 +636,8 @@ openFailedTitle () = "Could not open song"
 refusedProjectJourney () =
     folder = outputFolder ()
     _made = makeDir folder
-    goodPath = "${folder}/recover.json"
-    badPath = "${folder}/future-schema.json"
+    goodPath = daw::SongFiles::named "${folder}/recover"
+    badPath = daw::SongFiles::named "${folder}/future-schema"
     songSaved goodPath
     future = "{\"title\":\"Future\",\"tempo\":120,\"meterTop\":4,\"meterBottom\":4,\"sampleRate\":48000,\"playhead\":0,\"endBeat\":0,\"loops\":false,\"buses\":[],\"tracks\":[],\"cables\":[],\"hatch\":[0,13]}"
     succeeds (writeFile badPath future, \_ =>
@@ -617,21 +645,23 @@ refusedProjectJourney () =
         expect ((Views::control (session.drivenSeen, openFailedTitle ())).controlKind, "dialog")
         expect (Views::shows (session.drivenSeen, badPath), true)
         expect (Views::shows (session.drivenSeen, "The song project has no field \"hatch\"."), true)
-        expect ((Views::control (session.drivenSeen, "Open Song…")).controlKind, "button")
-        expect ((Views::control (session.drivenSeen, "Dismiss")).controlKind, "button")
-        expect ((Drive::holding session).songPath, "")
+        buttonIs (session, "Open Song…")
+        buttonIs (session, "Dismiss")
+        songPathIs (session, "")
         asked = Drive::press (session, "Open Song…")
         expect (Views::requested (asked.drivenSeen, "choose-file"), true)
+        types = ui::Pick::either (osName () == "macos", [], [daw::SongFiles::extension])
+        firstAsk (asked, \request => alike (request.capability, ui::ChooseFile(types = types, chosenLimit = 0, chosenSlice = "")))
         opened = Drive::chosen (asked, "daw-open", goodPath)
-        expect ((Drive::holding opened).outputEdit, synth::OutputClosed)
-        expect ((Drive::holding opened).songPath, goodPath)
+        outputClosed opened
+        songPathIs (opened, goodPath)
         expect ((Drive::holding opened).song.title, "Bridge")
         expect (length (Drive::holding opened).song.tracks, 3)
-        expect (Views::shows (opened.drivenSeen, openFailedTitle ()), false)
+        viewShows (opened, openFailedTitle (), false)
         dismissed = Drive::press (session, "Dismiss")
-        expect ((Drive::holding dismissed).outputEdit, synth::OutputClosed)
-        expect (Views::shows (dismissed.drivenSeen, openFailedTitle ()), false)
-        expect ((Drive::holding dismissed).songPath, ""))
+        outputClosed dismissed
+        viewShows (dismissed, openFailedTitle (), false)
+        songPathIs (dismissed, ""))
 
 hostedTest ("a song file that fails validation is named with its error in an accessible dialog, and Open Song… recovers", refusedProjectJourney)
 
@@ -658,9 +688,12 @@ fileRead (path) = readFile path ?: "unread"
 // Nothing has been written to the live folder's `name`.
 liveEmpty (name) = expect (fileRead "${liveFolder ()}/${name}", "")
 
-// The project.json in `folder` is the encoding of `arrangement`.
-savedProject (arrangement, folder) = encoded (arrangement, \text => expect (readFile "${folder}/project.json" ?: "", text))
+// The project in `folder` is the encoding of `arrangement`.
+savedProject (arrangement, folder) = encoded (arrangement, \text => expect (readFile (projectFile folder) ?: "", text))
 rendererSaid output = Success(value = "{\"status\":0,\"stdout\":\"${output}\",\"stderr\":\"\"}")
+
+// The project file inside `folder`.
+projectFile folder = daw::SongFiles::named "${folder}/project"
 
 // [DAW-TRANSPORT-LIVE] Beside the song, never beside the renderer: an installed renderer is inside the read-only app.
 liveFolder () = "${transportRoot ()}/song/live"
@@ -680,7 +713,7 @@ streams (step, message, from, beats, mode) =
             command = listGet given 1 ?: ""
             expect (contains command " warm ", false)
             expect (contains command "\"$3/controls\";", true)
-            expect (mapList ([2, 3, 4, 5, 6, 7, 8], \index => listGet given index ?: ""), ["${transportRoot ()}/bin/worker", "${transportRoot ()}/bin/daw", "${liveFolder ()}/project.json", liveFolder (), from, beats, mode])
+            expect (mapList ([2, 3, 4, 5, 6, 7, 8], \index => listGet given index ?: ""), ["${transportRoot ()}/bin/worker", "${transportRoot ()}/bin/daw", projectFile (liveFolder ()), liveFolder (), from, beats, mode])
             expect (on, true)
         _ => countOf (step.requests, 2)
     expect (synth::DawSession::phase step.stepStore, "Playing")
@@ -695,9 +728,9 @@ pipeFixtures (root, command) =
     _made = makeDir root
     _p = writeFile "${root}/pipeline.sh" command
     _r = writeFile "${root}/run.sh" "#!/bin/sh\nexport FAIL_DEVICE=\"$1\" FAIL_RENDER=\"$2\"\ncmd=$(cat \"$3\")\nshift 3\nexec sh -c \"$cmd\" \"$@\"\n"
-    _d = writeFile "${root}/render.sh" "#!/bin/sh\ni=0\nwhile [ \"$i\" -lt 8 ]; do printf 'block-%d\\n' \"$i\"; read -r ack || exit 2; [ \"$FAIL_RENDER\" = \"1\" ] && [ \"$i\" -eq 2 ] && exit 1; i=$((i+1)); done\n"
+    _d = writeFile "${root}/render.sh" "#!/bin/sh\ni=0\nwhile [ \"$i\" -lt 8 ]; do printf 'block-%d\\n' \"$i\"; read -r ack || exit 2; if [ \"$FAIL_DEVICE\" = 2 ] && [ \"$i\" -eq 2 ]; then grep -q '\"acceptedFrames\":320,' \"$2/played.json\" || exit 4; fi; [ \"$FAIL_RENDER\" = \"1\" ] && [ \"$i\" -eq 2 ] && { echo 'Kick sample missing' > \"$2/fault.txt\"; exit 1; }; i=$((i+1)); done\n"
     _w = writeFile "${root}/worker.sh" "#!/bin/sh\n[ \"$1\" = \"audio-device\" ] || exit 3\ni=0; pending=\nwhile read -r block; do j=0; while [ \"$j\" -lt 80 ]; do printf '{\"event\":\"audio.queue_empty\",\"count\":%d,\"acceptedFrames\":%d}\\n' \"$((i*80+j+1))\" \"$((i*160))\" >&2; j=$((j+1)); done; i=$((i+1)); [ \"$FAIL_DEVICE\" = \"1\" ] && [ \"$i\" -eq 2 ] && { printf '{\"event\":\"audio.failure\",\"message\":\"device disconnected\"}\\n' >&2; exit 1; }; if [ \"$FAIL_DEVICE\" = 2 ] && [ \"$i\" -eq 3 ]; then pending=$i; continue; fi; for receipt in $pending \"$i\"; do printf '{\"status\":0,\"acceptedFrames\":%d,\"returnedFrames\":%d,\"queuedFrames\":0,\"channels\":2,\"emptyCallbacks\":%d,\"running\":true}\\n' \"$((receipt*160))\" \"$((receipt*160))\" \"$((receipt*80))\"; done; pending=; done\n"
-    _x = daw::Shell::hosted (\() => daw::Shell::ran (20, "chmod +x ${daw::Shell::quoted "${root}/run.sh"} ${daw::Shell::quoted "${root}/render.sh"} ${daw::Shell::quoted "${root}/worker.sh"}"))
+    _x = shellRan "chmod +x ${daw::Shell::quoted "${root}/run.sh"} ${daw::Shell::quoted "${root}/render.sh"} ${daw::Shell::quoted "${root}/worker.sh"}"
     root
 
 // One real execution of DawSession's live pipeline under `flags`, checking exit code, output budget and cleanup.
@@ -707,8 +740,8 @@ pipeRun (root, name, failDevice, failRender, limit, ok, errPart, receiptPart) =
     out = "${dir}/out.txt"
     err = "${dir}/err.txt"
     q = \p => daw::Shell::quoted p
-    line = "${q "${root}/run.sh"} ${failDevice} ${failRender} ${q "${root}/pipeline.sh"} ${q "${root}/worker.sh"} ${q "${root}/render.sh"} ${q "${dir}/project.json"} ${q dir} 4.0 9.0 live > ${q out} 2> ${q err}"
-    result = daw::Shell::hosted (\() => daw::Shell::ran (20, line))
+    line = "${q "${root}/run.sh"} ${failDevice} ${failRender} ${q "${root}/pipeline.sh"} ${q "${root}/worker.sh"} ${q "${root}/render.sh"} ${q (projectFile dir)} ${q dir} 4.0 9.0 live > ${q out} 2> ${q err}"
+    result = shellRan line
     passed = match result
         Success _ => true
         Error _ => false
@@ -724,10 +757,11 @@ livePipelineJourney step = match asked step
     [ui::Run _ given _ limit _ _, ui::Animate _] =>
         root = pipeFixtures ("${transportRoot ()}/pipe", listGet given 1 ?: "")
         pipeRun (root, "underruns", 0, 0, limit, true, "", "\"acceptedFrames\":1280")
-        // The device withholds its third receipt until the fourth packet arrives.
+        // [DAW-TRANSPORT-FOLLOW] While receipt three is withheld, the renderer's third credit
+        // (one initial, two returned) must already expose receipt two to the playhead.
         pipeRun (root, "overlap", 2, 0, limit, true, "", "\"acceptedFrames\":1280")
         pipeRun (root, "device-fail", 1, 0, limit, false, "device disconnected", "\"acceptedFrames\":160")
-        pipeRun (root, "render-fail", 0, 1, limit, false, "", "\"acceptedFrames\":480")
+        pipeRun (root, "render-fail", 0, 1, limit, false, "Kick sample missing", "\"acceptedFrames\":480")
     _ => countOf (step.requests, 2)
 
 // What the audio device answers after a block: frames accepted, frames finished, and whether it runs.
@@ -816,9 +850,16 @@ rangeJourney ready =
     readings (\at => synth::TimelineGeometry::endBar (at, 1.0, 4.0), [9.9, 10.0], [2.0, 3.0])
     readings (\gap => synth::TimelineGeometry::grabs (100.0, gap), [106.0, 106.5], [true, false])
     said (synth::DawSession::play (ready(playStart = 4)), "", "The start marker is at the song's end; move it back to play.")
-    playing = synth::DawSession::play ready
-    said (synth::DawSession::ended (playing.stepStore, 3), liveTicket (), "Stop first to move the end marker.")
-    said (synth::DawSession::started (playing.stepStore, 0), liveTicket (), "Stop first to move the start marker.")
+    // Moved while the song plays, a marker cancels the stream, and the new range streams once it is let go.
+    playing = (synth::DawSession::play ready).stepStore
+    forEachList ([{ step = synth::DawSession::ended (playing, 3), from = 4.0, to = 12.0, beats = "8.0", bars = "2–3" }, { step = synth::DawSession::started (playing, 0), from = 0.0, to = 13.0, beats = "13.0", bars = "1–4" }], \row =>
+        liveHalted row.step
+        said (row.step, "", "Play runs bars ${row.bars}.")
+        rangeIs (row.step.stepStore, row.from, row.to)
+        expect ((synth::DawSession::resumed (false, row.step)).stepStore.songTicket, "")
+        again = synth::DawSession::resumed (true, row.step)
+        countOf (again.requests, 4)
+        streams (again(requests = ui::Lists::slice (again.requests, 2, 4)), "Playing bars ${row.bars} of Bridge.", "${row.from}", row.beats, "live"))
 
 gainOf (editor, index) = match listGet editor.song.tracks index
     Error _ => -1.0
@@ -897,7 +938,7 @@ renderBusy step =
     busyPlay (step, renderTicket ())
 
 // `count` RIFF headers back to back: a WAV too short, header-only or truncated.
-riff (count) = join (mapList (toList (range (0, count)), \_ => "RIFF")) ""
+riff (count) = join (synth::Sequences::mapIndices (count, \_ => "RIFF")) ""
 
 // The song folder's WAV written as `content`, then `check`ed.
 wavStub (content, check) = succeeds (writeFile "${songFolder ()}/song.wav" content, \_ => check ())
@@ -915,10 +956,10 @@ renderSongJourney ready =
     // A previous run's finished render would otherwise count as this project's audio.
     _made = makeDir (songFolder ())
     _cleared = writeFile "${songFolder ()}/song.wav" ""
-    forEachList ([{ index = 0, page = synth::TimelinePage }, { index = 1, page = synth::PatchPage }, { index = 2, page = synth::MixPage }], \row => expect (synth::Header::songAction (ready, row.index), synth::ShowPage(page = row.page)))
+    forEachList ([{ index = 0, page = synth::TimelinePage }, { index = 1, page = synth::MixPage }, { index = 2, page = synth::HistoryPage }], \row => expect (synth::Header::songAction (ready, row.index), synth::ShowPage(page = row.page)))
     said (synth::DawSession::renderSong (ready(renderer = "")), "", noRenderer)
     first = renderStarted ready
-    ranWith (first, "${transportRoot ()}/bin/daw", ["${songFolder ()}/project.json", songFolder ()])
+    ranWith (first, "${transportRoot ()}/bin/daw", [projectFile (songFolder ()), songFolder ()])
     expect (fileSize "${songFolder ()}/song.wav" ?: -1, 0)
     savedProject (song (), songFolder ())
     expect (synth::DawSession::phase first.stepStore, "Rendering…")
@@ -1025,7 +1066,7 @@ keptNotes dir = length (filterList (listDir dir ?: [], \entry => endsWith entry 
 // reads back as its stereo lanes, and an edited instrument's old folder is swept by maker 0.
 makerJourney () =
     folder = "${transportRoot ()}/song/makers"
-    _cleared = daw::Shell::hosted (\() => daw::Shell::ran (20, "rm -rf ${daw::Shell::quoted folder}"))
+    _cleared = shellRan "rm -rf ${daw::Shell::quoted folder}"
     plucked = barLined (pluckTrack ())
     echoed = plucked(name = "echoed", notes = listAppend plucked.notes (struck (60, 4.0, 1.0, 0.5)))
     darker = plucked(name = "darker", instrument = daw::PluckInstrument(brightness = 0.3, decay = 0.9))
@@ -1078,6 +1119,11 @@ picksTrack (editor, x, y, index, bar) = laneAction (editor, x, y, synth::PickTra
 // The names of the tracks the lanes show, first lane first.
 laneLabels editor = mapList (synth::TimelineView::laneAccess editor, \a => a.accessLabel)
 
+// The seven lanes from track `first` of ten, then each one's mute and solo buttons.
+lanesFrom first =
+    shown = toList (range (first, satAdd first 7))
+    listConcat (mapList (shown, \n => "Track ${n}")) (ui::Lists::flatten (mapList (shown, \n => ["Mute lane ${satSub n 1}", "Solo lane ${satSub n 1}"])))
+
 // True when a shape is one of the scrollbar's rectangles at x = 1119..1124.
 scrollShape shape = match shape
     ui::Rect x _ w _ _ _ _ => x == 1121.5 && w == 5.0
@@ -1091,8 +1137,8 @@ scrollShapes editor = filterList (synth::TimelineView::shapes editor, scrollShap
 // nothing scrolls. The scrolled lanes draw, name and pick the tracks now in view, and a track kept in view moves
 // the lanes no further than it must.
 scrollJourney lined =
-    ten = lined(song = timeline (mapList (toList (range (0, 10)), \i => barLined (onPluck ("lane ${i}")))), track = 0, laneTop = 0)
-    few = [lined, ten(song = timeline (mapList (toList (range (0, 7)), \_ => pluckTrack ())))]
+    ten = lined(song = timeline (synth::Sequences::mapIndices (10, \i => barLined (onPluck ("lane ${i}")))), track = 0, laneTop = 0)
+    few = [lined, ten(song = timeline (synth::Sequences::mapIndices (7, \_ => pluckTrack ())))]
     countOf (scrollShapes ten, 2)
     forEachList (few, \short => countOf (scrollShapes short, 0))
     forEachList ([{ y = 221.0, top = 0 }, { y = 250.0, top = 0 }, { y = 300.0, top = 0 }, { y = 320.0, top = 1 }, { y = 329.5, top = 2 }, { y = 380.0, top = 3 }, { y = 437.9, top = 3 }], \row =>
@@ -1100,11 +1146,11 @@ scrollJourney lined =
     forEachList ([{ x = 1112.9, y = 300.0 }, { x = 1132.0, y = 300.0 }, { x = 1121.0, y = 220.9 }, { x = 1121.0, y = 438.0 }], \point =>
         expect (scrollPress (synth::TimelineView::laneAt (ten, point.x, point.y)), false))
     forEachList (few, \short => expect (scrollPress (synth::TimelineView::laneAt (short, 1121.0, 300.0)), false))
-    expect (laneLabels ten, ["Track 1", "Track 2", "Track 3", "Track 4", "Track 5", "Track 6", "Track 7"])
+    expect (laneLabels ten, lanesFrom 1)
     down = synth::TimelineView::scrolled (ten, 2)
     expect ([down.laneTop, down.revision], [2, satAdd ten.revision 1])
     countOf (down.laneTraces, 10)
-    expect (laneLabels down, ["Track 3", "Track 4", "Track 5", "Track 6", "Track 7", "Track 8", "Track 9"])
+    expect (laneLabels down, lanesFrom 3)
     expect ((synth::TimelineView::scrolled (down, 2)).revision, down.revision)
     // The first lane now holds track 3, the last track 9.
     picksTrack (down, 1085.0, 235.0, 2, 3)
@@ -1123,8 +1169,8 @@ barLineJourney ready =
     forEachList ([{ x = 1085.0, bar = 3 }, { x = 1084.0, bar = 3 }, { x = 205.0, bar = 0 }, { x = 428.0, bar = 1 }, { x = 868.5, bar = 3 }], \point => laneSetsBar (lined, point.x, 200.0, point.bar))
     picksTrack (lined, 1085.0, 235.0, 0, 3)
     // [DAW-HEADER] The header holds the page tabs and the transport; every other command is in the menu bar.
-    headerLabels (ready, ["Timeline", "Track patch", "Bus routing", "Return to start", "Play"], 1)
-    headerLabels (ready, ["Render song", "Open song", "Save project", "Keyboard", "Play bars", "Stop"], 0)
+    headerLabels (ready, ["Timeline", "Bus routing", "History", "Return to start", "Play"], 1)
+    headerLabels (ready, ["Track patch", "Render song", "Open song", "Save project", "Keyboard", "Play bars", "Stop"], 0)
     countOf ((synth::TimelineView::headerAreas ready), 8)
     tabIcons ready
     brandNamed ready
@@ -1167,6 +1213,9 @@ halted (step, asks) =
     expect (asked step, asks)
     expect (synth::DawSession::phase step.stepStore, "Stopped")
 
+// A stream cut off by a moved marker or Stop: its launch and its frame clock are both asked back.
+liveHalted (step) = halted (step, [ui::Cancel(cancelled = liveTicket ()), ui::Animate(animated = false)])
+
 // A play that broke off with `message`, its note models ended with it.
 brokeOff (step, message) =
     said (step, "", message)
@@ -1193,7 +1242,7 @@ transportJourney () =
     _made = makeDir (transportRoot ())
     _bin = makeDir "${transportRoot ()}/bin"
     editor = synth::EditorState::initial ()
-    ready = editor(song = song (), songPath = "${transportRoot ()}/song.json", renderer = "${transportRoot ()}/bin/daw", workerPath = "${transportRoot ()}/bin/worker", rollBar = 1, playStart = 1)
+    ready = editor(song = song (), songPath = daw::SongFiles::named "${transportRoot ()}/song", renderer = "${transportRoot ()}/bin/daw", workerPath = "${transportRoot ()}/bin/worker", rollBar = 1, playStart = 1)
     stopJourney ready
     expect (ready.playBeat, -1.0)
     // [DAW-TRANSPORT-REFUSAL] Each refusal names its own cause and keeps the project.
@@ -1232,7 +1281,7 @@ transportJourney () =
     playing = elsewhere resumed
     stopped = synth::DawSession::stop (framedAfter (playing.stepStore, deviceSaid (48000, 0, "true"), 0.25))
     said (stopped, "", "Stopped.")
-    halted (stopped, [ui::Cancel(cancelled = liveTicket ()), ui::Animate(animated = false)])
+    liveHalted stopped
     loopJourney ready
     liveLoopJourney ready
     rangeJourney ready
@@ -1260,9 +1309,9 @@ hostedTest ("Play streams the range in real time into the audio device, the play
 
 // [DAW-MIX-BUS] A bus EQ at 0 dB passes its tracks; its compressor ducks them by the sidechain track alone, or
 // by the bus itself; tracks route to a declared bus only, and the project file carries the buses.
-padsBus (ratio, sidechain) = daw::Bus(name = "pads", output = "", gain = 1.0, equaliser = daw::Equaliser(low = 0.0, mid = 0.0, high = 0.0), compressor = daw::Compressor(threshold = -20.0, ratio = ratio, knee = 0.0, attack = 0.0, release = 0.0, sidechain = sidechain))
+padsBus (ratio, sidechain) = daw::Bus(muted = false, limiterCeiling = 0.0, name = "pads", output = "", gain = 1.0, equaliser = daw::Equaliser(low = 0.0, mid = 0.0, high = 0.0), bands = [], compressor = daw::Compressor(threshold = -20.0, ratio = ratio, knee = 0.0, attack = 0.0, release = 0.0, sidechain = sidechain))
 
-steady (value, count) = mapList (toList (range (0, count)), \_ => value)
+steady (value, count) = synth::Sequences::mapIndices (count, \_ => value)
 
 grouped () = daw::Buses(left = [], right = [], groups = [daw::Stereo(name = "pads", left = steady (0.5, 200), right = steady (0.25, 200))], keys = [daw::Keyed(name = "kick", samples = listConcat (steady (0.0, 100)) (steady (1.0, 100)))])
 
@@ -1328,7 +1377,10 @@ projectBuses song =
     countOf (onBus ("", song.tracks), 15)
     readings (\bus => daw::BusMix::keys (song, bus), ["kick", "glow"], [true, false])
     failsWith (daw::BusMix::named (song, "drums"), "Bus drums is not in the song.")
-    encoded (song, \text => decoded (text, \again => alike (again.buses, song.buses)))
+    busesSaved song
+
+// `song` written and read again has the same buses.
+busesSaved song = encoded (song, \text => decoded (text, \again => alike (again.buses, song.buses)))
 
 // [DAW-MIX-BUS-OUTPUT] Run every processor once, even with the downstream bus declared first.
 busChain song =
@@ -1362,9 +1414,13 @@ busJourney () =
     routed = timeline [onPads (bellTrack ())]
     failsWith (trackBuses (routed, daw::Arrangements::empty, onPads (bellTrack ()), 10), "bell: Bus pads is not in the song.")
     succeeds (trackBuses (routedTo (routed, [padsBus (4.0, "bell")]), daw::Arrangements::empty, onPads (bellTrack ()), 10), keyedRoute)
-    shipped ("codex-version.json", projectBuses)
+    shipped (daw::SongFiles::named "codex-version", projectBuses)
 
 journeyTest ("bus EQ passes at 0 dB, the sidechain ducks a bus by exactly its curve, routing and project buses are checked", busJourney)
+
+journeyTest ("[DAW-MIX-BUS-EQ] a bus's EQ bands are saved in the project, move each tone by their curve, run the same in blocks of any size and refuse a band out of range", busBandsJourney)
+
+hostedTest ("[DAW-TIMELINE-ZOOM] the Timeline zooms and scrolls along the song with its visible controls and never edits it", laneZoomJourney)
 
 journeyTest ("[DAW-MIX-CABLES] [DESIGN-CRITIQUE-CABLES] one channel output fans out to any number of buses and Master with independent levels, cables add at inputs, cycles are refused, 40 tracks/8 buses validate, and legacy projects sound identical", routingCablesJourney)
 
@@ -1421,7 +1477,7 @@ trackNamed (name, tracks) = ui::Lists::find (tracks, \t => t.name == name)
 audioSend (source, bus, level) = daw::AudioSend(sendId = 1, source = source, outlet = 0, bus = bus, level = level, enabled = true)
 
 // The shipped Silt Relay project: every wired synth family, and its granular and MIDI channel paths sounding.
-showcaseJourney () = shipped ("silt-relay.json", showcaseProject)
+showcaseJourney () = shipped (daw::SongFiles::named "silt-relay", showcaseProject)
 
 journeyTest ("Silt Relay opens its wired synth families and sounds its granular and MIDI channel paths", showcaseJourney)
 
@@ -1431,6 +1487,7 @@ test ("a module dragged by its title follows the pointer at three viewport shape
 
 journeyTest ("[DAW-MODULATORS] an ADSR envelope in a track patch rises, falls to its sustain, releases at its MIDI gate and is silent after, at three settings, the same each time", envelopeNoteJourney)
 journeyTest ("[DAW-MODULATORS] [STUDIO-ROUTING-MODULATION] an LFO moving a gain dial sets the note's level at its crest and trough for three depths, saves and reopens with the song, and older songs open unmodulated", tremoloJourney)
+hostedTest ("[DAW-CONTROLS] [DAW-MODULATORS] an LFO's Tempo sync, Bipolar and Retrigger switches flip from its panel, undo and flip back, and its shapes and note values are picked by name", lfoSettingsJourney)
 journeyTest ("[DAW-MODULATORS] a synced LFO runs at the song's tempo and a free-running one continues the song's cycle where a retriggered one starts on its note, for notes at three places at two tempos", songTimingJourney)
 journeyTest ("[DAW-MODULATORS] overlapping notes on a patch track each run their own envelope and LFO, retriggered or free-running, so together they sound as each note alone, summed", polyphonicJourney)
 journeyTest ("[DAW-MODULATORS] the envelope's card draws its attack, decay, sustain and release at five curves across the card, and other modules draw no trace", envelopeCardJourney)
@@ -1451,6 +1508,8 @@ journeyTest ("[DAW-TRANSPORT-PLAYHEAD] the start marker, the end marker and Loop
     markersRefusedJourney ())
 journeyTest ("[DAW-COMMANDS] one list of commands is the menu bar and the Perception Studio keymap: every command once, with what it does and when it can run, and the palette finds them by any part of their title", commandListJourney)
 hostedTest ("[DAW-COMMANDS] the command palette opens from the View menu, lists every command with its keys, filters as it is typed in, runs the pressed command and closes", commandPaletteJourney)
+hostedTest ("[DAW-ERRORS] every failure lands on one list that counts repeats, opens each one, copies it without the home folder and clears", errorListJourney)
+journeyTest ("[DAW-ERRORS] the list keeps the newest hundred failures and brings a repeated one back to the top", errorCapJourney)
 journeyTest ("rendering runs the graph into Master and renders nothing else: no note is made whole or kept", onlyMasterJourney)
 journeyTest ("a track carries the project's stereo channels to Master: a left-only patch is heard only on the left", stereoTrackJourney)
 
@@ -1458,11 +1517,15 @@ journeyTest ("a MIDI note source in a track patch is heard in Master from its no
 
 journeyTest ("the codex sub patch without its Mixer→Gain cable plays silent among audible tracks, and reconnected it is heard", codexSubJourney)
 
+// The folder lists the shipped project `name`.
+hasScore (scores, name) = expect (ui::Lists::any (scores, \path => endsWith path (daw::SongFiles::named "/${name}")), true)
+
 // [DAW-PROJECT-MODEL] Every shipped score must open through the production project reader.
 test ("every example song opens with playable tracks", \() => Runtime::checked (\() =>
     succeeds (listDir (signalflow::App::fromRepository "src/studio/tracks"), \entries =>
-        scores = filterList (entries, \path => endsWith path ".json")
-        expect (ui::Lists::any (scores, \path => endsWith path "/codex-version2.json"), true)
+        scores = filterList (entries, daw::SongFiles::isProject)
+        hasScore (scores, "feral-circuits")
+        hasScore (scores, "codex-version2")
         forEachList (scores, \path => succeeds (readFile path, \source =>
             decoded (source, playable))))))
 
@@ -1476,16 +1539,19 @@ editsOf song = listConcat (listConcat (ui::Lists::flatten (mapList (daw::Arrange
 
 savesBack outcome = match outcome
     Error _ => expect (true, true)
-    Success edited => succeeds (synth::Outcomes::carried (daw::SongFiles::encode edited, daw::SongFiles::decode), \again => alike (again, edited))
+    Success edited => succeeds (synth::Outcomes::carried (daw::SongFiles::encode edited, daw::SongFiles::decode), \again =>
+        alike (again, daw::Clips::settled edited)
+        // Putting an edit into its clips moves no note and no curve.
+        played = \song => mapList (song.tracks, \t => { notes = t.notes, envelopes = t.envelopes })
+        alike (played again, played edited))
 
 test ("every example song and every committed edit of it saves to text that reopens to the same song", \() => Runtime::checked (\() =>
     succeeds (listDir (signalflow::App::fromRepository "src/studio/tracks"), \entries =>
-        forEachList (filterList (entries, \path => endsWith path ".json"), \path => succeeds (readFile path, \source =>
+        forEachList (filterList (entries, daw::SongFiles::isProject), \path => succeeds (readFile path, \source =>
             decoded (source, \song => forEachList (editsOf song, savesBack)))))))
 
 violetKickJourney () =
-    use source <- succeeds (readFile (signalflow::App::fromRepository "src/studio/tracks/violet-static.json"))
-    use song <- decoded (source)
+    use song <- shipped (daw::SongFiles::named "violet-static")
     use kick <- succeeds (trackNamed ("Kick", song.tracks))
     routing = daw::TrackPatches::routing kick.instrument
     alike (components routing.nodes, ["sample", "output"])
@@ -1551,4 +1617,44 @@ journeyTest ("a note model's bars land on bar lines, a late one is covered by th
 hostedTest ("AI notes dragged onto a sound source play it, show what the model is doing, record to the clip and come off with one undo [LIVE-NOTES-CARD]", noteModuleJourney)
 journeyTest ("another app's OSC moves a fader, steers and switches a track's AI notes once each, and a refused, old or torn message changes nothing [DAW-OSC-PEERS]", oscInboxJourney)
 
+journeyTest ("a song edited in Studio and by another program at once keeps both edits, and names what both changed [DAW-STORE-MERGE]", outsideEditsJourney)
+journeyTest ("Studio shows another program's edits to the open song in place: one undo step, the same track, nothing written back [DAW-STORE-WATCH]", songWatchJourney)
+journeyTest ("The History page shows every version of a song and which tracks each changed, and goes back to one as a single step of undo [DAW-STORE-GIT-BROWSE]", songPastJourney)
 journeyTest ("every edit of a song reaches its own git history, through crashes, locks and a busy window [DAW-STORE-GIT]", songHistoryJourney)
+hostedTest ("MIDI section envelopes follow the song through save, reopen and excerpt [DAW-MIDI-ENVELOPES]", envelopeJourney)
+hostedTest ("Envelope points are added, moved both ways, nudged, deleted, cancelled and undone [DAW-MIDI-ENVELOPES-POINTS]", envelopePointsJourney)
+hostedTest ("Each envelope target keeps its own envelopes, which touch and never cross [DAW-MIDI-ENVELOPES-TARGET]", envelopeTargetsJourney)
+journeyTest ("Every envelope shape keeps between its points, and adding a point or starting midway never changes its curve [DAW-MIDI-ENVELOPES-CURVES] [DAW-MIDI-ENVELOPES-WOBBLE] [DAW-MIDI-ENVELOPES-SEEK]", envelopeCurvesJourney)
+journeyTest ("Every envelope shape and switch is saved and reopened, older projects open as they were, and what cannot be played is refused [DAW-MIDI-ENVELOPES-FORMAT]", envelopeFileJourney)
+journeyTest ("A level envelope's jumps are ramped the same at every block size, and one switched off or without its control changes nothing [DAW-MIDI-ENVELOPES-SMOOTH] [DAW-MIDI-ENVELOPES-BYPASS] [DAW-MIDI-ENVELOPES-CONTROL]", envelopeSoundJourney)
+hostedTest ("Envelope segments are bent, shaped, wobbled, switched and picked by the pointer, and read in real units [DAW-MIDI-ENVELOPES-CURVES] [DAW-MIDI-ENVELOPES-WOBBLE] [DAW-MIDI-ENVELOPES-UNITS] [DAW-MIDI-ENVELOPES-OVERLAY]", envelopeToolsJourney)
+journeyTest ("A clip carries its notes and envelopes when it is moved, split, copied and saved [DAW-CLIPS-STORE] [DAW-CLIPS-PLACE] [DAW-CLIPS-EDIT] [DAW-CLIPS-SHARED] [DAW-CLIPS-DUPLICATE]", clipEnvelopesJourney)
+journeyTest ("A clip's vowel, filter and pitch curves sound the same, to a millionth of full scale, moved, copied, reopened and started midway [DAW-CLIPS-PLACE] [DAW-MIDI-ENVELOPES-SEEK]", clipSoundJourney)
+journeyTest ("An envelope stays with the control it names when controls are renumbered, removed, put back or shared by two patches [DAW-MIDI-ENVELOPES-CONTROL] [DAW-CLIPS-SHARED]", envelopeControlsJourney)
+hostedTest ("An envelope whose control is missing says which, and is edited and kept [DAW-MIDI-ENVELOPES-CONTROL] [DAW-MIDI-ENVELOPES-TARGET]", envelopeMissingJourney)
+hostedTest ("Knobs, dials and the lane move with their envelopes every frame the song is heard, and rest when it stops [DAW-MIDI-ENVELOPES-LIVE]", liveKnobsJourney)
+hostedTest ("A patch control named like the track's Level or Velocity is told apart in the envelope list [DAW-MIDI-ENVELOPES-TARGET]", envelopeNamesJourney)
+hostedTest ("Split, Duplicate, Duplicate Shared and Delete Clip run where there is a clip, and undo in one step [DAW-CLIPS-COMMANDS]", clipCommandsJourney)
+hostedTest ("A whole clip is selected, copied, cut, pasted on any track as a duplicate or shared, and made unique, each one step of undo [DAW-CLIPS-SELECT] [DAW-CLIPS-COPY] [DAW-CLIPS-UNIQUE] [DAW-CLIPS-TRACKS] [DAW-CLIPS-SHARED]", clipPasteJourney)
+hostedTest ("The Timeline names the clip being edited, what else changes with it and each of its envelopes, and its buttons work [DAW-CLIPS-BAR] [DAW-CLIPS-SHOWN] [DAW-MIDI-ENVELOPES-EDITOR]", clipPanelJourney)
+hostedTest ("An envelope is matched to a recording from its lane: proposed, cancelled, accepted and undone [DAW-MIDI-ENVELOPES-MATCH]", matchLaneJourney)
+hostedTest ("Space starts and stops the song once a press on every page and in a patch window, whatever was clicked, and follows the keymap [DAW-KEYS]", spacePlaysJourney)
+
+hostedTest ("The header switches between Timeline and Bus routing, and a press on a track opens its patch [DAW-PAGES]", pageSwitchJourney)
+
+hostedTest ("Text typed over a canvas is never refused, on any page or in a patch window [NATIVE-SHM-EVENT]", typedOverCanvas)
+hostedTest ("A clip dragged on the Timeline takes its notes and envelopes with it [DAW-CLIPS-PLACE]", clipDragJourney)
+journeyTest ("A reference recording plays through its own patch: gain, switch, filter, envelope, rewiring, seek and reopen [DAW-REFERENCE]", referencePatchJourney)
+journeyTest ("Play from the middle of a held note sounds it as it stands there, to a millionth of full scale [DAW-TRANSPORT-LIVE] [DAW-MIDI-ENVELOPES-SEEK]", heldNotesJourney)
+hostedTest ("envelopes keep their place when Play starts midway and a control moves [DAW-MIDI-ENVELOPES] [DAW-TRANSPORT-LIVE-CONTROLS]", midwayJourney)
+hostedTest ("any track or bus is soloed from its S beside its M: only what runs through it is heard, a silenced track still keys, and the project never changes [DAW-MIX-SOLO]", \() =>
+    soloSoundJourney ()
+    soloButtonsJourney ()
+    soloPressJourney ()
+    liveSoloJourney ())
+hostedTest ("one click on an M changes it once, however the mouse trembles while the button is held [DAW-MIX-MUTE]", oneClickJourney)
+hostedTest ("any track or bus is muted from its M and heard again in place, stopped, playing and reopened [DAW-MIX-MUTE]", \() =>
+    mutedSoundJourney ()
+    muteButtonsJourney ()
+    forEachList ([false, true], liveMuteJourney))
+journeyTest ("[DAW-ANALYSIS-SPECTRUM] [DAW-ANALYSIS-TRACK] live octave spectra, track scope waveforms, role verdicts and daw analyze match known synthetic tones without touching idle goldens", analyzerUiJourney)

@@ -49,7 +49,7 @@ module PatchVoices
         size = tableSize item
         chained (option (item, "harmonics", 128), \count => chained (classic (size, count), \table => ok (tabled (item, table))))
 
-    pureKinds = ["exciter", "sine", "additive", "operator", "bowed", "lfo", "envelope", "resonator", "modal", "waveguide", "strikeComb", "fractionalDelay", "lossFilter", "allpass", "modulatedLowpass", "lowpass", "shaper", "shifter", "pitchShifter", "reverb", "smoother", "panner", "midiNote", "stereo", "downmix", "stereoOutput", "stereoModulatedGain", "gain", "modulatedGain", "mixer", "delay", "output"]
+    pureKinds = ["exciter", "sine", "additive", "operator", "bowed", "lfo", "envelope", "resonator", "modal", "waveguide", "strikeComb", "fractionalDelay", "lossFilter", "allpass", "formant", "modulatedHighpass", "highpass", "compressor", "limiter", "modulatedLowpass", "lowpass", "shaper", "shifter", "pitchShifter", "reverb", "smoother", "panner", "midiNote", "stereo", "downmix", "stereoOutput", "stereoModulatedGain", "gain", "modulatedGain", "mixer", "delay", "output"]
 
     pureSource (kind, id, sz, seed) = match kind
         "exciter" => synth::Components::exciter (id, seed)
@@ -66,6 +66,11 @@ module PatchVoices
         "fractionalDelay" => synth::Components::fractionalDelay (id, 1.0, sz)
         "lossFilter" => synth::Components::lossFilter (id, 0.99, 0.5)
         "allpass" => synth::Components::allpass (id, 0.5)
+        "formant" => synth::Components::formant (id, 0.0)
+        "modulatedHighpass" => synth::Components::modulatedHighpass (id, 120.0, 0.707)
+        "highpass" => synth::Components::highpass (id, 120.0, 0.707)
+        "compressor" => synth::Components::compressor (id, -18.0, 4.0)
+        "limiter" => synth::Components::limiter (id, 0.891, ui::Pick::either (sz > 0, sz, 48))
         "modulatedLowpass" => synth::Components::modulatedLowpass (id, 1000.0, 0.7)
         "lowpass" => synth::Components::lowpass (id, 1000.0, 0.7)
         _ => pureEffect (kind, id, sz)
@@ -93,7 +98,7 @@ module PatchVoices
     // [SYNTH-GRAPH-CHANNELS] Each output's channelN constant selects an input, or -1 for silence.
     mapped (item, count) = match synth::Graphs::channelCount count
         false => Error(message = "A channel route needs an output for each entry in its map.")
-        true => chained (foldList (toList (range (0, count)), ok [], \(result, i) =>
+        true => chained (synth::Sequences::foldIndices (count, ok [], \(result, i) =>
             chained (result, \entries => chained (option (item, "channel${i}", -2), \entry =>
                 match entry >= -1 && entry < item.size
                     true => ok (listAppend entries entry)
@@ -108,7 +113,7 @@ module PatchVoices
 
     midiOscillator identity =
         oscillator = synth::Components::sine (identity, 440.0)
-        ok (oscillator(inputs = [synth::Port(name = "notes", rate = synth::Events, channels = 1, unit = synth::Notes)]))
+        ok (oscillator(inputs = [synth::Components::notesPort ()]))
 
     // [SYNTH-FORMULA-NOTES] A saved melody keeps its formula in the asset; one that no longer parses is refused.
     formulated item = match synth::Formulas::parse item.asset
@@ -135,7 +140,7 @@ module PatchVoices
     export builtinName = "Built-in harmonic sample"
 
     (** The original single-cycle source a new grain cloud plays, also selectable after importing a WAV. *)
-    export builtinSample () = synth::SampleResource(name = builtinName, sampleRate = 48000, sourceChannels = 1, rootFrequency = 46.875, samples = mapList (toList (range (0, 1024)), \index => ArrangeMath::grainSample (toFloat index)))
+    export builtinSample () = synth::SampleResource(name = builtinName, sampleRate = 48000, sourceChannels = 1, rootFrequency = 46.875, samples = synth::Sequences::mapIndices (1024, \index => ArrangeMath::grainSample (toFloat index)))
 
     // A grain cloud's room: 16 grains unless the project gives a size.
     room size = match size == 0
@@ -152,17 +157,32 @@ module PatchVoices
     (** The sample a grain cloud plays: the WAV at `path` (1–8 MiB, named by its path), or the built-in one for "". *)
     export sampled path = match path == ""
         true => ok (builtinSample ())
-        false => fromFile (located path)
+        false => fromFile (path, located path)
 
-    (** `path` as given when a file is there, else from the repository root: a song names its samples from the repository, wherever Perception Studio or its suite was launched from (#370). *)
-    export located path = match (kindOf path ?: "other") == "file"
-        true => path
-        false => signalflow::Repository::path path
+    // [DAW-PROJECT] Finder starts in /. The renderer's first argument is the project or
+    // its live snapshot, both under the same tracks folder even after File > Open.
+    tracks = "src/studio/tracks/"
 
-    fromFile path = match fileSize path
+    besideProject path = match startsWith path tracks
+        false => path
+        true =>
+            project = listGet (args ()) 0 ?: ""
+            normalized = replace project "\\" "/" ?: project
+            match indexOf normalized "/${tracks}"
+                Error _ => path
+                Success at => "${substring normalized 0 at ?: ""}/${path}"
+
+    (** Resolve checkout assets against the project first, then the launch directory and its ancestors. *)
+    export located path =
+        candidate = besideProject path
+        match (kindOf candidate ?: "other") == "file"
+            true => candidate
+            false => signalflow::Repository::path path
+
+    fromFile (name, path) = match fileSize path
         Error why => Error(message = why)
         Success size => chained (Projects::limited (size, 12, 8388608, "Choose a WAV file between 12 bytes and 8 MiB."), \within =>
-            chained (readFileBytes (path, 0, satAdd within 1), \bytes => decoded (path, within, bytes)))
+            chained (readFileBytes (path, 0, satAdd within 1), \bytes => decoded (name, within, bytes)))
 
     (** The last part of a path: what Perception Studio shows for an imported sample. *)
     export fileName path = foldList (split (replace path "\\" "/" ?: path) "/" ?: [path], path, \(_, part) => part)
@@ -204,7 +224,7 @@ module PatchVoices
 
     // The scheduler carries state across every block, including the final partial block.
     (** Partition a note into bounded DSP blocks. *)
-    export counts (total, limit) = listAppend (mapList (toList (range (0, intDiv total limit)), \_ => limit)) (total % limit)
+    export counts (total, limit) = listAppend (synth::Sequences::mapIndices (intDiv total limit, \_ => limit)) (total % limit)
 
     // [DAW-MODULATORS] Each modulation is checked as it joins the built graph.
     modulated (outcome, m) = match outcome
@@ -257,7 +277,7 @@ module PatchVoices
 
     (** Keep exactly the ancestors of the main output and the active send roots. *)
     export audible (graph, taps) =
-        roots = listConcat (mapList (filterList (graph.nodes, \n => n.processor == synth::Sink), \n => n.identity)) taps
+        roots = listConcat (mapList (synth::Graphs::sinks graph, \n => n.identity)) taps
         ids = synth::Graphs::inputAncestors (listConcat graph.cables (mapList (graph.modulations, linked)), roots)
         cables = filterList (graph.cables, \c => mapContains ids (toString c.source) && mapContains ids (toString c.destination))
         match length cables == 0

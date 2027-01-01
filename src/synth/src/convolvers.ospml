@@ -1,8 +1,13 @@
+// osprey: types=hm
 // [DAW-MIX-BUS] Zero-latency uniformly partitioned FFT overlap-add stereo convolution engine
 // for impulse-response reverbs and guitar-cabinet IRs, built directly on Ffts and SpectralMath.
 namespace synth
 
-(** Zero-latency partitioned FFT overlap-add stereo IR convolver [DAW-MIX-BUS]. *)
+(** Zero-latency partitioned FFT overlap-add stereo IR convolver [DAW-MIX-BUS].
+
+    Proof: its own code has none yet. Formulas it calls have proofs: [towardStays](../../proofs/synth/exact/Glides.lean); [fitClipBounds](../../proofs/synth/ProductionControl.lean.in); [interpolationEndpoints, interpolationInterior, interpolationWeights, rotationArithmetic, scaledComponents](../../proofs/synth/ProductionFft.lean.in).
+
+    Source of those formulas: [Giannoulis, Massberg and Reiss, JAES 60(6), 2012](https://aes.org/publications/elibrary-page/?id=16354). *)
 module Convolvers
     blockSizes = [64, 128, 256, 512, 1024, 2048]
 
@@ -38,11 +43,9 @@ module Convolvers
 
     padTo (xs, target) = listConcat xs (Sequences::zeros (satSub target (length xs)))
 
-    partitionCount (total, block) = intDiv (satAdd total (satSub block 1)) block
-
     fftChannel (samples, blockSize) =
         fftSize = satAdd blockSize blockSize
-        count = partitionCount (length samples, blockSize)
+        count = Ranges::ceilDiv (length samples, blockSize)
         Outcomes::every (toList (range (0, count)), \p => Ffts::forward (padTo (Channels::slice (samples, p * blockSize, blockSize), fftSize)))
 
     (** Prepare a mono or stereo impulse response for partitioned FFT convolution: applies optional
@@ -57,12 +60,12 @@ module Convolvers
     ```
     *)
     export prepare (irChannels, c: ConvolverConfig) = match validConfig c
-        false => Error(message = InvalidConfiguration(detail = cfgWhy))
+        false => Outcomes::invalid cfgWhy
         true => match validIr irChannels
-            false => Error(message = IncompatibleLayout(detail = irWhy))
+            false => Outcomes::misfit irWhy
             true => Channels::finite (irChannels, \() =>
                 normed = normalizeIr (irChannels, c.normalize)
-                preSamples = floatToInt (floor (floatDiv (c.preDelayMs * c.sampleRate, 1000.0) + 0.5)) ?: 0
+                preSamples = Ranges::nearest (floatDiv (c.preDelayMs * c.sampleRate, 1000.0), 0)
                 lead = Sequences::zeros preSamples
                 delayed = mapList (normed, \ch => listConcat lead ch)
                 irFrames = Channels::frames delayed
@@ -74,7 +77,7 @@ module Convolvers
 
     mulAddSpectrum (accSpec, xSpec, hSpec) =
         z = zeroComplex ()
-        mapList (toList (range (0, length accSpec)), \k =>
+        Sequences::mapIndices (length accSpec, \k =>
             mulAccBin (listGet accSpec k ?: z, listGet xSpec k ?: z, listGet hSpec k ?: z))
 
     accPartition (acc, xSpecs, hSpecs, blockIdx, p) = match blockIdx >= p && satSub blockIdx p < length xSpecs
@@ -84,12 +87,12 @@ module Convolvers
     convolveBlock (xSpecs, hSpecs, blockIdx, binsCount) =
         z = zeroComplex ()
         zeroSpec = mapList (toList (range (0, binsCount)), \_ => z)
-        foldList (toList (range (0, length hSpecs)), zeroSpec, \(acc, p) => accPartition (acc, xSpecs, hSpecs, blockIdx, p))
+        Sequences::foldIndices (length hSpecs, zeroSpec, \(acc, p) => accPartition (acc, xSpecs, hSpecs, blockIdx, p))
 
     convolveOne (dry, hSpecs, blockSize, totalOut, mix) =
         fftSize = satAdd blockSize blockSize
         binsCount = satAdd blockSize 1
-        outBlocks = partitionCount (totalOut, blockSize)
+        outBlocks = Ranges::ceilDiv (totalOut, blockSize)
         Outcomes::carried (fftChannel (dry, blockSize), \xSpecs =>
             Outcomes::carried (Outcomes::every (toList (range (0, outBlocks)), \m => Ffts::inverse (convolveBlock (xSpecs, hSpecs, m, binsCount), fftSize)), \timeBlocks =>
                 done = foldList (timeBlocks, { overlap = Sequences::zeros blockSize, out = [] }, \(acc, blk) =>
@@ -117,13 +120,13 @@ module Convolvers
     ```
     *)
     export convolve (channels, ir: ConvolverIr, c: ConvolverConfig) = match validConfig c
-        false => Error(message = InvalidConfiguration(detail = cfgWhy))
+        false => Outcomes::invalid cfgWhy
         true =>
             nCh = length channels
             nIr = length ir.partitions
             compatible = (nCh == 1 || nCh == 2) && Channels::aligned channels && (nIr == 1 || nIr == nCh) && ir.irFrames >= 1 && ir.blockSize == c.blockSize
             match compatible
-                false => Error(message = IncompatibleLayout(detail = audioWhy))
+                false => Outcomes::misfit audioWhy
                 true => Channels::finite (channels, \() =>
                     nDry = Channels::frames channels
                     totalOut = satAdd nDry (satSub ir.irFrames 1)
@@ -133,10 +136,10 @@ module Convolvers
     // @bound seed in 0..9223372036854775807
     // @bound ch in 0..1
     hallChannel (frames, tau, damp, seed, ch) =
-        done = foldList (toList (range (0, frames)), { lp = 0.0, out = [] }, \(acc, i) =>
+        done = Sequences::foldIndices (frames, { lp = 0.0, out = [] }, \(acc, i) =>
             env = exp (-6.907755278982137 * floatDiv (toFloat i, tau))
             raw = Channels::signedNoise (seed, ch, i) * env
-            y = (1.0 - damp) * raw + damp * acc.lp
+            y = Glides::toward (acc.lp, raw, damp)
             { lp = y, out = listPrepend acc.out y })
         listReverse done.out
 
@@ -152,7 +155,7 @@ module Convolvers
     *)
     // @bound seed in 0..9223372036854775807
     export syntheticHall (sampleRate, decaySec, damping, seed) = match Ranges::audioRate sampleRate && Ranges::within (decaySec, 0.05, 2.0) && Ranges::within (damping, 0.0, 1.0)
-        false => Error(message = InvalidConfiguration(detail = hallWhy))
+        false => Outcomes::invalid hallWhy
         true =>
             frames = floatToInt (floor (FitMath::clip (decaySec * sampleRate, 64.0, 16384.0))) ?: 64
             tau = decaySec * sampleRate

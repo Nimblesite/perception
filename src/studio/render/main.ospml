@@ -1,7 +1,7 @@
-// [DAW-STORE-GIT] daw keep <project.json> <engine> <quiet-ms> <longest-ms>, or daw log <project.json> <edit> <quiet-ms> <longest-ms>: see song_keeper.ospml.
-// [SYNTH-ARRANGEMENT-PLAYER] [DAW-TRANSPORT-LIVE] daw <project.json> <output-folder> [<from-beat> <beats> [live|loop|warm <maker> <makers>|context <track>|notes <track> <controls>|modules <controls>]]
+// [DAW-STORE-GIT] daw watch <project>, daw keep <project> <engine> <quiet-ms> <longest-ms>, or daw log <project> <edit> <quiet-ms> <longest-ms>, daw history <project>, or daw version <project> <commit>: see song_keeper.ospml.
+// [SYNTH-ARRANGEMENT-PLAYER] [DAW-TRANSPORT-LIVE] daw <project> <output-folder> [<from-beat> <beats> [live|loop|warm <maker> <makers>|context <track>|notes <track> <controls>|modules <controls>]]
 
-usage = "usage: daw <project.json> <output-folder> [<from-beat> <beats> [live|loop|warm <maker> <makers>|context <track>|notes <track> <controls>|modules <controls>]]"
+usage () = "usage: daw <project> <output-folder> [<from-beat> <beats> [live|loop|analyze|match <ref-track> level|brightness [<tol>]|warm <maker> <makers>|context <track>|notes <track> <controls>|modules <controls>]]"
 
 // A number argument; absent reads 0 (the whole song), malformed reads -1 (refused).
 beatArgument (items, index) = match listGet items index
@@ -22,17 +22,24 @@ said (line, status) =
 
 refused why = said ("daw: ${why}", 1)
 
-finished outcome = match outcome
-    Error why => refused why
-    Success path => said ("daw: wrote ${path}", 0)
+argAt index = listGet (args ()) index ?: ""
 
-performed (request, source) = match daw::SongFiles::decode source
-    Error why => refused why
-    Success arrangement => match makeDir request.folder
-        Error why => refused why
-        Success _ =>
-            print "daw: ${arrangement.title}, ${arrangement.tempo} bpm, ${length arrangement.tracks} tracks"
-            finished (daw::Player::rendered (request, windowed (request, arrangement)))
+argInt (index, fallback) = parseInt (argAt index) ?: fallback
+
+decoded (source, fail, run) = match daw::SongFiles::decode source
+    Error why => fail why
+    Success arrangement => run arrangement
+
+handled (outcome, fail, ok) = match outcome
+    Error why => fail why
+    Success value => ok value
+
+finished outcome = handled (outcome, refused, \path => said ("daw: wrote ${path}", 0))
+
+performed (request, source) = decoded (source, refused, \arrangement =>
+    handled (makeDir request.folder, refused, \_ =>
+        print "daw: ${arrangement.title}, ${arrangement.tempo} bpm, ${length arrangement.tracks} tracks"
+        finished (daw::Player::rendered (request, windowed (request, arrangement)))))
 
 // A live refusal goes to `fault.txt` in the folder: standard output carries only audio blocks.
 faulted (request, why) =
@@ -40,65 +47,74 @@ faulted (request, why) =
     1
 
 // [DAW-TRANSPORT-LIVE] Play the window to standard output, once or as a loop.
-live (request, loop, source) = match daw::SongFiles::decode source
-    Error why => faulted (request, why)
-    Success arrangement => match daw::Streams::played (request, windowed (request, arrangement), loop, listGet (args ()) 5 ?: "", (listGet (args ()) 6 ?: "") == "makers")
-        Error why => faulted (request, why)
-        Success _ => 0
+live (request, loop, source) =
+    fail = \why => faulted (request, why)
+    decoded (source, fail, \arrangement => handled (daw::Streams::played (request, windowed (request, arrangement), loop, argAt 5, argAt 6 == "makers"), fail, \_ => 0))
 
 // [DAW-TRANSPORT-LIVE-SPEED] One maker: keep its share of the window's notes for live play to read.
-warm (request, source) = match daw::SongFiles::decode source
-    Error why => refused why
-    Success arrangement => match daw::NoteCache::warmed (windowed (request, arrangement), request.folder, parseInt (listGet (args ()) 5 ?: "") ?: -1, parseInt (listGet (args ()) 6 ?: "") ?: 0, listGet (args ()) 7 ?: "")
-        Error why => refused why
-        Success _ => 0
+warm (request, source) = decoded (source, refused, \arrangement =>
+    handled (daw::NoteCache::warmed (windowed (request, arrangement), request.folder, argInt (5, -1), argInt (6, 0), argAt 7), refused, \_ => 0))
 
 // [SYNTH-ADVANCED-NEURAL] The track's context on standard output, as a prompt-driven instrument's adapter reads it.
-context source = match synth::Outcomes::carried (daw::SongFiles::decode source, \song => synth::Outcomes::carried (daw::TrackContexts::of (song, parseInt (listGet (args ()) 5 ?: "") ?: -1), daw::TrackContexts::event))
-    Error why => refused why
-    Success line => said (line, 0)
+context source = printed (synth::Outcomes::carried (daw::SongFiles::decode source, \song => synth::Outcomes::carried (daw::TrackContexts::of (song, argInt (5, -1)), daw::TrackContexts::event)))
 
 // [LIVE-NOTES-CONDUCTOR] Keep one track's note model writing ahead of the play that shares `controls`.
-conducted (request, source) = match synth::Outcomes::carried (daw::SongFiles::decode source, \song => daw::Conductor::conducted (request, song, parseInt (listGet (args ()) 5 ?: "") ?: -1, listGet (args ()) 6 ?: ""))
-    Error why => faulted (request, why)
-    Success _ => 0
+conducted (request, source) = handled (synth::Outcomes::carried (daw::SongFiles::decode source, \song => daw::Conductor::conducted (request, song, argInt (5, -1), argAt 6)), \why => faulted (request, why), \_ => 0)
 
 // [LIVE-NOTES-CONDUCTOR] The tracks that want a note model now, for the script that starts one for each.
-modules source = match daw::SongFiles::decode source
-    Error why => refused why
-    Success song => said (daw::Conductor::modules (song, listGet (args ()) 5 ?: ""), 0)
+modules source = decoded (source, refused, \song => said (daw::Conductor::modules (song, argAt 5), 0))
+
+// [DAW-ANALYSIS-SPECTRUM] [DAW-ANALYSIS-TRACK] Measure Master and every sounding track's 10-band spectrum and range verdict.
+analyzed (request, source) = decoded (source, refused, \arrangement => printed (daw::TrackAnalysis::analyzeSong (windowed (request, arrangement))))
+
+// [DAW-MIDI-ENVELOPES-MATCH] Measure a reference track's level or brightness and propose a fitted SectionEnvelope.
+matched (request, source) = decoded (source, refused, \song =>
+    refName = argAt 5
+    kind = match argAt 6
+        "" => "level"
+        given => given
+    tol = parseFloat (argAt 7) ?: 0.06
+    span = ui::Pick::either (request.beats > 0.0, request.beats, daw::Arrangements::beats song - request.from)
+    handled (daw::EnvelopeMatch::matchTrack (song, refName, kind, request.from, span, tol, -1, ""), refused, \res => said ("${res.summary}\n${daw::EnvelopeMatch::encodeCurve res.curve}", 0)))
 
 routed (request, mode, source) = match mode
     "" => performed (request, source)
     "live" => live (request, false, source)
     "loop" => live (request, true, source)
+    "analyze" => analyzed (request, source)
+    "match" => matched (request, source)
     "warm" => warm (request, source)
     "context" => context source
     "notes" => conducted (request, source)
     "modules" => modules source
-    _ => said (usage, 1)
+    _ => said (usage (), 1)
 
 started (request, mode) = match request.project != "" && request.folder != "" && request.from >= 0.0 && request.beats >= 0.0 && daw::SongFiles::safe request.project && daw::SongFiles::safe request.folder
-    false => said (usage, 1)
-    true => match readFile request.project
-        Error why => refused why
-        Success source => routed (request, mode, source)
+    false => said (usage (), 1)
+    true => handled (readFile request.project, refused, \source => routed (request, mode, source))
 
-millis at = max 0 (parseInt (listGet (args ()) at ?: "") ?: 0)
+millis at = max 0 (argInt (at, 0))
 
 // [DAW-STORE-GIT] Prints what is wrong with the history, or nothing; a refusal means the edits were not taken.
-kept () = match daw::SongKeeper::keep (listGet (args ()) 1 ?: "", listGet (args ()) 2 ?: "", millis 3, millis 4)
-    Error why => refused why
-    Success trouble => said (trouble, 0)
+kept () = printed (daw::SongKeeper::keep (argAt 1, argAt 2, millis 3, millis 4))
 
-logged () = match daw::SongKeeper::settle (listGet (args ()) 1 ?: "", millis 2, millis 3, millis 4)
-    Error why => refused why
-    Success _ => 0
+logged () = handled (daw::SongKeeper::settle (argAt 1, millis 2, millis 3, millis 4), refused, \_ => 0)
 
-chosen () = match listGet (args ()) 0 ?: ""
+// [DAW-STORE-WATCH] Ends when another program has changed the song, or after a minute, so none outlives Studio by more.
+watched () = match daw::SongKeeper::watching (argAt 1, 85)
+    true => said ("changed", 0)
+    false => 0
+
+// [DAW-STORE-GIT-BROWSE] The song's versions, or the project as one of them held it, on standard output.
+printed outcome = handled (outcome, refused, \text => said (text, 0))
+
+chosen () = match argAt 0
     "keep" => kept ()
     "log" => logged ()
-    _ => started (request (args ()), listGet (args ()) 4 ?: "")
+    "watch" => watched ()
+    "history" => printed (daw::SongKeeper::story (argAt 1))
+    "version" => printed (daw::SongKeeper::version (argAt 1, argAt 2))
+    _ => started (request (args ()), argAt 4)
 
 main () = match try (daw::Shell::hosted (\() => chosen ()))
     Success status => status

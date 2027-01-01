@@ -1,9 +1,14 @@
+// osprey: types=hm
 // [DAW-PITCH-EFFECTS] [DAW-ANALYSIS] YIN fundamental pitch estimator (de Cheveigné & Kawahara 2002),
 // scale and timeline note quantizer, autotune correction planner and pitch-fit analyser.
 namespace synth
 
 (** YIN fundamental frequency detection (CMNDF + parabolic interpolation for sub-cent precision without
-    octave errors), scale/timeline note quantization, autotune shift planning and pitch-fit checks. *)
+    octave errors), scale/timeline note quantization, autotune shift planning and pitch-fit checks.
+
+    Proof: its own code has none yet. Formulas it calls have proofs: [fitClipBounds](../../proofs/synth/ProductionControl.lean.in).
+
+    Source: [de Cheveigné and Kawahara, YIN, 2002](https://doi.org/10.1121/1.1458024). *)
 module PitchTrackers
     ln2 = 0.6931471805599453
 
@@ -24,7 +29,7 @@ module PitchTrackers
     440.0
     ```
     *)
-    export midiToHz midi = 440.0 * pow (2.0, (midi - 69.0) / 12.0)
+    export midiToHz midi = Waves::midiFrequency midi
 
     (** Deduplicate and sort MIDI pitches (0–127) in ascending order [DAW-MODULATORS].
     # Examples
@@ -35,7 +40,7 @@ module PitchTrackers
     [60, 64, 67]
     ```
     *)
-    export sortUniqueMidi notes = filterList (toList (range (0, 128)), \p => listContains notes p)
+    export sortUniqueMidi notes = filterList (Sequences::indices 128, \p => listContains notes p)
 
     (** Frequency in Hz to continuous MIDI note number (440 Hz = 69.0) [DAW-PITCH-EFFECTS].
     # Examples
@@ -48,13 +53,12 @@ module PitchTrackers
     *)
     export hzToMidi hz = 69.0 + 12.0 * floatDiv (ln (floatDiv (hz, 440.0)), ln2)
 
-    ceilInt x = floatToInt (TableMath::larger (2.0, ceil x)) ?: 2
-
-    floorInt x = floatToInt (TableMath::larger (2.0, floor x)) ?: 2
+    // A lag in whole samples, two at least.
+    lag samples = floatToInt (TableMath::larger (2.0, samples)) ?: 2
 
     energyOf samples = foldList (samples, 0.0, \(s, x) => s + (x + 0.0) * x)
 
-    diffAt (samples, window, tau) = foldList (toList (range (0, window)), 0.0, \(sum, j) =>
+    diffAt (samples, window, tau) = Sequences::foldIndices (window, 0.0, \(sum, j) =>
         d = (listGet samples j ?: 0.0) - (listGet samples (satAdd j tau) ?: 0.0)
         sum + d * d)
 
@@ -63,10 +67,7 @@ module PitchTrackers
         done = foldList (Sequences::oneBasedIndices maxLag, { run = 0.0, vals = [1.0] }, \(acc, tau) =>
             d = diffAt (samples, window, tau)
             nextRun = acc.run + d
-            val = match nextRun <= pow (10.0, -18.0)
-                true => 1.0
-                false => floatDiv (d * toFloat tau, nextRun)
-            { run = nextRun, vals = listPrepend acc.vals val })
+            { run = nextRun, vals = listPrepend acc.vals (Ranges::shareOf (d * toFloat tau, nextRun)) })
         listReverse done.vals
 
     // First lag in minLag..maxLag below `threshold`, refined to its local valley minimum.
@@ -115,13 +116,11 @@ module PitchTrackers
     ```
     *)
     export detect (samples, rate, minHz, maxHz, threshold) = match Ranges::audioRate rate && minHz >= 20.0 && maxHz > minHz && maxHz <= rate * 0.25 && Ranges::within (threshold, 0.01, 0.99)
-        false => Error(message = InvalidConfiguration(detail = why))
+        false => Outcomes::invalid why
         true =>
-            minLag = floorInt (floatDiv (rate, maxHz))
-            maxLag = ceilInt (floatDiv (rate, minHz))
-            match length samples >= satAdd maxLag maxLag && maxLag > minLag
-                false => Error(message = InvalidConfiguration(detail = why))
-                true => Channels::finite ([samples], \() => Success(value = runYin (samples, rate, minLag, maxLag, threshold)))
+            minLag = lag (floor (floatDiv (rate, maxHz)))
+            maxLag = lag (ceil (floatDiv (rate, minHz)))
+            Ranges::guard (length samples >= satAdd maxLag maxLag && maxLag > minLag, why, \() => Channels::finite ([samples], \() => Success(value = runYin (samples, rate, minLag, maxLag, threshold))))
 
     (** Named scale pitch-class intervals (0–11): chromatic, major, minor, pentatonic-major, pentatonic-minor,
         dorian and mixolydian [DAW-PITCH-EFFECTS].
@@ -141,17 +140,26 @@ module PitchTrackers
         "pentatonic-minor" => Success(value = [0, 3, 5, 7, 10])
         "dorian" => Success(value = [0, 2, 3, 5, 7, 9, 10])
         "mixolydian" => Success(value = [0, 2, 4, 5, 7, 9, 10])
-        _ => Error(message = InvalidConfiguration(detail = "Unknown scale name."))
+        _ => Outcomes::invalid "Unknown scale name."
 
-    pickCloser (midi, best, candidate) = match abs (toFloat candidate - midi) < abs (toFloat best - midi)
+    (** Whichever of `best` and `candidate` is nearer the pitch `midi`; `best` when neither is.
+    # Examples
+    ```osprey
+    print "${PitchTrackers::pickCloser (60.6, 60, 61)} ${PitchTrackers::pickCloser (60.5, 60, 61)}"
+    ```
+    ```output
+    61 60
+    ```
+    *)
+    export pickCloser (midi, best, candidate) = match abs (toFloat candidate - midi) < abs (toFloat best - midi)
         true => candidate
         false => best
 
     // @bound root in 0..11
     scaleNotes (root, intervals) =
-        octaves = toList (range (0, 11))
+        octaves = Sequences::indices 11
         all = foldList (octaves, [], \(acc, oct) => listConcat acc (mapList (intervals, \iv => satAdd (satAdd (oct * 12) root) iv)))
-        filterList (all, \n => n >= 0 && n <= 127)
+        filterList (all, Ranges::midiNote)
 
     validIntervals intervals = Ranges::lengthWithin (intervals, 1, 12) && foldList (intervals, true, \(ok, iv) => ok && iv >= 0 && iv <= 11)
 
@@ -171,9 +179,7 @@ module PitchTrackers
     ```
     *)
     // @bound root in 0..11
-    export quantize (midi, root, intervals) = match Ranges::within (midi, 0.0, 127.0) && root >= 0 && root <= 11 && validIntervals intervals
-        false => Error(message = InvalidConfiguration(detail = quantWhy))
-        true => Success(value = snapTo (midi, scaleNotes (root, intervals)))
+    export quantize (midi, root, intervals) = Ranges::checked (Ranges::within (midi, 0.0, 127.0) && root >= 0 && root <= 11 && validIntervals intervals, quantWhy, \() => snapTo (midi, scaleNotes (root, intervals)))
 
     (** Snap a continuous MIDI pitch to the nearest explicit timeline MIDI note in `notes` (0–127) [DAW-PITCH-EFFECTS].
     # Examples
@@ -184,9 +190,7 @@ module PitchTrackers
     Success(64)
     ```
     *)
-    export nearestNote (midi, notes) = match Ranges::within (midi, 0.0, 127.0) && length notes >= 1 && foldList (notes, true, \(ok, n) => ok && n >= 0 && n <= 127)
-        false => Error(message = InvalidConfiguration(detail = quantWhy))
-        true => Success(value = snapTo (midi, notes))
+    export nearestNote (midi, notes) = Ranges::checked (Ranges::within (midi, 0.0, 127.0) && length notes >= 1 && Ranges::every (notes, Ranges::midiNote), quantWhy, \() => snapTo (midi, notes))
 
     (** Autotune shift from `detectedMidi` toward `targetMidi` with `strength` (0–1) and vibrato `deadzoneCents`
         (0–100); returns `{ semitones, cents, ratio }` clamped to ±12 semitones [DAW-PITCH-EFFECTS].
@@ -199,7 +203,7 @@ module PitchTrackers
     ```
     *)
     export correction (detectedMidi, targetMidi, strength, deadzoneCents) = match Ranges::within (detectedMidi, 0.0, 127.0) && Ranges::within (targetMidi, 0.0, 127.0) && Ranges::within (strength, 0.0, 1.0) && Ranges::within (deadzoneCents, 0.0, 100.0)
-        false => Error(message = InvalidConfiguration(detail = corrWhy))
+        false => Outcomes::invalid corrWhy
         true =>
             rawCents = (targetMidi - detectedMidi) * 100.0
             applied = match abs rawCents <= deadzoneCents
@@ -218,7 +222,7 @@ module PitchTrackers
     *)
     // @bound expectedMidi in 21..108
     export pitchFit (samples, rate, expectedMidi) = match expectedMidi >= 21 && expectedMidi <= 108
-        false => Error(message = InvalidConfiguration(detail = corrWhy))
+        false => Outcomes::invalid corrWhy
         true =>
             expected = midiToHz (toFloat expectedMidi)
             low = TableMath::larger (20.0, expected * 0.5)

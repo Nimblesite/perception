@@ -1,12 +1,35 @@
+// osprey: types=hm
 // [SYNTH-ADVANCED-NONLINEAR] Single-sideband frequency shifting and ring modulation.
 namespace synth
 
 (** A polyphase IIR Hilbert pair (Niemitalo) gives ~90° separation from about 20 Hz to 0.47 of the rate;
-    shifting moves every partial by the same hertz, so harmonic sounds become inharmonic. *)
-module Shifters
-    firstCoefficients = [0.6923878, 0.9360654322959, 0.9882295226860, 0.9987488452737]
+    shifting moves every partial by the same hertz, so harmonic sounds become inharmonic.
 
-    secondCoefficients = [0.4021921162426, 0.8561710882420, 0.9722909545651, 0.9952884791278]
+    Proof: its own code has none yet. Formulas it calls have proofs: [sectionLossless](../../proofs/synth/exact/HilbertSections.lean); [oneSideband](../../proofs/synth/exact/Sidebands.lean); [interpolationEndpoints, interpolationInterior, interpolationWeights](../../proofs/synth/ProductionFft.lean.in).
+
+    Source: none recorded. *)
+module Shifters
+    (** Olli Niemitalo's allpass Hilbert pair, about 90 degrees apart from 20 Hz to 0.47 of the rate: the in-phase path's squared coefficients.
+    # Examples
+    ```osprey
+    print "${listGet Shifters::firstCoefficients 0 ?: 0.0}"
+    ```
+    ```output
+    0.6923878
+    ```
+    *)
+    export firstCoefficients = [0.6923878, 0.9360654322959, 0.9882295226860, 0.9987488452737]
+
+    (** The quadrature path's squared coefficients.
+    # Examples
+    ```osprey
+    print "${listGet Shifters::secondCoefficients 0 ?: 0.0}"
+    ```
+    ```output
+    0.4021921162426
+    ```
+    *)
+    export secondCoefficients = [0.4021921162426, 0.8561710882420, 0.9722909545651, 0.9952884791278]
 
     silentSection = HilbertSection(input = 0.0, older = 0.0, output = 0.0, oldest = 0.0)
 
@@ -31,7 +54,7 @@ module Shifters
     Success({ sampleRate: 48000.0, shift: 440.0, ring: false, mix: 0.5 }) Error(InvalidConfiguration { detail: "Invalid shifter rate, shift or mix." })
     ```
     *)
-    export configure config = Outcomes::requiring (Ranges::audioRate config.sampleRate && Ranges::within (config.shift, -5000.0, 5000.0) && Ranges::within (config.mix, 0.0, 1.0), \() => config, InvalidConfiguration(detail = "Invalid shifter rate, shift or mix."))
+    export configure config = Ranges::checked (Ranges::audioRate config.sampleRate && Ranges::within (config.shift, -5000.0, 5000.0) && Ranges::within (config.mix, 0.0, 1.0), "Invalid shifter rate, shift or mix.", \() => config)
 
     (** Advance one second-order Hilbert allpass section by one sample [SYNTH-ADVANCED-NONLINEAR].
     # Examples
@@ -43,7 +66,7 @@ module Shifters
     ```
     *)
     export stepSection (coefficient, held, input) =
-        value = NonlinearMath::hilbert (coefficient, input, held.older, held.oldest)
+        value = HilbertSections::passed (coefficient, input, held.older, held.oldest)
         HilbertSection(input = input, older = held.input, output = value, oldest = held.output)
 
     run (sections, coefficients, input, done) = match sections
@@ -72,7 +95,7 @@ module Shifters
         quadrature = last (second, 0.0)
         wet = match config.ring
             true => input * Waves::sine held.phase
-            false => NonlinearMath::shifted (held.delayed, quadrature, held.phase)
+            false => Sidebands::shifted (held.delayed, -1.0 * quadrature, 6.283185307179586 * held.phase)
         Success(value = ShifterSample(sample = Interpolation::linear (input, wet, config.mix), next = ShifterState(first = first, second = second, delayed = last (first, 0.0), phase = Waves::wrap (held.phase + config.shift / config.sampleRate)))))
 
     // Four cascaded allpass sections. Carry scalar history between frames and materialise the sections once.
@@ -81,10 +104,10 @@ module Shifters
     hilbertScan (xs, i, count, c0, c1, c2, c3, x0, xx0, y0, yy0, x1, xx1, y1, yy1, x2, xx2, y2, yy2, x3, xx3, y3, yy3, samples) = match i < count
         true =>
             x = listGet xs i ?: 0.0
-            a = NonlinearMath::hilbert (c0, x, xx0, yy0)
-            b = NonlinearMath::hilbert (c1, a, xx1, yy1)
-            c = NonlinearMath::hilbert (c2, b, xx2, yy2)
-            d = NonlinearMath::hilbert (c3, c, xx3, yy3)
+            a = HilbertSections::passed (c0, x, xx0, yy0)
+            b = HilbertSections::passed (c1, a, xx1, yy1)
+            c = HilbertSections::passed (c2, b, xx2, yy2)
+            d = HilbertSections::passed (c3, c, xx3, yy3)
             hilbertScan (xs, satAdd i 1, count, c0, c1, c2, c3, x, x0, a, y0, a, x1, b, y1, b, x2, c, y2, c, x3, d, y3, listAppend samples d)
         false => { sections = [section (x0, xx0, y0, yy0), section (x1, xx1, y1, yy1), section (x2, xx2, y2, yy2), section (x3, xx3, y3, yy3)], samples = samples, last = y3 }
 
@@ -105,7 +128,7 @@ module Shifters
                     aligned = match i == 0
                         true => delayed
                         false => listGet first (satSub i 1) ?: 0.0
-                    NonlinearMath::shifted (aligned, listGet second i ?: 0.0, phase)
+                    Sidebands::shifted (aligned, -1.0 * (listGet second i ?: 0.0), 6.283185307179586 * phase)
             shifterMixLoop (ring, mix, phase0, step, xs, first, second, delayed, satAdd i 1, count, listAppend acc (Interpolation::linear (x, wet, mix)))
         false => acc
 
@@ -133,4 +156,4 @@ module Shifters
     // @bound count in 0..9223372036854775807
     export block (config, xs, count, sh) = match [sh.first, sh.second]
         [[f0, f1, f2, f3], [g0, g1, g2, g3]] => Success(value = shifterBuffers (config, xs, count, sh, f0, f1, f2, f3, g0, g1, g2, g3))
-        _ => Error(message = IncompatibleLayout(detail = "Shifter state does not have two four-section chains."))
+        _ => Outcomes::misfit "Shifter state does not have two four-section chains."

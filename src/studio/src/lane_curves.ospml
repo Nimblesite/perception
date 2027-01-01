@@ -1,0 +1,49 @@
+// [DAW-CLIPS-SHOWN] Every clip's envelopes, drawn once when the song or the view changes, never while it plays.
+namespace synth
+
+import ui::Scenes
+
+(** The envelopes over the notes of each lane: one shape for each colour, kept in the editor beside the note traces. *)
+module LaneCurves
+    // The beats a small curve needs from one point to the next: the point, and four more where a line does not join them.
+    shares (a: daw::SectionPoint) = ui::Pick::either (a.shape == daw::ShapeLine, [0.0], [0.0, 0.25, 0.5, 0.75, 0.999])
+
+    // One pass along the envelope, so a long one costs no more a point than a short one.
+    amounts (points: List<daw::SectionPoint>) =
+        walked = Sequences::foldIndices (length points, { reached = 0.0, out = [] }, \(held, i) => stepped (points, held.reached, held.out, i))
+        walked.out
+
+    stepped (points: List<daw::SectionPoint>, reached: float, out, i: int) = match listGet points i
+        Error _ => { reached = reached, out = out }
+        Success a => match listGet points (satAdd i 1)
+            Error _ => { reached = reached, out = listAppend out { beat = a.beat, amount = a.amount } }
+            Success b =>
+                span = b.beat - a.beat
+                { reached = daw::Segments::leaving (a, b, reached), out = listConcat out (mapList (shares a, \u => { beat = a.beat + span * u, amount = daw::Segments::amount (a, b, span * u, reached) })) }
+
+    // Corners closer than a pixel to the one before say nothing.
+    sparse corners =
+        kept = foldList (corners, { last = -10.0, out = [] }, \(held, c) => ui::Pick::either (c.x - held.last < 1.0, held, { last = c.x, out = listConcat held.out [c.x, c.y] }))
+        kept.out
+
+    // The part of an envelope in view, as one open line.
+    line (curve: daw::SectionEnvelope, view: LaneView, top: float) =
+        placed = mapList (amounts curve.points, \p => { x = TimelineGeometry::laneXIn (p.beat, view.firstBeat, view.beatsShown, view.laneWide), y = top + view.laneTall - 4.0 - p.amount * (view.laneTall - 18.0) })
+        corners = sparse (filterList (placed, \c => c.x >= 198.0 && c.x <= 198.0 + view.laneWide))
+        ui::Pick::either (length corners < 4, [], [ui::Polygon(corners = corners, closed = false)])
+
+    coloured (curves: List<daw::SectionEnvelope>, tint: int, view: LaneView, top: float) =
+        steps = ui::Lists::flatten (mapList (filterList (curves, \c => SectionShapes::colour c.slot == tint), \c => line (c, view, top)))
+        ui::Pick::either (length steps == 0, [], [LaneCurve(curveTint = tint, curveSteps = steps)])
+
+    tints (curves: List<daw::SectionEnvelope>) = foldList (curves, [], \(all, c) =>
+        daw::ArrangeMath::including (all, SectionShapes::colour c.slot))
+
+    (** One track's envelopes that play, in the view of a lane whose top is `top`. *)
+    export traced (voice: daw::Track, view: LaneView, top: float) =
+        playing = filterList (voice.envelopes, \c => !c.off)
+        ui::Lists::flatten (mapList (tints playing, \tint => coloured (playing, tint, view, top)))
+
+    (** The kept curves of lane `index`. *)
+    export shapes (editor, index) = mapList (listGet editor.laneCurves index ?: [], \(c: LaneCurve) =>
+        Scenes::path (c.curveSteps, ui::Line(width = 1.3, dashes = [], bevel = false), ui::Solid(tint = Scenes::hex (shiftRight c.curveTint 8, 0.9)), 6))

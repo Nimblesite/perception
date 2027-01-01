@@ -1,7 +1,11 @@
 // [SYNTH-ADVANCED-NONLINEAR] [SYNTH-RENDER-BLOCK] Shaper storage sizing and block-level configuration.
 namespace synth
 
-(** Block-level configuration and buffer sizing for nonlinear effects. *)
+(** Block-level configuration and buffer sizing for nonlinear effects.
+
+    Proof: none yet.
+
+    Source: none recorded. *)
 module EffectKernels
     (** Shaper storage: up and down half-band histories (used only when oversampling).
     # Examples
@@ -24,6 +28,139 @@ module EffectKernels
     ```
     *)
     export shifterStorage = 32
+
+    (** Formant filter storage: three parallel 2-state biquads (6 floats).
+    # Examples
+    ```osprey
+    print "${EffectKernels::formantStorage}"
+    ```
+    ```output
+    6
+    ```
+    *)
+    export formantStorage = 6
+
+    (** Streaming compressor storage: mean-square, fast and slow detector states (3 floats) [DAW-DYNAMICS].
+    # Examples
+    ```osprey
+    print "${EffectKernels::compressorStorage}"
+    ```
+    ```output
+    3
+    ```
+    *)
+    export compressorStorage = 3
+
+    (** Streaming limiter storage for `lookahead` samples: 4 scalars + 24 FIR + (lookahead - 1) delay + 2 * lookahead windows [DAW-DYNAMICS].
+    # Examples
+    ```osprey
+    print "${EffectKernels::limiterStorage 48}"
+    ```
+    ```output
+    171
+    ```
+    *)
+    export limiterStorage lookahead = satAdd 27 (satMul 3 lookahead)
+
+    missingParam () = Outcomes::missing "Required render parameter is missing."
+
+    seg (items, lo, count) = Sequences::take (Sequences::drop (items, lo), count)
+
+    nonEmpty (held, xs, run) = match length xs == 0
+        true => Success(value = { held = held, samples = [] })
+        false => run ()
+
+    runCompressor (rate, held, xs, threshold, ratio, knee, attack, release, window, detector, makeup, mix) = nonEmpty (held, xs, \() =>
+        cfg = CompressorConfig(sampleRate = rate, threshold = threshold, ratio = ratio, knee = knee, attack = attack, release = release, window = window, detector = detector, makeup = makeup)
+        prior = { squares = [listGet held.delay 0 ?: 0.0], fast = listGet held.delay 1 ?: 0.0, slow = listGet held.delay 2 ?: 0.0 }
+        Outcomes::carried (Compressors::block ([xs], prior, cfg), \ran =>
+            Outcomes::carried (Compressors::applied (xs, ran.gains, mix), \samples =>
+                st = [listGet ran.next.squares 0 ?: 0.0, ran.next.fast, ran.next.slow]
+                Success(value = { held = held(delay = st), samples = samples }))))
+
+    (** Render one mono block through `Compressors::block` carrying detector state across blocks [DAW-DYNAMICS].
+    # Examples
+    ```osprey
+    n = Components::compressor (1, -18.0, 4.0)
+    g = Graph(nodes = [n], cables = [], modulations = [])
+    print (try "${Outcomes::carried (EffectKernels::compressorBlock (48000.0, Parameters::initial g, RenderInputs::initialState n, [0.5, -0.5]), \r => Success(value = length r.samples))}" ?: "arithmetic fault")
+    ```
+    ```output
+    Success(2)
+    ```
+    *)
+    export compressorBlock (rate, snapshot, held, xs) =
+        Outcomes::carried (RenderInputs::settings (snapshot, held.identity, ["threshold", "ratio", "knee", "attack", "release", "window", "detector", "makeup", "mix"]), \values =>
+            match values
+                [threshold, ratio, knee, attack, release, window, detector, makeup, mix] => Ranges::guardLayout (length held.delay == compressorStorage, "Compressor requires three detector state values.", \() => runCompressor (rate, held, xs, threshold, ratio, knee, attack, release, window, detector, makeup, mix))
+                _ => missingParam ())
+
+    unpackLimiter (d, lookahead, base) = match (listGet d 0 ?: 0.0) >= 0.5
+        false => base
+        true =>
+            delLen = satSub lookahead 1
+            delEnd = satAdd 28 delLen
+            holdEnd = satAdd delEnd lookahead
+            base(fast = listGet d 1 ?: 1.0, slow = listGet d 2 ?: 1.0, avg = listGet d 3 ?: 1.0, firBufs = [seg (d, 4, 24)], delayBufs = [seg (d, 28, delLen)], holdBuf = seg (d, delEnd, lookahead), avgBuf = seg (d, holdEnd, lookahead))
+
+    packLimiter st =
+        fir = listGet st.firBufs 0 ?: []
+        del = listGet st.delayBufs 0 ?: []
+        listConcat [1.0, st.fast, st.slow, st.avg] (listConcat fir (listConcat del (listConcat st.holdBuf st.avgBuf)))
+
+    // A mono kernel's block: its packed state goes back into `held` and its one channel is the output.
+    monoRan (held, ran, pack) = Success(value = { held = held(delay = pack ran.next), samples = listGet ran.channels 0 ?: [] })
+
+    runLimiter (rate, held, xs, lookahead, ceiling, release) = nonEmpty (held, xs, \() =>
+        Outcomes::carried (Limiters::streamOpenSamples (1, rate, ceiling, lookahead, release), \base =>
+            Outcomes::carried (Limiters::streamBlock ([xs], unpackLimiter (held.delay, lookahead, base)), \ran => monoRan (held, ran, packLimiter))))
+
+    (** Render one mono block through `Limiters::streamBlock` carrying 16× FIR and lookahead state across blocks [DAW-DYNAMICS].
+    # Examples
+    ```osprey
+    n = Components::limiter (1, 0.891, 8)
+    g = Graph(nodes = [n], cables = [], modulations = [])
+    print (try "${Outcomes::carried (EffectKernels::limiterBlock (48000.0, Parameters::initial g, RenderInputs::initialState n, [0.5, -0.5], 8), \r => Success(value = length r.samples))}" ?: "arithmetic fault")
+    ```
+    ```output
+    Success(2)
+    ```
+    *)
+    export limiterBlock (rate, snapshot, held, xs, lookahead) =
+        Outcomes::carried (RenderInputs::settings (snapshot, held.identity, ["ceiling", "release"]), \values =>
+            match values
+                [ceiling, release] => Ranges::guardLayout (lookahead >= 1 && lookahead <= 1024 && length held.delay == limiterStorage lookahead, "Limiter storage does not match its lookahead.", \() => runLimiter (rate, held, xs, lookahead, ceiling, release))
+                _ => missingParam ())
+
+    bandState (d, k) = [[{ first = listGet d (satMul k 2) ?: 0.0, second = listGet d (satAdd (satMul k 2) 1) ?: 0.0 }]]
+
+    bandPair (bands, k) =
+        st = listGet (listGet (listGet bands k ?: []) 0 ?: []) 0 ?: { first = 0.0, second = 0.0 }
+        [st.first, st.second]
+
+    packFormant bands = listConcat (bandPair (bands, 0)) (listConcat (bandPair (bands, 1)) (bandPair (bands, 2)))
+
+    runFormant (rate, held, xs, vowelPos, shiftOctaves, resonance, mix) = nonEmpty (held, xs, \() =>
+        cfg = FormantConfig(sampleRate = rate, vowelPos = vowelPos, shiftOctaves = shiftOctaves, resonance = resonance, mix = mix)
+        prior = [bandState (held.delay, 0), bandState (held.delay, 1), bandState (held.delay, 2)]
+        Outcomes::carried (FormantFilters::block ([xs], prior, cfg), \ran => monoRan (held, ran, packFormant)))
+
+    (** Render one mono block through `FormantFilters` using the node's 6-float biquad state [SYNTH-DSP].
+    # Examples
+    ```osprey
+    n = Components::formant (1, 0.0)
+    g = Graph(nodes = [n], cables = [], modulations = [])
+    print (try "${Outcomes::carried (EffectKernels::formantBlock (48000.0, Parameters::initial g, RenderInputs::initialState n, [1.0, 0.0]), \r => Success(value = length r.samples))}" ?: "arithmetic fault")
+    ```
+    ```output
+    Success(2)
+    ```
+    *)
+    export formantBlock (rate, snapshot, held, xs) =
+        Outcomes::carried (RenderInputs::settings (snapshot, held.identity, ["vowelPos", "shiftOctaves", "resonance", "mix"]), \values =>
+            match values
+                [vowelPos, shiftOctaves, resonance, mix] => Ranges::guardLayout (length held.delay == formantStorage, "Formant filter requires six biquad state values.", \() => runFormant (rate, held, xs, vowelPos, shiftOctaves, resonance, mix))
+                _ => missingParam ())
 
     curve selector = Outcomes::chosen (selector, [TanhCurve, HardCurve, CubicCurve, FoldCurve], "Curve must be 0 tanh, 1 hard, 2 cubic or 3 fold.")
 

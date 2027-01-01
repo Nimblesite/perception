@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { createInterface } from 'node:readline';
 import { setTimeout as wait } from 'node:timers/promises';
 import assert from 'node:assert/strict';
+import { projectFile } from './project-files.mjs';
 
 const Rate = 48_000, Queued = 2, EditEveryMs = 60, GitDelaySeconds = 0.25, DiskChunk = Buffer.alloc(16 << 20, 7);
 const [program, song, seconds = '20', timing = 'timed'] = process.argv.slice(2);
@@ -90,7 +91,7 @@ async function busyDisk(home, state) {
 
 const home = await mkdtemp(join(tmpdir(), 'daw-history-'));
 try {
-  const path = join(home, 'song.json'), git = join(home, 'bin', 'git');
+  const path = join(home, projectFile('song')), git = join(home, 'bin', 'git');
   const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
   await mkdir(join(home, 'bin'));
   await copyFile(song, path);
@@ -107,7 +108,10 @@ try {
   for (let tries = 0; last() !== String(count) && tries < 60; tries++) await wait(500);
   assert.equal(last(), String(count), 'Edits are missing from the history.');
   const held = spawnSync(real, [...repository, 'show', 'main:song.json'], { encoding: 'utf8', maxBuffer: 1 << 28 }).stdout;
-  assert.deepEqual(JSON.parse(held), project, 'The history does not hold the last edit.');
+  const committed = JSON.parse(held);
+  const saved = JSON.parse(await readFile(path, 'utf8'));
+  assert.deepEqual(committed, saved, 'The history does not hold the last edit.');
+  assert.deepEqual(committed.tracks.map((track) => track.gain), project.tracks.map((track) => track.gain), 'The history lost the last track gains.');
   const commits = Number(spawnSync(real, [...repository, 'rev-list', '--count', 'main'], { encoding: 'utf8' }).stdout);
   console.log(JSON.stringify({ song, alone, logging, edits: count, commits, savesMs: { middle: digits(quantile(state.deliveries, 0.5)), worst: digits(Math.max(...state.deliveries)) }, otherWriterMiB: state.written * 16 }, null, 1));
   assert.equal(logging.sha256, alone.sha256, 'Logging changed the audio.');

@@ -1,7 +1,11 @@
 // [SYNTH-SIGNALS] Commands apply at an explicit sample position; observers see applied state.
 namespace synth
 
-(** Validates component parameter changes before publishing a new immutable snapshot. *)
+(** Validates component parameter changes before publishing a new immutable snapshot.
+
+    Proof: its own code has none yet. Formulas it calls have proofs: [advertisedSizesAccepted, negativeFrameRejected, validatedTransformSchedule](../../proofs/synth/ProductionTransform.lean.in).
+
+    Source: none recorded. *)
 module Parameters
     values n = mapList (n.parameters, \p => ParameterValue(node = n.identity, key = p.key, value = p.initial))
 
@@ -19,7 +23,7 @@ module Parameters
 
     descriptor (graph, edit) = match Graphs::node (graph, edit.node)
         Invalid fault => Invalid(fault = fault)
-        Valid n => match listGet (filterList (n.parameters, \p => p.key == edit.key)) 0
+        Valid n => match Graphs::parameterNamed (n, edit.key)
             Error _ => Invalid(fault = MissingParameter)
             Success p => Valid(value = p)
 
@@ -35,7 +39,32 @@ module Parameters
     *)
     export validValue (p, value) = value >= p.minimum && value <= p.maximum
 
-    replaced (edit, p) = match p.node == edit.node && p.key == edit.key
+    (** The value of parameter `key` of component `identity` in `snapshot`, or a missing resource described by `detail`.
+    # Examples
+    ```osprey
+    held = Parameters::initial (Graph(modulations = [], nodes = [Components::gain (1, 0.5)], cables = []))
+    print "${Parameters::valueIn (held, 1, "gain", "none")} ${Parameters::valueIn (held, 2, "gain", "none")}"
+    ```
+    ```output
+    Success(0.5) Error(MissingResource { detail: "none" })
+    ```
+    *)
+    export valueIn (snapshot, identity, key, detail) =
+        Outcomes::mapped (Outcomes::orFault (Seek::first (snapshot.parameters, \p => names (p, identity, key)), MissingResource(detail = detail)), \found => found.value)
+
+    (** Whether `p` is the value of parameter `key` on component `node`.
+    # Examples
+    ```osprey
+    p = ParameterValue(node = 1, key = "gain", value = 0.5)
+    print "${Parameters::names (p, 1, "gain")} ${Parameters::names (p, 1, "cutoff")}"
+    ```
+    ```output
+    true false
+    ```
+    *)
+    export names (p: ParameterValue, node, key) = p.node == node && p.key == key
+
+    replaced (edit, p) = match names (p, edit.node, edit.key)
         true => p(value = edit.value)
         false => p
 
@@ -45,7 +74,7 @@ module Parameters
         Invalid fault => Invalid(fault = fault)
         Valid p => match validValue (p, edit.value)
             false => Invalid(fault = InvalidParameter)
-            true => match Seek::count (snapshot.parameters, \v => v.node == edit.node && v.key == edit.key) == 1
+            true => match Seek::count (snapshot.parameters, \v => names (v, edit.node, edit.key)) == 1
                 false => Invalid(fault = MissingParameter)
                 true => Valid(value = applied (snapshot, edit))
 
@@ -67,11 +96,15 @@ module Parameters
             true => Invalid(fault = InvalidFrame)
             false => change (graph, snapshot, edit)
 
-(** [SYNTH-ADVANCED-LEARNED] Reproducible training and independent evaluation with the production graph fitter. *)
+(** [SYNTH-ADVANCED-LEARNED] Reproducible training and independent evaluation with the production graph fitter.
+
+    Proof: none yet.
+
+    Source: none recorded. *)
 module FitReports
     labelled source = Ranges::lengthWithin (source.identifier, 1, 256) && length source.licence >= 1 && length source.licence <= 256 && source.sampleRate == 48000
 
-    valid reference = labelled reference.source && Ffts::valid (length reference.samples) && foldList (reference.samples, true, \(ok, sample) => ok && Ranges::within (sample, -1.0, 1.0))
+    valid reference = labelled reference.source && Ffts::valid (length reference.samples) && Ranges::normalised reference.samples
 
     distinct (training, evaluation) = training.source.identifier != evaluation.source.identifier && structuralEquals (training.samples, evaluation.samples) == false
 
@@ -87,11 +120,11 @@ module FitReports
     ```
     *)
     export fit (graph, config, training, evaluation) = match valid training && valid evaluation
-        false => Error(message = InvalidConfiguration(detail = "Fit references need labelled, licensed, finite mono clips at 48 kHz and a supported FFT length."))
+        false => Outcomes::invalid "Fit references need labelled, licensed, finite mono clips at 48 kHz and a supported FFT length."
         true => match distinct (training, evaluation)
-            false => Error(message = InvalidConfiguration(detail = "Training and evaluation need distinct source identities and sample data."))
+            false => Outcomes::invalid "Training and evaluation need distinct source identities and sample data."
             true => Outcomes::carried (Fitting::fit (graph, config, training.samples), \result => report (graph, config, training.source, evaluation, result))
 
-    report (graph, config, training, evaluation, result) = match Fitting::spectrum evaluation.samples
-        Error why => Error(message = why)
-        Success powers => Outcomes::carried (Fitting::evaluate (graph, config, powers, result.best.values), \heldOut => Success(value = FitReport(algorithm = "osprey-synth/log-spectrum-es-v1", algorithmLicence = "MIT", training = training, evaluation = evaluation.source, config = config, result = result, evaluationLoss = heldOut.loss)))
+    report (graph, config, training, evaluation, result) =
+        use powers <- Outcomes::carried (Fitting::spectrum evaluation.samples)
+        Outcomes::mapped (Fitting::evaluate (graph, config, powers, result.best.values), \heldOut => FitReport(algorithm = "osprey-synth/log-spectrum-es-v1", algorithmLicence = "MIT", training = training, evaluation = evaluation.source, config = config, result = result, evaluationLoss = heldOut.loss))

@@ -1,7 +1,12 @@
+// osprey: types=hm
 // [SYNTH-HOST-GRAPH] Multichannel offline execution reuses the reference DSP kernels.
 namespace synth
 
-(** Run a built-in component against previously completed graph inputs. *)
+(** Run a built-in component against previously completed graph inputs.
+
+    Proof: its own code has none yet. Formulas it calls have proofs: [grainWeightedAndPlaced](../../proofs/synth/ProductionAudio.lean.in); [monoDownmixIdentities](../../proofs/synth/ProductionControl.lean.in).
+
+    Source: none recorded. *)
 module ClipKernels
     (** Downmix interleaved stereo `[l0, r0, l1, r1, ...]` to mono `(l + r) / 2` in one flat iterative pass [SYNTH-ADVANCED-CORE-PORTS].
     # Examples
@@ -12,7 +17,7 @@ module ClipKernels
     [0.0, 0.5]
     ```
     *)
-    export downmixPairs samples = toList (map (range (0, shiftRight (length samples) 1), \f => WaveMath::mono (listGet samples (shiftLeft f 1) ?: 0.0, listGet samples (satAdd (shiftLeft f 1) 1) ?: 0.0)))
+    export downmixPairs samples = Sequences::mapIndices (shiftRight (length samples) 1, \f => WaveMath::mono (listGet samples (shiftLeft f 1) ?: 0.0, listGet samples (satAdd (shiftLeft f 1) 1) ?: 0.0))
 
     stereoSample (samples, leftGain, rightGain, k) =
         s = listGet samples (shiftRight k 1) ?: 0.0
@@ -29,7 +34,7 @@ module ClipKernels
     [0.5, 0.25, -1.0, -0.5]
     ```
     *)
-    export stereoScale (samples, leftGain, rightGain) = toList (map (range (0, shiftLeft (length samples) 1), \k => stereoSample (samples, leftGain, rightGain, k)))
+    export stereoScale (samples, leftGain, rightGain) = mapList (toList (range (0, shiftLeft (length samples) 1)), \k => stereoSample (samples, leftGain, rightGain, k))
 
     (** Extract channel `selected` for `frames` samples from an interleaved `NodeClip` [SYNTH-RENDER-BLOCK].
     # Examples
@@ -48,7 +53,7 @@ module ClipKernels
             true => match length clip.clipSamples == frames
                 true => Success(value = clip.clipSamples)
                 false => Success(value = Sequences::take (clip.clipSamples, frames))
-            false => Success(value = toList (map (range (0, frames), \f => listGet clip.clipSamples (satAdd (satMul f clip.clipChannels) selected) ?: 0.0)))
+            false => Success(value = toList (map (range (0, frames), \f => ClipInputs::interleavedAt (clip, f, selected) ?: 0.0)))
 
     // @bound frames in 0..9223372036854775807
     cabled (plan, clips, channel, frames, cable) = Outcomes::carried (ClipInputs::completed (clips, cable.source), \clip =>
@@ -66,22 +71,19 @@ module ClipKernels
     // [SYNTH-RENDER-BLOCK] Every inlet's block gathered once, then the node renders the whole block in BlockRenderer.
     // @bound frames in 0..9223372036854775807
     channelRun (plan, rate, snapshot, clips, n, frames, saved, channel) =
-        cables = filterList (plan.graph.cables, \c => c.destination == n.identity)
+        cables = ClipInputs::arrivingAt (plan.graph, n.identity)
         mods = filterList (plan.graph.modulations, \m => m.destination == n.identity)
         sources = listConcat (mapList (cables, \c => c.source)) (mapList (mods, \m => m.source))
-        entries = mapList (toList (range (0, length sources)), \index => { sourceId = listGet sources index ?: -1, orderIdx = index })
-        match Outcomes::every (cables, \c => cabled (plan, clips, channel, frames, c))
-            Error why => Error(message = why)
-            Success cableLanes => match Outcomes::every (mods, \m => modulating (clips, frames, m))
-                Error why => Error(message = why)
-                Success modLanes => match BlockRenderer::channel (plan, rate, snapshot, saved, listConcat cableLanes modLanes, entries, inletLane (cables, 0), inletLane (cables, 1), frames)
-                    Error why => Error(message = why)
-                    Success r => Success(value = ClipKernel(heldKernel = r.held, kernelSamples = r.samples))
+        entries = Sequences::mapIndices (length sources, \index => { sourceId = listGet sources index ?: -1, orderIdx = index })
+        use cableLanes <- Outcomes::carried (Outcomes::every (cables, \c => cabled (plan, clips, channel, frames, c)))
+        use modLanes <- Outcomes::carried (Outcomes::every (mods, \m => modulating (clips, frames, m)))
+        use r <- Outcomes::carried (BlockRenderer::channel (plan, rate, snapshot, saved, listConcat cableLanes modLanes, entries, inletLane (cables, 0), inletLane (cables, 1), frames))
+        Success(value = ClipKernel(heldKernel = r.held, kernelSamples = r.samples))
 
     // @bound frames in 0..9223372036854775807
-    channelOne (plan, rate, snapshot, clips, n, frames, states, channel) = match listGet states channel
-        Error _ => Error(message = Outcomes::indexOutOfBounds)
-        Success saved => channelRun (plan, rate, snapshot, clips, n, frames, saved, channel)
+    channelOne (plan, rate, snapshot, clips, n, frames, states, channel) =
+        use saved <- Outcomes::carried (Outcomes::itemOr (states, channel, Outcomes::indexOutOfBounds))
+        channelRun (plan, rate, snapshot, clips, n, frames, saved, channel)
 
     // @bound i in 0..9223372036854775807
     // @bound frames in 0..9223372036854775807
@@ -92,11 +94,9 @@ module ClipKernels
             interleaveStereo (ls, rs, satAdd i 1, frames, listAppend withL (listGet rs i ?: 0.0))
 
     // @bound channels in 0..9223372036854775807
-    interleaveAt (buffers, channels, index) = match listGet buffers (index % channels)
-        Error _ => Error(message = Outcomes::indexOutOfBounds)
-        Success ch => match listGet ch.kernelSamples (intDiv index channels)
-            Error _ => Error(message = Outcomes::indexOutOfBounds)
-            Success sample => Success(value = sample)
+    interleaveAt (buffers, channels, index) =
+        use ch <- Outcomes::carried (Outcomes::itemOr (buffers, index % channels, Outcomes::indexOutOfBounds))
+        Outcomes::itemOr (ch.kernelSamples, intDiv index channels, Outcomes::indexOutOfBounds)
 
     capacity (frames, channels) = channels >= 1 && channels <= 64 && frames > 0 && satMul frames channels <= 65536
 
@@ -114,13 +114,22 @@ module ClipKernels
     export packed (buffers, frames) = match buffers
         [only] => Success(value = ClipKernel(heldKernel = [only.heldKernel], kernelSamples = only.kernelSamples))
         [left, right] => Success(value = ClipKernel(heldKernel = [left.heldKernel, right.heldKernel], kernelSamples = interleaveStereo (left.kernelSamples, right.kernelSamples, 0, frames, [])))
-        _ => Outcomes::carried (Outcomes::every (toList (range (0, satMul frames (length buffers))), \index => interleaveAt (buffers, length buffers, index)), \samples => Success(value = ClipKernel(heldKernel = mapList (buffers, \buffer => buffer.heldKernel), kernelSamples = samples)))
+        _ => Outcomes::mapped (Outcomes::every (Sequences::indices (satMul frames (length buffers)), \index => interleaveAt (buffers, length buffers, index)), \samples => ClipKernel(heldKernel = mapList (buffers, \buffer => buffer.heldKernel), kernelSamples = samples))
 
     // @bound frames in 0..9223372036854775807
     continued (plan, rate, snapshot, clips, n, frames, states) =
-        match Outcomes::every (toList (range (0, length states)), \index => channelOne (plan, rate, snapshot, clips, n, frames, states, index))
-            Error why => Error(message = why)
-            Success buffers => packed (buffers, frames)
+        Outcomes::carried (Outcomes::every (Sequences::indices (length states), \index => channelOne (plan, rate, snapshot, clips, n, frames, states, index)), \buffers => packed (buffers, frames))
+
+    // [DAW-TRANSPORT-LIVE-SPEED] A component without its recording, which may hold a million samples.
+    unloaded n = match n.processor
+        SamplePlayer resource => { component = n(processor = SamplePlayer(resource = resource(samples = []))), recorded = length resource.samples }
+        Granular resource capacity seed => { component = n(processor = Granular(resource = resource(samples = []), capacity = capacity, seed = seed)), recorded = length resource.samples }
+        _ => { component = n, recorded = 0 }
+
+    // Every block asks this, so a recording is compared by its length: the kernel reads it from the plan, never from `n`.
+    planned (graph, n) =
+        wanted = unloaded n
+        Seek::count (graph.nodes, \held => held.identity == n.identity && structuralEquals (unloaded held, wanted)) == 1
 
     (** Continue each channel's DSP state across a block using an explicit parameter `snapshot` [SYNTH-RENDER-BLOCK].
     # Examples
@@ -136,12 +145,12 @@ module ClipKernels
     ```
     *)
     // @bound frames in 0..9223372036854775807
-    export blockWith (plan, rate, snapshot: Observation, clips, n, frames, states: List<KernelState>) = match capacity (frames, length states) && Ranges::audioRate rate && Seek::count (plan.graph.nodes, \component => structuralEquals (component, n)) == 1 && Seek::count (states, \held => held.identity == n.identity) == length states
-        false => Error(message = InvalidConfiguration(detail = "The kernel block has invalid capacity, component or state identities."))
-        true => match ClipLayouts::channels n
-            Error why => Error(message = why)
-            Success count => match count == length states
-                false => Error(message = IncompatibleLayout(detail = "Kernel state channels differ from the component layout."))
+    export blockWith (plan, rate, snapshot: Observation, clips, n, frames, states: List<KernelState>) = match capacity (frames, length states) && Ranges::audioRate rate && planned (plan.graph, n) && Seek::count (states, \held => held.identity == n.identity) == length states
+        false => Outcomes::invalid "The kernel block has invalid capacity, component or state identities."
+        true =>
+            use count <- Outcomes::carried (ClipLayouts::channels n)
+            match count == length states
+                false => Outcomes::misfit "Kernel state channels differ from the component layout."
                 true => continued (plan, rate, snapshot, clips, n, frames, states)
 
     (** Continue each channel's DSP state across blocks at `rate` (8–384 kHz). Allocation remains outside a device callback.
@@ -181,4 +190,4 @@ module ClipKernels
     // @bound channels in 0..9223372036854775807
     export render (plan, rate, clips, n, frames, channels) = match capacity (frames, channels)
         false => Error(message = ExhaustedCapacity(detail = "The graph clip exceeds its channel or frame capacity."))
-        true => Outcomes::carried (block (plan, rate, clips, n, frames, mapList (toList (range (0, channels)), \_ => RenderInputs::initialState n)), \rendered => Success(value = rendered.kernelSamples))
+        true => Outcomes::mapped (block (plan, rate, clips, n, frames, Sequences::mapIndices (channels, \_ => RenderInputs::initialState n)), \rendered => rendered.kernelSamples)

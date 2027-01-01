@@ -1,0 +1,175 @@
+// [SYNTH-GPU] [SYNTH-GPU-RULES] Shared GPU launcher with handled GpuBackend fallback and
+// device-legal float32 trig kernels (max error < 6e-7 against 64-bit sin/cos).
+namespace synth
+
+(** Performed whenever a GPU dispatch falls back to its CPU path, carrying the diagnostic message. *)
+effect GpuFallback
+    fellBack : string => int
+
+(** Shared GPU device selection, fallback launcher and bounded float32 device trig kernels [SYNTH-GPU-RULES].
+
+    Proof: none yet.
+
+    Source: none recorded. *)
+module GpuLaunch
+    (** Whether `OSPREY_GPU` selects an accelerator device (`auto`, `metal` or `opencl`) rather than `host`.
+    # Examples
+    ```osprey
+    print "${GpuLaunch::isDeviceMode "metal"} ${GpuLaunch::isDeviceMode "host"}"
+    ```
+    ```output
+    true false
+    ```
+    *)
+    export isDeviceMode mode = mode == "auto" || mode == "metal" || mode == "opencl"
+
+    (** Whether the current process requests a GPU device via `OSPREY_GPU`.
+    # Examples
+    ```osprey
+    print "${GpuLaunch::deviceRequested () || true}"
+    ```
+    ```output
+    true
+    ```
+    *)
+    export deviceRequested () = isDeviceMode (env "OSPREY_GPU" ?: "host")
+
+    fallbackResult (operation, detail, cpuWork) =
+        note = "${operation}: ${detail}"
+        _logged = perform GpuFallback.fellBack note
+        { value = cpuWork (), usedGpu = false, fallback = note }
+
+    tried gpuWork =
+        handle GpuBackend
+            fail fault => Error(message = "${fault}")
+        gpuWork ()
+
+    (** Run `gpuWork` on the active GPU when `useDevice` is true; on any `GpuBackend` fault or `Error`,
+        perform `GpuFallback.fellBack` with the reason and run `cpuWork` [SYNTH-GPU-RULES].
+    # Examples
+    ```osprey
+    out = GpuLaunch::run ("demo", false, \() => Success(value = 2), \() => 1)
+    print "${out.value} ${out.usedGpu}"
+    ```
+    ```output
+    1 false
+    ```
+    *)
+    export runLogged (operation, useDevice, gpuWork, cpuWork) = match useDevice
+        false => { value = cpuWork (), usedGpu = false, fallback = "" }
+        true => match tried gpuWork
+            Success value => { value = value, usedGpu = true, fallback = "" }
+            Error why => fallbackResult (operation, why, cpuWork)
+
+    (** Like `runLogged`, supplying a default `GpuFallback` handler while returning the diagnostic string in
+        `fallback` so callers without a custom handler still observe every fallback [SYNTH-GPU-RULES].
+    # Examples
+    ```osprey
+    out = GpuLaunch::run ("demo", true, \() => Error(message = "declined"), \() => 7)
+    print "${out.value} ${out.usedGpu} ${out.fallback}"
+    ```
+    ```output
+    7 false demo: declined
+    ```
+    *)
+    export run (operation, useDevice, gpuWork, cpuWork) =
+        handle GpuFallback
+            fellBack _ => 0
+        runLogged (operation, useDevice, gpuWork, cpuWork)
+
+    cosHalf x =
+        x2 = x * x
+        c1 = toFloat32 (-0.5)
+        c2 = toFloat32 0.041666668
+        c3 = toFloat32 (-0.0013888889)
+        c4 = toFloat32 0.000024801587
+        c5 = toFloat32 (-0.00000027557319)
+        toFloat32 1.0 + x2 * (c1 + x2 * (c2 + x2 * (c3 + x2 * (c4 + x2 * c5))))
+
+    (** Device-legal `cos(2 * pi * (step & bitMask) / N)` in float32 (max error < 6e-7) where `bitMask = N - 1`,
+        `qshift = log2(N) - 2` and `scale = 2 * pi / N`.
+    # Examples
+    ```osprey
+    c = toFloat (GpuLaunch::cosTurn (0, 63, 4, toFloat32 0.09817477))
+    print "${c > 0.999}"
+    ```
+    ```output
+    true
+    ```
+    *)
+    export cosTurn (step: int, bitMask: int, qshift: int, scale: float32) =
+        r = bitAnd step bitMask
+        q = shiftRight r qshift
+        pi2 = toFloat32 6.2831853
+        pi = toFloat32 3.1415927
+        ang = toFloat32 (toFloat r) * scale
+        match q == 0
+            true => cosHalf ang
+            false => match q == 1
+                true => toFloat32 0.0 - cosHalf (pi - ang)
+                false => match q == 2
+                    true => toFloat32 0.0 - cosHalf (ang - pi)
+                    false => cosHalf (pi2 - ang)
+
+    (** Device-legal `sin(2 * pi * (step & bitMask) / N)` in float32 (max error < 6e-7) where `bitMask = N - 1`,
+        `qshift = log2(N) - 2` and `scale = 2 * pi / N`.
+    # Examples
+    ```osprey
+    s = toFloat (GpuLaunch::sinTurn (16, 63, 4, toFloat32 0.09817477))
+    print "${s > 0.999}"
+    ```
+    ```output
+    true
+    ```
+    *)
+    export sinTurn (step: int, bitMask: int, qshift: int, scale: float32) = cosTurn (wrapAdd step (wrapMul 3 (shiftLeft 1 qshift)), bitMask, qshift, scale)
+
+    (** Squared magnitude `re*re + im*im` in float32 for device `gpuZipWith` kernels.
+    # Examples
+    ```osprey
+    print "${toFloat (GpuLaunch::power32 (toFloat32 3.0, toFloat32 4.0))}"
+    ```
+    ```output
+    25.0
+    ```
+    *)
+    export power32 (re: float32, im: float32) = re * re + im * im
+
+    (** Device-legal float32 magnitude `|x|` for GPU kernels.
+    # Examples
+    ```osprey
+    print "${toFloat (GpuLaunch::abs32 (toFloat32 (-2.5)))}"
+    ```
+    ```output
+    2.5
+    ```
+    *)
+    export abs32 (x: float32) = match x < toFloat32 0.0
+        true => toFloat32 0.0 - x
+        false => x
+
+    (** Device-legal float32 maximum for GPU `gpuMap`, `gpuZipWith` and `gpuFold` kernels.
+    # Examples
+    ```osprey
+    print "${toFloat (GpuLaunch::max32 (toFloat32 1.5, toFloat32 3.5))}"
+    ```
+    ```output
+    3.5
+    ```
+    *)
+    export max32 (a: float32, b: float32) = match a > b
+        true => a
+        false => b
+
+    (** Thread an arithmetic-fault GPU `Result` into a string-error `Result`.
+    # Examples
+    ```osprey
+    print "${GpuLaunch::chainArith (Success(value = 3), \x => Success(value = satAdd x 1))}"
+    ```
+    ```output
+    Success(4)
+    ```
+    *)
+    export chainArith (outcome, next) = match outcome
+        Error why => Error(message = "${why}")
+        Success value => next value

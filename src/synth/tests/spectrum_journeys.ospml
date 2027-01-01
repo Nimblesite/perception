@@ -3,6 +3,7 @@
 // shapes, responses against their transfer functions, and pitch to a fraction of a cent.
 import synth::Components
 import synth::Filters
+import synth::LoopLosses
 import synth::Oscillators
 import synth::Patches
 import synth::PhysicalMath
@@ -16,7 +17,7 @@ probed (sum, sample, window, frequency, n) = { re = sum.re + ProbeMath::windowed
 // The amplitude of the sine at `frequency` in `samples`, read through a Hann window over all of them.
 levelAt (samples, frequency) =
     size = toFloat (length samples)
-    sums = foldList (toList (range (0, length samples)), { re = 0.0, im = 0.0 }, \(sum, n) => probed (sum, listGet samples n ?: 0.0, SpectralMath::hann (toFloat n, size), frequency, toFloat n))
+    sums = synth::Sequences::foldIndices (length samples, { re = 0.0, im = 0.0 }, \(sum, n) => probed (sum, sampleOf (samples, n), SpectralMath::hann (toFloat n, size), frequency, toFloat n))
     ProbeMath::sineAmplitude (sums.re, sums.im, size)
 
 decibelsAt (samples, frequency) = ProbeMath::decibels (levelAt (samples, frequency))
@@ -32,9 +33,9 @@ pitchCents (samples, near) = pitchSpan (samples, near, 100.0)
 // The same within `span` cents either side, for partials closer together than a semitone.
 pitchSpan (samples, near, span) =
     step = span / 20.0
-    levels = mapList (toList (range (0, 41)), \i => decibelsAt (samples, ProbeMath::centsUp (near, toFloat i * step - span)))
+    levels = indices (41, \i => decibelsAt (samples, ProbeMath::centsUp (near, toFloat i * step - span)))
     best = foldList (toList (range (1, 40)), 1, \(top, i) => louder (levels, top, i))
-    toFloat best * step - span + step * ProbeMath::vertex (listGet levels (satSub best 1) ?: 0.0, listGet levels best ?: 0.0, listGet levels (satAdd best 1) ?: 0.0)
+    toFloat best * step - span + step * ProbeMath::vertex (sampleOf (levels, satSub best 1), sampleOf (levels, best), sampleOf (levels, satAdd best 1))
 
 // `label` passes when `met`; otherwise it reads `got` against `want`.
 labelled (label, got, want, met) = match met
@@ -57,7 +58,7 @@ oscStep (config, run) =
 
 oscillated (waveform, frequency, width, count) =
     config = synth::OscillatorConfig(sampleRate = probeRate, frequency = frequency, pulseWidth = width, waveform = waveform)
-    (foldList (toList (range (0, count)), { held = Oscillators::initial, samples = [] }, \(run, _) => oscStep (config, run))).samples
+    (synth::Sequences::foldIndices (count, { held = Oscillators::initial, samples = [] }, \(run, _) => oscStep (config, run))).samples
 
 // The Fourier amplitude of harmonic `k` of each shape: 2/(πk), 4|sin(πkw)|/(πk), 8/(πk)² odd, or the sine alone.
 fourier (shape, k) = match shape.wave
@@ -109,7 +110,7 @@ filterStep (c, run, frequency, n) =
 responseHeld r = match Filters::configure (synth::FilterConfig(sampleRate = probeRate, cutoff = r.cutoff, resonance = r.q))
     Error why => expect (synth::Faults::detail why, "")
     Success c =>
-        run = foldList (toList (range (0, 9600)), { held = Filters::initial, low = [], band = [], high = [] }, \(held, n) => filterStep (c, held, r.frequency, n))
+        run = synth::Sequences::foldIndices (9600, { held = Filters::initial, low = [], band = [], high = [] }, \(held, n) => filterStep (c, held, r.frequency, n))
         w = ProbeMath::warpedRatio (r.frequency, r.cutoff, probeRate)
         label = "SVF ${r.cutoff} Hz Q ${r.q} at ${r.frequency} Hz"
         forEachList ([{ name = "low", output = run.low, gain = ProbeMath::lowGain }, { name = "band", output = run.band, gain = ProbeMath::bandGain }, { name = "high", output = run.high, gain = ProbeMath::highGain }], \band =>
@@ -174,7 +175,7 @@ transfersHeld frequency =
     forEachList ([1, 480, 3000], \count => levelHeld ("delay ${count}", Components::delay (1, count), frequency, 1.0, 0.000001))
     forEachList ([0.25, 0.5, 1.0], \g => levelHeld ("gain ${g}", Components::gain (1, g), frequency, g, 0.000001))
     forEachList ([{ d = 1.25, fraction = 0.25 }, { d = 4.5, fraction = 0.5 }, { d = 7.75, fraction = 0.75 }], \f => levelHeld ("fractional delay ${f.d}", Components::fractionalDelay (1, f.d, 64), frequency, ProbeMath::twoTapGain (1.0, f.fraction, omega frequency), 0.0001))
-    forEachList ([{ g = 0.9, b = 0.5 }, { g = 0.99, b = 0.0 }, { g = 0.5, b = 1.0 }], \l => levelHeld ("loss ${l.g} ${l.b}", Components::lossFilter (1, l.g, l.b), frequency, ProbeMath::twoTapGain (l.g, PhysicalMath::smoothing l.b, omega frequency), 0.0001))
+    forEachList ([{ g = 0.9, b = 0.5 }, { g = 0.99, b = 0.0 }, { g = 0.5, b = 1.0 }], \l => levelHeld ("loss ${l.g} ${l.b}", Components::lossFilter (1, l.g, l.b), frequency, ProbeMath::twoTapGain (l.g, LoopLosses::smoothing l.b, omega frequency), 0.0001))
     forEachList ([0.001, 0.01, 0.1], \t => levelHeld ("smoother ${t} s", Components::smoother (1, t), frequency, ProbeMath::onePoleGain (PhysicalMath::smoothingCoefficient (t, probeRate), omega frequency), 0.001))
     // A linear reverb cannot move a steady sine; the shortest room settles 40 dB before the window opens at 3,392.
     inTuneWithin ("reverb keeps a sine at ${frequency} Hz", processedAt (setTo (Components::reverb (1, 0.1), [{ key = "size", value = 0.25 }]), frequency), frequency, 20.0, 0.1)

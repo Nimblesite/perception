@@ -34,10 +34,9 @@ export function projectCodec(model, root) {
   function member(field, variable) {
     const ref = field.type
     if (scalars[ref.name]) return scalarMember(ref.name, field.name, variable)
-    const val = ref.name === 'List'
-      ? `JsonArray (mapList (${variable}, ${itemWriter(ref.args[0])}))`
-      : `${writer(ref)} ${variable}`
-    return `JsonMember "${field.name}" (${val})`
+    return ref.name === 'List'
+      ? `itemsMember ("${field.name}", mapList (${variable}, ${itemWriter(ref.args[0])}))`
+      : `JsonMember "${field.name}" (${writer(ref)} ${variable})`
   }
   function variantLine(variant, enumeration) {
     const vars = variant.fields.map(field => field.name)
@@ -66,6 +65,7 @@ export function projectCodec(model, root) {
   }
   emit(root)
   const helpers = [...usedMembers].map(type => `    ${readers[type]}Member (name, value) = JsonMember name (${scalars[type]} value)`)
+  if (output.some(text => text.includes('itemsMember ('))) helpers.push('    itemsMember (name, items) = JsonMember name (JsonArray items)')
   return '(** Generated project field readers and writers from daw.td [DAW-PROJECT-MODEL]. *)\nmodule ProjectCodec\n' +
     [...helpers, ...output].join('\n\n') + '\n'
 }

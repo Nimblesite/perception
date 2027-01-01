@@ -5,6 +5,7 @@ A small server answers in the chat model's place with bars written here, so what
 
 import json
 import os
+import re
 import socket
 import struct
 import subprocess
@@ -21,6 +22,12 @@ from note_model import Context, first_step, frame_of, reach
 
 HERE = Path(__file__).parent
 STUDIO = HERE.parents[3]
+# [SYNTH-ARRANGEMENT-FILE] A project file's suffix, as Studio's own source declares it.
+SUFFIX = "." + re.search(
+    r'^ *export extension = "(\w+)"',
+    (STUDIO / "src/studio/src/song_files.ospml").read_text(),
+    re.MULTILINE,
+).group(1)
 DAW = Path(os.environ.get("DAW", STUDIO / "target/daw/daw"))
 BAR = {
     "line1": ["C4", "-", "G4", ".", "C5", "-", "-", "-"],
@@ -30,6 +37,13 @@ BAR = {
 
 
 CLOSED = object()
+
+
+def free_port():
+    """A UDP port nothing is listening on."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
 
 
 class Asked(BaseHTTPRequestHandler):
@@ -145,9 +159,7 @@ class ChatModel(unittest.TestCase):
             key={"tonic": 0, "mode": "major", "confidence": 0.9},
             notes=[],
         )
-        self.tell(
-            event="shape", steps=2, low=60, high=72, voices=1, controls=["cutoff"]
-        )
+        self.tell_shape()
         self.tell(event="prompt", text="a calm answer", seed=3)
         self.tell(event="seek", frame=96000)
         self.tell(event="render", frames=96000)
@@ -180,6 +192,11 @@ class ChatModel(unittest.TestCase):
         broken = self.bar()
         self.assertEqual([e["event"] for e in broken], ["fault", "done"])
 
+    def tell_shape(self):
+        self.tell(
+            event="shape", steps=2, low=60, high=72, voices=1, controls=["cutoff"]
+        )
+
     def test_an_answer_that_is_nearly_a_bar_costs_that_bar_and_the_model_plays_on(self):
         whole = {"line1": ["C4", "-", ".", "."], "loud": [9, 9]}
         moved = {**whole, "moves": {"cutoff": [0, 100]}}
@@ -211,9 +228,7 @@ class ChatModel(unittest.TestCase):
         ]
         nearly += ["[" * 100000, None, {}, [], {"choices": []}, {"choices": None}]
         nearly += [{"choices": [{"message": None}]}, CLOSED]
-        self.tell(
-            event="shape", steps=2, low=60, high=72, voices=1, controls=["cutoff"]
-        )
+        self.tell_shape()
         for wrong in nearly:
             Asked.replies[:] = [wrong, json.dumps(moved)]
             with self.subTest(answer=str(wrong)[:80]):
@@ -242,9 +257,7 @@ class Bridge(unittest.TestCase):
         self.peer = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.peer.bind(("127.0.0.1", 0))
         self.peer.settimeout(0.01)
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-            probe.bind(("127.0.0.1", 0))
-            self.port = probe.getsockname()[1]
+        self.port = free_port()
         self.clock(0)
         plan = (
             ["1"]
@@ -437,7 +450,9 @@ class Player(unittest.TestCase):
         self.folder = tempfile.TemporaryDirectory()
         self.live = Path(self.folder.name)
         self.controls = str(self.live / "controls")
-        song = json.loads((STUDIO / "src/studio/test/render-clock.json").read_text())
+        song = json.loads(
+            (STUDIO / f"src/studio/test/render-clock{SUFFIX}").read_text()
+        )
         lead = song["tracks"][1]
         lead["players"] = [
             {"model": "chat", "prompt": "first words", "seed": 0, "steps": 2}
@@ -445,12 +460,10 @@ class Player(unittest.TestCase):
             | {"enabled": True, "target": 1}
         ]
         self.song = song | {"tracks": [lead]}
-        (self.live / "project.json").write_text(json.dumps(self.song))
+        (self.live / f"project{SUFFIX}").write_text(json.dumps(self.song))
         self.clock(0)
         self.publish(1, "")
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-            probe.bind(("127.0.0.1", 0))
-            self.port = probe.getsockname()[1]
+        self.port = free_port()
         self.pids = set()
         self.player = self.start()
 
@@ -477,7 +490,7 @@ class Player(unittest.TestCase):
             "NOTES_OSC_TO": "",
         }
         return subprocess.Popen(
-            ["/bin/sh", HERE / "note-player.sh", daw, self.live / "project.json"]
+            ["/bin/sh", HERE / "note-player.sh", daw, self.live / f"project{SUFFIX}"]
             + [self.live, "0", "32", self.controls],
             env=environment,
         )
@@ -506,11 +519,14 @@ class Player(unittest.TestCase):
         self.pids |= {int(pid) for pid in started}
         return [pid for pid in self.pids if alive(pid)]
 
+    def wait_started(self):
+        self.assertTrue(until(lambda: self.state().get("made", 0) >= 1))
+        self.assertEqual(len(self.left()), 3)
+
     def test_a_song_slow_to_start_keeps_its_notes_and_osc_and_leaves_nothing_behind(
         self,
     ):
-        self.assertTrue(until(lambda: self.state().get("made", 0) >= 1))
-        self.assertEqual(len(self.left()), 3)
+        self.wait_started()
         time.sleep(23)
         self.assertIsNone(self.player.poll())
         self.assertEqual(len(self.left()), 3)
@@ -536,8 +552,7 @@ class Player(unittest.TestCase):
         self.assertEqual(list(self.live.glob("notes.*")), [])
 
     def test_a_player_killed_before_the_song_starts_takes_its_models_with_it(self):
-        self.assertTrue(until(lambda: self.state().get("made", 0) >= 1))
-        self.assertEqual(len(self.left()), 3)
+        self.wait_started()
         self.player.kill()
         self.player.wait()
         self.assertTrue(until(lambda: not self.left()), "still running")

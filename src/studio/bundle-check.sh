@@ -7,6 +7,7 @@
 set -euo pipefail
 bundle=${1:?usage: bundle-check.sh <Perception Studio.app>}
 repo=$(cd "$(dirname "$0")/../.." && pwd)
+extension=$(bash "$repo/scripts/project-extension.sh")
 contents="$bundle/Contents"
 plist="$contents/Info.plist"
 # Normalised (TMPDIR ends in /), so paths compare equal to those the launcher resolves.
@@ -32,7 +33,7 @@ moved="$work/Applications/Perception Studio.app"
 mkdir -p "$work/Applications" && ditto "$bundle" "$moved"
 cat > "$moved/Contents/MacOS/ferroui-osprey-native" <<'HOST'
 #!/usr/bin/env bash
-printf '%s\n' "$@" "title=$OSPREY_NATIVE_TITLE" "window=$OSPREY_NATIVE_WINDOW" "appearance=$OSPREY_NATIVE_APPEARANCE" "adapters=$PERCEPTION_ADAPTERS"
+printf '%s\n' "$@" "title=$OSPREY_NATIVE_TITLE" "window=$OSPREY_NATIVE_WINDOW" "appearance=$OSPREY_NATIVE_APPEARANCE" "adapters=$PERCEPTION_ADAPTERS" "gpu=$OSPREY_GPU"
 HOST
 launcher=$(value CFBundleExecutable)
 # One launch of the copy, from /, with a home of its own; a launch that runs a real host is stopped after 30 s and fails.
@@ -45,9 +46,9 @@ launched() {
 }
 # The value after the first `flag` in the arguments a launch gave the host.
 after() { awk -v flag="$1" 'found { print; exit } $0 == flag { found = 1 }' "$2"; }
-song="$work/home/Library/Application Support/Perception Studio/codex-version.json"
+song="$work/home/Library/Application Support/Perception Studio/codex-version.$extension"
 launched > "$work/first"
-cmp -s "$repo/src/studio/tracks/codex-version.json" "$song" || fail "the first launch did not copy the example project"
+cmp -s "$repo/src/studio/tracks/codex-version.$extension" "$song" || fail "the first launch did not copy the example project"
 [[ $(after --song "$work/first") == "$song" ]] || fail "the app did not open the example project in Application Support"
 [[ $(after --machine "$work/first") == "$moved/Contents/Resources/signal_flow.machine.json" && -r "$moved/Contents/Resources/signal_flow.machine.json" ]] ||
     fail "the machine is not the bundle's own"
@@ -67,22 +68,24 @@ grep -qxF "adapters=$moved/Contents/Resources/models" "$work/first" || fail "the
 for file in "$repo/src/toolchain/models/"*.{sh,py,json}; do
     cmp -s "$file" "$moved/Contents/Resources/models/${file##*/}" || fail "the sound models' ${file##*/} is not in the bundle"
 done
-(cd / && PERCEPTION_ADAPTERS="$moved/Contents/Resources/models" "$moved/Contents/MacOS/daw" "$repo/src/studio/test/render-clock.json" "$work/song") > "$work/song.log" ||
+(cd / && PERCEPTION_ADAPTERS="$moved/Contents/Resources/models" "$moved/Contents/MacOS/daw" "$repo/src/studio/test/render-clock.$extension" "$work/song") > "$work/song.log" ||
     { cat "$work/song.log"; fail "the bundle's renderer cannot play an AI instrument"; }
 [[ -n $(value NSMicrophoneUsageDescription) ]] || fail "the app does not say why it wants the microphone"
 # Every skin image the machine draws ({{assets}}/skins/...) is in the bundle beside it, and not empty.
 missing=$(grep -o '{{assets}}/[^"]*' "$moved/Contents/Resources/signal_flow.machine.json" | sort -u |
     while IFS= read -r asset; do [[ -s "$moved/Contents/Resources/${asset#'{{assets}}/'}" ]] || echo "$asset"; done)
 [[ -z $missing ]] || fail "the bundle lacks the machine's skin images: ${missing//$'\n'/ }"
-# [DAW-HOST-FERROUI] The window is titled Perception Studio, at the design's size, in the dark appearance.
-for setting in "title=Perception Studio" window=1152x756 appearance=dark; do
+# [DAW-HOST-FERROUI] [SYNTH-GPU-RULES] The window is titled Perception Studio, at the design's size, dark, GPU auto.
+for setting in "title=Perception Studio" window=1152x756 appearance=dark gpu=auto; do
     grep -qxF "$setting" "$work/first" || fail "the host was not launched with $setting"
 done
+OSPREY_GPU=host launched > "$work/host-gpu"
+grep -qxF "gpu=host" "$work/host-gpu" || fail "explicit OSPREY_GPU=host was overwritten"
 outside=$(grep '^/' "$work/first" | grep -v -F -e "$moved/" -e "$song" || true)
 [[ -z $outside ]] || fail "the launcher runs files outside its bundle: $outside"
 printf 'kept\n' > "$song"
 launched > /dev/null
 [[ $(cat "$song") == kept ]] || fail "a launch replaced the user's edited project"
-launched --song /elsewhere.json > "$work/explicit"
-[[ $(after --song "$work/explicit") == /elsewhere.json ]] || fail "--song did not open the chosen project"
+launched --song "/elsewhere.$extension" > "$work/explicit"
+[[ $(after --song "$work/explicit") == "/elsewhere.$extension" ]] || fail "--song did not open the chosen project"
 echo "bundle-check: $bundle ok"

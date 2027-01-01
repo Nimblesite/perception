@@ -1,0 +1,73 @@
+// [DAW-MIDI-ENVELOPES-MATCH] An envelope is shaped after a recording from the lane itself: proposed, cancelled, accepted
+// and undone, and only the part of the clip in view changes.
+import uitest::Drive
+
+// Two seconds at 8 kHz that swell evenly from quiet to loud, the same on both sides.
+swellWav () =
+    size = 16000 * 4
+    head = ui::Lists::flatten [[82, 73, 70, 70], fourBytes (satAdd size 36), [87, 65, 86, 69, 102, 109, 116, 32], fourBytes 16, twoBytes 1, twoBytes 2, fourBytes 8000, fourBytes 32000, twoBytes 4, twoBytes 16, [100, 97, 116, 97], fourBytes size]
+    listConcat head (ui::Lists::flatten (synth::Sequences::mapIndices (16000, \frame =>
+        side = twoBytes (floatToInt (floor (toFloat frame * 1.8 * sin (toFloat frame * 0.39))) ?: 0)
+        listConcat side side)))
+
+matchedSong file =
+    song = sharedTwice ()
+    original = freshTrack ("Original", daw::BellInstrument(decay = 1.0, brightness = 0.5))
+    song(tempo = 120.0, sampleRate = 8000, tracks = listConcat song.tracks [original(audioFile = file), original(name = "Second take", audioFile = file)])
+
+matchButton () = "Match a recording"
+
+proposalOf driven = (Drive::holding driven).proposal
+
+// The amount the first track's Colour envelopes play at `beat`.
+colourAt (driven, beat) = daw::Sections::standing (envelopesOf driven, 1, beat) ?: -1.0
+
+matchLaneJourney () =
+    room = madeRoom "match-lane"
+    file = "${room}/swell.wav"
+    succeeds (writeFileBytes file (swellWav ()), \_ => expect (fileSize file ?: 0, 64044))
+    succeeds (daw::Clips::opened (matchedSong file), \song =>
+        path = daw::SongFiles::named "${room}/match-lane"
+        savesTo (song, path)
+        lane = studioTap (songPlayable path, "Envelope lane · Colour")
+        offeringWorks lane
+        acceptingWorks lane)
+
+// One panel with two selectors: the source track and the value. Escape and Cancel leave the song and its file alone.
+offeringWorks lane =
+    before = storedAt lane
+    open = studioTap (lane, matchButton ())
+    saysAll (open, ["Match Colour to a recording", "Source track", "Original", "Value", "Loudness", "Brightness", "Copies how loud Original is into Colour, once, over bar 1.", "Accept", "Cancel"])
+    expect (proposalOf (Drive::key (open, "escape", true)), synth::NoProposal)
+    bright = studioTap (open, "Match value · Brightness")
+    saysAll (bright, ["Copies how bright Original sounds into Colour, once, over bar 1."])
+    listing = studioTap (bright, "Match source track · Original")
+    saysAll (listing, ["Second take"])
+    second = studioTap (listing, "Match source · Second take")
+    saysAll (second, ["Copies how bright Second take sounds into Colour, once, over bar 1."])
+    sameSong (second, lane)
+    cancelled = studioTap (second, "Cancel match")
+    expect (proposalOf cancelled, synth::NoProposal)
+    // The envelope keeps its one match; another envelope has its own.
+    saysAll (studioTap (cancelled, matchButton ()), ["Copies how bright Second take sounds into Colour, once, over bar 1."])
+    other = studioTap (studioTap (cancelled, "Envelope lane · Drive"), matchButton ())
+    saysAll (other, ["Copies how loud Original is into Drive, once, over bar 1."])
+    sameSongAndFile (other, lane, before)
+
+// The envelopes of `driven` on control `slot`.
+curvesOn (driven, slot) = filterList (envelopesOf driven, \c => c.slot == slot)
+
+// Accepted, the control swells as the recording does, in every instance, and one undo takes it back.
+acceptingWorks lane =
+    matched = studioTap (studioTap (lane, matchButton ()), "Accept match")
+    expect (proposalOf matched, synth::NoProposal)
+    forEachList ([0.5, 1.0, 2.0, 3.0, 3.5], \beat =>
+        expect (abs (colourAt (matched, beat) - beat / 4.0) < 0.12, true)
+        expect (abs (colourAt (matched, beat + 4.0) - colourAt (matched, beat)) < 0.000001, true))
+    expect (curvesOn (matched, 2), curvesOn (lane, 2))
+    expect (storedAt matched != "", true)
+    // The points are the clip's own: without the recordings the envelopes are the same.
+    kept = (Drive::holding matched).song
+    alone = daw::Clips::settled (kept(tracks = ui::Lists::slice (kept.tracks, 0, 1)))
+    trackAt (alone, 0, \voice => expect (voice.envelopes, envelopesOf matched))
+    sameSong (Drive::press (matched, "Undo"), lane)

@@ -1,9 +1,14 @@
+// osprey: types=hm
 // [DAW-MODULATORS] Multi-segment envelope modulator with per-segment curve and forward sustain loop points.
 namespace synth
 
 (** Arbitrary 1–32 segment envelope with per-segment target, duration and curve (−1 fast, 0 linear, 1 slow),
     optional forward loop points while held, legato retrigger, click-free release from any level, and
-    bit-identical state across arbitrary block splits. *)
+    bit-identical state across arbitrary block splits.
+
+    Proof: its own code has none yet. Formulas it calls have proofs: [fitClipBounds](../../proofs/synth/ProductionControl.lean.in).
+
+    Source: none recorded. *)
 module MultiEnvelopes
     why = "A multi-segment envelope needs 1 to 32 valid segments (target 0 to 1, duration 0 to 3600 s, curve -1 to 1), rate 8 to 384 kHz, valid sustain and positive-duration loop indices, and non-negative frames."
 
@@ -29,6 +34,9 @@ module MultiEnvelopes
 
     validHeld (c, held) = held.segment >= 0 && held.segment < length c.segments && held.elapsed >= 0.0 && Ranges::within (held.from, 0.0, 1.0) && Ranges::within (held.level, 0.0, 1.0)
 
+    // A running envelope at the start of `segment`, going on from `level`.
+    entered (released, segment, level) = { active = true, released = released, segment = segment, elapsed = 0.0, from = level, level = level }
+
     (** Legato trigger from the current level into segment 0 [DAW-MODULATORS].
     # Examples
     ```osprey
@@ -39,7 +47,7 @@ module MultiEnvelopes
     true false 0 0.0
     ```
     *)
-    export noteOn held = { active = true, released = false, segment = 0, elapsed = 0.0, from = held.level, level = held.level }
+    export noteOn held = entered (false, 0, held.level)
 
     (** Release smoothly from the current level into the release segments past `sustain`, or idle if none [DAW-MODULATORS].
     # Examples
@@ -56,31 +64,34 @@ module MultiEnvelopes
     export noteOff (c, held) = match !held.active || held.released
         true => held
         false => match satAdd c.sustain 1 < length c.segments
-            true => { active = true, released = true, segment = satAdd c.sustain 1, elapsed = 0.0, from = held.level, level = held.level }
+            true => entered (true, satAdd c.sustain 1, held.level)
             false => initial ()
 
     shaped (from, seg, progress) =
         t = FitMath::clip (progress, 0.0, 1.0)
         from + (seg.target - from) * pow (t, pow (4.0, seg.curve))
 
+    // The segment `held` is in, or a silent stand-in when its index is out of range.
+    segment (c, held) = listGet c.segments held.segment ?: { target = 0.0, duration = 0.0, curve = 0.0 }
+
     // Advance past a finished segment: loop if at loopEnd while held, hold at sustain, advance, or finish.
     finished (c, held, seg) = match !held.released && c.loopStart >= 0 && held.segment == c.loopEnd
-        true => { active = true, released = false, segment = c.loopStart, elapsed = 0.0, from = seg.target, level = seg.target }
+        true => entered (false, c.loopStart, seg.target)
         false => match !held.released && held.segment == c.sustain
             true => { active = true, released = false, segment = held.segment, elapsed = seg.duration, from = held.from, level = seg.target }
             false => match satAdd held.segment 1 < length c.segments
-                true => { active = true, released = held.released, segment = satAdd held.segment 1, elapsed = 0.0, from = seg.target, level = seg.target }
+                true => entered (held.released, satAdd held.segment 1, seg.target)
                 false => { active = false, released = false, segment = 0, elapsed = 0.0, from = 0.0, level = seg.target }
 
     // Skip zero-duration segments up to `budget` hops so instant stages settle in the same sample.
     settle (c, held, budget) = match !held.active || budget <= 0
         true => held
         false =>
-            seg = listGet c.segments held.segment ?: { target = 0.0, duration = 0.0, curve = 0.0 }
+            seg = segment (c, held)
             match seg.duration <= 0.0
                 false => held
                 true => match !held.released && held.segment == c.sustain && c.loopStart < 0
-                    true => { active = true, released = false, segment = held.segment, elapsed = 0.0, from = seg.target, level = seg.target }
+                    true => entered (false, held.segment, seg.target)
                     false => settle (c, finished (c, held, seg), satSub budget 1)
 
     advanceOne (c, prior, dt) =
@@ -88,7 +99,7 @@ module MultiEnvelopes
         match ready.active
             false => ready
             true =>
-                seg = listGet c.segments ready.segment ?: { target = 0.0, duration = 0.0, curve = 0.0 }
+                seg = segment (c, ready)
                 match !ready.released && ready.segment == c.sustain && c.loopStart < 0 && ready.elapsed >= seg.duration
                     true => ready(level = seg.target)
                     false =>
@@ -116,6 +127,4 @@ module MultiEnvelopes
     ```
     *)
     // @bound count in 0..9223372036854775807
-    export block (count, held, c) = match count >= 0 && valid c && validHeld (c, held)
-        false => Error(message = InvalidConfiguration(detail = why))
-        true => Success(value = renderBlock (count, held, c))
+    export block (count, held, c) = Ranges::checked (count >= 0 && valid c && validHeld (c, held), why, \() => renderBlock (count, held, c))

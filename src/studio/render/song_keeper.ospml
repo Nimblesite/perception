@@ -22,19 +22,15 @@ module SongKeeper
             _ => synth::Outcomes::carried (SongGit::message (repository, commit), \said =>
                 synth::Outcomes::carried (SongGit::song (repository, commit), \held => Success(value = Headed(commit = commit, logged = SongMessages::newest said, held = held)))))
 
-    // The text a commit holds, compact again, to compare with the edit that follows it.
-    compacted held = match jsonDecode held
-        Error _ => ""
-        Success doc => jsonEncode doc ?: ""
-
     // Edits made by hand share a commit, and so do one prompt's; what is found on opening stands alone.
     together (one: Logged, other: Logged) = one.prompt == other.prompt && one.how != "open" && other.how != "open"
 
     grouped edits = foldList (edits, [], \(groups, edit: Logged) =>
-        match listGet groups (satSub (length groups) 1)
+        older = satSub (length groups) 1
+        match listGet groups older
             Error _ => [[edit]]
             Success group => match together (last group, edit)
-                true => listAppend (listTake groups (satSub (length groups) 1)) (listAppend group edit)
+                true => listAppend (listTake groups older) (listAppend group edit)
                 false => listAppend groups [edit])
 
     last edits = SongMessages::last (edits, Logged(number = 0, how = "", prompt = "", text = ""))
@@ -58,7 +54,7 @@ module SongKeeper
             Success edit => ui::Pick::either (edit.text == "", edits, listAppend edits edit))
 
     written (song, repository, place, numbers) = synth::Outcomes::carried (headed repository, \found =>
-        top = found(held = compacted found.held)
+        top = found(held = SongCopies::same found.held)
         fresh = whole (song, filterList (numbers, \number => number > top.logged))
         synth::Outcomes::carried (foldList (grouped fresh, Success(value = top), \(outcome, group) => synth::Outcomes::carried (outcome, \sofar => committed (repository, place, sofar, group))), \_ =>
             SongJournal::settled (song, foldList (numbers, 0, max))))
@@ -89,6 +85,18 @@ module SongKeeper
     (** [DAW-STORE-GIT-DEBOUNCE] Whether the saver that woke for edit `mine` commits: when nothing newer has arrived, or
         when the oldest edit has waited `longest`. Otherwise the newer edit's own saver does it. *)
     export due (mine, newest, waited, longest) = newest <= mine || waited >= longest
+
+    // The newest versions one page shows; their messages stay well under what the host hands back.
+    storied = 1000
+
+    (** [DAW-STORE-GIT-BROWSE] The song's history as text, waiting edits committed first so it ends at the song as it is. *)
+    export story song = synth::Outcomes::carried (flush song, \_ => SongGit::story (SongJournal::repository song, storied))
+
+    (** The project as `commit` held it. *)
+    export version (song, commit) = synth::Outcomes::carried (SongGit::song (SongJournal::repository song, commit), \held =>
+        match SongCopies::same held
+            "" => Error(message = "That version is not a song.")
+            text => Success(value = text))
 
     (** Wait `quiet` milliseconds, then commit unless a newer edit has taken over. *)
     export settle (song, mine, quiet, longest) =
@@ -121,17 +129,77 @@ module SongKeeper
             _cleaned = removeTree beside
             outcome)
 
-    project record = match jsonDecode record
-        Error _ => Error(message = "Studio sent an edit that is not valid JSON.")
-        Success doc => match jsonEncode (Doc::field (doc, "song"))
-            Error why => Error(message = why)
-            Success text => Success(value = { how = Doc::text (doc, "how"), text = text })
+    // A text that is not a song stays as it is, for the merge to refuse.
+    uniform text = match SongCopies::uniform text
+        "" => text
+        same => same
+
+    project record =
+        use doc <- synth::Outcomes::carried (synth::Outcomes::orFault (jsonDecode record, "Studio sent an edit that is not valid JSON."))
+        synth::Outcomes::mapped (jsonEncode (Doc::field (doc, "song")), \text => { studio = Doc::flag (doc, "studio"), edit = SongJournal::described (doc, 0, uniform text) })
+
+    // How often a file that changes while it is being read is read again.
+    again = 3
+
+    // One edit after another onto the file as it is: `seen` is what Studio had before the edit, `held` what the file has.
+    stacked (sofar, edit: Logged) = match edit.how == "open"
+        true => { seen = edit.text, held = sofar.held, edits = listAppend sofar.edits edit, clashes = sofar.clashes, changed = sofar.changed }
+        false =>
+            one = match sofar.seen == "" || sofar.held == "" || sofar.held == sofar.seen
+                true => { text = edit.text, clashes = [] }
+                false => SongMerge::texts (sofar.seen, sofar.held, edit.text)
+            { seen = edit.text, held = one.text, edits = listAppend sofar.edits (edit(text = one.text)), clashes = listConcat sofar.clashes one.clashes, changed = true }
+
+    // A file that is no longer a song cannot be merged, so it is kept beside the history before Studio's replaces it.
+    spared (song, held) = match held == "" && SongCopies::seen song != ""
+        false => Success(value = 0)
+        true => match readFile song
+            Error _ => Success(value = 0)
+            Success text => writeFile "${SongJournal::home song}/unreadable-${nowUnixMillis ()}.txt" text
+
+    record (edit: Logged) = synth::Outcomes::carried (jsonEncode (JsonString edit.how), \how => synth::Outcomes::carried (jsonEncode (JsonString edit.prompt), \prompt =>
+        Success(value = "{\"how\":${how},\"prompt\":${prompt},\"song\":${edit.text}}")))
 
     // The project file is always the newest edit's; opening a song never writes it.
-    saved (song, record) = synth::Outcomes::carried (project record, \edit =>
-        match edit.how
-            "open" => Success(value = 0)
-            _ => replaced (song, edit.text))
+    saved (song, stack) = match stack.changed
+        false => Success(value = 0)
+        true => replaced (song, stack.held)
+
+    // What someone else wrote goes into the history first, so it can always be found again.
+    logs (foreign, stack) = match foreign == ""
+        true => stack.edits
+        false => listPrepend stack.edits (Logged(number = 0, how = "open", prompt = "", text = foreign))
+
+    (** `next` given the number the newest of the edits `done` found or made was logged under. *)
+    entered (song, done, next) = synth::Outcomes::carried (journalled (song, logs (done.foreign, done.stack)), next)
+
+    // [DAW-STORE-MERGE-BASE] The file on disk (`disk`) and the same file with only what its writer changed (`text`):
+    // what a stale copy still says of an older song does not undo what Studio has saved since.
+    healed song =
+        disk = SongCopies::onDisk song
+        file = match SongCopies::foreign (song, disk)
+            false => { text = disk, clashes = [] }
+            true =>
+                last = SongCopies::last song
+                SongMerge::texts (SongBases::under (song, disk, last), disk, last)
+        { disk = disk, text = file.text, clashes = file.clashes }
+
+    // [DAW-STORE-MERGE] The edits put onto the file as it is now. A file written again meanwhile is read again.
+    kept (song, edits, studio, tries) =
+        file = healed song
+        base = match studio
+            true => SongCopies::seen song
+            false => SongCopies::last song
+        stack = foldList (edits, { seen = base, held = file.text, edits = [], clashes = file.clashes, changed = file.text != file.disk }, stacked)
+        match tries > 0 && SongCopies::onDisk song != file.disk
+            true => kept (song, edits, studio, satSub tries 1)
+            false =>
+                foreign = ui::Pick::either (SongCopies::foreign (song, file.disk), file.disk, "")
+                synth::Outcomes::carried (spared (song, file.disk), \_ => synth::Outcomes::carried (saved (song, stack), \_ => Success(value = { foreign = foreign, stack = stack })))
+
+    said (song, done) = match done.foreign != "" && done.stack.changed
+        true => SongMerge::told done.stack.clashes
+        false => SongJournal::fault song
 
     known song = match SongJournal::forgotten song && (pathKind "${SongJournal::repository song}/HEAD" ?: "missing") == "file"
         false => 0
@@ -139,22 +207,66 @@ module SongKeeper
             Error _ => 0
             Success top => top.logged
 
-    journalled (song, records) =
+    journalled (song, edits) =
         logged = known song
-        foldList (records, Success(value = 0), \(outcome, record) => synth::Outcomes::carried (outcome, \_ => SongJournal::added (song, record, logged)))
+        foldList (edits, Success(value = 0), \(outcome, edit) => synth::Outcomes::carried (outcome, \_ => synth::Outcomes::carried (record edit, \row => SongJournal::added (song, row, logged))))
 
     received rows = match input ()
         None => listReverse rows
         Some row => received (ui::Pick::either (trim row == "", rows, listPrepend rows row))
 
+    // [DAW-STORE-WATCH] A separate daw keep can write a song but cannot acknowledge it for the open window.
+    noted (song, stack, studio) = match studio
+        true => SongCopies::remembered (song, stack.seen, stack.held)
+        false => SongCopies::rewrote (song, stack.held)
+
+    handed (song, engine, done, studio, quiet, longest) =
+        use _ <- synth::Outcomes::carried (SongJournal::opened song)
+        use mine <- entered (song, done)
+        use _ <- synth::Outcomes::carried (noted (song, done.stack, studio))
+        use _ <- synth::Outcomes::carried (launched (song, engine, mine, quiet, longest))
+        Success(value = said (song, done))
+
     (** Take `records`, one JSON edit each: save the newest as the project, log every one, and leave the commit to a
         saver of its own, `engine`. The result is what is wrong with the history, if anything. *)
     export taken (song, engine, records, quiet, longest) = match records
         [] => Error(message = "Studio sent no edits.")
-        _ => synth::Outcomes::carried (saved (song, SongMessages::last (records, "")), \_ =>
-            synth::Outcomes::carried (SongJournal::opened song, \_ =>
-                synth::Outcomes::carried (journalled (song, records), \mine =>
-                    synth::Outcomes::carried (launched (song, engine, mine, quiet, longest), \_ => Success(value = SongJournal::fault song)))))
+        _ =>
+            use rows <- synth::Outcomes::carried (synth::Outcomes::every (records, project))
+            studio = ui::Lists::all (rows, \row => row.studio)
+            use done <- synth::Outcomes::carried (kept (song, mapList (rows, \row => row.edit), studio, again))
+            handed (song, engine, done, studio, quiet, longest)
+
+    // Milliseconds between two looks at the file.
+    glance = 700
+
+    // A stale copy is put right in the file before Studio reads it, and stays in the history as it was written.
+    found song =
+        file = healed song
+        match file.text == file.disk
+            true => Success(value = 0)
+            false => repaired song
+
+    repaired song =
+        use _ <- synth::Outcomes::carried (SongJournal::opened song)
+        use done <- synth::Outcomes::carried (kept (song, [], false, again))
+        use _ <- entered (song, done)
+        SongCopies::rewrote (song, done.stack.held)
+
+    (** [DAW-STORE-WATCH] Wait until the file holds a song Studio has not seen, or for `looks` looks. A file that reads the
+        same as at the last look is not worked out again. *)
+    export watching (song, looks) = watched (song, "", looks)
+
+    watched (song, before, looks) = match looks > 0
+        false => false
+        true =>
+            sleep glance
+            text = readFile song ?: ""
+            match text != before && SongCopies::news song
+                true =>
+                    _found = found song
+                    true
+                false => watched (song, text, satSub looks 1)
 
     (** Take the edits on standard input, one a line. *)
     export keep (song, engine, quiet, longest) = taken (song, engine, received [], quiet, longest)

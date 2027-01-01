@@ -3,11 +3,13 @@
 namespace synth
 
 (** Dual-envelope SPL-style transient designer: detects attack onsets (`fast - slow`) and decay tails
-    (`sustain - fast`) independently of input level, applying `attackDb` and `sustainDb` cleanly [DAW-DYNAMICS]. *)
+    (`sustain - fast`) independently of input level, applying `attackDb` and `sustainDb` cleanly [DAW-DYNAMICS].
+
+    Proof: its own code has none yet. Formulas it calls have proofs: [leadIsShare](../../proofs/synth/exact/OnsetShares.lean); [dynamicsEndpoints](../../proofs/synth/ProductionControl.lean.in); [dynamicsInstantCoefficient, dynamicsSmoothedDetector](../../proofs/synth/ProductionDynamics.lean.in).
+
+    Source: none recorded. *)
 module TransientShapers
     msDiv = 1000.0
-
-    eps = 0.000001
 
     why = "A transient shaper needs aligned finite channels, rate 8 to 384 kHz, attackDb/sustainDb -18 to 18 dB, fastMs 0.1 to 20, slowMs 2 to 100 (> fastMs) and releaseMs 5 to 500."
 
@@ -31,23 +33,24 @@ module TransientShapers
         Ranges::allWithin [[st.fastEnv, 0.0, hi], [st.slowEnv, 0.0, hi], [st.sustainEnv, 0.0, hi]]
 
     stepFrame (prior, samples, c, fastC, slowC, relC, slowRelC) =
-        peak = foldList (samples, 0.0, \(hi, x) => TableMath::larger (hi, abs x))
+        peak = Channels::loudest samples
         fast = DynamicsMath::smoothed (prior.fastEnv, peak, relC, fastC)
         slow = DynamicsMath::smoothed (prior.slowEnv, peak, relC, slowC)
         sus = DynamicsMath::smoothed (prior.sustainEnv, peak, slowRelC, fastC)
-        atkAct = TableMath::larger (0.0, floatDiv (fast - slow, fast + eps))
-        susAct = TableMath::larger (0.0, floatDiv (sus - fast, sus + eps))
+        atkAct = OnsetShares::lead (fast, slow)
+        susAct = OnsetShares::lead (sus, fast)
         gain = match c.attackDb == 0.0 && c.sustainDb == 0.0
             true => 1.0
             false => DynamicsMath::linear (c.attackDb * atkAct + c.sustainDb * susAct)
         nextState = TransientState(fastEnv = fast, slowEnv = slow, sustainEnv = sus)
-        { next = nextState, gain = gain, frame = mapList (samples, \x => x * gain) }
+        { next = nextState, gain = gain }
 
     runBlock (channels, prior, c) =
-        fastC = DynamicsMath::coefficient (floatDiv (c.fastMs, msDiv), c.sampleRate)
-        slowC = DynamicsMath::coefficient (floatDiv (c.slowMs, msDiv), c.sampleRate)
-        relC = DynamicsMath::coefficient (floatDiv (c.releaseMs, msDiv), c.sampleRate)
-        slowRelC = DynamicsMath::coefficient (floatDiv (c.releaseMs * 6.0, msDiv), c.sampleRate)
+        over = \milliseconds => DynamicsMath::coefficient (floatDiv (milliseconds, msDiv), c.sampleRate)
+        fastC = over c.fastMs
+        slowC = over c.slowMs
+        relC = over c.releaseMs
+        slowRelC = over (c.releaseMs * 6.0)
         Channels::streamGained (channels, prior, \(st, frame) => stepFrame (st, frame, c, fastC, slowC, relC, slowRelC))
 
     (** Stream one multichannel block through `TransientShapers`, returning `{ channels, gains, next }`
@@ -62,9 +65,9 @@ module TransientShapers
     ```
     *)
     export block (channels, prior: TransientState, c: TransientConfig) = match Channels::aligned channels && validConfig c
-        false => Error(message = InvalidConfiguration(detail = why))
+        false => Outcomes::invalid why
         true => match validState prior
-            false => Error(message = InvalidConfiguration(detail = stateWhy))
+            false => Outcomes::invalid stateWhy
             true => Channels::finite (channels, \() => runBlock (channels, prior, c))
 
     (** Process a whole multichannel buffer from silent state [DAW-DYNAMICS].

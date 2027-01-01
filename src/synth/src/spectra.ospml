@@ -1,9 +1,15 @@
-// [DAW-ANALYSIS-SPECTRUM] Octave-band spectrum of a whole signal from Hann-windowed FFT frames.
+// osprey: types=hm
+// [DAW-ANALYSIS-SPECTRUM] [SYNTH-GPU] Octave-band spectrum of a whole signal from Hann-windowed frames,
+// batched on the GPU via `gpuMatMul` at or above the measured crossover (`gpuMinFrames`) with CPU FFT fallback.
 namespace synth
 
 (** Ten octave bands centred 31.25 Hz to 16 kHz. A frame of `size` samples starts every `hop`; each band's
     level is its mean power over every frame and its peak the loudest frame, both in dB where a full-scale sine
-    reads 0. A signal shorter than one frame is read as one zero-padded frame. Formulas: spectral_math.ospml. *)
+    reads 0. A signal shorter than one frame is read as one zero-padded frame. Formulas: spectral_math.ospml.
+
+    Proof: its own code has none yet. Formulas it calls have proofs: [spectralBinAndHopAdvance](../../proofs/synth/ProductionAudio.lean.in); [spectralPolarOrthogonal](../../proofs/synth/ProductionDynamics.lean.in); [rotationUnitPower](../../proofs/synth/ProductionSpectral.lean.in); [advertisedSizesAccepted, negativeFrameRejected, validatedTransformSchedule](../../proofs/synth/ProductionTransform.lean.in).
+
+    Source: none recorded. *)
 module Spectra
     (** The bands' centre frequencies in Hz, one octave apart.
     # Examples
@@ -16,7 +22,28 @@ module Spectra
     *)
     export centres = [31.25, 62.5, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0]
 
-    frame (samples, size, start) = mapList (toList (range (0, size)), \i => SpectralMath::windowedSample (listGet samples (satAdd start i) ?: 0.0, toFloat i, toFloat size))
+    (** Measured crossover on Apple M4 Max Metal: below 64 frames CPU radix-2 FFT is faster; at or above 64
+        frames batched `gpuMatMul` reaches 2.3x–6.2x faster with < 0.001 dB error [SYNTH-GPU].
+    # Examples
+    ```osprey
+    print "${Spectra::gpuMinFrames}"
+    ```
+    ```output
+    64
+    ```
+    *)
+    export gpuMinFrames = 64
+
+    (** The `size` samples from `start`, under a Hann window.
+    # Examples
+    ```osprey
+    print "${Spectra::frame ([1.0, 1.0, 1.0], 2, 1)}"
+    ```
+    ```output
+    [0.0, 1.0]
+    ```
+    *)
+    export frame (samples, size, start) = mapList (toList (range (0, size)), \i => SpectralMath::windowedSample (listGet samples (satAdd start i) ?: 0.0, toFloat i, toFloat size))
 
     // One band's summed bin power in one frame.
     banded (powers, rate, size, centre) = foldList (Sequences::indices (length powers), 0.0, \(sum, k) => included (sum, listGet powers k ?: 0.0, SpectralMath::inOctave (SpectralMath::binFrequency (toFloat k, toFloat size, rate), centre)))
@@ -27,15 +54,15 @@ module Spectra
 
     // Every band's power in the frame starting at `start`.
     framed (samples, rate, size, start) = Outcomes::carried (Ffts::forward (frame (samples, size, start)), \bins =>
-        powers = mapList (bins, \bin => SpectralMath::power (bin.re, bin.im))
-        Success(value = mapList (centres, \centre => banded (powers, rate, size, centre))))
+        measured = powers bins
+        Success(value = mapList (centres, \centre => banded (measured, rate, size, centre))))
 
     // @bound count in 0..9223372036854775807
     starts (count, size, hop) = match count > size
-        true => toList (range (0, satAdd (intDiv (satSub count size) hop) 1))
+        true => toList (range (0, Sequences::windowCount (count, size, hop)))
         false => [0]
 
-    collected (samples, rate, size, hop) = foldList (starts (length samples, size, hop), Success(value = []), \(outcome, index) => Outcomes::carried (outcome, \done => Outcomes::carried (framed (samples, rate, size, satMul index hop), \bands => Success(value = listAppend done bands))))
+    collected (samples, rate, size, hop) = Outcomes::every (starts (length samples, size, hop), \index => framed (samples, rate, size, satMul index hop))
 
     // Band `band` across frames: mean and loudest power, as levels.
     summary (frames, size, band, centre) =
@@ -43,10 +70,85 @@ module Spectra
         total = Sequences::sum powers
         SpectrumBand(centre = centre, level = SpectralMath::bandLevel (total, toFloat (length powers), toFloat size), peak = SpectralMath::bandLevel (foldList (powers, 0.0, \(high, value) => max high value), 1.0, toFloat size))
 
+    cpuBands (samples, rate, size, hop) = Outcomes::mapped (collected (samples, rate, size, hop), \frames => Sequences::mapIndexed (centres, \(band, centre) => summary (frames, size, band, centre)))
+
+    log2Size size = match size
+        64 => 6
+        128 => 7
+        256 => 8
+        512 => 9
+        1024 => 10
+        2048 => 11
+        _ => 12
+
+    packFrames (samples, frames, size, hop) =
+        mapList (toList (range (0, satMul frames size)), \idx =>
+            f = intDiv idx size
+            n = idx % size
+            toFloat32 (listGet samples (satAdd (satMul f hop) n) ?: 0.0))
+
+    bandIndicator (rate, size, k, b) =
+        centre = listGet centres b ?: 1000.0
+        freq = SpectralMath::binFrequency (toFloat k, toFloat size, rate)
+        match SpectralMath::inOctave (freq, centre)
+            true => toFloat32 1.0
+            false => toFloat32 0.0
+
+    packBandMask (rate, size, bins) = mapList (toList (range (0, satMul bins 10)), \idx => bandIndicator (rate, size, intDiv idx 10, idx % 10))
+
+    summarizeFlat (flat, frames, size, band, centre) =
+        acc = Sequences::foldIndices (frames, { sum = 0.0, peak = 0.0 }, \(st, f) =>
+            v = toFloat (listGet flat (satAdd (satMul f 10) band) ?: toFloat32 0.0)
+            { sum = st.sum + v, peak = max st.peak v })
+        SpectrumBand(centre = centre, level = SpectralMath::bandLevel (acc.sum, toFloat frames, toFloat size), peak = SpectralMath::bandLevel (acc.peak, 1.0, toFloat size))
+
+    dftProj (xBuf, matIdx, frames, size, bins, bitMask, qshift, scale, imag) =
+        half = toFloat32 0.5
+        use weights <- GpuLaunch::chainArith (gpuMap (matIdx, \idx =>
+            n = intDiv idx bins
+            win = half - half * GpuLaunch::cosTurn (n, bitMask, qshift, scale)
+            phase = wrapMul n (idx % bins)
+            trig = match imag
+                false => GpuLaunch::cosTurn (phase, bitMask, qshift, scale)
+                true => toFloat32 0.0 - GpuLaunch::sinTurn (phase, bitMask, qshift, scale)
+            win * trig))
+        gpuMatMul (xBuf, weights, frames, size, bins)
+
+    gpuCollect (samples, rate, size, hop, frames) =
+        bins = satAdd (intDiv size 2) 1
+        bitMask = satSub size 1
+        qshift = satSub (log2Size size) 2
+        scale = toFloat32 (floatDiv (6.283185307179586, toFloat size))
+        use xBuf <- Outcomes::carried (toGpu (packFrames (samples, frames, size, hop)))
+        use matIdx <- Outcomes::carried (toGpu (range (0, satMul size bins)))
+        use re <- Outcomes::carried (dftProj (xBuf, matIdx, frames, size, bins, bitMask, qshift, scale, false))
+        use im <- Outcomes::carried (dftProj (xBuf, matIdx, frames, size, bins, bitMask, qshift, scale, true))
+        use pwr <- GpuLaunch::chainArith (gpuZipWith (re, im, GpuLaunch::power32))
+        use bMask <- Outcomes::carried (toGpu (packBandMask (rate, size, bins)))
+        use bandBuf <- Outcomes::carried (gpuMatMul (pwr, bMask, frames, bins, 10))
+        Outcomes::mapped (fromGpu bandBuf, \flat => Sequences::mapIndexed (centres, \(band, centre) => summarizeFlat (flat, frames, size, band, centre)))
+
     valid (rate, size, hop) = Ffts::valid size && hop >= 1 && Ranges::audioRate rate
 
+    wrapGpu (samples, rate, size, hop, frames) = Outcomes::mapped (gpuCollect (samples, rate, size, hop, frames), \bands => Success(value = bands))
+
+    (** Octave-band spectrum returning the bands alongside whether the GPU path ran and any fallback message [SYNTH-GPU].
+    # Examples
+    ```osprey
+    print (try "${Spectra::bandsDetailed ([], 48000.0, 100, 16, false)}" ?: "arithmetic fault")
+    ```
+    ```output
+    Error(InvalidConfiguration { detail: "A spectrum needs a power-of-two frame of 64 to 4096, a hop of at least 1 and a rate of 8 to 384 kHz." })
+    ```
+    *)
+    export bandsDetailed (samples, rate, size, hop, useGpu) = Ranges::guard (valid (rate, size, hop), "A spectrum needs a power-of-two frame of 64 to 4096, a hop of at least 1 and a rate of 8 to 384 kHz.", \() =>
+        frames = length (starts (length samples, size, hop))
+        ran = GpuLaunch::run ("Spectra::bands", useGpu && frames >= gpuMinFrames, \() => wrapGpu (samples, rate, size, hop, frames), \() => cpuBands (samples, rate, size, hop))
+        Outcomes::mapped (ran.value, \bands => { bands = bands, usedGpu = ran.usedGpu, fallback = ran.fallback }))
+
     (** The octave-band spectrum of `samples` at `rate`, from `size`-point frames (64–4096, a power of two)
-        every `hop` samples.
+        every `hop` samples. Automatically dispatches to GPU when `OSPREY_GPU` enables a device and at least
+        `gpuMinFrames` frames are analysed [SYNTH-GPU].
     # Examples
     ```osprey
     print (try "${Spectra::bands ([], 48000.0, 100, 16)}" ?: "arithmetic fault")
@@ -55,6 +157,15 @@ module Spectra
     Error(InvalidConfiguration { detail: "A spectrum needs a power-of-two frame of 64 to 4096, a hop of at least 1 and a rate of 8 to 384 kHz." })
     ```
     *)
-    export bands (samples, rate, size, hop) = match valid (rate, size, hop)
-        false => Error(message = InvalidConfiguration(detail = "A spectrum needs a power-of-two frame of 64 to 4096, a hop of at least 1 and a rate of 8 to 384 kHz."))
-        true => Outcomes::carried (collected (samples, rate, size, hop), \frames => Success(value = Sequences::mapIndexed (centres, \(band, centre) => summary (frames, size, band, centre))))
+    export bands (samples, rate, size, hop) = Outcomes::mapped (bandsDetailed (samples, rate, size, hop, GpuLaunch::deviceRequested ()), \r => r.bands)
+
+    (** The power of each of the `bins` of a transform.
+    # Examples
+    ```osprey
+    print "${Spectra::powers [Complex(re = 3.0, im = 4.0)]}"
+    ```
+    ```output
+    [25.0]
+    ```
+    *)
+    export powers bins = mapList (bins, \bin => SpectralMath::power (bin.re, bin.im))

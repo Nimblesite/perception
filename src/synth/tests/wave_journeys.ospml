@@ -18,7 +18,7 @@ wavCharacter (text, at) = match byteAt text at
     Error _ => 0
     Success byte => byte
 
-wavText text = mapList (toList (range (0, length text)), \at => wavCharacter (text, at))
+wavText text = indices (length text, \at => wavCharacter (text, at))
 
 wavWord16 value = [bitAnd value 255, bitAnd (shiftRight value 8) 255]
 
@@ -130,20 +130,21 @@ spectralRendered (config, voices) = spectralFor (config, voices, 4096)
 
 spectralFor (config, voices, count) = spectralOver (\_ => config, voices, count)
 
-spectralOver (configAt, voices, count) = foldList (toList (range (0, count)), Success(value = { held = SpectralStreams::initial (configAt 0), samples = [] }), \(carry, n) => formantStep (configAt, voices, carry, n))
+spectralOver (configAt, voices, count) = synth::Sequences::foldIndices (count, Success(value = { held = SpectralStreams::initial (configAt 0), samples = [] }), \(carry, n) => formantStep (configAt, voices, carry, n))
 
 // One shared runner for every journey result: the rendered samples go to `consume`, a refusal is asserted exactly.
 renderedHeld (rendered, consume) = match rendered
     Error why => expect (synth::Faults::detail why, "")
     Success run => consume run.samples
 
-formantWindowed (samples, n) = (listGet samples n ?: 0.0) * (0.5 - 0.5 * cos (tau * toFloat (n - 3072) / 1024.0))
+formantWindowed (samples, n) = sampleOf (samples, n) * (0.5 - 0.5 * cos (tau * toFloat (n - 3072) / 1024.0))
 
 // Hann-windowed DFT magnitude over `frames` at `frequency`: `windowed n` is sample n times its window weight.
 dftMagnitude (frames, windowed, frequency, sampleRate) =
     phase = \n => tau * frequency * toFloat n / sampleRate
-    re = summed (mapList (frames, \n => windowed n * cos (phase n)))
-    im = summed (mapList (frames, \n => windowed n * sin (phase n)))
+    proj = \trig => summed (mapList (frames, \n => (windowed n + 0.0) * trig (phase n)))
+    re = proj cos
+    im = proj sin
     sqrt (re * re + im * im)
 
 // Hann-windowed DFT magnitude of the final 1,024 samples at one frequency.
@@ -161,7 +162,7 @@ shiftedSine (c) =
     spectralFor (config(sampleRate = c.rate), { main = \n => sin (tau * 500.0 * toFloat n / c.rate), side = \_ => 0.0 }, 8192)
 
 // Every sample of `samples` from `first` with its successor: zero past the end.
-pairsFrom (samples, first) = mapList (toList (range (first, satSub (length samples) 1)), \n => { at = n, a = listGet samples n ?: 0.0, b = listGet samples (satAdd n 1) ?: 0.0 })
+pairsFrom (samples, first) = mapList (toList (range (first, satSub (length samples) 1)), \n => { at = n, a = sampleOf (samples, n), b = sampleOf (samples, satAdd n 1) })
 
 // Upward zero crossings from frame 2,048 (past the 1,023-frame latency), each placed between frames by interpolation.
 crossings samples = foldList (pairsFrom (samples, 2048), [], \(found, pair) => crossed (found, pair.a, pair.b, pair.at))
@@ -171,11 +172,9 @@ crossed (found, a, b, n) = match a < 0.0 && b >= 0.0
     false => found
 
 // Measured frequency over every whole cycle between the first and last crossing.
-measured (times, rate) = match listGet times 0
-    Error _ => 0.0
-    Success first => match listGet times (satSub (length times) 1)
-        Error _ => 0.0
-        Success last => toFloat (satSub (length times) 1) * rate / (last - first)
+measured (times, rate) = match length times < 2
+    true => 0.0
+    false => toFloat (satSub (length times) 1) * rate / (lastOr (times, 0.0) - sampleOf (times, 0))
 
 // The loudest sample of each 256-frame block from frame 2,048.
 blockPeaks samples = mapList (toList (range (8, intDiv (length samples) 256)), \block => loudestIn (samples, satMul block 256, satMul (satAdd block 1) 256))
@@ -206,7 +205,7 @@ burst n = match n < 512
     true => formantTone (1.0, n)
     false => 0.0
 
-loudestIn (samples, first, limit) = foldList (toList (range (first, limit)), 0.0, \(peak, n) => larger (peak, abs (listGet samples n ?: 0.0)))
+loudestIn (samples, first, limit) = foldList (toList (range (first, limit)), 0.0, \(peak, n) => larger (peak, abs (sampleOf (samples, n))))
 
 tailHeld () = renderedHeld (spectralRendered (formantConfig (2.0, 2.0), { main = burst, side = \_ => 0.0 }), \samples =>
     expect (SpectralStreams::tail 1024, 2046)
@@ -295,13 +294,13 @@ wideRendered (amountAt, mode, voices, count) = spectralOver (\n => wideMorph (am
 // Each 1,024-frame hop's rms in dB, from hop `first` to the end.
 hopLevels (samples, first) = mapList (toList (range (first, intDiv (length samples) 1024)), \hop =>
     start = satMul hop 1024
-    energy = summed (mapList (toList (range (start, satAdd start 1024)), \n => pow (listGet samples n ?: 0.0, 2.0)))
+    energy = summed (mapList (synth::Channels::slice (samples, start, 1024), \x => pow (x, 2.0)))
     20.0 * ln (sqrt (energy / 1024.0) + 0.000000001) / ln 10.0)
 
 // Hann-windowed amplitude of one frequency over the last 4,096 samples (window gain 1/2, DFT N/2).
 wideLevel (samples, frequency) =
     first = satSub (length samples) 4096
-    windowed = \n => (listGet samples n ?: 0.0) * (0.5 - 0.5 * cos (tau * toFloat (n - first) / 4096.0))
+    windowed = \n => sampleOf (samples, n) * (0.5 - 0.5 * cos (tau * toFloat (n - first) / 4096.0))
     dftMagnitude (toList (range (first, length samples)), windowed, frequency, morphRate) / 1024.0
 
 // `check` over every neighbouring pair of `values`.
@@ -319,7 +318,7 @@ heldSpread (mode, voices) = renderedHeld (wideRendered (heldAmount, mode, voices
 rampSmooth (mode, voices, drop) = renderedHeld (wideRendered (rampAmount, mode, voices, 36864), \samples =>
     levels = hopLevels (samples, 8)
     last = satSub (length levels) 1
-    total = (listGet levels last ?: 0.0) - (listGet levels 0 ?: 0.0)
+    total = sampleOf (levels, last) - sampleOf (levels, 0)
     trend = total / toFloat last
     adjacent (levels, \(was, now) => expect (abs (now - was - trend) <= 2.0, true))
     expect (drop == 0.0 || abs (total - drop) <= 1.0, true))
@@ -341,7 +340,7 @@ resourceOf (name, rate, channels, root, samples) = synth::SampleResource(name = 
 resourceIs (resource, rate, channels) = exactPairs ([[resource.sampleRate, rate], [resource.sourceChannels, channels]])
 
 // No two of `hashes` collide.
-allDistinct hashes = forEachList (toList (range (0, length hashes)), \i => forEachList (toList (range (satAdd i 1, length hashes)), \j => expect ((listGet hashes i ?: 0) == (listGet hashes j ?: 1), false)))
+allDistinct hashes = eachIndex (length hashes, \i => forEachList (toList (range (satAdd i 1, length hashes)), \j => expect ((listGet hashes i ?: 0) == (listGet hashes j ?: 1), false)))
 
 // Preparing `resource` is refused with `why`.
 prepareRefused (resource, why) = refusedWith (SampleResources::prepare resource, why)
@@ -373,7 +372,7 @@ tableIdentity (name, size, count) = match synth::Wavetables::classic (size, coun
 phasedTableIdentity () =
     indices = toList (range (0, 64))
     fundamental = mapList (indices, \i => synth::TableMath::harmonic (1.0, 1.0, 0.0, toFloat i / 64.0))
-    full = mapList (indices, \i => (listGet fundamental i ?: 0.0) + synth::TableMath::harmonic (-0.25, 3.0, 0.125, toFloat i / 64.0))
+    full = mapList (indices, \i => sampleOf (fundamental, i) + synth::TableMath::harmonic (-0.25, 3.0, 0.125, toFloat i / 64.0))
     scale = 1.0 / peakFrom (1.0, full)
     level = \(harmonics, samples) => synth::TableLevel(harmonics = harmonics, samples = mapList (samples, \v => v * scale))
     levels = [level (3, full), level (1, fundamental)]
@@ -387,11 +386,12 @@ identityJourney () =
     expect (sampleHash kick, id.hash)
     // The name labels; it does not hash. Every word and every field of metadata does.
     expect (sampleHash (kick(name = "renamed")), id.hash)
-    variants = [kick, kick(samples = [-1.0 * 0.0, 0.5, -0.5, 1.0]), kick(samples = [0.0, 0.5, -0.5, 0.9999999999999999]), kick(sampleRate = 44100), kick(sourceChannels = 2), kick(rootFrequency = 60.000000000001), kick(samples = [0.5, 0.0, -0.5, 1.0]), kick(samples = [0.0, 0.5, -0.5]), kick(samples = [0.0, 0.5, -0.5, 1.0, 0.0]), kick(samples = [])]
+    kickAt = \xs => kick(samples = xs)
+    variants = [kick, kickAt [-1.0 * 0.0, 0.5, -0.5, 1.0], kickAt [0.0, 0.5, -0.5, 0.9999999999999999], kick(sampleRate = 44100), kick(sourceChannels = 2), kick(rootFrequency = 60.000000000001), kickAt [0.5, 0.0, -0.5, 1.0], kickAt [0.0, 0.5, -0.5], kickAt [0.0, 0.5, -0.5, 1.0, 0.0], kickAt []]
     allDistinct (mapList (variants, sampleHash))
-    forEachList ([{ channels = 1, count = 6, frames = 6 }, { channels = 2, count = 6, frames = 3 }, { channels = 2, count = 7, frames = 3 }, { channels = 8, count = 64, frames = 8 }, { channels = 0, count = 5, frames = 5 }], \c => expect ((synth::Resources::sample (resourceOf ("pad", 48000, c.channels, 60.0, mapList (toList (range (0, c.count)), toFloat)))).frames, c.frames))
+    forEachList ([{ channels = 1, count = 6, frames = 6 }, { channels = 2, count = 6, frames = 3 }, { channels = 2, count = 7, frames = 3 }, { channels = 8, count = 64, frames = 8 }, { channels = 0, count = 5, frames = 5 }], \c => expect ((synth::Resources::sample (resourceOf ("pad", 48000, c.channels, 60.0, indices (c.count, toFloat)))).frames, c.frames))
     expect ((synth::Resources::matches (id, id)) ?: id(hash = 0), id)
-    forEachList ([kick(samples = [0.0, 0.5, -0.5, 0.75]), kick(sampleRate = 96000)], \changed => refusedAs (synth::Resources::matches (id, synth::Resources::sample changed), "resource", "The resource kick changed since the project saved it."))
+    forEachList ([kickAt [0.0, 0.5, -0.5, 0.75], kick(sampleRate = 96000)], \changed => refusedAs (synth::Resources::matches (id, synth::Resources::sample changed), "resource", "The resource kick changed since the project saved it."))
     forEachList ([id(name = "snare"), id(version = 2), id(version = 0)], \saved => refusedAs (synth::Resources::matches (saved, id), "resource", "The saved resource ${saved.name} is missing or uses another identity version."))
     // Tables hash every frame and level; a table is one rate-independent channel of `size` samples.
     phasedTableIdentity ()
@@ -424,13 +424,13 @@ registerWaveJourneys () =
         fTwo = [0, 0, 0, 64]
         forEachList ([{ why = "WAV file size must be between 12 bytes and 8 MiB.", bad = [[], wavText "RIFF"] }, { why = "Expected a complete little-endian RIFF/WAVE file.", bad = [riff ("RIFX", 4, "WAVE"), riff ("RIFF", 4, "WAVX"), riff ("RIFF", 99, "WAVE")] },
         { why = "WAV input contains a value outside the byte range.", bad = [synth::Sequences::flattened [[999, 73, 70, 70], wavWord32 4, wavText "WAVE"], synth::Sequences::flattened [[-1, 73, 70, 70], wavWord32 4, wavText "WAVE"], listConcat (wavHeader 12) [999, 85, 78, 75, 4, 0, 0, 0]] },
-        { why = "Truncated WAV chunk header or too many chunks (limit 1024).", bad = [listConcat (wavHeader 10) [74, 85, 78, 75, 0, 0], wavPack (mapList (toList (range (0, 1025)), \_ => wavChunk ("LIST", [])))] }, { why = "Truncated WAV chunk body or padding.", bad = [wavCutBody (), wavPack [fmt, wavUnpadded ("LIST", [1, 2, 3])]] },
+        { why = "Truncated WAV chunk header or too many chunks (limit 1024).", bad = [listConcat (wavHeader 10) [74, 85, 78, 75, 0, 0], wavPack (indices (1025, \_ => wavChunk ("LIST", [])))] }, { why = "Truncated WAV chunk body or padding.", bad = [wavCutBody (), wavPack [fmt, wavUnpadded ("LIST", [1, 2, 3])]] },
         { why = "Duplicate or short WAV format chunk.", bad = [wavPack [fmt, fmt, data], wavPack [wavChunk ("fmt ", synth::Sequences::flattened [wavWord16 1, wavWord16 1, wavWord32 48000, wavWord32 96000, wavWord16 2, [16]]), data]] }, { why = "Duplicate WAV data chunk.", bad = [wavPack [fmt, data, data]] }, { why = "WAV requires one format chunk and one data chunk.", bad = [wavPack [fmt], wavPack [data]] },
         { why = "Truncated WAV format extension.", bad = [wavPack [wavChunk ("fmt ", listAppend (standard, 0)), data]] },
         { why = "Extended WAV formats are not supported by this importer.", bad = mapList ([wavWord16 2, listAppend (wavWord16 0, 0), listAppend (wavWord16 2, 0)], \extra => wavPack [wavChunk ("fmt ", listConcat (standard, extra)), data]) },
         { why = "WAV requires 2–1048576 complete sample frames.", bad = [wavOneFrame (), wavPcm (1, 48000, 16, [0, 64, 0, 128, 0])] },
         { why = "WAV samples must be finite and within [-1, 1].", bad = [wavFloat (1, 48000, listConcat fOne fTwo), wavFloat (1, 48000, listConcat fOne [0, 0, 192, 127]), wavFloat (2, 48000, synth::Sequences::flattened [fOne, fTwo, fOne, fTwo])] }],
-        \held => forEachList (held.bad, \bad => refusedWith (WaveImport::decode bad, held.why)))
+        \held => refusedAll (held.bad, \bad => WaveImport::decode bad, held.why))
         // Unsupported encodings and widths, three channels, rates outside 8–192 kHz, misaligned frames, wrong byte rate.
         forEachList (mapList ([[1, 1, 48000, 1, 48000, 12], [2, 1, 48000, 2, 96000, 16], [3, 1, 48000, 2, 96000, 16], [1, 3, 48000, 6, 288000, 16], [1, 1, 7999, 2, 15998, 16], [1, 1, 192001, 2, 384002, 16], [1, 1, 48000, 3, 96000, 16], [1, 1, 48000, 2, 48000, 16]], wavFormatBody),
         \body => refusedWith (WaveImport::decode (wavPack [wavChunk ("fmt ", body), wavMonoData ()]), "WAV requires PCM 8/16/24/32 or float32, mono/stereo, 8–192 kHz and consistent frame/byte rates."))))
@@ -459,8 +459,8 @@ registerWaveJourneys () =
         succeeds (SampleResources::fromWave ("loop", 60.0, wave), \tuned =>
             forEachList ([{ note = 60.0, rate = 48000.0, want = 1.0 }, { note = 72.0, rate = 48000.0, want = 2.0 }, { note = 48.0, rate = 96000.0, want = 0.25 }, { note = 60.0, rate = 44100.0, want = 1.08843537414966 }],
             \held => speedNear (tuned, held.note, held.rate, held.want, 0.000000001))
-            forEachList ([-1.0, 128.0], \note => refusedWith (SampleResources::playbackRate (tuned, note, 48000.0), invalidSamplePitchOr))
-            forEachList ([7999.0, 384001.0], \rate => refusedWith (SampleResources::playbackRate (tuned, 60.0, rate), invalidSamplePitchOr))
+            refusedAll ([-1.0, 128.0], \note => SampleResources::playbackRate (tuned, note, 48000.0), invalidSamplePitchOr)
+            refusedAll ([7999.0, 384001.0], \rate => SampleResources::playbackRate (tuned, 60.0, rate), invalidSamplePitchOr)
             expect (SampleResources::metadata kit, true))
         refusedWith (SampleResources::playbackRate (kit(sampleRate = 192001), 60.0, 48000.0), invalidSamplePitchOr)
         succeeds (SampleResources::fromWave ("sub", 0.0, wave), \low => transpositionRefused (low, 127.0))))
@@ -479,8 +479,7 @@ registerWaveJourneys () =
         near2 (Waves::saw, [[0.0, 0.01, 0.0], [0.25, 0.01, -0.5], [0.5, 0.01, 0.0], [0.75, 0.01, 0.5]], 0.0)
         near3 (Waves::pulse, [[0.25, 0.01, 0.5, 1.0], [0.75, 0.01, 0.5, -1.0], [0.0, 0.01, 0.5, 0.0], [0.5, 0.01, 0.5, 0.0]], 0.0)
         near2 (Waves::triangle, [[0.5, 0.0, 1.0], [0.25, 0.0, 0.0], [0.0, 0.0, -1.0]], 0.0)
-        near (Waves::triangle (0.75, 0.01), 0.0, 0.000000000001)
-        near (Waves::triangle (0.5, 0.01), 0.9866666666666667, 0.000000001)
+        nearRows ([{ got = Waves::triangle (0.75, 0.01), want = 0.0, within = 0.000000000001 }, { got = Waves::triangle (0.5, 0.01), want = 0.9866666666666667, within = 0.000000001 }])
         near3 (Waves::harmonic, [[0.25, 0.01, 3.0, -1.0], [0.125, 0.01, 2.0, 1.0]], 0.000000000001)
         near3 (Waves::harmonic, [[0.25, 0.2, 3.0, 0.0], [0.25, 0.25, 2.0, 0.0]], 0.0)
         nearRows ([{ got = Waves::glass (0.25, 0.01, 0.0), want = 1.0, within = 0.000000000001 }, { got = Waves::glass (0.25, 0.01, 1.0), want = turn 0.25 * 0.7 + turn 0.75 * 0.3, within = 0.000000000001 }, { got = Waves::bass (0.25, 0.2, 1.0), want = turn 0.25 * 0.65, within = 0.000000000001 }, { got = Waves::bass (0.125, 0.01, 0.0), want = turn 0.125 * 0.65 + turn 0.25 * 0.1, within = 0.000000000001 }, { got = Waves::hollow (0.25, 0.2, 1.0), want = turn 0.25 * 0.6, within = 0.000000000001 }, { got = Waves::hollow (0.25, 0.01, 1.0), want = turn 0.25 * 0.6 + turn 0.75 * 0.25 + turn 1.25 * 0.15, within = 0.000000000001 }])
@@ -524,7 +523,7 @@ registerWaveJourneys () =
         levels = mapList ([0.0, 0.25, 0.5, 0.75, 1.0], envelopeLevels)
         tilts = mapList (levels, \level => level.high / level.low)
         adjacent (tilts, \(was, now) => expect (now > was * 1.2, true))
-        expect ((listGet tilts 0 ?: 9.0) < 0.2 && (listGet tilts 4 ?: 0.0) > 5.0, true)
+        expect ((listGet tilts 0 ?: 9.0) < 0.2 && sampleOf (tilts, 4) > 5.0, true)
         forEachList ([{ a = 0.0, want = 0.5 }, { a = 0.25, want = 0.2812 }, { a = 0.5, want = 0.1581 }, { a = 0.75, want = 0.0889 }, { a = 1.0, want = 0.05 }],
         \c => near (morphLevel (morphConfig (c.a, synth::Blend), tones, 500.0) / c.want, 1.0, 0.05))
         // Envelope: the main voice's harmonics (resonance 1 kHz) take on the side voice's resonance at 1.875 kHz.
@@ -561,29 +560,8 @@ registerWaveJourneys () =
     test ("every processor goes by the one name its card and its faults show [SYNTH-ADVANCED-CORE-PORTS]", \() => arithmetic (\() =>
         grains = stepSource ()
         table = synth::Wavetable(size = 2048, harmonics = 1, frames = [synth::TableFrame(levels = [])])
-        nodes = [
-        Components::samplePlayer (1, grains), Components::granular (1, grains, 4, 1),
-        Components::lfo (1, 1.0), Components::modulatedGain (1, 2, 1.0),
-        Components::midiNote (1, 60.0, 1.0, 240.0), Components::stereo 1,
-        Components::panner (1, 2, 0.0), Components::split (1, 2),
-        Components::join (1, 2), Components::sine (1, 440.0),
-        Components::lowpass (1, 1000.0, 0.7), Components::gain (1, 1.0),
-        Components::mixer 1, Components::output 1,
-        Components::delay (1, 64), Components::exciter (1, 1),
-        Components::resonator (1, 440.0), Components::waveguide (1, 220.0, 512),
-        Components::fractionalDelay (1, 2.5, 16), Components::lossFilter (1, 0.9, 0.5),
-        Components::allpass (1, 0.5), Components::wavetable (1, table, 220.0),
-        Components::additive (1, 220.0), Components::spectral (1, 1024, 256, 6.0),
-        Components::shaper (1, 0.0, 1.0), Components::reverb (1, 2.0),
-        Components::shifter (1, 10.0), Components::phaseOperator (1, 220.0, 0.0),
-        Components::bowed (1, 220.0, 512), Components::smoother (1, 0.01),
-        Components::strikeComb (1, 220.0, 512), Components::downmix 1]
-        titles = [
-        "Sample", "Grain cloud", "LFO", "Modulated gain", "MIDI notes", "Mono to stereo",
-        "Panner", "Channel split", "Channel join", "Oscillator", "Filter", "Gain",
-        "Mixer", "Audio Output", "Delay", "Exciter", "Resonator", "Waveguide string",
-        "Fractional delay", "Loss filter", "Allpass dispersion", "Wavetable", "Additive partials",
-        "Spectral processor", "Waveshaper", "FDN reverb", "Frequency shifter", "Phase operator",
-        "Bowed string", "Smoother", "Strike comb", "Stereo to mono"]
-        expect (mapList (nodes, \n => synth::Descriptors::title n.processor), titles)))
+        // Every module the modulation journey targets, then those that need a sample, a table or more wires.
+        others = [Components::samplePlayer (1, grains), Components::granular (1, grains, 4, 1), Components::wavetable (1, table, 220.0), Components::spectral (1, 1024, 256, 6.0), Components::formant (1, 0.0), Components::delay (1, 64), Components::stereo 1, Components::split (1, 2), Components::join (1, 2), Components::mixer 1, Components::downmix 1, Components::output 1]
+        titles = mapList (listConcat (everyModule ()) others, \n => synth::Descriptors::title n.processor)
+        expect (titles, ["Oscillator", "Filter", "Filter", "Gain", "Mixer", "Panner", "MIDI notes", "LFO", "Modulated gain", "Exciter", "Resonator", "Waveguide string", "Fractional delay", "Loss filter", "Allpass dispersion", "Additive partials", "Waveshaper", "FDN reverb", "Frequency shifter", "Phase operator", "Bowed string", "Smoother", "Strike comb", "Envelope", "Sample", "Grain cloud", "Wavetable", "Spectral processor", "Formant filter", "Delay", "Mono to stereo", "Channel split", "Channel join", "Mixer", "Stereo to mono", "Audio Output"])))
     test ("sample, impulse and table resources carry a content identity: name, 64-bit hash, channels, rate, frames and version, and a changed or renamed resource is refused [SYNTH-ADVANCED-CORE-RESOURCES]", \() => arithmetic identityJourney)

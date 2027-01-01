@@ -2,7 +2,11 @@
 // chord resonator bank built on DelayLines and Interpolation, bit-identical across block splits.
 namespace synth
 
-(** Tuned fractional-delay comb filter and stereo sympathetic resonator bank [SYNTH-DSP]. *)
+(** Tuned fractional-delay comb filter and stereo sympathetic resonator bank [SYNTH-DSP].
+
+    Proof: its own code has none yet. Formulas it calls have proofs: [towardStays](../../proofs/synth/exact/Glides.lean); [interpolationEndpoints, interpolationInterior, interpolationWeights, rotationConjugate](../../proofs/synth/ProductionFft.lean.in); [delayFullTraversal, delayPropagation](../../proofs/synth/ProductionSpectral.lean.in).
+
+    Source: [Karplus and Strong, 1983](https://doi.org/10.2307/3680062). *)
 module CombFilters
     combWhy = "A comb filter needs rate 8 to 384 kHz, frequency 20 Hz to 0.45 of rate, feedback -0.98 to 0.98, damping 0 to 1 and mix 0 to 1."
 
@@ -22,7 +26,7 @@ module CombFilters
 
     prepareOne (rate, freq) =
         cap = satAdd (floatToInt (ceil (floatDiv (rate, freq))) ?: 4) 4
-        Outcomes::carried (DelayLines::prepare cap, \line => Success(value = CombState(line = line, damp = 0.0)))
+        Outcomes::mapped (DelayLines::prepare cap, \line => CombState(line = line, damp = 0.0))
 
     (** Allocate silent initial fractional-delay comb filter state [SYNTH-DSP].
     # Examples
@@ -35,14 +39,14 @@ module CombFilters
     ```
     *)
     export initial (c: CombConfig) = match validComb c
-        false => Error(message = InvalidConfiguration(detail = combWhy))
+        false => Outcomes::invalid combWhy
         true => prepareOne (c.sampleRate, c.frequency)
 
     stepOne (st: CombState, x, delay, fb, damp) =
         wet = match DelayLines::tap (st.line, TableMath::larger (1.0, delay))
             Error _ => 0.0
             Success v => v
-        lp = (1.0 - damp) * wet + damp * st.damp
+        lp = Glides::toward (st.damp, wet, damp)
         nextLine = DelayLines::push (st.line, x + fb * lp)
         { sample = wet, next = CombState(line = nextLine, damp = lp) }
 
@@ -57,7 +61,7 @@ module CombFilters
     ```
     *)
     export block (samples, prior: CombState, c: CombConfig) = match validComb c
-        false => Error(message = InvalidConfiguration(detail = combWhy))
+        false => Outcomes::invalid combWhy
         true => Channels::finite ([samples], \() =>
             delay = floatDiv (c.sampleRate, c.frequency)
             Channels::streamMono (samples, prior, \(st, x) =>
@@ -75,7 +79,7 @@ module CombFilters
     ```
     *)
     export bankInitial (c: ResonatorBankConfig) = match validBank c
-        false => Error(message = InvalidConfiguration(detail = bankWhy))
+        false => Outcomes::invalid bankWhy
         true =>
             Outcomes::carried (Outcomes::every (c.frequencies, \f => prepareOne (c.sampleRate, f)), \combs =>
                 Success(value = ResonatorBankState(combs = combs)))
@@ -96,7 +100,7 @@ module CombFilters
 
     stepBank (acc, x, delays, gains, norm, c: ResonatorBankConfig) =
         n = length delays
-        stepped = foldList (toList (range (0, n)), { combs = [], wetL = 0.0, wetR = 0.0 }, \(vAcc, k) =>
+        stepped = Sequences::foldIndices (n, { combs = [], wetL = 0.0, wetR = 0.0 }, \(vAcc, k) =>
             st = listGet acc.combs k ?: CombState(line = DelayLine(samples = [0.0, 0.0]), damp = 0.0)
             del = listGet delays k ?: 1.0
             g = listGet gains k ?: { left = halfRoot, right = halfRoot }

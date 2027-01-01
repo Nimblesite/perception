@@ -27,6 +27,29 @@ instantEnvelope (sustain) = synth::EnvelopeConfig(sampleRate = 48000.0, attack =
 // A node whose ports of `rate` are counted: `side` picks its inlets or outlets.
 portCount (nodes, side, rate) = length (filterList (nodes, \n => length (filterList (side n, \p => p.rate == rate)) > 0))
 
+// Render `graph` across arbitrary block sizes `cuts` at `rate`, returning the concatenated output samples.
+renderGraphCuts (graph, cuts) = match Graphs::prepare graph
+    synth::Invalid _ => []
+    synth::Valid plan =>
+        snap = Parameters::initial graph
+        match Renderer::start graph
+            Error _ => []
+            Success start =>
+                done = foldList (cuts, { st = start, out = [] }, \(acc, n) =>
+                    match Renderer::block (plan, rate, snap, acc.st, n)
+                        Error _ => acc
+                        Success next => { st = next, out = listConcat acc.out next.samples })
+                done.out
+
+// Chain `nodes` in order by their identities into a graph with no modulations.
+serialGraph nodes =
+    edge = \i => match listGet nodes i
+        Error _ => []
+        Success from => match listGet nodes (satAdd i 1)
+            Error _ => []
+            Success to => [Components::route (from.identity, 0, to.identity, 0)]
+    synth::Graph(nodes = nodes, cables = synth::Sequences::foldIndices (satSub (length nodes) 1, [], \(all, i) => listConcat all (edge i)), modulations = [])
+
 registerHostedJourneys ()
 registerWaveJourneys ()
 registerClipJourneys ()
@@ -158,12 +181,12 @@ test ("module switches pick the waveform, bypass a module and modulate the filte
     lfo = Components::lfo (4, 2.0)
     shapes = mapList ([0.0, 1.0, 2.0, 3.0], \wave => switchedSamples (switched (sine, "waveform", 4.0, wave), filter, lfo))
     forEachList (shapes, \samples => expect (length samples, 64))
-    expect (length (filterList (toList (range (1, 4)), \i => structuralEquals (listGet shapes i ?: [], listGet shapes 0 ?: []))), 0)
+    expect (length (filterList (toList (range (1, 4)), \i => structuralEquals (listGet shapes i ?: [], ch0 shapes))), 0)
     renderRefused (switchedRender (switched (sine, "waveform", 4.0, 4.0), filter, lfo))
     modulated = switchedSamples (sine, filter, lfo)
     expect (structuralEquals (modulated, plainLowpass ()), false)
     sameStructure (switchedSamples (sine, filter, disabled lfo), plainLowpass ())
-    forEachList (toList (range (0, 64)), \i => near (listGet (switchedSamples (sine, disabled filter, lfo)) i ?: 9.0, sineWave (440.0, i), 0.00000000001))
+    eachIndex (64, \i => near (listGet (switchedSamples (sine, disabled filter, lfo)) i ?: 9.0, sineWave (440.0, i), 0.00000000001))
     enabledFilter = \v => switched (filter, "enabled", v, v)
     sameStructure (switchedSamples (sine, enabledFilter 1.0, lfo), modulated)
     sameStructure (switchedSamples (disabled sine, filter, lfo), mapList (modulated, \_ => 0.0))
@@ -173,7 +196,7 @@ test ("a routed oscillator and gain render exact continuous PCM across unequal b
     graph = sineChain ()
     kit = running graph
     whole = kitBlock (kit, kit.start, 128)
-    expected = mapList (toList (range (0, 128)), \i => sineAt (0.25, 440.0, i))
+    expected = indices (128, \i => sineAt (0.25, 440.0, i))
     first = kitBlock (kit, kit.start, 31)
     second = kitBlock (kit, first, 97)
     sameSamples (whole.samples, listConcat first.samples second.samples)
@@ -193,7 +216,7 @@ test ("mixing, filtering and explicit two-sample feedback execute the compiled g
     routes = listConcat (modulatedRoute ()) [cable (3, 4), cable (3, 5)]
     graph = built (nodes, routes)
     output = blockOf (graph, 64)
-    forEachList (toList (range (0, 64)), \i => feedbackExpected (output.samples, i))
+    eachIndex (64, \i => feedbackExpected (output.samples, i))
     filterGraph = sineFiltered (1000.0, 0.707)
     filtered = blockOf (filterGraph, 64)
     energetic (filtered.samples, 64)
@@ -236,7 +259,7 @@ test ("same-frame automation applies in order and every block split renders the 
             // Both frame-20 edits land before frame 20; the later one (0.25) is what sounds.
             forEachList ([20, 21, 30, 39], \i => near (listGet whole.audio.samples i ?: -1.0, sineAt (0.25, 440.0, i), 0.00000000001))
             forEachList ([0, 19, 40, 63], \i => near (listGet whole.audio.samples i ?: -1.0, sineWave (440.0, i), 0.00000000001))
-            // [SYNTH-RENDER-BLOCK] Closed-form phase splits agree within blockPhaseDrift (1e-14, -280 dBFS).
+            // [SYNTH-RENDER-BLOCK] Closed-form phase splits agree within rounding (1e-14, -280 dBFS).
             forEachList ([1, 7, 19, 20, 21, 33, 40, 41, 63], \cut => succeeds (splitAt (plan, snapshot, first, events, cut), \pieces => sameWithin (pieces, whole.audio.samples, 0.00000000000001))))
         renderRefused (automated64 (plan, snapshot, first, [quiet, mute])))))
 
@@ -250,8 +273,11 @@ routedCarries (route, join, f, out, source) = match source < 0
     false => near (channelOf (route, f, out), channelOf (join, f, source), 0.0)
 
 // Each route-map entry's output channel carries its source channel of the join over the 64 frames, or silence where it is -1.
-routedRows (route, join, sources) = forEachList (toList (range (0, 64)), \f =>
-    forEachList (toList (range (0, length sources)), \out => routedCarries (route, join, f, out, listGet sources out ?: -1)))
+routedRows (route, join, sources) = eachIndex (64, \f =>
+    eachIndex (length sources, \out => routedCarries (route, join, f, out, listGet sources out ?: -1)))
+
+// Node `identity`, which puts eight channels in reverse order.
+reversed8 identity = Components::routeChannels (identity, 8, [7, 6, 5, 4, 3, 2, 1, 0])
 
 // A channel chain joined on `joinId` of width `count`, extended with downstream nodes and wires.
 extendChain (joinId, count, extraNodes, extraWires) = built (listConcat (channelChain (1, 2, 3, joinId, count)) extraNodes, listConcat (channelCables (1, 2, 3, joinId, count)) extraWires)
@@ -261,9 +287,9 @@ routedChain (routeMap, width) = extendChain (8, 5, [Components::routeChannels (9
 
 test ("an 8-channel graph splits, joins and route-reorders every 7.1 channel sample-for-sample", \() => arithmetic (\() =>
     forEachList ([1, 2, 6, 8, 12], \width => forEachList ([-1.0, -0.4, 0.0, 0.7, 1.0], \pan => pannerJourney (width, pan)))
-    frames = toList (range (0, 64))
-    channels = toList (range (0, 8))
-    graph8 = extendChain (11, 8, [Components::routeChannels (12, 8, [7, 6, 5, 4, 3, 2, 1, 0]), Components::mix (13, 8, 0.25, 0.75), sinkOf (14, 8)], [cable (11, 12), cable (11, 13), Components::route (12, 0, 13, 1), cable (13, 14)])
+    frames = synth::Sequences::indices 64
+    channels = synth::Sequences::indices 8
+    graph8 = extendChain (11, 8, [reversed8 12, Components::mix (13, 8, 0.25, 0.75), sinkOf (14, 8)], [cable (11, 12), cable (11, 13), Components::route (12, 0, 13, 1), cable (13, 14)])
     succeeds (clipsOf (graph8, 64), \clips =>
         source = clipFrom (clips, 1)
         split = clipFrom (clips, 2)
@@ -289,13 +315,14 @@ test ("an 8-channel graph splits, joins and route-reorders every 7.1 channel sam
             carries (sink, 8, mixed)))))
 
 test ("a five-channel graph duplicates, silences and resizes channels through explicit route maps", \() => arithmetic (\() =>
-    frames = toList (range (0, 64))
-    succeeds (clipsOf (routedChain ([1, 1, -1, 4, 0, 0], 6), 64), \clips =>
+    widened = [1, 1, -1, 4, 0, 0]
+    frames = synth::Sequences::indices 64
+    succeeds (clipsOf (routedChain (widened, 6), 64), \clips =>
         withRoute (clips, 8, 9, \join route =>
             clipIs (join, 5, 320)
             clipIs (route, 6, 384)
-            routedRows (route, join, [1, 1, -1, 4, 0, 0])
-            forEachList (toList (range (0, 5)), \c => forEachList (frames, \f => near (channelOf (join, f, c), channelOf (clipFrom (clips, satAdd 3 c), f, 0), 0.0)))))
+            routedRows (route, join, widened)
+            eachIndex (5, \c => forEachList (frames, \f => near (channelOf (join, f, c), channelOf (clipFrom (clips, satAdd 3 c), f, 0), 0.0)))))
     // The same five-channel join shrinks to three: duplicated, duplicated, silenced.
     succeeds (clipsOf (routedChain ([4, 4, -1], 3), 64), \clips =>
         withRoute (clips, 8, 9, \join route =>
@@ -306,7 +333,7 @@ test ("channel maps out of range and mismatched channel cables are refused with 
     forEachList ([[0, -2], [0, 5], [0, 1, 9]], \entries => refused (Graphs::add (Graphs::empty, Components::routeChannels (1, 5, entries)), synth::InvalidNode))
     refused (Graphs::add (Graphs::empty, Components::routeChannels (1, 4, [])), synth::InvalidNode)
     prepared (added ([Components::routeChannels (1, 2, [0, 1, -1, 0])], Graphs::empty), 1)
-    miswired (Components::routeChannels (1, 8, [7, 6, 5, 4, 3, 2, 1, 0]), Components::gain (2, 1.0))
+    miswired (reversed8 1, Components::gain (2, 1.0))
     miswired (Components::stereo 1, Components::join (2, 2))
     miswired (Components::join (1, 4), Components::output 2)
     // Stereo never widens to 5.1 implicitly: without a Route node the cable is refused.
@@ -538,15 +565,21 @@ moduleJourneys = [
 { title = "a sampled strike subtracts its integer or fractional echo and mono routes preserve or mute the impulse", run = strikeRouteJourney },
 { title = "physical instruments reject fractional burst lengths, repeat intervals and mode counts", run = physicalCountJourney },
 { title = "replacing a live delay resets its storage, retains oscillator state and refuses a fresh grain clock", run = rebaseJourney },
+{ title = "a block with moving controls plays exactly what the whole graph plays tick by tick, through a feedback echo, a reverb and an LFO", run = sweepJourney },
+{ title = "a delay plays the same sound in one piece wherever the patch lists it, and only a real loop is cut into spans [DAW-TRANSPORT-LIVE-SPEED]", run = delayOrderJourney },
+{ title = "[SYNTH-GRAPH-SWITCH] every kind of module obeys its switch: off is silence or the dry sound, and on again plays on as if never off", run = switchJourney },
 { title = "a cutoff edit keeps oscillator and filter state and changes the sound; a routing change sounds different", run = editAudioJourney },
 { title = "send taps retain frame position across blocks and report missing sources", run = sendCaptureJourney },
 { title = "spectral inspection reports the channel, clock and complex phase of a centered impulse", run = inspectionJourney },
 { title = "a slow knob subscriber sees the latest edit and missed count while linear slew follows reversals", run = knobSnapshotJourney },
 { title = "the activity panel sees struck modes and silent frozen reverb feedback", run = physicalActivityJourney },
 { title = "[SYNTH-RENDER-BLOCK] all 17 native O(n) block kernels preserve state across unequal splits at three rates, resolve 4-inlet wavetables and modulated parameters, and refuse bad inputs", run = blockKernelJourney },
+{ title = "[DAW-DYNAMICS] [DAW-DYNAMICS-LIMITER] [DAW-MIX-BUS-EQ] streaming HighPassFilter (12/24 dB/oct + Q + modulation), Compressor and 16x true-peak Limiter graph components", run = dynamicsHighpassJourney },
 ]
 
 registerJourneys (moduleJourneys)
+
+test ("[SYNTH-GPU] [DAW-ANALYSIS-SPECTRUM] [SYNTH-DYNAMICS-LIMITER] GpuLaunch handles fallback and batched GPU Spectra and Limiters true-peak match CPU within tolerance", \() => arithmetic gpuSpectraJourney)
 test ("overdriven nonlinear processors saturate in either direction and cubic antialiasing integrates the first transition", \() => arithmetic (\() =>
     config = synth::ShaperConfig(sampleRate = 48000.0, curve = synth::CubicCurve, drive = 32.0, bias = 0.0, level = 0.5, antialias = false)
     forEachList ([synth::TanhCurve, synth::HardCurve, synth::CubicCurve], \curve =>

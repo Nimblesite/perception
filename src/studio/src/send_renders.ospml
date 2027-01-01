@@ -7,10 +7,24 @@ import synth::Outcomes
 module SendRenders
     ok value = Success(value = value)
 
+    (** The patch as Studio draws it from `routing`: middle C at full velocity, so it knows every dial's range. *)
+    export drawn routing = PatchVoices::patched (Note(pitch = 60, start = 0.0, length = 1.0, velocity = 1.0), routing)
+
+    (** One past the highest module identity in `graph`: the identity a module added to it takes. *)
+    export freshest graph = satAdd (foldList (graph.nodes, 0, \(top, n) => max top n.identity)) 1
+
+    (** `graph` prepared for playback, or `refusal`: the reason, as the song shows it. *)
+    export scheduled (graph, refusal) = match synth::Graphs::prepare graph
+        synth::Invalid why => Error(message = "${refusal}: ${why}.")
+        synth::Valid plan => Success(value = plan)
+
     (** Collect checked values in their original order. *)
     export collect (items, read) = foldList (items, ok [], \(held, item) => Outcomes::carried (held, \values => Outcomes::carried (read item, \value => ok (listAppend values value))))
 
     lane (node, outlet, channel, gain) = TapLane(tapNode = node, tapOutlet = outlet, tapChannel = channel, tapGain = gain)
+
+    // Whether two lanes tap the same outlet and channel.
+    sameTap (left: TapLane, right: TapLane) = left.tapNode == right.tapNode && left.tapChannel == right.tapChannel
 
     lanes (graph, routeSend) = Outcomes::carried (PatchVoices::told (synth::ClipInputs::audioPort (graph, routeSend.source, routeSend.outlet)), \port =>
         match port.channels
@@ -27,7 +41,7 @@ module SendRenders
         Error _ => Error(message = "The patch output has no audio input.")
 
     (** A left and a right dry lane, then a left and a right lane per enabled send. *)
-    export outputs (graph, sends) = match filterList (graph.nodes, \n => n.processor == synth::Sink)
+    export outputs (graph, sends) = match synth::Graphs::sinks graph
         [sink] => Outcomes::carried (dry sink, \own => Outcomes::carried (collect (sends, \routeSend => lanes (graph, routeSend)), \pairs => ok (foldList (pairs, own, listConcat))))
         _ => Error(message = "The patch needs one main audio output.")
 
@@ -53,12 +67,30 @@ module SendRenders
                 Success prior => ok (listConcat prior samples)
                 Error _ => Error(message = "A send lane is missing."))
 
-    block (plan, ports, progress, count) = match count > 0
+    gathered (plan, ports, progress, held, clips) = Outcomes::carried (collect (ArrangeMath::indices ports, \i => extend (plan.graph, clips, ports, progress.captureLanes, i)), \buffers => ok (Capture(captureState = held, captureLanes = buffers)))
+
+    // [DAW-REFERENCE] One tape's next `count` frames, as its source node would have made them.
+    reel (tape, at, count) = Outcomes::carried (Backing::heard (tape.tapeFile, satAdd tape.tapeStart at, count), \sides =>
+        left = listGet sides 0 ?: []
+        right = listGet sides 1 ?: []
+        ok (wound (tape, left, right, count)))
+
+    wound (tape, left, right, count) = match tape.tapeSide
+        0 => reelClip (tape, 1, left)
+        1 => reelClip (tape, 1, right)
+        2 => reelClip (tape, 2, Arrangements::interleaved ({ left = left, right = right }, 0, count))
+        _ => reelClip (tape, 1, synth::Sequences::mapIndexed (left, \(i, sample) => synth::WaveMath::mono (sample, listGet right i ?: 0.0)))
+
+    reelClip (tape, channels, samples) = synth::NodeClip(clipNode = tape.tapeNode, clipChannels = channels, clipSamples = samples, clipNotes = [])
+
+    reels (tapes, at, count) = collect (tapes, \tape => reel (tape, at, count))
+
+    block (plan, ports, tapes, progress, count) = match count > 0
         false => ok progress
-        true => Outcomes::carried (PatchVoices::told (synth::GraphClips::nextPrepared (plan, progress.captureState, count)), \step =>
+        true => Outcomes::carried (reels (tapes, progress.captureState.graphPosition, count), \fed => Outcomes::carried (PatchVoices::told (synth::GraphClips::nextFed (plan, fed, progress.captureState, count)), \step =>
             match step
                 synth::BlockWaiting _ _ => Error(message = "An external plug-in needs its audio worker.")
-                synth::BlockReady held clips => Outcomes::carried (collect (ArrangeMath::indices ports, \i => extend (plan.graph, clips, ports, progress.captureLanes, i)), \buffers => ok (Capture(captureState = held, captureLanes = buffers))))
+                synth::BlockReady held clips => gathered (plan, ports, progress, held, clips)))
 
     scaleLoop (samples, gain, i, count, acc) = match i < count
         true => scaleLoop (samples, gain, satAdd i 1, count, listAppend acc (ArrangeMath::scaled (listGet samples i ?: 0.0, gain)))
@@ -78,7 +110,7 @@ module SendRenders
             true => Outcomes::carried (BusMix::named (song, routeSend.bus), \_ => ok routeSend)
 
     sourcePorts (voice, sends) = match voice.instrument
-        PatchInstrument routing => Outcomes::carried (PatchVoices::enveloped routing, \_ => Outcomes::carried (PatchVoices::patched (Note(pitch = 60, start = 0.0, length = 1.0, velocity = 1.0), routing), \graph => Outcomes::carried (outputs (graph, sends), \_ => ok voice)))
+        PatchInstrument routing => Outcomes::carried (PatchVoices::enveloped routing, \_ => Outcomes::carried (drawn routing, \graph => Outcomes::carried (outputs (graph, sends), \_ => ok voice)))
         _ => match ui::Lists::all (sends, \s => s.source == 1 && s.outlet == 0)
             true => ok voice
             false => Error(message = "A built-in voice has one audio outlet on node 1.")
@@ -99,10 +131,9 @@ module SendRenders
             true => ok (MultichannelNote(clock = synth::GraphClips::origin rate))
         false => Outcomes::carried (PatchVoices::told (synth::Renderer::start graph), \audio => ok (ScalarNote(audio = audio)))
 
-    preparedNote (graph, rate, ports, span, routing, cue) = match synth::Graphs::prepare graph
-        synth::Invalid why => Error(message = "The live patch cannot be scheduled: ${why}.")
-        synth::Valid plan => Outcomes::carried (memory (graph, rate), \held =>
-            ok (Sounding(cue = cue, at = cue.due, lanes = [], driver = PerformingNote(patch = ActivePatch(plan = plan, ports = ports, span = span, attack = routing.attack, release = routing.release, memory = held)))))
+    preparedNote (graph, rate, ports, span, routing, cue, clock) = Outcomes::carried (scheduled (graph, "The live patch cannot be scheduled"), \plan =>
+        Outcomes::carried (memory (graph, rate), \held =>
+            ok (Sounding(cue = cue, at = cue.due, lanes = [], driver = PerformingNote(patch = ActivePatch(plan = plan, ports = ports, span = span, attack = routing.attack, release = routing.release, memory = held, clock = clock, tapes = []))))))
 
     (** Prepare a routed note for the blocks the playhead actually reaches. *)
     export started (song, voice, sends, routing, cue, sounding, shapes) = match ui::Lists::find (sounding, \sound => performing sound)
@@ -122,12 +153,12 @@ module SendRenders
     starting (song, voice, sends, routing, cue, built) = Outcomes::carried (NoteRenders::checkedSpan (cue.note, song.tempo, toFloat song.sampleRate, voice.instrument), \span =>
         Outcomes::carried (built, \graph => Outcomes::carried (outputs (graph, sends), \ports =>
             Outcomes::carried (PatchVoices::grounded (clocked (graph, song, cue.note.start)), \whole => Outcomes::carried (PatchVoices::audible (whole, mapList (sends, \s => s.source)), \heard =>
-                preparedNote (heard, toFloat song.sampleRate, ports, span, routing, cue))))))
+                preparedNote (heard, toFloat song.sampleRate, ports, span, routing, cue, Sections::clock (song, voice, routing, cue)))))))
 
     // [DAW-MODULATORS] Every LFO in a note's patch keeps the tempo sounding at the note's `beat` and knows the note's
     // place in the song, in seconds, so a free-running one continues the song's cycle. [DAW-TEMPO-CHANGES] A synced
     // one counts beats, so its seconds are the beat's at the tempo it keeps, whatever the tempo was before.
-    clocked (graph, song: Arrangement, beat) =
+    export clocked (graph, song: Arrangement, beat) =
         tempo = TempoMap::tempoAt (song.tempo, song.tempos, beat)
         free = TempoMap::steady (song.tempo, song.tempos, beat) * 60.0 / song.tempo
         graph(nodes = mapList (graph.nodes, \n => clockedNode (n, tempo, beat * 60.0 / tempo, free)))
@@ -140,13 +171,14 @@ module SendRenders
 
     songTimed (p, tempo, seconds) = match p.key
         "tempo" => p(initial = tempo)
-        "origin" => p(initial = seconds)
+        // A note already down when Play starts was struck before the piece; its LFO starts on the note, or with the piece.
+        "origin" => p(initial = max 0.0 seconds)
         _ => p
 
     scalarBlock (patch, audio, size, rate) =
         controls = synth::Parameters::initial patch.plan.graph
         match patch.ports
-            [left, right] => match left.tapNode == right.tapNode && left.tapChannel == right.tapChannel
+            [left, right] => match sameTap (left, right)
                 true => Outcomes::carried (PatchVoices::told (synth::Renderer::taps (patch.plan, rate, controls, audio, size, [left.tapNode])), \next =>
                     dry = listGet next.observation 0 ?: []
                     ok (Capture(captureState = ScalarNote(audio = next.audio), captureLanes = [dry, dry])))
@@ -156,27 +188,22 @@ module SendRenders
     scalarLanes (patch, audio, size, rate, controls) = Outcomes::carried (PatchVoices::told (synth::Renderer::taps (patch.plan, rate, controls, audio, size, mapList (patch.ports, \p => p.tapNode))), \next =>
         ok (Capture(captureState = ScalarNote(audio = next.audio), captureLanes = next.observation)))
 
+    finishMultichannel outcome = Outcomes::carried (outcome, \next =>
+        ok (Capture(captureState = MultichannelNote(clock = next.captureState), captureLanes = next.captureLanes)))
+
     capturedBlock (patch, held, size, rate) = match held
         ScalarNote audio => scalarBlock (patch, audio, size, rate)
         MultichannelNote clock =>
             empty = mapList (patch.ports, \_ => [])
-            Outcomes::carried (block (patch.plan, patch.ports, Capture(captureState = clock, captureLanes = empty), size), \next =>
-                ok (Capture(captureState = MultichannelNote(clock = next.captureState), captureLanes = next.captureLanes)))
-
-    joinedLane (samples, block) = match length samples == 0
-        true => block
-        false => listConcat samples block
+            finishMultichannel (block (patch.plan, patch.ports, patch.tapes, Capture(captureState = clock, captureLanes = empty), size))
 
     // Append one checked block per lane; large offline windows still use bounded graph blocks.
     accumulated (patch, rate, prior, size) = match size > 0
         false => ok prior
         true => Outcomes::carried (capturedBlock (patch, prior.captureState, size, rate), \next =>
             Outcomes::carried (collect (ArrangeMath::indices patch.ports, \i =>
-                match listGet prior.captureLanes i
-                    Error _ => Error(message = "The sounding note lost an output lane.")
-                    Success samples => match listGet next.captureLanes i
-                        Error _ => Error(message = "The rendered note lost an output lane.")
-                        Success block => ok (joinedLane (samples, block))), \lanes => ok (next(captureLanes = lanes))))
+                Outcomes::carried (Outcomes::itemOr (prior.captureLanes, i, "The sounding note lost an output lane."), \samples =>
+                    Outcomes::carried (Outcomes::itemOr (next.captureLanes, i, "The rendered note lost an output lane."), \block => ok (synth::Channels::joined (samples, block))))), \lanes => ok (next(captureLanes = lanes))))
 
     gatedLoop (samples, offset, gate, attackFrames, releaseFrames, gain, i, count, acc) = match i < count
         true => gatedLoop (samples, offset, gate, attackFrames, releaseFrames, gain, satAdd i 1, count, listAppend acc (ArrangeMath::scaled ((listGet samples i ?: 0.0) * ArrangeMath::gated (toFloat (satAdd offset i), gate, attackFrames, releaseFrames), gain)))
@@ -193,12 +220,12 @@ module SendRenders
                 false => scaleLoop (samples, gain, 0, count, [])
             false => gatedLoop (samples, offset, patch.span.gate, attackFrames, releaseFrames, gain, 0, count, [])
 
-    shapedLane (patch, lanes, offset, rate, index) = Outcomes::carried (Projects::required (patch.ports, index, "The sounding note lost an output port."), \port =>
-        Outcomes::carried (Projects::required (lanes, index, "The sounding note lost its audio lane."), \samples =>
+    shapedLane (patch, lanes, offset, rate, index) = Outcomes::carried (Outcomes::itemOr (patch.ports, index, "The sounding note lost an output port."), \port =>
+        Outcomes::carried (Outcomes::itemOr (lanes, index, "The sounding note lost its audio lane."), \samples =>
             ok (shapedSamples (patch, samples, offset, rate, port.tapGain))))
 
     shapedAll (patch, lanes, offset, rate) = match patch.ports
-        [left, right] => match left.tapNode == right.tapNode && left.tapChannel == right.tapChannel && left.tapGain == right.tapGain
+        [left, right] => match sameTap (left, right) && left.tapGain == right.tapGain
             true => Outcomes::carried (shapedLane (patch, lanes, offset, rate, 0), \dry => ok [dry, dry])
             false => collect (toList (range (0, 2)), \i => shapedLane (patch, lanes, offset, rate, i))
         _ => collect (ArrangeMath::indices patch.ports, \i => shapedLane (patch, lanes, offset, rate, i))
@@ -211,7 +238,52 @@ module SendRenders
             true => capturedBlock (patch, patch.memory, count, rate)
             false => foldList (PatchVoices::counts (count, 2048), ok (silence patch), \(result, size) => Outcomes::carried (result, \prior => accumulated (patch, rate, prior, size)))
 
-    portion (sound, patch, first, count, rate) = Outcomes::carried (renderedPortion (patch, count, rate), \played =>
+    // [DAW-MIDI-ENVELOPES] A fixed control clock relative to note onset also survives device block splits.
+    controlFrames = 64
+
+    // The patch as its envelopes turn it on each tick of that clock between `offset` and `offset + count`.
+    stepsOf (patch, offset, count, rate, steps) = match count <= 0
+        true => ok steps
+        false =>
+            into = offset % controlFrames
+            size = min count (satSub controlFrames into)
+            Outcomes::carried (Sections::adjusted (patch, satSub offset into, rate), \timed =>
+                stepsOf (patch, satAdd offset size, satSub count size, rate, listAppend steps { plan = timed.plan, frames = size }))
+
+    // [DAW-TRANSPORT-LIVE-SPEED] Only the modules an envelope turns are stepped; the rest of the patch plays whole blocks.
+    turnedBlock (patch, steps, rate, prior, count) = match prior.captureState
+        ScalarNote _ => turnedWhole (patch, steps, rate, prior)
+        MultichannelNote clock =>
+            // A control resting on one value all block long is no longer moving.
+            plan = foldList (synth::Sequences::take (steps, 1), patch.plan, \(_, step) => step.plan)
+            movers = synth::GraphSweeps::moving (plan, steps)
+            match synth::GraphSweeps::separable (plan, movers)
+                false => turnedWhole (patch, steps, rate, prior)
+                true => Outcomes::carried (Outcomes::carried (reels (patch.tapes, clock.graphPosition, count), \fed => PatchVoices::told (synth::GraphSweeps::block (plan, steps, movers, fed, clock, count))), \ran =>
+                    finishMultichannel (gathered (plan, patch.ports, Capture(captureState = clock, captureLanes = prior.captureLanes), ran.held, ran.clips)))
+
+    turnedWhole (patch, steps, rate, prior) = foldList (steps, ok prior, \(result, step) =>
+        Outcomes::carried (result, \held => accumulated (patch(plan = step.plan), rate, held, step.frames)))
+
+    // A device block may end inside a tick. The next one finishes that tick alone, so modules that count control
+    // frames from the start of their block always count from the note's onset.
+    wholeSteps into = match into == 0
+        true => 2048
+        false => satSub controlFrames into
+
+    swept (patch, offset, count, rate, prior) = match count <= 0
+        true => ok prior
+        false =>
+            size = min count (wholeSteps (offset % controlFrames))
+            Outcomes::carried (stepsOf (patch, offset, size, rate, []), \steps =>
+                Outcomes::carried (turnedBlock (patch, steps, rate, prior, size), \next =>
+                    swept (patch, satAdd offset size, satSub count size, rate, next)))
+
+    performance (patch, offset, count, rate) = match patch.clock.curves
+        [] => renderedPortion (patch, count, rate)
+        _ => swept (patch, offset, count, rate, silence patch)
+
+    portion (sound, patch, first, count, rate) = Outcomes::carried (performance (patch, satSub first sound.cue.due, count, rate), \played =>
         Outcomes::carried (shapedAll (patch, played.captureLanes, satSub first sound.cue.due, rate), \lanes =>
             ok (sound(at = first, lanes = lanes, driver = PerformingNote(patch = patch(memory = played.captureState))))))
 
@@ -253,13 +325,18 @@ module SendRenders
     // Parameter-only changes keep memory. A changed layout is prepared at the same position in its note.
     structure graph = mapList (graph.nodes, \n => n(parameters = []))
 
-    transfer (fresh, old, from, rate) = match fresh.driver
+    (** `fresh` with the memory of `old`, when they are the same modules cabled the same way. *)
+    export carriedOver (fresh, old) = match fresh.driver
         PerformingNote patch => match old.driver
             PerformingNote last => match structuralEquals (structure last.plan.graph, structure patch.plan.graph) && structuralEquals (last.plan.graph.cables, patch.plan.graph.cables)
                 true => ok (fresh(driver = PerformingNote(patch = patch(memory = last.memory))))
-                false => window (fresh, fresh.cue.due, from, rate)
-            _ => window (fresh, fresh.cue.due, from, rate)
+                false => Error(message = "The patch was rewired.")
+            _ => Error(message = "The note had no patch.")
         _ => Error(message = "The edited note has no prepared patch.")
+
+    transfer (fresh, old, from, rate) = match carriedOver (fresh, old)
+        Success same => ok same
+        Error _ => window (fresh, fresh.cue.due, from, rate)
 
     rebuilt (old, note, routing) = match old.driver
         PerformingNote patch => PatchVoices::repatched (note, routing, patch.plan.graph)
@@ -267,3 +344,87 @@ module SendRenders
 
     (** Switch a sounding note to the accepted parameters without replaying its attack or losing its phase. *)
     export retuned (song, voice, sends, sound, from, routing) = Outcomes::carried (starting (song, voice, sends, routing, sound.cue, rebuilt (sound, sound.cue.note, routing)), \fresh => transfer (fresh, sound, from, toFloat song.sampleRate))
+
+(** [DAW-REFERENCE] A track's recording played through the track's own patch. It enters every module that takes audio
+    and has none of its audio inputs cabled, at its first audio input. Audio Output takes it only when it is the whole
+    patch, so a pulled cable is still silence. A patch with a mono output plays once for each side of the file. *)
+module ReferenceVoice
+    ok value = Success(value = value)
+
+    audioInlets n = filterList (ArrangeMath::indices n.inputs, \index => audioInlet (n, index) > 0)
+
+    // The channels of an audio input the file can feed, or 0.
+    audioInlet (n, index) = match listGet n.inputs index
+        Success port => ui::Pick::either (port.rate == synth::Audio && port.channels <= 2, port.channels, 0)
+        Error _ => 0
+
+    cabled (graph: synth::Graph, n, index) = ui::Lists::any (graph.cables, \c => c.destination == n.identity && c.inlet == index)
+
+    open (graph: synth::Graph, n) = length (audioInlets n) > 0 && !(ui::Lists::any (audioInlets n, \index => cabled (graph, n, index))) && (n.processor != synth::Sink || length graph.nodes == 1)
+
+    source (identity, channels) = synth::Node(identity = identity, processor = synth::Stereo, inputs = [], outputs = [synth::Components::audioPort ("audio", channels)], parameters = [])
+
+    entry (n, first) =
+        index = listGet (audioInlets n) 0 ?: 0
+        synth::Components::route (satAdd first (satSub (audioInlet (n, index)) 1), 0, n.identity, index)
+
+    // The patch with a one-channel source `first` and a two-channel one after it, each only where it is needed.
+    wired (graph: synth::Graph, first) =
+        cables = mapList (filterList (graph.nodes, \n => open (graph, n)), \n => entry (n, first))
+        sources = filterList ([1, 2], \channels => ui::Lists::any (cables, \c => c.source == satAdd first (satSub channels 1)))
+        graph(nodes = listConcat graph.nodes (mapList (sources, \channels => source (satAdd first (satSub channels 1), channels))), cables = listConcat graph.cables cables)
+
+    // Which side of the file a one-channel source plays: this side of a mono patch, or both sides' average.
+    tapesOf (voice, graph: synth::Graph, first, side, from) = mapList (filterList (graph.nodes, \n => n.processor == synth::Stereo && length n.inputs == 0), \n =>
+        Tape(tapeFile = voice.audioFile, tapeStart = satAdd voice.audioOffset from, tapeSide = ui::Pick::either (n.identity == first, side, 2), tapeNode = n.identity))
+
+    sinkOf graph = Outcomes::itemOr (synth::Graphs::sinks graph, 0, "The instrument has no output module.")
+
+    portsOf (n, side) = match side
+        3 => [TapLane(tapNode = n.identity, tapOutlet = -1, tapChannel = 0, tapGain = 1.0), TapLane(tapNode = n.identity, tapOutlet = -1, tapChannel = 1, tapGain = 1.0)]
+        _ => mapList ([0, 1], \at => TapLane(tapNode = n.identity, tapOutlet = -1, tapChannel = 0, tapGain = ui::Pick::either (at == side, 1.0, 0.0)))
+
+    // The file has no gate: it plays from here to the end of the song, never faded.
+    endless = NoteSpan(gate = 1000000000000000.0, total = 4611686018427387903)
+
+    // A patch whose modules follow a note's pitch or velocity hears middle C at full velocity.
+    held (song: Arrangement, from) = Note(pitch = 60, start = TempoMap::songBeat (song, floatDiv (toFloat from * song.tempo, 60.0 * toFloat song.sampleRate)), length = 1.0, velocity = 1.0)
+
+    sidesOf n = match (listGet n.inputs 0 ?: synth::Components::audioPort ("audio", 1)).channels
+        1 => ok [0, 1]
+        2 => ok [3]
+        _ => Error(message = "Split a wider output into the project's two channels.")
+
+    sideStarted (song: Arrangement, voice, routing, graph, sink, cue, side) =
+        first = SendRenders::freshest graph
+        fed = wired (graph, first)
+        Outcomes::carried (PatchVoices::grounded fed, \whole => Outcomes::carried (PatchVoices::audible (whole, []), \heard => loaded (song, heard, portsOf (sink, side), Sections::clock (song, voice, routing, cue), tapesOf (voice, heard, first, side, cue.due), cue)))
+
+    loaded (song: Arrangement, heard, ports, clock, tapes, cue) = Outcomes::carried (SendRenders::scheduled (heard, "The reference patch cannot be scheduled"), \plan =>
+        ok (Sounding(cue = cue, at = cue.due, lanes = [], driver = PerformingNote(patch = ActivePatch(plan = plan, ports = ports, span = endless, attack = 0.0, release = 0.0, memory = MultichannelNote(clock = synth::GraphClips::origin (toFloat song.sampleRate)), clock = clock, tapes = tapes)))))
+
+    playing (song: Arrangement, voice, routing, from) =
+        cue = Cue(due = from, note = held (song, from))
+        Outcomes::carried (PatchVoices::patched (cue.note, routing), \graph => Outcomes::carried (sinkOf graph, \sink => Outcomes::carried (sidesOf sink, \sides =>
+            SendRenders::collect (sides, \side => sideStarted (song, voice, routing, SendRenders::clocked (graph, song, cue.note.start), sink, cue, side)))))
+
+    (** The recording from song frame `from`, one voice for each side it is played on; none for any other track. *)
+    export started (song, voice, from) = match Backing::patched voice
+        false => ok []
+        true => playing (song, voice, TrackPatches::routing voice.instrument, from)
+
+    // A turned knob keeps every module's memory. A rewired patch starts afresh where the song is, not from its beginning.
+    (** The recording played on from frame `from` through the track's edited patch. *)
+    export revised (song, voice, sounding, from) =
+        since = match listGet sounding 0
+            Success sound => sound.cue.due
+            Error _ => from
+        Outcomes::carried (started (song, voice, since), \fresh => settled (song, voice, remembered (fresh, sounding), from))
+
+    settled (song, voice, kept, from) = match kept
+        Success same => ok same
+        Error _ => started (song, voice, from)
+
+    remembered (fresh, sounding) = match length fresh == length sounding
+        false => Error(message = "The patch plays on other channels.")
+        true => SendRenders::collect (ArrangeMath::indices fresh, \i => Outcomes::carried (Outcomes::itemOr (fresh, i, "A side is missing."), \next => Outcomes::carried (Outcomes::itemOr (sounding, i, "A side is missing."), \old => SendRenders::carriedOver (next, old))))

@@ -2,30 +2,19 @@
 # [SYNTH-GUARANTEES] [DAW-OSC-SAFETY] Every `// @bound p in lo..hi` promise in src/synth/src and src/osc/src holds for every call the checker can
 # bound: inside a module an unbounded argument is refused, and a call between modules may not leave the range. A call
 # between modules whose range the checker cannot work out is printed as `open`: it is not proved, and `ceiling` caps them. The
-# judge is ospreylang's `bounded` discipline, whose interval arithmetic is proved in Lean; it is not in the registry
-# yet, so its files alone are fetched at a pinned tag, like the proof kernel. The promises, those
+# judge is ospreylang's `bounded` discipline, whose interval arithmetic is proved in Lean. Its files alone are fetched at a
+# pinned tag, like the proof kernel: @osprey/bounded cannot yet judge a module that uses another one (Nimblesite/osprey#1017). The promises, those
 # with a real upper limit and the proved calls only ever rise (src/proofs/guarantees/floor); open calls only ever fall. Planted bad calls must be refused.
-# The judge and its syntax trees track the pinned Osprey release in scripts/osprey-version.
+# The syntax trees come from the pinned compiler in scripts/osprey-version, the judge from the last tag that has its source.
 # Usage: scripts/proof/guarantees.sh [--lay | module.ospml ...]. --lay: only lay the checker's modules, so lint and an
 # editor can check src/proofs/guarantees. Modules given: judge those, with no floor.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-tag=$(tr -d '[:space:]' < "$root/scripts/osprey-version")
 OSPREY_BIN=$("$root/scripts/osprey-compiler.sh")
-kit="$HOME/.cache/perception/bounded/$tag"
+kit=$(OSPREY_TAG=v0.49.0 bash "$root/scripts/osprey-source.sh" bounded /src/osprey/examples/disciplines/bounded/src/)
 out="$root/target/proof/guarantees"
 laid="$root/src/osprey/packages/bounded"
-if [ ! -f "$kit/.fetched" ]; then
-    mkdir -p "$kit"
-    git -C "$kit" init --quiet
-    git -C "$kit" sparse-checkout set --no-cone /src/osprey/examples/disciplines/bounded/src/
-    git -C "$kit" fetch --quiet --depth 1 --filter=blob:none https://github.com/Nimblesite/osprey.git "refs/tags/$tag"
-    GIT_LFS_SKIP_SMUDGE=1 git -C "$kit" -c advice.detachedHead=false checkout --quiet --force FETCH_HEAD
-    touch "$kit/.fetched"
-fi
 stock="$kit/src/osprey/examples/disciplines/bounded/src"
-# [SYNTH-GUARANTEES-UPSTREAM] Tripwire: the release that ships #603 moves `bounded` into the registry. This fork must die with it.
-[ -f "$stock/intervals.ospml" ] || { echo "guarantees: Osprey $tag ships @osprey/bounded (#603). DELETE src/proofs/guarantees, this script, make _guarantees and its CI step; mark src/synth and src/osc modules types=bounded (docs/plans/synth/guarantees-upstream.md)" >&2; exit 1; }
 # Laid beside the registry packages (gitignored), where src/proofs/guarantees/osprey.toml finds them [CI-LINT].
 # Its entry is ours, and its interval judge, which knows literals, bounded names and + - *, learns the saturating builtins.
 rm -rf "$laid"

@@ -8,7 +8,7 @@ is saved in the one project file. [Specification](../../docs/specs/studio/studio
 
 ```sh
 make studio                              # installs /Applications/Perception Studio.app for Spotlight
-make _daw-render SONG=src/studio/tracks/codex-version.json  # renders SONG to target/daw/<project>/song.wav
+make _daw-render SONG=src/studio/tracks/codex-version.pcp  # renders SONG to target/daw/<project>/song.wav
 make _daw-play                           # plays that WAV; never renders
 make _daw-master-test                    # proves 9 audible bars in real time through the macOS audio device
 make _daw-playback-rate                  # proves real-time streaming & faster-than-real-time WAV across all 11 songs
@@ -38,10 +38,10 @@ Open a track's patch, press **Add module** and drag **AI notes** onto anything t
 
 ## Silt Relay
 
-[Silt Relay](tracks/silt-relay.json) is an original 18-bar arrangement at 138 BPM. The pressure kick ducks the sub. Struck wire answers the bass on the offbeats, and the bowed breakdown gives way to a five-hit hi-hat roll. Open **Throat / metal** for a two-source spectral morph, **Spore wheel** for a seeded granular patch, or **Rivet pulse** to follow a MIDI note through the split, delay, join and channel swap. On **Glass pins**, the FFT pitch shifter mixes a perfect fifth into the metallic strike at 22% wet and keeps the original formants. Glass pins, Glass filament and Porcelain bell share a gentle high lift and compression in Pin bed before they meet the struck wire on Objects. **Rivet pulse** sends 6% of its stereo channel-swap outlet straight to the kick-keyed Undertow bus. Its dry signal still goes through Objects, and its 19% Space send stays audible between hits. [See every track's bus](goldens/ferroui/silt-relay-mix.png) · [Inspect the Rivet pulse send](goldens/ferroui/silt-relay-patch-sends.png)
+[Silt Relay](tracks/silt-relay.pcp) is an original 18-bar arrangement at 138 BPM. The pressure kick ducks the sub. Struck wire answers the bass on the offbeats, and the bowed breakdown gives way to a five-hit hi-hat roll. Open **Throat / metal** for a two-source spectral morph, **Spore wheel** for a seeded granular patch, or **Rivet pulse** to follow a MIDI note through the split, delay, join and channel swap. On **Glass pins**, the FFT pitch shifter mixes a perfect fifth into the metallic strike at 22% wet and keeps the original formants. Glass pins, Glass filament and Porcelain bell share a gentle high lift and compression in Pin bed before they meet the struck wire on Objects. **Rivet pulse** sends 6% of its stereo channel-swap outlet straight to the kick-keyed Undertow bus. Its dry signal still goes through Objects, and its 19% Space send stays audible between hits. [See every track's bus](goldens/ferroui/silt-relay-mix.png) · [Inspect the Rivet pulse send](goldens/ferroui/silt-relay-patch-sends.png)
 
 ```sh
-make studio SONG=src/studio/tracks/silt-relay.json
+make studio SONG=src/studio/tracks/silt-relay.pcp
 ```
 
 In **Bus routing**, choose **Routing → Bus outputs…** to feed a group into another group. Pick the source and stereo output to see its whole path to Master. A cycle displays the names of the groups involved and keeps the last saved route. [Group outputs](goldens/ferroui/dialog-bus-outputs-two-buses.png)
@@ -86,7 +86,7 @@ The available graph components include `exciter`, `sine`, `wavetable`, `additive
 
 ### Send a patch outlet to a bus
 
-On Track patch or Bus routing, choose **Routing → Add send…**. Select a source outlet and destination bus, enter a percentage, and choose **Connect send**. The inspector lists the other cables and sends leaving that outlet. Choose **Routing → Patch sends…** to see each tap’s source, level, mute state and path to Master. Click **Edit send** to change a tap or remove it. Create a destination with **New stereo bus…** in Bus routing.
+In a track's patch or on Bus routing, choose **Routing → Add send…**. Select a source outlet and destination bus, enter a percentage, and choose **Connect send**. The inspector lists the other cables and sends leaving that outlet. Choose **Routing → Patch sends…** to see each tap’s source, level, mute state and path to Master. Click **Edit send** to change a tap or remove it. Create a destination with **New stereo bus…** in Bus routing.
 
 For example, `{"sendId":1,"source":3,"outlet":0,"bus":"pads","level":0.25,"enabled":true}` sends a quarter of node 3’s first audio outlet to pads. The existing dry cable keeps playing. The project file holds the whole edit.
 

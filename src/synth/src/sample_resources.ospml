@@ -1,7 +1,11 @@
 // [SYNTH-ADVANCED-GRAINS-IMPORT] Immutable interleaved sample banks; no application or filesystem dependency.
 namespace synth
 
-(** Sample metadata and root tuning shared by graph and offline consumers. *)
+(** Sample metadata and root tuning shared by graph and offline consumers.
+
+    Proof: its own code has none yet. Formulas it calls have proofs: [monoDownmixIdentities, playbackRateUnity](../../proofs/synth/ProductionControl.lean.in).
+
+    Source: none recorded. *)
 module SampleResources
     (** Metadata only; sample values are checked by preparation, not by every observer.
     # Examples
@@ -47,7 +51,7 @@ module SampleResources
     export monoAt (resource, frame) = match resource.sourceChannels == 2
         false => listGet resource.samples frame
         true => Outcomes::carried (listGet resource.samples (satMul frame 2), \left =>
-            Outcomes::carried (listGet resource.samples (satAdd (satMul frame 2) 1), \right => Success(value = WaveMath::mono (left, right))))
+            Outcomes::mapped (listGet resource.samples (satAdd (satMul frame 2) 1), \right => WaveMath::mono (left, right)))
 
     (** Validate every original sample before channels can cancel in a mono consumer.
     # Examples
@@ -63,8 +67,8 @@ module SampleResources
     ```
     *)
     export prepare resource = match metadata resource
-        false => Error(message = InvalidConfiguration(detail = "Invalid sample resource name, sample rate, source channels or root frequency."))
-        true => match frames resource >= 2 && frames resource <= 1048576 && satMul (frames resource) resource.sourceChannels == length resource.samples && foldList (resource.samples, true, \(valid, value) => valid && Ranges::within (value, -1.0, 1.0))
+        false => Outcomes::invalid "Invalid sample resource name, sample rate, source channels or root frequency."
+        true => match frames resource >= 2 && frames resource <= 1048576 && satMul (frames resource) resource.sourceChannels == length resource.samples && Ranges::normalised resource.samples
             true => Success(value = resource)
             false => Grains::invalidSource ()
 
@@ -86,7 +90,7 @@ module SampleResources
     export mono resource = Outcomes::carried (prepare resource, \ready =>
         match ready.sourceChannels == 1
             true => Success(value = ready.samples)
-            false => Outcomes::carried (foldList (toList (range (0, frames ready)), Success(value = []), \(result, i) => Outcomes::carried (result, \out => mixed (ready, out, i))), \out => Success(value = listReverse out)))
+            false => Outcomes::mapped (Sequences::foldIndices (frames ready, Success(value = []), \(result, i) => Outcomes::carried (result, \out => mixed (ready, out, i))), \out => listReverse out))
 
     (** Tag interleaved WAV samples with their channel layout and an explicit MIDI root pitch.
     # Examples
@@ -98,9 +102,7 @@ module SampleResources
     Success({ name: "kick", sampleRate: 48000, sourceChannels: 1, rootFrequency: 440.0, samples: [0.5, -0.5] }) Error(InvalidConfiguration { detail: "Invalid sample root pitch or decoded frame count." })
     ```
     *)
-    export fromWave (name, rootNote, wave) = match Ranges::within (rootNote, 0.0, 127.0) && (wave.channels < 1 || wave.channels > 2 || satMul wave.frames wave.channels == length wave.samples)
-        false => Error(message = InvalidConfiguration(detail = "Invalid sample root pitch or decoded frame count."))
-        true => prepare (SampleResource(name = name, sampleRate = wave.sampleRate, sourceChannels = wave.channels, rootFrequency = Waves::midiFrequency rootNote, samples = wave.samples))
+    export fromWave (name, rootNote, wave) = Ranges::guard (Ranges::within (rootNote, 0.0, 127.0) && (wave.channels < 1 || wave.channels > 2 || satMul wave.frames wave.channels == length wave.samples), "Invalid sample root pitch or decoded frame count.", \() => prepare (SampleResource(name = name, sampleRate = wave.sampleRate, sourceChannels = wave.channels, rootFrequency = Waves::midiFrequency rootNote, samples = wave.samples)))
 
     (** File bytes become a prepared sample resource; callers own file selection, reading and cancellation.
     # Examples
@@ -124,9 +126,7 @@ module SampleResources
     ```
     *)
     export playbackRate (resource, note, outputRate) = match metadata resource && Ranges::within (note, 0.0, 127.0) && Ranges::audioRate outputRate
-        false => Error(message = InvalidConfiguration(detail = "Invalid sample pitch or output rate."))
+        false => Outcomes::invalid "Invalid sample pitch or output rate."
         true =>
             rate = WaveMath::playbackRate (toFloat resource.sampleRate, outputRate, Waves::midiFrequency note, resource.rootFrequency)
-            match Ranges::within (rate, 0.0, 16.0)
-                true => Success(value = rate)
-                false => Error(message = ExhaustedCapacity(detail = "The requested sample transposition exceeds the grain rate limit."))
+            Outcomes::requiring (Ranges::within (rate, 0.0, 16.0), \() => rate, ExhaustedCapacity(detail = "The requested sample transposition exceeds the grain rate limit."))

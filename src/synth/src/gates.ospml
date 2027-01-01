@@ -1,10 +1,15 @@
+// osprey: types=hm
 // [DAW-DYNAMICS] Multichannel linked noise gate and downward expander with hysteresis, hold time,
 // floor attenuation range, 1-pole sidechain high-pass filter and streaming block state.
 namespace synth
 
 (** Linked multichannel noise gate and downward expander: opens at `threshold`, stays open down to
     `threshold - hysteresis`, holds for `hold` seconds, then closes toward `DynamicsMath::expansion`
-    floored at `floorDb`. Reuses `DynamicsMath` and `NonlinearMath` [DAW-DYNAMICS]. *)
+    floored at `floorDb`. Reuses `DynamicsMath` and `NonlinearMath` [DAW-DYNAMICS].
+
+    Proof: its own code has none yet. Formulas it calls have proofs: [offsetDies](../../proofs/synth/exact/DcBlockers.lean); [dynamicsEndpoints](../../proofs/synth/ProductionControl.lean.in); [dynamicsExpansionGate, dynamicsInstantCoefficient, dynamicsSmoothedDetector](../../proofs/synth/ProductionDynamics.lean.in).
+
+    Source: none recorded. *)
 module Gates
     why = "A gate needs at least one aligned channel, rate 8 to 384 kHz, threshold -80 to 0 dB, hysteresis 0 to 24 dB, ratio 1 to 100, floor -120 to 0 dB, attack 0 to 1 s, hold 0 to 2 s, release 1 ms to 5 s and high-pass 0 or 20 Hz to 0.45 of rate."
 
@@ -23,13 +28,7 @@ module Gates
     ```
     *)
     // @bound channelCount in 0..9223372036854775807
-    export initial (channelCount, c: GateConfig) = match channelCount >= 1 && validConfig c
-        false => Error(message = InvalidConfiguration(detail = why))
-        true => Success(value = GateState(open = false, holdRemaining = 0, gainDb = c.floorDb, sideIn = Sequences::zeros channelCount, sideOut = Sequences::zeros channelCount))
-
-    sideStep (x, prevIn, prevOut, hpCoeff) = match hpCoeff <= 0.0
-        true => x
-        false => NonlinearMath::dcBlock (x, prevIn, prevOut, hpCoeff)
+    export initial (channelCount, c: GateConfig) = Ranges::checked (channelCount >= 1 && validConfig c, why, \() => GateState(open = false, holdRemaining = 0, gainDb = c.floorDb, sideIn = Sequences::zeros channelCount, sideOut = Sequences::zeros channelCount))
 
     nextPhase (prior: GateState, levelDb, c: GateConfig, holdSamples) = match levelDb >= c.threshold
         true => { open = true, hold = holdSamples }
@@ -43,24 +42,23 @@ module Gates
         true => 0.0
         false => TableMath::larger (DynamicsMath::expansion (levelDb, c.threshold, c.ratio), c.floorDb)
 
-    stepFrame (prior, samples, c, hpCoeff, atkCoeff, relCoeff, holdSamples) =
+    stepFrame (prior, samples, c, hpCoeff, pace, holdSamples) =
         n = length samples
-        sideOut = mapList (toList (range (0, n)), \k => sideStep (listGet samples k ?: 0.0, listGet prior.sideIn k ?: 0.0, listGet prior.sideOut k ?: 0.0, hpCoeff))
-        loudest = foldList (sideOut, 0.0, \(hi, v) => TableMath::larger (hi, abs v))
+        sideOut = mapList (toList (range (0, n)), \k => NonlinearMath::lowCut (listGet samples k ?: 0.0, listGet prior.sideIn k ?: 0.0, listGet prior.sideOut k ?: 0.0, hpCoeff))
+        loudest = Channels::loudest sideOut
         levelDb = DynamicsMath::decibels loudest
         phase = nextPhase (prior, levelDb, c, holdSamples)
         targetDb = targetGainDb (phase.open, levelDb, c)
-        nextDb = DynamicsMath::smoothed (prior.gainDb, targetDb, relCoeff, atkCoeff)
+        nextDb = DynamicsMath::smoothed (prior.gainDb, targetDb, pace.release, pace.attack)
         gain = DynamicsMath::linear nextDb
         nextState = GateState(open = phase.open, holdRemaining = phase.hold, gainDb = nextDb, sideIn = samples, sideOut = sideOut)
-        { next = nextState, gain = gain, frame = mapList (samples, \x => x * gain) }
+        { next = nextState, gain = gain }
 
     runBlock (channels, prior, c) =
         hpCoeff = NonlinearMath::optionalDcCoeff (c.highPass, c.sampleRate)
-        atkCoeff = DynamicsMath::coefficient (c.attack, c.sampleRate)
-        relCoeff = DynamicsMath::coefficient (c.release, c.sampleRate)
-        holdSamples = floatToInt (floor (c.hold * c.sampleRate + 0.5)) ?: 0
-        Channels::streamGained (channels, prior, \(st, frame) => stepFrame (st, frame, c, hpCoeff, atkCoeff, relCoeff, holdSamples))
+        pace = EnvelopeFollowers::paced c
+        holdSamples = Ranges::nearest (c.hold * c.sampleRate, 0)
+        Channels::streamGained (channels, prior, \(st, frame) => stepFrame (st, frame, c, hpCoeff, pace, holdSamples))
 
     validState (channels, prior: GateState) = Channels::aligned channels && length prior.sideIn == length channels && length prior.sideOut == length channels && Ranges::within (prior.gainDb, -180.0, 0.0) && prior.holdRemaining >= 0
 

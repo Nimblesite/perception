@@ -1,10 +1,15 @@
+// osprey: types=hm
 // [DAW-MODULATORS] Step sequencer modulator: 1–64 normalized steps, exponential glide/slew, and
 // exact rational tempo-synced note values (straight, dotted and triplet) with zero drift.
 namespace synth
 
 (** Tempo-synced 1–64 step sequencer modulator with exponential glide. Rational beat timing keeps
     exact step boundaries after thousands of bars, and carried state stays bit-identical across
-    arbitrary block splits. *)
+    arbitrary block splits.
+
+    Proof: its own code has none yet. Formulas it calls have proofs: [towardStays](../../proofs/synth/exact/Glides.lean); [dynamicsInstantCoefficient](../../proofs/synth/ProductionDynamics.lean.in).
+
+    Source of those formulas: [Giannoulis, Massberg and Reiss, JAES 60(6), 2012](https://aes.org/publications/elibrary-page/?id=16354). *)
 module StepSequencers
     why = "A step sequencer needs 1 to 64 steps in 0 to 1, a rate of 8 to 384 kHz, tempo 20 to 400 BPM, division 0 to 17, glide 0 to 5 s, origin 0 to 86400 s and a non-negative frame count."
 
@@ -20,7 +25,7 @@ module StepSequencers
     *)
     export initial () = { value = 0.0, frames = 0, started = false }
 
-    validSteps steps = Ranges::lengthWithin (steps, 1, 64) && foldList (steps, true, \(ok, v) => ok && Ranges::within (v, 0.0, 1.0))
+    validSteps steps = Ranges::lengthWithin (steps, 1, 64) && Ranges::every (steps, \v => Ranges::within (v, 0.0, 1.0))
 
     valid s = validSteps s.steps && Ranges::audioRate s.sampleRate && Ranges::within (s.tempo, 20.0, 400.0) && s.division >= 0 && s.division < length (LfoShapes::noteValues ()) && Ranges::within (s.glide, 0.0, 5.0) && Ranges::within (s.origin, 0.0, 86400.0)
 
@@ -32,9 +37,8 @@ module StepSequencers
 
     // Rational step index at absolute sample `frame`, wrapped modulo step count.
     stepTarget (s, note, frame) =
-        num = listGet note 0 ?: 1.0
-        den = listGet note 1 ?: 1.0
-        pos = floatDiv ((startSeconds s * s.sampleRate + toFloat frame) * s.tempo * den, 60.0 * s.sampleRate * num)
+        beats = LfoShapes::beats note
+        pos = floatDiv ((startSeconds s * s.sampleRate + toFloat frame) * s.tempo * beats.divisor, 60.0 * s.sampleRate * beats.count)
         whole = match floatToInt (floor pos)
             Error _ => 0
             Success n => n % length s.steps
@@ -44,7 +48,7 @@ module StepSequencers
         target = stepTarget (s, note, acc.held.frames)
         nextValue = match acc.held.started
             false => target
-            true => coeff * acc.held.value + (1.0 - coeff) * target
+            true => Glides::toward (acc.held.value, target, coeff)
         { held = { value = nextValue, frames = satAdd acc.held.frames 1, started = true }, control = listPrepend acc.control nextValue }
 
     // @bound count in 0..9223372036854775807
@@ -64,9 +68,7 @@ module StepSequencers
     ```
     *)
     // @bound count in 0..9223372036854775807
-    export block (count, held, s) = match count >= 0 && valid s && validHeld held
-        false => Error(message = InvalidConfiguration(detail = why))
-        true => Outcomes::carried (Outcomes::chosen (toFloat s.division, LfoShapes::noteValues (), why), \note => Success(value = renderBlock (count, held, s, note)))
+    export block (count, held, s) = Ranges::guard (count >= 0 && valid s && validHeld held, why, \() => Outcomes::mapped (Outcomes::chosen (toFloat s.division, LfoShapes::noteValues (), why), \note => renderBlock (count, held, s, note)))
 
     (** Render `count` control samples from the initial state [DAW-MODULATORS].
     # Examples
@@ -79,4 +81,4 @@ module StepSequencers
     ```
     *)
     // @bound count in 0..9223372036854775807
-    export run (count, s) = Outcomes::carried (block (count, initial (), s), \done => Success(value = done.control))
+    export run (count, s) = Outcomes::mapped (block (count, initial (), s), \done => done.control)

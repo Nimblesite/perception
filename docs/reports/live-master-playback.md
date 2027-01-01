@@ -27,7 +27,7 @@ The reduced encoder benchmark emitted a native recursive call on arm64. At 131,0
 
 ## Formal checks
 
-The proof kernel accepted waveguideHistoryTap, stereoPacketSplit and stereoFrameAt with zero axioms on GC, ARC and WASM. These prove equivalence of the FIFO history tap at every sample, preservation of stereo words under arbitrary packet splits, and the positions of each frame’s left and right words in the serialization model. Scheduling deadlines and device delivery require the live measurement above.
+waveguideHistoryTap, stereoPacketSplit and stereoFrameAt are `EXPLANATORY ONLY` ([`Explanatory.lean`](../../src/proofs/synth/Explanatory.lean)): they are about handmade models of a delay line and of packed stereo samples, not about the shipped code, and prove nothing about it. The measurements above are the evidence.
 
 
 The passing stock capture has PCM SHA-256 `7b78b99d34787b5df3545a8a6dff4f2ef673d4b5d592b42aa774246ff7000b12`, identical to the original failing stock capture. An independent exact-arithmetic check decoded each float32 word as an integer multiple of 2⁻¹⁴⁹. In all 288 channel-windows, one million times the sum of the squared integers exceeded the frame count times 2²⁹⁸. The minimum RMS on the left was 0.00623916 and on the right 0.00531584. Neither channel had two consecutive zero samples anywhere in those nine bars. The differing device receipts demonstrate why a correct waveform alone cannot certify uninterrupted playback.

@@ -1,0 +1,126 @@
+// [DAW-ANALYSIS-SPECTRUM] [DAW-ANALYSIS-TRACK] Live 10-band octave spectrum and Timeline track scope UI.
+namespace synth
+
+import ui::Scenes
+
+(** Pure scene drawing for live Mix/Master octave spectra and the Timeline Track Inspector scope + verdict. *)
+module SpectrumView
+    wellFill () = Scenes::rgb (15, 12, 31)
+
+    wellEdge () = Scenes::rgb (48, 41, 78)
+
+    barFill () = Scenes::rgb (118, 200, 232)
+
+    waveInk () = Scenes::rgb (80, 229, 216)
+
+    okInk () = Scenes::rgb (120, 232, 150)
+
+    barHeight (db, maxH) = FitMath::clip (daw::TrackAnalysis::dbToMeter db, 0.0, 1.0) * maxH
+
+    barColour (band: SpectrumBand) = ui::Pick::either (band.peak > 0.0, MixView::clipped (), barFill ())
+
+    peakColour (band: SpectrumBand) = ui::Pick::either (band.peak > 0.0, MixView::clipped (), TimelineView::accent ())
+
+    oneBand (band: SpectrumBand, idx, left, top, slotW, barH, showLabels) =
+        x = left + toFloat idx * slotW + 2.0
+        w = FitMath::clip (slotW - 4.0, 3.0, 40.0)
+        h = barHeight (band.level, barH)
+        pkY = top + barH - barHeight (band.peak, barH)
+        rms = ui::Pick::either (h > 0.5, [TimelineView::box (x, top + barH - h, w, h, barColour band, 10)], [])
+        pk = ui::Pick::either (band.peak > daw::TrackAnalysis::floorDb, [TimelineView::box (x, pkY, w, 2.0, peakColour band, 11)], [])
+        caption = match showLabels
+            true => [TimelineView::label (listGet daw::TrackAnalysis::bandLabels idx ?: "", x + w / 2.0, top + barH + 2.0, 8.0, TimelineView::dim (), 1, 10)]
+            false => []
+        ui::Lists::flatten [rms, pk, caption]
+
+    (** Draw a 10-band octave spectrum (RMS bars, peak ticks, optional 31..16k Hz labels) inside a dark well. *)
+    export bars (bands, left, top, width, height, showLabels) =
+        labelH = ui::Pick::either (showLabels, 13.0, 3.0)
+        barH = FitMath::clip (height - labelH - 6.0, 12.0, 200.0)
+        innerLeft = left + 4.0
+        slotW = floatDiv (FitMath::clip (width - 8.0, 40.0, 1000.0), 10.0)
+        frame = [well (left, top, width, height, 6.0), EditorView::rounded (left, top, width, height, 6.0, ui::Line(width = 1.0, dashes = [], bevel = false), Dials::paint (wellEdge ()), 9)]
+        cols = ui::Lists::flatten (Sequences::mapIndexed (bands, \(i, b) => oneBand (b, i, innerLeft, top + 3.0, slotW, barH, showLabels)))
+        listConcat frame cols
+
+    // The dark ground of a graph, its corners rounded by `corner`.
+    well (left, top, width, height, corner) = EditorView::rounded (left, top, width, height, corner, ui::Fill, Dials::paint (wellFill ()), 8)
+
+    (** Draw a compact waveform envelope strip from normalized amplitude bins `[0..1]`. *)
+    export waveform (bins, left, top, width, height) = match bins
+        [] => []
+        _ =>
+            count = length bins
+            midY = top + height / 2.0
+            amp = height * 0.42
+            pts = foldList (Sequences::indices count, [], \(acc, i) =>
+                x = left + 4.0 + floatDiv (toFloat i * (width - 8.0), toFloat (max 1 (satSub count 1)))
+                v = FitMath::clip (listGet bins i ?: 0.0, 0.0, 1.0)
+                sign = ui::Pick::either (i % 2 == 0, -1.0, 1.0)
+                listConcat acc [x, midY + sign * v * amp])
+            [well (left, top, width, height, 5.0), Scenes::strip (pts, waveInk (), 1.6, 10)]
+
+    (** [DAW-ANALYSIS-SPECTRUM] Live 10-band octave spectrum panel for `scope` ("master", "bus:<name>", "track:<idx>").
+        Draws nothing while stopped or before live spectrum readings arrive so idle goldens stay unchanged. *)
+    export panel (editor, scope, heading, left, top, width, height) = match DawSession::phase editor == "Playing"
+        false => []
+        true =>
+            bands = daw::TrackAnalysis::readBands (editor.meters, scope)
+            match bands
+                [] => []
+                _ =>
+                    head = [TimelineView::label (heading, left, top, 10.0, TimelineView::dim (), 0, 10), TimelineView::label ("dBFS", left + width, top, 9.0, TimelineView::dim (), 2, 10)]
+                    listConcat head (bars (bands, left, top + 14.0, width, FitMath::clip (height - 14.0, 28.0, 200.0), true))
+
+    (** [DAW-ANALYSIS-SPECTRUM] Compact live 10-band Master spectrum directly beneath the Routing Master card. *)
+    export masterCard (editor, mb) = panel (editor, daw::Meters::master, "MASTER SPECTRUM", mb.x, mb.y + mb.h + 12.0, mb.w, 68.0)
+
+    (** [DAW-ANALYSIS-SPECTRUM] Live 10-band track spectrum in the Routing inspector when vertical space allows. *)
+    export trackPanel (editor, m, cableCount) =
+        rows = max 1 (min 3 cableCount)
+        top = 368.0 + toFloat rows * 18.0
+        avail = m.busSecY - 8.0 - top
+        match avail >= 48.0
+            false => []
+            true => panel (editor, daw::Meters::trackName editor.track, "TRACK SPECTRUM", m.inspX, top, m.inspW, FitMath::clip (avail, 48.0, 74.0))
+
+    // [DAW-MIX-CABLES] The peak meter can move even when a cable passes no audio to the scope.
+    cableMessage (routes: List<daw::ChannelCable>, fallback) = match routes
+        [] => "No output cable"
+        [only] =>
+            target = TimelineView::abbreviate (daw::ChannelCables::titled only.destination, 23)
+            ui::Pick::either (only.level == 0.0, "${target} output is at zero", fallback)
+        _ => ui::Pick::either (ui::Lists::any (routes, \c => c.level > 0.0), fallback, "All output cables are at zero")
+
+    scopeMessage (voice: daw::Track, cables, bands: List<SpectrumBand>, fallback) = match ui::Lists::any (bands, \b => b.level > daw::TrackAnalysis::floorDb)
+        true => fallback
+        false => match voice.muted
+            true => "Track muted"
+            false => match voice.gain == 0.0
+                true => "Track gain is zero"
+                false => cableMessage (daw::ChannelCables::outgoing (cables, false, voice.name), fallback)
+
+    renderScope (m, voice: daw::Track, cables, bands, wave, compact) =
+        verdict = daw::TrackAnalysis::verdictFromBands (voice, bands)
+        top = ui::Pick::either (compact, 560.0, 562.0)
+        badgeColour = ui::Pick::either (verdict.passed, okInk (), TimelineView::accent ())
+        head = [TimelineView::box (m.inspX, top, 262.0, 1.0, Scenes::rgb (53, 45, 72), 8), TimelineView::label ("TRACK SCOPE", m.inspX, top + 6.0, 10.0, TimelineView::dim (), 0, 10), TimelineView::label (verdict.role, m.inspRight, top + 6.0, 10.0, badgeColour, 2, 10)]
+        waveShapes = ui::Pick::either (compact, [], waveform (wave, m.inspX, top + 22.0, 262.0, 26.0))
+        specTop = ui::Pick::either (compact, top + 20.0, top + 52.0)
+        specH = ui::Pick::either (compact, 54.0, 68.0)
+        specShapes = bars (bands, m.inspX, specTop, 262.0, specH, !compact)
+        message = scopeMessage (voice, cables, bands, verdict.summary)
+        summary = [TimelineView::label (TimelineView::abbreviate (message, 42), m.inspX, specTop + specH + 5.0, 10.0, badgeColour, 0, 10)]
+        ui::Lists::flatten [head, waveShapes, specShapes, summary]
+
+    (** [DAW-ANALYSIS-TRACK] Selected track scope (waveform, 10-band octave spectrum and plain-word range verdict)
+        for the Timeline Track Inspector. Draws nothing while stopped, without live meters, or when a selected note
+        needs the space in a compact window. *)
+    export trackScope (editor, m, voice: daw::Track) = match DawSession::phase editor == "Playing" && !(editor.selectedNote >= 0 && m.noteTop < 655.0)
+        false => []
+        true =>
+            scope = daw::Meters::trackName editor.track
+            bands = daw::TrackAnalysis::readBands (editor.meters, scope)
+            match bands
+                [] => []
+                _ => renderScope (m, voice, editor.song.cables, bands, daw::TrackAnalysis::readWave (editor.meters, scope), editor.selectedNote >= 0)

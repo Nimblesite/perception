@@ -1,9 +1,14 @@
+// osprey: types=hm
 // [SYNTH-DSP] Parallel 3-formant vocal tract vowel morphing filter (A/E/I/O/U continuous log-frequency
 // morphing + octave formant shifting), reusing EqMath::bandPass and Equalisers::blockSections.
 namespace synth
 
 (** Parallel 3-formant vocal tract vowel filter morphing smoothly across A–E–I–O–U with octave
-    formant shifting and bit-identical streaming block state [SYNTH-DSP]. *)
+    formant shifting and bit-identical streaming block state [SYNTH-DSP].
+
+    Proof: its own code has none yet. Formulas it calls have proofs: [eqAlphaAndAmplitude](../../proofs/synth/ProductionAudio.lean.in); [eqNotchSymmetric, fitClipBounds](../../proofs/synth/ProductionControl.lean.in); [interpolationEndpoints, interpolationInterior, interpolationWeights](../../proofs/synth/ProductionFft.lean.in).
+
+    Source: none recorded. *)
 module FormantFilters
     bandCount = 3
 
@@ -47,7 +52,7 @@ module FormantFilters
     ```
     *)
     export formants (vowelPos, shiftOctaves) = match Ranges::within (vowelPos, 0.0, 4.0) && Ranges::within (shiftOctaves, -1.0, 1.0)
-        false => Error(message = InvalidConfiguration(detail = why))
+        false => Outcomes::invalid why
         true =>
             lo = floatToInt (floor vowelPos) ?: 0
             hi = match lo < 4
@@ -57,7 +62,7 @@ module FormantFilters
             vLo = listGet vowels lo ?: [730.0, 1090.0, 2440.0]
             vHi = listGet vowels hi ?: vLo
             scale = pow (2.0, shiftOctaves)
-            Success(value = mapList (toList (range (0, bandCount)), \k => logLerp (listGet vLo k ?: fallbackHz, listGet vHi k ?: fallbackHz, frac) * scale))
+            Success(value = Sequences::mapIndices (bandCount, \k => logLerp (listGet vLo k ?: fallbackHz, listGet vHi k ?: fallbackHz, frac) * scale))
 
     unitBiquad () = EqMath::unity ()
 
@@ -71,29 +76,24 @@ module FormantFilters
     ```
     *)
     // @bound channelCount in 0..9223372036854775807
-    export initial channelCount = Outcomes::every (toList (range (0, bandCount)), \_ => Equalisers::initialSections (channelCount, [unitBiquad ()]))
+    export initial channelCount = Outcomes::every (Sequences::indices bandCount, \_ => Equalisers::initialSections (channelCount, [unitBiquad ()]))
 
-    formantBiquad (freq, q, rate) =
-        safe = FitMath::clip (freq, 40.0, rate * 0.45)
-        w = EqMath::omega (safe, rate)
-        EqMath::bandPass (w, EqMath::alpha (w, q))
+    formantBiquad (freq, q, rate) = Equalisers::bandPass (FitMath::clip (freq, 40.0, rate * 0.45), q, rate)
+
+    // The wet sample at `i`: each of the three bands weighted, summed in band order.
+    wetAt (bands, i) = match bands
+        [b0, b1, b2] => (listGet weights 0 ?: 1.0) * (listGet b0 i ?: 0.0) + (listGet weights 1 ?: 0.5) * (listGet b1 i ?: 0.0) + (listGet weights 2 ?: 0.25) * (listGet b2 i ?: 0.0)
+        _ => 0.0
 
     blendChannels (dry, wetBands, mix) =
-        mapList (toList (range (0, length dry)), \ch =>
+        Sequences::mapIndices (length dry, \ch =>
             dSide = listGet dry ch ?: []
-            b0 = listGet (listGet wetBands 0 ?: []) ch ?: []
-            b1 = listGet (listGet wetBands 1 ?: []) ch ?: []
-            b2 = listGet (listGet wetBands 2 ?: []) ch ?: []
-            w0 = listGet weights 0 ?: 1.0
-            w1 = listGet weights 1 ?: 0.5
-            w2 = listGet weights 2 ?: 0.25
-            mapList (toList (range (0, length dSide)), \i =>
-                wet = w0 * (listGet b0 i ?: 0.0) + w1 * (listGet b1 i ?: 0.0) + w2 * (listGet b2 i ?: 0.0)
-                Interpolation::linear (listGet dSide i ?: 0.0, wet, mix)))
+            bands = Sequences::mapIndices (bandCount, \k => listGet (listGet wetBands k ?: []) ch ?: [])
+            Sequences::mapIndices (length dSide, \i => Interpolation::linear (listGet dSide i ?: 0.0, wetAt (bands, i), mix)))
 
     runFormant (channels, prior, c) =
         Outcomes::carried (formants (c.vowelPos, c.shiftOctaves), \fs =>
-            Outcomes::carried (Outcomes::every (toList (range (0, bandCount)), \k =>
+            Outcomes::carried (Outcomes::every (Sequences::indices bandCount, \k =>
                 bq = formantBiquad (listGet fs k ?: fallbackHz, c.resonance, c.sampleRate)
                 Equalisers::blockSections (channels, listGet prior k ?: [], [bq])), \done =>
                 out = match c.mix == 0.0
@@ -112,11 +112,7 @@ module FormantFilters
     Success([[0.5, -0.25]])
     ```
     *)
-    export block (channels, prior, c: FormantConfig) = match validConfig c
-        false => Error(message = InvalidConfiguration(detail = why))
-        true => match Channels::aligned channels && length prior == bandCount
-            false => Error(message = IncompatibleLayout(detail = stateWhy))
-            true => runFormant (channels, prior, c)
+    export block (channels, prior, c: FormantConfig) = Channels::checkedBlock (validConfig c, why, Channels::aligned channels && length prior == bandCount, stateWhy, channels, \() => runFormant (channels, prior, c))
 
     (** Process a whole multichannel buffer from silent state [SYNTH-DSP].
     # Examples

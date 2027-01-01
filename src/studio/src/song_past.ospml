@@ -1,0 +1,167 @@
+// [DAW-STORE-GIT-BROWSE] The versions in a song's git history, and which of them the History page has chosen and in view.
+namespace synth
+
+(** The versions in the text `daw history` prints: a line `@name|day|time` for each, then its message set in by four. *)
+module SongPasts
+    found = "Found on opening: "
+
+    steps = ["Undo: ", "Redo: ", "Went back: "]
+
+    without (line, mark) = ui::Pick::either (startsWith line mark, drop line (length mark), line)
+
+    bare line = foldList (listPrepend steps found, line, without)
+
+    // Sentences whose colon belongs to the song and not to a track's name.
+    songwide = ["Tempo from ", "Title ", "No change from the prompt"]
+
+    startsAny (line, marks) = ui::Lists::any (marks, \mark => startsWith line mark)
+
+    (** The track or bus a sentence is about; "Song" when it is about the song itself. *)
+    export part line =
+        said = bare line
+        named = without (without (said, "Added track "), "Removed track ")
+        match named != said
+            true => named
+            false => match startsAny (said, songwide)
+                true => "Song"
+                false => Outcomes::carried (indexOf said ": ", \at => Success(value = take said at)) ?: "Song"
+
+    counted (touches, name) = match ui::Lists::any (touches, \t => t.touchedPart == name)
+        false => listAppend touches (VersionTouch(touchedPart = name, touchedTimes = 1))
+        true => mapList (touches, \t => ui::Pick::either (t.touchedPart == name, t(touchedTimes = satAdd t.touchedTimes 1), t))
+
+    kind (subject, prompt) = match prompt != ""
+        true => PromptVersion
+        false => match startsWith subject found
+            true => OutsideVersion
+            false => ui::Pick::either (startsAny (subject, steps), StepVersion, HandVersion)
+
+    starting (rows, mark) = mapList (filterList (rows, \row => startsWith row mark), \row => drop row (length mark))
+
+    built (name, day, time, rows) =
+        subject = listGet rows 0 ?: ""
+        listed = starting (rows, "- ")
+        said = daw::ArrangeMath::orOne (listed, subject)
+        prompt = join (starting (rows, "    ")) "\n"
+        SongVersion(versionId = name, versionDay = day, versionTime = time, versionKind = kind (subject, prompt), versionLines = mapList (said, \line => without (line, found)), versionPrompt = prompt, versionTouches = foldList (said, [], \(all, line) => counted (all, part line)))
+
+    version text =
+        rows = lines text
+        match split (listGet rows 0 ?: "") "|"
+            Success [name, day, time] => [built (name, day, time, mapList (listDrop rows 1, \row => drop row 4))]
+            Success _ => []
+            Error _ => []
+
+    (** Every version in the text, oldest first. *)
+    export read text = ui::Lists::flatten (mapList (split "\n${text}" "\n@" ?: [], version))
+
+    (** What the versions touched: the song, then its tracks in their order, then buses and tracks since removed. *)
+    export parts (versions, song: daw::Arrangement) =
+        touched = foldList (versions, [], \(all, v) => foldList (v.versionTouches, all, \(names, t) => ui::Pick::either (listContains names t.touchedPart, names, listAppend names t.touchedPart)))
+        first = filterList (listPrepend (mapList (song.tracks, \t => t.name)) "Song", \name => listContains touched name)
+        listConcat first (filterList (touched, \name => !(listContains first name)))
+
+(** The version the page has chosen and the ones in view. It knows nothing of the session or the saver, so every page may ask it. *)
+module PastChoice
+    (** No history read yet. *)
+    export unread () = SongPast(pastVersions = [], pastParts = [], pastChosen = "", pastFrom = 0, pastPath = "", pastStale = false, pastTicket = "", pastSerial = 0, pastNote = "")
+
+    (** How many versions there are. *)
+    export count editor = length editor.songPast.pastVersions
+
+    // Columns are never narrower than a finger can tell apart: more versions than fit are reached from the bars above.
+    narrowest = 14.0
+
+    (** Where the page's parts stand in the window, and how many versions and rows it has room for. *)
+    export metrics (editor: Editor) =
+        footerY = SongLayout::footerTop editor
+        left = 212.0
+        inspLeft = SongLayout::width editor - 308.0
+        span = FitMath::clip (inspLeft - 18.0 - left, narrowest, 100000.0)
+        all = count editor
+        fits = max 1 (min all (floatToInt (floor (span / narrowest)) ?: 1))
+        rows = max 1 (length editor.songPast.pastParts)
+        rowH = FitMath::clip (floatDiv (footerY - 250.0, toFloat rows), 15.0, 26.0)
+        { left = left, span = span, inspLeft = inspLeft, footerY = footerY, fits = fits, from = max 0 (min editor.songPast.pastFrom (satSub all fits)), step = FitMath::clip (floatDiv (span, toFloat (max 1 all)), narrowest, 30.0), top = 236.0, rowH = rowH, rowsShown = min (length editor.songPast.pastParts) (floatToInt (floor (floatDiv (footerY - 250.0, rowH))) ?: 1) }
+
+    (** The first version to show so that version `at` is in view, moving no further than that needs. *)
+    export keeping (editor, at) =
+        m = metrics editor
+        max 0 (min at (max m.from (satSub (satAdd at 1) m.fits)))
+
+    placeOf (versions: List<SongVersion>, name) = ui::Lists::position (versions, \v => v.versionId == name)
+
+    (** The chosen version's place, oldest first; the newest when none is chosen, and -1 when there are none. *)
+    export chosen editor =
+        past = editor.songPast
+        at = placeOf (past.pastVersions, past.pastChosen)
+        ui::Pick::either (at >= 0, at, satSub (length past.pastVersions) 1)
+
+    (** Whether the chosen version is one to go back to: the newest is the song as it is. *)
+    export older editor = editor.songPast.pastTicket == "" && editor.songPast.pastPath == editor.songPath && chosen editor >= 0 && satAdd (chosen editor) 1 < length editor.songPast.pastVersions
+
+    (** The version called `name` chosen and in view; the newest when none has that name. *)
+    export picked (editor, name) =
+        past = editor.songPast
+        next = editor(songPast = past(pastChosen = name))
+        next(songPast = past(pastChosen = name, pastFrom = keeping (next, chosen next)))
+
+    (** The version `steps` newer (older when negative) chosen, stopping at either end. *)
+    export stepped (editor, steps) =
+        versions = editor.songPast.pastVersions
+        at = max 0 (min (satAdd (chosen editor) steps) (satSub (length versions) 1))
+        match listGet versions at
+            Error _ => editor
+            Success v => picked (editor, v.versionId)
+
+    (** Left and Right walk through the versions; Home and End go to the first and the newest. *)
+    export keyed (editor, key, down) =
+        all = length editor.songPast.pastVersions
+        match ui::Pick::either (down, key, "")
+            "left" => stepped (editor, -1)
+            "right" => stepped (editor, 1)
+            "home" => stepped (editor, satSub 0 all)
+            "end" => stepped (editor, all)
+            _ => editor
+
+(** What stands where on the page, for the drawing and for the pointer. The session asks it what a press does, so it must not
+    reach the drawing, which reaches the session: the compiler would have to solve them all as one. *)
+module PastBoard
+    (** Where the bars of all versions start. *)
+    export barsTop = 158.0
+
+    (** How tall the tallest may be. *)
+    export barsH = 42.0
+
+    (** The left edge of version `i`'s column. *)
+    export columnX (m, i) = m.left + toFloat (satSub i m.from) * m.step
+
+    (** The buttons under the chosen version, with what each does. *)
+    export buttons (editor: Editor, m) =
+        x = m.inspLeft + 22.0
+        y = m.footerY - 94.0
+        back = match PastChoice::older editor
+            true => [{ label = "Go back to this version", x = x, y = y + 42.0, w = 264.0, action = RestoreVersion }]
+            false => []
+        listConcat [{ label = "Older", x = x, y = y, w = 128.0, action = StepVersions(steps = -1) }, { label = "Newer", x = x + 136.0, y = y, w = 128.0, action = StepVersions(steps = 1) }] back
+
+    pick (editor, at) = match listGet editor.songPast.pastVersions at
+        Error _ => Error(message = nowhere)
+        Success v => Success(value = PickVersion(versionId = v.versionId))
+
+    nowhere = "Nothing here."
+
+    whole value = floatToInt (floor value) ?: -1
+
+    (** What a press at a point of the page does: a button's action, or the version under it chosen. *)
+    export at (editor: Editor, x, y) =
+        m = PastChoice::metrics editor
+        all = PastChoice::count editor
+        inside = all > 0 && x >= m.left && x < m.left + m.span
+        match listGet (filterList (ui::Pick::either (all > 0, buttons (editor, m), []), \b => x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + 34.0)) 0
+            Success b => Success(value = b.action)
+            Error _ => match inside && y >= barsTop - 3.0 && y < barsTop + barsH + 3.0
+                true => pick (editor, whole (floatDiv ((x - m.left) * toFloat all, m.span)))
+                false => match inside && y >= m.top - 4.0 && y < m.footerY && x < columnX (m, satAdd m.from m.fits)
+                    true => pick (editor, satAdd m.from (whole (floatDiv (x - m.left, m.step))))
+                    false => Error(message = nowhere)

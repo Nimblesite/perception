@@ -1,0 +1,93 @@
+// [DAW-DYNAMICS] [DAW-DYNAMICS-LIMITER] [DAW-MIX-BUS-EQ] End-to-end journeys for streaming HighPassFilter
+// (12 & 24 dB/oct, Q resonance, modulation, splits), Compressor and 16× true-peak Limiter graph components.
+import synth::Components
+import synth::Limiters
+
+expectProcessorMeta (proc, kind, title) =
+    expect (synth::Kinds::kind proc, kind)
+    expect (synth::Descriptors::title proc, title)
+
+emptyDelayState node =
+    init = synth::RenderInputs::initialState node
+    init(delay = [])
+
+soloSnap node = synth::Parameters::initial (synth::Graph(nodes = [node], cables = [], modulations = []))
+
+highpassGraph (freq, cutoff, q, slope) =
+    hp = synth::Patches::adjusted (Components::highpass (2, cutoff, q), [synth::ParameterValue(node = 2, key = "slope", value = slope)])
+    serialGraph [Components::sine (1, freq), hp, Components::output 3]
+
+hpOut (freq, cutoff, q, slope, cuts) = renderGraphCuts (highpassGraph (freq, cutoff, q, slope), cuts)
+
+// A sine of `freq` through a 200 Hz high-pass at Q 0.707, in blocks of `cuts`.
+rumbleOut (freq, slope, cuts) = hpOut (freq, 200.0, 0.707, slope, cuts)
+
+// A 400 Hz sine at the cutoff of a 12 dB/oct high-pass of resonance `q`.
+cutoffOut q = hpOut (400.0, 400.0, q, 12.0, [2048])
+
+// The signal's true peak lands above `low` and within the 0.80 ceiling plus 0.005.
+peakHeld (samples, low) = succeeds (Limiters::peak [samples], \tp => expect (tp <= 0.805 && tp > low, true))
+
+highpassGraphJourney () =
+    expectProcessorMeta (synth::HighPassFilter, "synth.highpass", "High-pass filter")
+    // 50 Hz rumble cut strongly at 200 Hz cutoff vs 2000 Hz passband; 24 dB/oct cuts much deeper than 12 dB/oct.
+    hpCuts = [1, 37, 256, 513, 1241]
+    low12 = rumbleOut (50.0, 12.0, [2048])
+    low24 = rumbleOut (50.0, 24.0, [2048])
+    hi12 = rumbleOut (2000.0, 12.0, [2048])
+    expectCh0DbGap ([hi12], [low12], 1024, 20.0)
+    expectCh0DbGap ([low12], [low24], 1024, 18.0)
+    // High Q (resonance = 6.0) boosts at the cutoff frequency vs flat Q = 0.707.
+    flatAtCut = cutoffOut 0.707
+    resAtCut = cutoffOut 6.0
+    expectCh0DbGap ([resAtCut], [flatAtCut], 1024, 10.0)
+    // Arbitrary block splits are bit-for-bit identical for both 12 dB/oct and 24 dB/oct.
+    expect (rumbleOut (50.0, 12.0, hpCuts), low12)
+    expect (rumbleOut (50.0, 24.0, hpCuts), low24)
+    // LFO modulation of cutoff moves the high-pass response away from static.
+    baseG = highpassGraph (200.0, 300.0, 2.0, 12.0)
+    mod = modulation (4, 2, "cutoff", 150.0)
+    modOut = renderGraphCuts (baseG(nodes = listAppend baseG.nodes (Components::lfo (4, 6.0)), modulations = [mod]), [1024])
+    expect (!structuralEquals (modOut, renderGraphCuts (baseG, [1024])), true)
+
+driveChain (freq, amp, stage) = serialGraph [Components::sine (1, freq), Components::gain (2, amp), stage, Components::output 4]
+
+compressorGraph (amp, threshold, ratio, mix) =
+    c = synth::Patches::adjusted (Components::compressor (3, threshold, ratio), [synth::ParameterValue(node = 3, key = "attack", value = 0.0), synth::ParameterValue(node = 3, key = "knee", value = 0.0), synth::ParameterValue(node = 3, key = "mix", value = mix)])
+    driveChain (440.0, amp, c)
+
+compOut (amp, mix, cuts) = renderGraphCuts (compressorGraph (amp, -18.0, 4.0, mix), cuts)
+
+compressorGraphJourney () =
+    expectProcessorMeta (synth::Compressor, "synth.compressor", "Compressor")
+    wet = compOut (1.0, 1.0, [1024])
+    dry = compOut (1.0, 0.0, [1024])
+    expectCh0DbGap ([dry], [wet], 512, 10.0)
+    // Arbitrary block splits carry detector state bit-for-bit identically.
+    expect (compOut (1.0, 1.0, [3, 64, 255, 702]), wet)
+    // Below threshold leaves quiet signal untouched.
+    expect (compOut (0.05, 1.0, [512]), compOut (0.05, 0.0, [512]))
+    // Corrupted state layout refused.
+    badNode = Components::compressor (1, -18.0, 4.0)
+    refusedWith (synth::EffectKernels::compressorBlock (rate, soloSnap badNode, emptyDelayState badNode, [0.5, -0.5]), "Compressor requires three detector state values.")
+
+limiterGraphJourney () =
+    expectProcessorMeta (synth::Limiter(lookahead = 48), "synth.limiter", "True-peak limiter")
+    // Hot 12 kHz (Nyquist/4) sine driven at 1.4x into a 0.80 true-peak brickwall limiter stays <= 0.805 true peak.
+    g = driveChain (12000.0, 1.4, Components::limiter (3, 0.8, 24))
+    whole = renderFrames (g, 1024)
+    expect (renderGraphCuts (g, [5, 47, 128, 844]), whole)
+    peakHeld (whole, 0.65)
+    // Windowed 45-degree Nyquist/4 inter-sample overshoot burst driven directly through EffectKernels::limiterBlock.
+    isp = indices (256, \i => 1.4 * synth::SpectralMath::hann (toFloat i, 256.0) * sin (1.5707963267948966 * (toFloat i + 0.5)))
+    padded = listConcat isp (synth::Sequences::zeros 48)
+    node = Components::limiter (1, 0.8, 12)
+    succeeds (synth::EffectKernels::limiterBlock (rate, soloSnap node, synth::RenderInputs::initialState node, padded, 12), \ran =>
+        peakHeld (ran.samples, 0.72))
+    // Corrupted storage refused.
+    refusedWith (synth::EffectKernels::limiterBlock (rate, soloSnap node, emptyDelayState node, [0.5], 12), "Limiter storage does not match its lookahead.")
+
+dynamicsHighpassJourney () =
+    highpassGraphJourney ()
+    compressorGraphJourney ()
+    limiterGraphJourney ()

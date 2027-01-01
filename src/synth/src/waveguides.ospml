@@ -1,7 +1,11 @@
 // [SYNTH-ADVANCED-PHYSICAL-INSTRUMENTS] Single-delay-loop string: delay line, loss filter and allpass composed.
 namespace synth
 
-(** Karplus–Strong/Smith waveguide; the loop gain comes from a 60 dB decay time, so it cannot grow. *)
+(** Karplus–Strong/Smith waveguide; the loop gain comes from a 60 dB decay time, so it cannot grow.
+
+    Proof: its own code has none yet. Formulas it calls have proofs: [neverGrows](../../proofs/synth/exact/LoopLosses.lean); [physicalPitchInBandGuard](../../proofs/synth/ProductionAudio.lean.in); [waveguideDelayIdentity](../../proofs/synth/ProductionDsp.lean.in); [allpassStateStep, allpassSteadyMagnitude, rotationConjugate](../../proofs/synth/ProductionFft.lean.in); [delayFullTraversal, delayPropagation](../../proofs/synth/ProductionSpectral.lean.in).
+
+    Source: [Karplus and Strong, 1983](https://doi.org/10.2307/3680062); [Smith, Digital Waveguide Models, equation (7.2)](https://www.dsprelated.com/freebooks/pasp/Digital_Waveguide_Models.html). *)
 module Waveguides
     (** The read delay that tunes the loop after the loss and low-frequency allpass delays.
     # Examples
@@ -13,7 +17,7 @@ module Waveguides
     3.4166666666666665 479.4166666666667
     ```
     *)
-    export delay config = PhysicalMath::loopDelay (config.frequency, config.sampleRate, PhysicalMath::smoothing config.brightness, config.dispersion)
+    export delay config = PhysicalMath::loopDelay (config.frequency, config.sampleRate, LoopLosses::smoothing config.brightness, config.dispersion)
 
     valid config = PhysicalMath::pitchInBand (config.sampleRate, config.frequency, 20.0, 0.45) && Ranges::within (config.decay, 0.01, 60.0) && Ranges::within (config.brightness, 0.0, 1.0) && Ranges::within (config.dispersion, -0.95, 0.95) && Ranges::within (config.pickup, 0.0, 0.5) && config.capacity >= 4 && config.capacity <= 96000
 
@@ -42,14 +46,12 @@ module Waveguides
     Success({ line: { samples: [0.0, 0.0, 0.0, 0.0] }, loss: { previous: 0.0 }, dispersion: { input: 0.0, output: 0.0 } })
     ```
     *)
-    export initial config = Outcomes::carried (DelayLines::prepare config.capacity, \line => Success(value = WaveguideState(line = line, loss = LossFilters::initial, dispersion = Allpasses::initial)))
+    export initial config = Outcomes::mapped (DelayLines::prepare config.capacity, \line => WaveguideState(line = line, loss = LossFilters::initial, dispersion = Allpasses::initial))
 
     // A pickup at fraction p of the string is the comb `y[n] - y[n - pD]` (zero disables it).
     picked (pickup, tuning, line, read) = match pickup == 0.0
         true => Success(value = read)
-        false => match DelayLines::tap (line, tuning * (1.0 - pickup))
-            Error why => Error(message = why)
-            Success earlier => Success(value = read - earlier)
+        false => Outcomes::mapped (DelayLines::tap (line, tuning * (1.0 - pickup)), \earlier => read - earlier)
 
     looped (attenuation, dispersion, held, input, read, output) =
         lost = LossFilters::next (attenuation, held.loss, read)
@@ -94,9 +96,9 @@ module Waveguides
     Success({ sample: 0.0, next: { line: { samples: [0.0, 0.0, 0.0, 1.0] }, loss: { previous: 0.0 }, dispersion: { input: 0.0, output: 0.0 } } })
     ```
     *)
-    export advance (tuning, pickup, attenuation, dispersion, held, input) = match DelayLines::tap (held.line, tuning)
-        Error why => Error(message = why)
-        Success read => Outcomes::carried (picked (pickup, tuning, held.line, read), \output => Success(value = looped (attenuation, dispersion, held, input, read, output)))
+    export advance (tuning, pickup, attenuation, dispersion, held, input) =
+        use read <- Outcomes::carried (DelayLines::tap (held.line, tuning))
+        Outcomes::mapped (picked (pickup, tuning, held.line, read), \output => looped (attenuation, dispersion, held, input, read, output))
 
     (** Sample-rate change: tuning and T60 are recomputed from the new configuration, and the stored loop
         is resampled (linear) into the new capacity, so a sounding string keeps its pitch and decay.
@@ -110,6 +112,6 @@ module Waveguides
     Error(ExhaustedCapacity { detail: "Invalid waveguide controls, or the tuned loop does not fit its capacity." })
     ```
     *)
-    export transferred (from, held, to) = match configure to
-        Error why => Error(message = why)
-        Success accepted => Outcomes::carried (DelayLines::resampled (held.line, from.sampleRate, accepted.sampleRate, accepted.capacity), \line => Success(value = held(line = line)))
+    export transferred (from, held, to) =
+        use accepted <- Outcomes::carried (configure to)
+        Outcomes::mapped (DelayLines::resampled (held.line, from.sampleRate, accepted.sampleRate, accepted.capacity), \line => held(line = line))

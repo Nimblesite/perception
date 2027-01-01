@@ -1,24 +1,43 @@
-// [SYNTH-DYNAMICS-LIMITER] [DAW-DYNAMICS] Brick-wall lookahead limiter over a whole buffer of any channel count, every
-// channel linked.
+// osprey: types=hm
+// [SYNTH-DYNAMICS-LIMITER] [DAW-DYNAMICS] [SYNTH-GPU] Brick-wall lookahead limiter over a whole buffer of
+// any channel count, every channel linked, with GPU 16× true-peak FIR dispatch at or above `gpuMinFrames`.
 namespace synth
 
 (** Each frame needs the gain that brings its loudest channel to `ceiling`. The lowest need across the next `lookahead`
     frames is held (a running block minimum, linear in the length), taken at once downward and released upward (by program: a slow tracker keeps the gain down after dense material),
     then averaged over the lookahead, so the gain reaches each peak's need exactly as the peak arrives and never
     overshoots. Peaks are true peaks: each channel is also read four times oversampled (ITU-R BS.1770-4), so a
-    peak between samples counts. A last clamp keeps every sample inside the ceiling. Formulas: dynamics_math.ospml. *)
+    peak between samples counts. A last clamp keeps every sample inside the ceiling. Formulas: dynamics_math.ospml.
+
+    Proof: its own code has none yet. Formulas it calls have proofs: [dynamicsEndpoints, fitClipBounds](../../proofs/synth/ProductionControl.lean.in); [dynamicsInstantCoefficient, dynamicsLimiterCeilingGuard, dynamicsLimiterRequired, dynamicsMovingAverageSteady, dynamicsProgrammedAndHeld, dynamicsSmoothedDetector, dynamicsTapStepAndMac](../../proofs/synth/ProductionDynamics.lean.in).
+
+    Source: [ITU-R BS.1770](https://www.itu.int/rec/R-REC-BS.1770/en). *)
 module Limiters
     phases = 16
 
     taps = 24
 
+    (** Measured crossover on Apple M4 Max Metal: below 4,096 frames CPU true-peak FIR is faster or equal; at
+        or above 4,096 frames Metal reaches 2.5x–9.0x faster with < 1e-6 linear difference [SYNTH-GPU].
+    # Examples
+    ```osprey
+    print "${Limiters::gpuMinFrames}"
+    ```
+    ```output
+    4096
+    ```
+    *)
+    export gpuMinFrames = 4096
+
     // The oversampling prototype: one row of `taps` coefficients per phase.
-    prototype () = mapList (toList (range (0, phases)), \phase => mapList (toList (range (0, taps)), \i => DynamicsMath::oversampleTap (DynamicsMath::tapPosition (toFloat i, toFloat phase, toFloat phases), toFloat taps, toFloat phases)))
+    prototype () = Sequences::mapIndices (phases, \phase => Sequences::mapIndices (taps, \i => DynamicsMath::oversampleTap (DynamicsMath::tapPosition (toFloat i, toFloat phase, toFloat phases), toFloat taps, toFloat phases)))
+
+    flatPrototype () = foldList (prototype (), [], \(acc, row) => listConcat acc (mapList (row, toFloat32)))
 
     // One phase's value near frame `index`, from the taps centred on it.
     // Outside the buffer is silence: a buffer that stops mid-wave really does overshoot as it falls to zero, so
     // that edge counts as a peak like any other.
-    between (side, row, index) = foldList (toList (range (0, taps)), 0.0, \(sum, i) => DynamicsMath::accumulated (sum, listGet row i ?: 0.0, listGet side (index + intDiv taps 2 - i) ?: 0.0))
+    between (side, row, index) = Sequences::foldIndices (taps, 0.0, \(sum, i) => DynamicsMath::accumulated (sum, listGet row i ?: 0.0, listGet side (index + intDiv taps 2 - i) ?: 0.0))
 
     // The true peak of one side around frame `index`: the sample and every oversampled phase.
     around (rows, side, index, peak) = foldList (rows, DynamicsMath::truePeak (peak, listGet side index ?: 0.0), \(high, row) => DynamicsMath::truePeak (high, between (side, row, index)))
@@ -26,7 +45,72 @@ module Limiters
     // The loudest true peak across every channel at frame `index`: one gain serves them all, so the image holds.
     loudest (rows, channels, index) = foldList (channels, 0.0, \(peak, side) => around (rows, side, index, peak))
 
-    (** Highest 16× oversampled linear true peak across all aligned channels [DAW-ANALYSIS] [SYNTH-DYNAMICS-LIMITER].
+    channelPeaks (side, rBuf, idxs) =
+        use sBuf <- Outcomes::carried (toGpu (mapList (side, toFloat32)))
+        GpuLaunch::chainArith (gpuMap (idxs, \idx =>
+            base = GpuLaunch::abs32 (gpuGet (sBuf, idx) ?: toFloat32 0.0)
+            fold (range (0, 16), base, \(hi, p) =>
+                off = wrapMul p 24
+                s = fold (range (0, 24), toFloat32 0.0, \(acc, i) =>
+                    acc + (gpuGet (rBuf, wrapAdd off i) ?: toFloat32 0.0) * (gpuGet (sBuf, wrapSub (wrapAdd idx 12) i) ?: toFloat32 0.0))
+                GpuLaunch::max32 (hi, GpuLaunch::abs32 s))), \p => Success(value = p))
+
+    mergedPeaks (channels, rBuf, idxs) = match channels
+        [] => Error(message = "empty channels")
+        [first, ...rest] =>
+            use init <- Outcomes::carried (channelPeaks (first, rBuf, idxs))
+            foldList (rest, Success(value = init), \(acc, ch) =>
+                Outcomes::carried (acc, \cur => Outcomes::carried (channelPeaks (ch, rBuf, idxs), \nxt => GpuLaunch::chainArith (gpuZipWith (cur, nxt, GpuLaunch::max32), \m => Success(value = m)))))
+
+    withGpuPeaks (channels, count, next) =
+        use rBuf <- Outcomes::carried (toGpu (flatPrototype ()))
+        use idxs <- GpuLaunch::chainArith (gpuIota count)
+        Outcomes::carried (mergedPeaks (channels, rBuf, idxs), next)
+
+    gpuPeak (channels, count) = withGpuPeaks (channels, count, \buf => GpuLaunch::chainArith (gpuFold (buf, toFloat32 0.0, GpuLaunch::max32), \pk => Success(value = toFloat pk)))
+
+    gpuNeeds (channels, ceiling, count) = withGpuPeaks (channels, count, \buf => Outcomes::mapped (fromGpu buf, \peaks => mapList (peaks, \pk => DynamicsMath::required (toFloat pk, ceiling))))
+
+    // Exact L1 upper bound of the 16×24 Hann-sinc prototype (max row sum = 2.2993 < 2.31):
+    // if max(|side[index-11 .. index+12]|) * 2.31 <= floor, no oversampled phase can beat `floor`.
+    windowMax (side, lo, hi, best) = match lo < hi
+        true => windowMax (side, satAdd lo 1, hi, DynamicsMath::truePeak (best, listGet side lo ?: 0.0))
+        false => best
+
+    aroundBounded (rows, side, index, high) =
+        top = windowMax (side, max 0 (index - 11), min (length side) (satAdd index 13), 0.0)
+        match top * 2.31 <= high
+            true => high
+            false => around (rows, side, index, high)
+
+    cpuPeakSide (rows, side, i, count, high) = match i < count
+        true => cpuPeakSide (rows, side, satAdd i 1, count, aroundBounded (rows, side, i, high))
+        false => high
+
+    cpuPeak channels =
+        rows = prototype ()
+        rawPeak = foldList (channels, 0.0, \(hi, side) => foldList (side, hi, DynamicsMath::truePeak))
+        foldList (channels, rawPeak, \(high, side) => cpuPeakSide (rows, side, 0, length side, high))
+
+    (** Highest 16× oversampled linear true peak across all aligned channels alongside whether GPU ran and any
+        fallback message [DAW-ANALYSIS] [SYNTH-DYNAMICS-LIMITER] [SYNTH-GPU].
+    # Examples
+    ```osprey
+    print (try "${Outcomes::carried (Limiters::peakDetailed ([[0.0, 0.5, 0.0]], false), \r => Success(value = r.peak))}" ?: "arithmetic fault")
+    ```
+    ```output
+    Success(0.5)
+    ```
+    *)
+    export peakDetailed (channels, useGpu) = match Channels::aligned channels
+        false => Outcomes::invalid "True peak requires at least one channel, every channel the same length."
+        true => Channels::finite (channels, \() =>
+            count = Channels::frames channels
+            ran = GpuLaunch::run ("Limiters::peak", useGpu && count >= gpuMinFrames, \() => gpuPeak (channels, count), \() => cpuPeak channels)
+            Success(value = { peak = ran.value, usedGpu = ran.usedGpu, fallback = ran.fallback }))
+
+    (** Highest 16× oversampled linear true peak across all aligned channels; dispatches to GPU when
+        `OSPREY_GPU` enables a device and frame count is at least `gpuMinFrames` [DAW-ANALYSIS] [SYNTH-GPU].
     # Examples
     ```osprey
     print (try "${Limiters::peak [[0.0, 0.5, 0.0]]}" ?: "arithmetic fault")
@@ -35,15 +119,11 @@ module Limiters
     Success(0.5)
     ```
     *)
-    export peak channels = match Channels::aligned channels
-        false => Error(message = InvalidConfiguration(detail = "True peak requires at least one channel, every channel the same length."))
-        true => Channels::finite (channels, \() =>
-            rows = prototype ()
-            Success(value = foldList (Sequences::indices (Channels::frames channels), 0.0, \(high, i) => DynamicsMath::truePeak (high, loudest (rows, channels, i)))))
+    export peak channels = Outcomes::mapped (peakDetailed (channels, GpuLaunch::deviceRequested ()), \r => r.peak)
 
-    needs (channels, ceiling) =
+    cpuNeeds (channels, ceiling) =
         rows = prototype ()
-        mapList (Sequences::indices (Channels::frames channels), \index => DynamicsMath::required (loudest (rows, channels, index), ceiling))
+        Channels::eachFrame (channels, \index => DynamicsMath::required (loudest (rows, channels, index), ceiling))
 
     // The newest gain is the lower of `value` and the one before it, unless `restart` opens a new block.
     carried (gains, restart, value) = match restart
@@ -51,12 +131,12 @@ module Limiters
         false => listPrepend gains (DynamicsMath::held (listGet gains 0 ?: 1.0, value))
 
     // The lowest need from each block's start up to each frame.
-    leading (wanted, block) = listReverse (foldList (toList (range (0, length wanted)), [], \(gains, index) => carried (gains, index % block == 0, listGet wanted index ?: 1.0)))
+    leading (wanted, block) = listReverse (Sequences::foldIndices (length wanted, [], \(gains, index) => carried (gains, index % block == 0, listGet wanted index ?: 1.0)))
 
     // The lowest need from each frame to its block's end (built back to front, so it reads in order).
     trailing (wanted, block) =
         last = length wanted - 1
-        foldList (listReverse (toList (range (0, length wanted))), [], \(gains, index) => carried (gains, index == last || (index + 1) % block == 0, listGet wanted index ?: 1.0))
+        foldList (listReverse (Sequences::indices (length wanted)), [], \(gains, index) => carried (gains, index == last || (index + 1) % block == 0, listGet wanted index ?: 1.0))
 
     // The lowest need over frames `index` to `index + block - 1`, from at most two blocks.
     windowed (front, back, block, index) =
@@ -70,7 +150,7 @@ module Limiters
     held (wanted, block) =
         front = leading (wanted, block)
         back = trailing (wanted, block)
-        mapList (toList (range (0, length wanted)), \index => windowed (front, back, block, index))
+        Sequences::mapIndices (length wanted, \index => windowed (front, back, block, index))
 
     // The release curve averaged over the last `block` frames.
     // Before the buffer starts, the history holds the first frame's gain, which no later need undercuts.
@@ -80,7 +160,7 @@ module Limiters
 
     smooth (curve, block, gains, index) = listPrepend gains (DynamicsMath::averaged (listGet gains 0 ?: (listGet curve 0 ?: 1.0), listGet curve index ?: 1.0, leaving (curve, block, index), toFloat block))
 
-    averaged (curve, block, count) = listReverse (foldList (toList (range (0, count)), [], \(gains, index) => smooth (curve, block, gains, index)))
+    averaged (curve, block, count) = listReverse (Sequences::foldIndices (count, [], \(gains, index) => smooth (curve, block, gains, index)))
 
     // A gain that falls toward each target at `fall` and rises at `rise` (one-pole coefficients). With `fall` 0 it is
     // the fast release: a drop is taken at once (the lookahead already shaped it). The slow tracker falls at the
@@ -95,11 +175,13 @@ module Limiters
     programmed (wanted, block, release, slow) =
         fast = followed (held (wanted, block), 0.0, release)
         late = followed (wanted, release, slow)
-        mapList (toList (range (0, length fast)), \index => DynamicsMath::programmed (listGet fast index ?: 1.0, listGet late index ?: 1.0))
+        Sequences::mapIndices (length fast, \index => DynamicsMath::programmed (listGet fast index ?: 1.0, listGet late index ?: 1.0))
 
-    shaped (channels, ceiling, block, release, slow) =
-        curve = programmed (needs (channels, ceiling), block, release, slow)
-        averaged (curve, block, Channels::frames channels)
+    shaped (channels, ceiling, block, release, slow, useGpu) =
+        count = Channels::frames channels
+        ran = GpuLaunch::run ("Limiters::gains", useGpu && count >= gpuMinFrames, \() => gpuNeeds (channels, ceiling, count), \() => cpuNeeds (channels, ceiling))
+        curve = programmed (ran.value, block, release, slow)
+        { gains = averaged (curve, block, count), usedGpu = ran.usedGpu, fallback = ran.fallback }
 
     validRateLookahead (rate, milliseconds) = Ranges::audioRate rate && Ranges::within (milliseconds, 0.1, 20.0)
 
@@ -107,8 +189,22 @@ module Limiters
 
     valid (channels, rate, ceiling, milliseconds, release) = Channels::aligned channels && validParams (rate, ceiling, milliseconds, release)
 
+    (** Linked per-frame gains for `channels` alongside whether GPU ran and any fallback message [SYNTH-GPU].
+    # Examples
+    ```osprey
+    print (try "${Outcomes::carried (Limiters::gainsDetailed ([[1.0], [2.0], [0.5]], 48000.0, 1.0, 5.0, 0.1, false), \r => Success(value = r.gains))}" ?: "arithmetic fault")
+    ```
+    ```output
+    Success([0.5])
+    ```
+    *)
+    export gainsDetailed (channels, rate, ceiling, milliseconds, release, useGpu) = match valid (channels, rate, ceiling, milliseconds, release)
+        true => Channels::finite (channels, \() => Outcomes::whole ((DynamicsMath::lookahead (milliseconds, rate)), \block => Success(value = shaped (channels, ceiling, block, DynamicsMath::coefficient (release, rate), DynamicsMath::coefficient (release * 10.0, rate), useGpu))))
+        false => Outcomes::invalid "A limiter needs at least one channel, every channel the same length, a rate of 8 to 384 kHz, a ceiling above 0 up to 1, a lookahead of 0.1 to 20 ms and a release of 1 ms to 2 s."
+
     (** One linked gain per frame for `channels` (one list of samples per channel, any count) at `rate`: `ceiling`
-        0–1 linear, lookahead 0.1–20 ms, release 1 ms–2 s.
+        0–1 linear, lookahead 0.1–20 ms, release 1 ms–2 s. Dispatches 16× true-peak detection to GPU when
+        `OSPREY_GPU` enables a device and frame count is at least `gpuMinFrames` [SYNTH-GPU].
     # Examples
     ```osprey
     print (try "${Limiters::gains ([[1.0], [2.0], [0.5]], 48000.0, 1.0, 5.0, 0.1)} ${Limiters::gains ([[1.0], []], 48000.0, 1.0, 5.0, 0.1)}" ?: "arithmetic fault")
@@ -117,9 +213,7 @@ module Limiters
     Success([0.5]) Error(InvalidConfiguration { detail: "A limiter needs at least one channel, every channel the same length, a rate of 8 to 384 kHz, a ceiling above 0 up to 1, a lookahead of 0.1 to 20 ms and a release of 1 ms to 2 s." })
     ```
     *)
-    export gains (channels, rate, ceiling, milliseconds, release) = match valid (channels, rate, ceiling, milliseconds, release)
-        true => Channels::finite (channels, \() => Outcomes::whole ((DynamicsMath::lookahead (milliseconds, rate)), \block => Success(value = shaped (channels, ceiling, block, DynamicsMath::coefficient (release, rate), DynamicsMath::coefficient (release * 10.0, rate)))))
-        false => Error(message = InvalidConfiguration(detail = "A limiter needs at least one channel, every channel the same length, a rate of 8 to 384 kHz, a ceiling above 0 up to 1, a lookahead of 0.1 to 20 ms and a release of 1 ms to 2 s."))
+    export gains (channels, rate, ceiling, milliseconds, release) = Outcomes::mapped (gainsDetailed (channels, rate, ceiling, milliseconds, release, GpuLaunch::deviceRequested ()), \r => r.gains)
 
     (** One side through the gains, clamped to `ceiling`; refused unless there is one gain per sample and the ceiling
         is above 0 up to 1.
@@ -132,8 +226,10 @@ module Limiters
     ```
     *)
     export applied (side, gains, ceiling) = match length side == length gains && ceiling > 0.0 && ceiling <= 1.0
-        false => Error(message = IncompatibleLayout(detail = "A limiter applies one gain per sample under a ceiling above 0 up to 1."))
-        true => Success(value = mapList (toList (range (0, length side)), \index => DynamicsMath::limitedSample (listGet side index ?: 0.0, listGet gains index ?: 1.0, ceiling)))
+        false => Outcomes::misfit "A limiter applies one gain per sample under a ceiling above 0 up to 1."
+        true => Success(value = Sequences::mapIndices (length side, \index => limitedAt (side, gains, ceiling, index)))
+
+    limitedAt (side, gains, ceiling, index) = DynamicsMath::limitedSample (listGet side index ?: 0.0, listGet gains index ?: 1.0, ceiling)
 
     half = 12
 
@@ -145,38 +241,63 @@ module Limiters
 
     ones count = mapList (toList (range (0, count)), \_ => 1.0)
 
-    shiftOut (buf, value) = match buf
-        [] => { out = value, buf = [] }
-        [oldest, ...rest] => { out = oldest, buf = listAppend rest value }
+    slice (items, lo, hi) = Sequences::take (Sequences::drop (items, lo), satSub hi lo)
 
-    firBetween (buf, row) = foldList (toList (range (0, taps)), 0.0, \(sum, i) => DynamicsMath::accumulated (sum, listGet row i ?: 0.0, listGet buf (taps - 1 - i) ?: 0.0))
+    // Exact L1 upper bound of the 16×24 Hann-sinc prototype (2.2993 < 2.31):
+    // when max(|ext[j+1 .. j+24]|) * 2.31 <= ceiling, every oversampled phase is <= ceiling so required == 1.0.
+    extBetween (ext, base, row) = Sequences::foldIndices (taps, 0.0, \(sum, i) => DynamicsMath::accumulated (sum, listGet row i ?: 0.0, listGet ext (satSub (satAdd base taps) i) ?: 0.0))
 
-    firPeak (rows, buf) = foldList (rows, abs (listGet buf (taps - 1 - half) ?: 0.0), \(high, row) => DynamicsMath::truePeak (high, firBetween (buf, row)))
+    extPeak (rows, ext, base, floor) =
+        top = windowMax (ext, satAdd base 1, satAdd (satAdd base taps) 1, 0.0)
+        match top * 2.31 <= floor
+            true => floor
+            false => foldList (rows, DynamicsMath::truePeak (floor, listGet ext (satAdd base half) ?: 0.0), \(high, row) => DynamicsMath::truePeak (high, extBetween (ext, base, row)))
 
-    advanceChannel (rows, firBuf, delayBuf, x) =
-        nextFir = (shiftOut (firBuf, x)).buf
-        center = listGet nextFir (taps - 1 - half) ?: 0.0
-        del = shiftOut (delayBuf, center)
-        { fir = nextFir, delay = del.buf, delayed = del.out, peak = firPeak (rows, nextFir) }
+    frameNeed (rows, exts, ceiling, j) =
+        peak = foldList (exts, ceiling, \(hi, ext) => extPeak (rows, ext, j, hi))
+        DynamicsMath::required (peak, ceiling)
 
-    stepStream (prior, samples) =
-        stepped = mapList (toList (range (0, prior.channels)), \k => advanceChannel (prior.rows, listGet prior.firBufs k ?: [], listGet prior.delayBufs k ?: [], listGet samples k ?: 0.0))
-        framePeak = foldList (stepped, 0.0, \(high, c) => TableMath::larger (high, c.peak))
-        req = DynamicsMath::required (framePeak, prior.ceiling)
-        nextHold = (shiftOut (prior.holdBuf, req)).buf
-        heldMin = foldList (nextHold, 1.0, DynamicsMath::held)
-        nextFast = DynamicsMath::smoothed (prior.fast, heldMin, 0.0, prior.releaseCoeff)
-        nextSlow = DynamicsMath::smoothed (prior.slow, req, prior.releaseCoeff, prior.slowCoeff)
-        curve = DynamicsMath::programmed (nextFast, nextSlow)
-        avgStep = shiftOut (prior.avgBuf, curve)
-        nextAvg = FitMath::clip (DynamicsMath::averaged (prior.avg, curve, avgStep.out, toFloat prior.block), 0.0, 1.0)
-        outFrame = mapList (stepped, \c => DynamicsMath::limitedSample (c.delayed, nextAvg, prior.ceiling))
-        next = prior(firBufs = mapList (stepped, \c => c.fir), delayBufs = mapList (stepped, \c => c.delay), holdBuf = nextHold, avgBuf = avgStep.buf, avg = nextAvg, fast = nextFast, slow = nextSlow)
-        { next = next, frame = outFrame, gain = nextAvg }
+    followTrackers (reqs, heldMins, releaseCoeff, slowCoeff, i, n, fast, slow, acc) = match i < n
+        false => { curves = listReverse acc, fast = fast, slow = slow }
+        true =>
+            nextFast = DynamicsMath::smoothed (fast, listGet heldMins i ?: 1.0, 0.0, releaseCoeff)
+            nextSlow = DynamicsMath::smoothed (slow, listGet reqs i ?: 1.0, releaseCoeff, slowCoeff)
+            followTrackers (reqs, heldMins, releaseCoeff, slowCoeff, satAdd i 1, n, nextFast, nextSlow, listPrepend acc (DynamicsMath::programmed (nextFast, nextSlow)))
 
-    runStreamBlock (channels, prior) = Channels::streamGained (channels, prior, \(st, frame) => stepStream (st, frame))
+    averageBlock (allCurves, block, i, n, avg, acc) = match i < n
+        false => { gains = listReverse acc, avg = avg }
+        true =>
+            entering = listGet allCurves (satAdd i block) ?: 1.0
+            leavingVal = listGet allCurves i ?: 1.0
+            nextAvg = FitMath::clip (DynamicsMath::averaged (avg, entering, leavingVal, toFloat block), 0.0, 1.0)
+            averageBlock (allCurves, block, satAdd i 1, n, nextAvg, listPrepend acc nextAvg)
 
-    validStreamBlock (channels, prior) = Channels::aligned channels && length channels == prior.channels && prior.block >= 1 && length prior.firBufs == prior.channels && length prior.delayBufs == prior.channels && length prior.holdBuf == prior.block && length prior.avgBuf == prior.block
+    limitLane (delayed, gains, ceiling, i, n, acc) = match i < n
+        false => listReverse acc
+        true => limitLane (delayed, gains, ceiling, satAdd i 1, n, listPrepend acc (limitedAt (delayed, gains, ceiling, i)))
+
+    // O(N) block-wise van Herk sliding min + exact L1-bounded hot-window 16× FIR; bit-identical across arbitrary splits.
+    runStreamBlock (channels, prior) =
+        n = Channels::frames channels
+        match n == 0
+            true => Success(value = { channels = channels, gains = [], next = prior })
+            false =>
+                count = length prior.firBufs
+                exts = mapList (toList (range (0, count)), \k => listConcat (listGet prior.firBufs k ?: []) (listGet channels k ?: []))
+                nextFirs = mapList (exts, \ext => slice (ext, n, satAdd n taps))
+                delAlls = mapList (toList (range (0, count)), \k => listConcat (listGet prior.delayBufs k ?: []) (slice (listGet exts k ?: [], half, satAdd half n)))
+                nextDelays = mapList (delAlls, \d => slice (d, n, satAdd n (satSub prior.block 1)))
+                reqs = mapList (toList (range (0, n)), \j => frameNeed (prior.rows, exts, prior.ceiling, j))
+                reqAll = listConcat prior.holdBuf reqs
+                heldMins = held (Sequences::drop (reqAll, 1), prior.block)
+                tracked = followTrackers (reqs, heldMins, prior.releaseCoeff, prior.slowCoeff, 0, n, prior.fast, prior.slow, [])
+                curveAll = listConcat prior.avgBuf tracked.curves
+                averagedOut = averageBlock (curveAll, prior.block, 0, n, prior.avg, [])
+                outChs = mapList (delAlls, \d => limitLane (d, averagedOut.gains, prior.ceiling, 0, n, []))
+                next = prior(firBufs = nextFirs, delayBufs = nextDelays, holdBuf = slice (reqAll, n, satAdd n prior.block), avgBuf = slice (curveAll, n, satAdd n prior.block), avg = averagedOut.avg, fast = tracked.fast, slow = tracked.slow)
+                Success(value = { channels = outChs, gains = averagedOut.gains, next = next })
+
+    validStreamBlock (channels, prior) = length prior.firBufs == length channels && Channels::aligned channels && length channels == prior.channels && prior.block >= 1 && length prior.delayBufs == prior.channels && length prior.holdBuf == prior.block && length prior.avgBuf == prior.block
 
     (** Declared group-delay latency in samples of a streaming lookahead true-peak limiter (`12 + lookahead - 1`)
         [DAW-DYNAMICS] [SYNTH-DYNAMICS-LIMITER].
@@ -189,8 +310,24 @@ module Limiters
     ```
     *)
     export streamLatency (rate, milliseconds) = match validRateLookahead (rate, milliseconds)
-        false => Error(message = InvalidConfiguration(detail = latencyWhy))
+        false => Outcomes::invalid latencyWhy
         true => Outcomes::whole (DynamicsMath::lookahead (milliseconds, rate), \block => Success(value = half + block - 1))
+
+    makeStream (channelCount, rate, ceiling, block, release) = { rows = prototype (), block = block, releaseCoeff = DynamicsMath::coefficient (release, rate), slowCoeff = DynamicsMath::coefficient (release * 10.0, rate), channels = channelCount, ceiling = ceiling, firBufs = mapList (toList (range (0, channelCount)), \_ => Sequences::zeros taps), delayBufs = mapList (toList (range (0, channelCount)), \_ => Sequences::zeros (satSub block 1)), holdBuf = ones block, avgBuf = ones block, avg = 1.0, fast = 1.0, slow = 1.0 }
+
+    (** Silent initial state for a causal streaming 16× true-peak lookahead limiter given exact `block` lookahead samples [DAW-DYNAMICS].
+    # Examples
+    ```osprey
+    print (try "${Outcomes::carried (Limiters::streamOpenSamples (1, 48000.0, 0.9, 48, 0.1), \st => Success(value = st.block))}" ?: "arithmetic fault")
+    ```
+    ```output
+    Success(48)
+    ```
+    *)
+    // @bound channelCount in 1..64
+    export streamOpenSamples (channelCount, rate, ceiling, block, release) = match channelCount >= 1 && block >= 1 && block <= 1024 && Ranges::audioRate rate && ceiling > 0.0 && ceiling <= 1.0 && Ranges::within (release, 0.001, 2.0)
+        false => Outcomes::invalid streamWhy
+        true => Success(value = makeStream (channelCount, rate, ceiling, block, release))
 
     (** Silent initial state for a causal streaming 16× true-peak lookahead brick-wall limiter [DAW-DYNAMICS] [SYNTH-DYNAMICS-LIMITER].
     # Examples
@@ -203,9 +340,8 @@ module Limiters
     *)
     // @bound channelCount in 1..64
     export streamInitial (channelCount, rate, ceiling, milliseconds, release) = match channelCount >= 1 && validParams (rate, ceiling, milliseconds, release)
-        false => Error(message = InvalidConfiguration(detail = streamWhy))
-        true => Outcomes::whole (DynamicsMath::lookahead (milliseconds, rate), \block =>
-            Success(value = { rows = prototype (), block = block, releaseCoeff = DynamicsMath::coefficient (release, rate), slowCoeff = DynamicsMath::coefficient (release * 10.0, rate), channels = channelCount, ceiling = ceiling, firBufs = mapList (toList (range (0, channelCount)), \_ => Sequences::zeros taps), delayBufs = mapList (toList (range (0, channelCount)), \_ => Sequences::zeros (block - 1)), holdBuf = ones block, avgBuf = ones block, avg = 1.0, fast = 1.0, slow = 1.0 }))
+        false => Outcomes::invalid streamWhy
+        true => Outcomes::whole (DynamicsMath::lookahead (milliseconds, rate), \block => Success(value = makeStream (channelCount, rate, ceiling, block, release)))
 
     (** Stream one multichannel block through a causal 16× true-peak lookahead limiter, returning `{ channels, gains, next }`
         bit-identical across arbitrary block splits with declared latency `streamLatency` and zero overshoot past `ceiling`
@@ -219,5 +355,5 @@ module Limiters
     ```
     *)
     export streamBlock (channels, prior) = match validStreamBlock (channels, prior)
-        false => Error(message = IncompatibleLayout(detail = streamBlockWhy))
+        false => Outcomes::misfit streamBlockWhy
         true => Channels::finite (channels, \() => runStreamBlock (channels, prior))

@@ -1,0 +1,119 @@
+// [DAW-ERRORS] Everything that went wrong this session, in one list that can be read, copied and cleared.
+namespace synth
+
+import ui::Ui
+
+(** What went wrong, newest first: each with its source, its whole text, when it last happened and how many times. *)
+module Troubles
+    // The list keeps the newest hundred: a fault that repeats is one entry, however often it comes.
+    most = 100
+
+    same (trouble, from, text) = trouble.troubleFrom == from && trouble.troubleText == text
+
+    (** The editor saying `text`, with the failure of `from` on the list. The same failure again is counted and moves to the top. *)
+    export failed (editor, from, text) =
+        before = foldList (editor.troubles, 0, \(count, t) => ui::Pick::either (same (t, from, text), t.troubleCount, count))
+        others = filterList (editor.troubles, \t => !(same (t, from, text)))
+        newest = Trouble(troubleFrom = from, troubleText = text, troubleAt = 0, troubleCount = satAdd before 1)
+        editor(message = text, troubles = Sequences::take (listPrepend others newest, most))
+
+    (** The editor with failures of the step just taken marked as happening at `now`. *)
+    export stamped (editor, now) = match ui::Lists::any (editor.troubles, \t => t.troubleAt == 0)
+        false => editor
+        true => editor(troubles = mapList (editor.troubles, \t => ui::Pick::either (t.troubleAt == 0, t(troubleAt = now), t)))
+
+    (** Whether the message on show is a failure. *)
+    export speaking editor = match editor.troubles
+        [] => false
+        [newest, ..._] => newest.troubleText == editor.message
+
+    (** What a redraw depends on. *)
+    export stamp editor = match editor.troubles
+        [] => ""
+        [newest, ..._] => "${length editor.troubles}:${newest.troubleCount}:${newest.troubleAt}:${newest.troubleText}"
+
+    twoDigits n = "${ui::Pick::either (n < 10, "0", "")}${n}"
+
+    // The local time of day, by the zone the computer is in.
+    clock (at, offset) =
+        second = satAdd at offset % 86400
+        "${twoDigits (intDiv second 3600)}:${twoDigits (intDiv second 60 % 60)}:${twoDigits (second % 60)}"
+
+    times trouble = ui::Pick::either (trouble.troubleCount > 1, " (${trouble.troubleCount} times)", "")
+
+    // A home folder names its owner, so a copied failure says `~` instead.
+    homeless (text, home) = ui::Pick::either (home == "", text, join (split text home ?: [text]) "~")
+
+    (** One failure as text to paste: when, where, what and the platform. It holds nothing else of the song. *)
+    export report (trouble, now: ui::Context) = homeless ("${clock (trouble.troubleAt, now.offset)}  ${trouble.troubleFrom}${times trouble}\n${trouble.troubleText}\nPerception Studio on ${now.platform}", now.home)
+
+    ticketStart = "studio-copy:"
+
+    (** Whether `ticket` is a copy's. *)
+    export owns ticket = startsWith ticket ticketStart
+
+    run (executable, arguments) = [ui::Requests::ask ("${ticketStart}errors", ui::Run(executable = executable, arguments = arguments, timeout = 10000, outputLimit = 4096, plist = false, runSlice = ""))]
+
+    // Each script takes the text as an argument, never as part of itself.
+    linuxCopy = "if command -v wl-copy >/dev/null; then printf %s \"$1\" | wl-copy; elif command -v xclip >/dev/null; then printf %s \"$1\" | xclip -selection clipboard; else printf %s \"$1\" | xsel --clipboard --input; fi"
+
+    macCopy = "printf %s \"$1\" | LC_CTYPE=UTF-8 /usr/bin/pbcopy"
+
+    shell (script, text) = run ("/bin/sh", ["-c", script, "sh", text])
+
+    // PowerShell reads the text from a file beside the keymap, because it would read an argument as code.
+    windowsCopy (editor, text) =
+        path = "${editor.keysPath}.copied.txt"
+        quoted = join (split path "'" ?: [path]) "''"
+        match writeFile path text
+            Error why => ui::Runtime::step (failed (editor, "Clipboard", "Could not copy: ${why}"))
+            Success _ => ui::Runtime::asking (editor, run ("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "Get-Content -Raw -Encoding UTF8 -LiteralPath '${quoted}' | Set-Clipboard"]))
+
+    copying (editor, now: ui::Context, chosen) =
+        text = join (mapList (chosen, \t => report (t, now))) "\n\n"
+        match now.platform
+            "macos" => ui::Runtime::asking (editor, shell (macCopy, text))
+            "windows" => windowsCopy (editor, text)
+            _ => ui::Runtime::asking (editor, shell (linuxCopy, text))
+
+    (** Copy the failure at `index`, or every one of them for -1. *)
+    export copied (editor, now, index) = match index < 0
+        true => copying (editor, now, editor.troubles)
+        false => match listGet editor.troubles index
+            Error _ => ui::Runtime::step editor
+            Success trouble => copying (editor, now, [trouble])
+
+    (** The editor once the clipboard has answered. *)
+    export completed (editor, outcome) = match ProcessResults::checked outcome
+        Error why => failed (editor, "Clipboard", "Could not copy: ${trim why}")
+        Success _ => editor(message = "Copied.")
+
+    (** The list open on the failure at `index`, or closed up when that one was open. *)
+    export opened (editor, index) =
+        open = match editor.outputEdit
+            ErrorList openError => openError
+            _ => -1
+        editor(outputEdit = ErrorList(openError = ui::Pick::either (open == index, -1, index)))
+
+    (** An empty list, and the message with it. *)
+    export cleared editor = editor(troubles = [], outputEdit = OutputClosed, message = ui::Pick::either (speaking editor, "", editor.message))
+
+    firstLine text = TimelineView::abbreviate (listGet (split text "\n" ?: []) 0 ?: text, 64)
+
+    row (trouble, index, open) = Ui::disclosure ("${trouble.troubleFrom}: ${firstLine trouble.troubleText}${times trouble}", open == index, OpenError(errorIndex = index), [Ui::text trouble.troubleText, Ui::button ("Copy", "", CopyError(errorIndex = index))])
+
+    (** The error list: each failure opens to its whole text and can be copied. *)
+    export form (editor, open) =
+        some = length editor.troubles > 0
+        rows = match editor.troubles
+            [] => [Ui::caption "Nothing has gone wrong."]
+            all => Sequences::mapIndexed (all, \(index, t) => row (t, index, open))
+        offered = \(label, action) => Ui::action (label, "", ui::Plain, some, action)
+        said = ui::Pick::either (speaking editor || editor.message != "Copied.", [], [Ui::caption editor.message])
+        Ui::dialog ("Errors", Ui::spaced (12, ui::Lists::flatten [rows, said, [Ui::row [offered ("Copy All", CopyError(errorIndex = -1)), offered ("Clear", ClearErrors)]]]), CloseOutput)
+
+    (** The button that opens the list, there while anything is on it. *)
+    export door editor = match length editor.troubles
+        0 => []
+        1 => [Ui::action ("1 error", "", ui::Destructive, true, ShowErrors)]
+        count => [Ui::action ("${count} errors", "", ui::Destructive, true, ShowErrors)]

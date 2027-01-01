@@ -2,7 +2,14 @@
 // frequency shifter, and stereo quadrature tremolo / auto-panner with bit-exact block splits.
 namespace synth
 
-(** Audio-rate ring modulator, Hilbert single-sideband frequency shifter and stereo auto-panner [SYNTH-DSP]. *)
+(** Audio-rate ring modulator, Hilbert single-sideband frequency shifter and stereo auto-panner [SYNTH-DSP].
+
+    Proof: `oneSideband` and `tremoloSpan` in [Sidebands.lean](../../proofs/synth/exact/Sidebands.lean), about the formulas generated from
+    [sidebands.lean](sidebands.lean), and `secondLossless` in [AllpassStages.lean](../../proofs/synth/exact/AllpassStages.lean), about
+    each section of the Hilbert pair. How far apart in phase the pair is has no proof yet.
+
+    Source: D. K. Weaver, "A third method of generation and detection of single-sideband signals", 1956,
+    [doi:10.1109/jrproc.1956.275061](https://doi.org/10.1109/jrproc.1956.275061). *)
 module RingModulators
     twoPi = 6.283185307179586
 
@@ -15,11 +22,6 @@ module RingModulators
     panWhy = "An auto-panner needs rate 8 to 384 kHz, rateHz 0.05 to 20 Hz, depth 0 to 1 and stereoPhase 0 to 0.5."
 
     stereoWhy = "An auto-panner requires two aligned finite channels."
-
-    // Olli Niemitalo 4+4 allpass Hilbert transformer a^2 coefficients (~90 deg +/-0.7 deg across 20 Hz..15 kHz).
-    hilbertI = [0.6923878, 0.9360654322959, 0.9882295226860, 0.9987488452737]
-
-    hilbertQ = [0.4021921162426, 0.8561710882420, 0.9722909545651, 0.9952884791278]
 
     zeroStage () = HilbertStage(x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0)
 
@@ -46,13 +48,11 @@ module RingModulators
     Success([0.5, -0.25])
     ```
     *)
-    export ringBlock (samples, prior: RingModState, c: RingModConfig) = match validRing c
-        false => Error(message = InvalidConfiguration(detail = ringWhy))
-        true => Channels::finite ([samples], \() =>
-            step = floatDiv (c.carrierHz, c.sampleRate)
-            Channels::streamMono (samples, prior, \(st, x) =>
-                y = Interpolation::linear (x, x * Waves::sine st.phase, c.mix)
-                { next = RingModState(phase = Waves::wrap (st.phase + step)), sample = y }))
+    export ringBlock (samples, prior: RingModState, c: RingModConfig) = Ranges::guard (validRing c, ringWhy, \() => Channels::finite ([samples], \() =>
+        step = floatDiv (c.carrierHz, c.sampleRate)
+        Channels::streamMono (samples, prior, \(st, x) =>
+            y = Interpolation::linear (x, x * Waves::sine st.phase, c.mix)
+            { next = RingModState(phase = Waves::wrap (st.phase + step)), sample = y })))
 
     (** Silent initial 8-pole Hilbert single-sideband frequency shifter state [SYNTH-DSP].
     # Examples
@@ -68,23 +68,22 @@ module RingModulators
     validShift (c: FreqShiftConfig) = Ranges::audioRate c.sampleRate && abs c.shiftHz <= c.sampleRate * 0.4 && Ranges::within (c.mix, 0.0, 1.0)
 
     stepAllpass (st: HilbertStage, a, x) =
-        a2 = a * a
-        y = a2 * (st.y2 - x) + st.x2
+        y = AllpassStages::second (a * a, x, st.x2, st.y2)
         { out = y, next = HilbertStage(x1 = x, x2 = st.x1, y1 = y, y2 = st.y1) }
 
     runHilbertChain (stages, coeffs, x) =
-        done = foldList (toList (range (0, 4)), { sig = x, sts = [] }, \(acc, k) =>
+        done = Sequences::foldIndices (4, { sig = x, sts = [] }, \(acc, k) =>
             res = stepAllpass (listGet stages k ?: zeroStage (), listGet coeffs k ?: 0.0, acc.sig)
             { sig = res.out, sts = listPrepend acc.sts res.next })
         { sig = done.sig, stages = listReverse done.sts }
 
     stepFreqShift (st: FreqShiftState, x, stepPh, mix) =
-        iRes = runHilbertChain (st.iStages, hilbertI, x)
-        qRes = runHilbertChain (st.qStages, hilbertQ, x)
+        iRes = runHilbertChain (st.iStages, Shifters::firstCoefficients, x)
+        qRes = runHilbertChain (st.qStages, Shifters::secondCoefficients, x)
         ang = twoPi * st.phase
         // 1-sample delay on path I gives H_I/H_Q = -j (I=sin, Q=cos) within +/-0.5 deg across 40 Hz..18 kHz;
         // Q*cos(ws*t) - I*sin(ws*t) = cos((w + ws)*t) for exact single-sideband +shiftHz!
-        wet = qRes.sig * cos ang - st.iPrev * sin ang
+        wet = Sidebands::shifted (qRes.sig, st.iPrev, ang)
         y = Interpolation::linear (x, wet, mix)
         { sample = y, next = FreqShiftState(iStages = iRes.stages, qStages = qRes.stages, iPrev = iRes.sig, phase = Waves::wrap (st.phase + stepPh)) }
 
@@ -116,7 +115,7 @@ module RingModulators
 
     validAutoPan (c: AutoPanConfig) = Ranges::audioRate c.sampleRate && Ranges::allWithin [[c.rateHz, 0.05, 20.0], [c.depth, 0.0, 1.0], [c.stereoPhase, 0.0, 0.5]]
 
-    lfoGain (phase, depth) = 1.0 - depth * 0.5 * (1.0 - Waves::sine phase)
+    lfoGain (phase, depth) = Sidebands::tremolo (depth, Waves::sine phase)
 
     (** Stream stereo `[left, right]` through a quadrature LFO tremolo (`stereoPhase = 0`) or
         auto-panner (`stereoPhase = 0.5`), bit-identical across arbitrary block splits [SYNTH-DSP].
@@ -129,7 +128,7 @@ module RingModulators
     Success([[0.5], [-0.25]])
     ```
     *)
-    export autoPanBlock (channels, prior: AutoPanState, c: AutoPanConfig) = Channels::checkedBlock (validAutoPan c, panWhy, length channels == 2 && Channels::aligned channels, stereoWhy, channels, \() =>
+    export autoPanBlock (channels, prior: AutoPanState, c: AutoPanConfig) = Channels::checkedBlock (validAutoPan c, panWhy, Channels::isStereo channels, stereoWhy, channels, \() =>
         step = floatDiv (c.rateHz, c.sampleRate)
         Channels::streamStereo (channels, prior, \(st, l, r) =>
             { left = l * lfoGain (st.phase, c.depth), right = r * lfoGain (Waves::wrap (st.phase + c.stereoPhase), c.depth), next = AutoPanState(phase = Waves::wrap (st.phase + step)) }))

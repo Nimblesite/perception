@@ -3,6 +3,7 @@
    matches the layout's `acceptsNotes` boolean (`1` when true, `0` when false). -/
 import LlvmSubset
 import Emitted
+import EveryInput
 
 namespace EmittedHostSameNotes
 open LlvmSubset
@@ -19,5 +20,11 @@ theorem matchingFlags :
 theorem mismatchedFlags :
     [answer 1 0, answer 0 1, answer 1 2, answer 0 (-1), answer 1 9223372036854775807] =
     [some (.int 0), some (.int 0), some (.int 0), some (.int 0), some (.int 0)] := by kernel_rfl
+
+/-- For every note flag the host answers: a plug-in that takes notes matches 1 alone. -/
+theorem everyTaken (notes : Int) : answer 1 notes = some (.int (if intEq (asSigned 64 notes) 1 then 1 else 0)) := by every_input
+
+/-- For every note flag the host answers: a plug-in that takes none matches 0 alone. -/
+theorem everyIdle (notes : Int) : answer 0 notes = some (.int (if intEq (asSigned 64 notes) 0 then 1 else 0)) := by every_input
 
 end EmittedHostSameNotes

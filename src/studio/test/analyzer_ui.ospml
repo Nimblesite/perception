@@ -1,0 +1,220 @@
+// [DAW-ANALYSIS-SPECTRUM] [DAW-ANALYSIS-TRACK] End-to-end spectral analyzer UI, live meter encoding,
+// role inference, plain-word range verdicts and zero-idle-golden guarantees.
+
+pureTone (hz, amp, count) = synth::Sequences::mapIndices (count, \i => amp * sin (6.283185307179586 * hz * toFloat i / 48000.0))
+
+meterRoundTrip (scope, samples) = metersHeard (daw::TrackAnalysis::levelsFor (scope, samples, samples, 48000.0))
+
+// The Master's meters under a 1 kHz tone of `amp`.
+masterTone amp = meterRoundTrip (daw::Meters::master, pureTone (1000.0, amp, 2048))
+
+// The meters Studio shows once `levels` were written by the player and read back.
+metersHeard levels = daw::Meters::seen ([], daw::Meters::read (daw::Meters::text (daw::Meters::heard ([], levels))))
+
+isLabel (shape, text) = match shape
+    ui::Lettering words _ _ _ _ _ _ _ => contains words text
+    _ => false
+
+hasLabel (shapes, text) = ui::Lists::any (shapes, \shape => isLabel (shape, text))
+
+isRedBox shape = match shape
+    ui::Rect _ _ _ _ _ colour _ => colour == synth::MixView::clipped ()
+    _ => false
+
+hasRedBox shapes = ui::Lists::any (shapes, isRedBox)
+
+isStrip shape = match shape
+    ui::Strip _ _ _ _ => true
+    _ => false
+
+hasStrip shapes = ui::Lists::any (shapes, isStrip)
+
+bandLevelAt (bands, idx) = (listGet bands idx ?: synth::SpectrumBand(centre = 0.0, level = -120.0, peak = -120.0)).level
+
+checkToneBand (meters, scope, idx) =
+    bands = daw::TrackAnalysis::readBands (meters, scope)
+    countOf (bands, 10)
+    expect (abs (bandLevelAt (bands, idx) - (-6.02)) < 0.75, true)
+    other = ui::Pick::either (idx == 5, 1, 5)
+    expect (bandLevelAt (bands, other) < -40.0, true)
+    countOf (daw::TrackAnalysis::readWave (meters, scope), 16)
+    bands
+
+dbCurveChecks () =
+    forEachList ([-72.0, -36.0, -12.0, -6.0, 0.0, 3.0, 6.0], \db =>
+        back = daw::TrackAnalysis::meterToDb (daw::TrackAnalysis::dbToMeter db)
+        expect (abs (back - db) < 0.000001, true))
+    expect (daw::TrackAnalysis::dbToMeter (-96.0), 0.0)
+    expect (daw::TrackAnalysis::dbToMeter 3.0 > 1.0, true)
+
+pianoName () = "Piano · Hammers"
+
+namedTrack title =
+    k = keysTrack ()
+    k(name = title)
+
+// `track` playing `note` alone.
+oneNote (track: daw::Track, note: daw::Note) = track(notes = [note])
+
+// `track` playing `pitch` alone, a whole beat at full level.
+struckOnce (track, pitch) = oneNote (track, struck (pitch, 0.0, 1.0, 1.0))
+
+roleInferenceChecks () =
+    unnamed = namedTrack "Low unnamed"
+    rows = [
+    { t = namedTrack "Pressure · Sub", role = "sub" },
+    { t = namedTrack "Robot · Jaw", role = "bass" },
+    { t = namedTrack "Robot · Vowels", role = "vocal" },
+    { t = namedTrack "Kick · Dive", role = "kick" },
+    { t = namedTrack "Snare · Steel", role = "snare" },
+    { t = namedTrack "Hat · Closed", role = "hats" },
+    { t = namedTrack "Halo · Fifths", role = "pad" },
+    { t = namedTrack (pianoName ()), role = "lead" },
+    { t = namedTrack "Voice · Cut glass", role = "vocal" },
+    { t = struckOnce (unnamed, 36), role = "bass" }
+    ]
+    forEachList (rows, \r => expect (daw::TrackAnalysis::inferRole r.t, r.role))
+
+bassTestTrack () =
+    base = namedTrack "Robot · Jaw"
+    struckOnce (base, 29)
+
+checkVerdict (voice, bands, passed, needle) =
+    v = daw::TrackAnalysis::verdictFromBands (voice, bands)
+    expect (v.passed, passed)
+    expect (ui::Pick::either (needle == "", true, contains v.summary needle), true)
+
+verdictChecks (lowSamples, lowBands, highBands) =
+    bass = bassTestTrack ()
+    hatsBase = namedTrack "Hat · Closed"
+    hats = struckOnce (hatsBase, 114)
+    checkVerdict (bass, highBands, false, "most energy above")
+    checkVerdict (bass, lowBands, true, "")
+    checkVerdict (hats, lowBands, false, "most energy below")
+    verdictEdgeChecks (bass, lowSamples)
+
+verdictEdgeChecks (bass, lowSamples) =
+    silentBands = mapList (synth::Spectra::centres, \c => synth::SpectrumBand(centre = c, level = -120.0, peak = -120.0))
+    silent = daw::TrackAnalysis::verdictFromBands (bass, silentBands)
+    expect (silent.passed, false)
+    expect (contains silent.summary "silent", true)
+    succeeds (daw::TrackAnalysis::verdict (bass, lowSamples, 48000.0), \v => expect (v.passed, true))
+    errs (daw::TrackAnalysis::verdict (bass, pureTone (125.0, 0.5, 64), 48000.0))
+
+expectLabels (shapes, needles) = forEachList (needles, \needle => expect (hasLabel (shapes, needle), true))
+
+checkIdle (editor, bass, m, mb) =
+    countOf (synth::SpectrumView::masterCard (editor, mb), 0)
+    countOf (synth::SpectrumView::trackScope (editor, m, bass), 0)
+
+idleScopeChecks (base, bass, m, mb, combined) =
+    checkIdle (base(meters = combined, songTicket = ""), bass, m, mb)
+    checkIdle (base(songTicket = "daw-song:live:test", meters = []), bass, m, mb)
+
+liveScopeChecks (live, bass, m, mix, mb) =
+    masterShapes = synth::SpectrumView::masterCard (live, mb)
+    expectLabels (masterShapes, ["MASTER SPECTRUM", "1k"])
+    expect (hasRedBox masterShapes, false)
+    expectLabels (synth::SpectrumView::trackPanel (live, mix, 1), ["TRACK SPECTRUM"])
+    countOf (synth::SpectrumView::trackPanel (live, mix, 3), 0)
+    scopeExpanded = synth::SpectrumView::trackScope (live, m, bass)
+    expectLabels (scopeExpanded, ["TRACK SCOPE", "most energy above"])
+    expect (hasStrip scopeExpanded, true)
+    scopeCompact = synth::SpectrumView::trackScope (live(selectedNote = 0), m, bass)
+    expectLabels (scopeCompact, ["TRACK SCOPE"])
+    expect (hasStrip scopeCompact, false)
+    narrow = synth::TimelineView::resized (live(selectedNote = 0), 1152.0, 756.0)
+    countOf (synth::SpectrumView::trackScope (narrow, synth::SongLayout::timeline narrow, bass), 0)
+
+// [DAW-ANALYSIS-TRACK] An unmuted patch can have a moving peak meter but send nothing to its bus.
+silentCableScope (live, bass, m) =
+    zero = daw::ChannelCable(fromBus = false, source = bass.name, destination = "Robots", level = 0.0)
+    quiet = live(meters = meterRoundTrip ("track:0", pureTone (70.0, 0.0, 2048)))
+    shown = \cables => synth::SpectrumView::trackScope (quiet(song = quiet.song(cables = cables)), m, bass)
+    expectLabels (shown [zero], ["TRACK SCOPE", "Robots output is at zero"])
+    expectLabels (shown [zero(destination = "")], ["Master output is at zero"])
+    expectLabels (shown [], ["No output cable"])
+    expectLabels (shown [zero, zero(destination = "")], ["All output cables are at zero"])
+    expectLabels (shown [zero(level = 1.0)], ["silent"])
+    expectLabels (shown [zero, zero(destination = "", level = 0.5)], ["silent"])
+    expectLabels (synth::SpectrumView::trackScope (quiet, m, bass(muted = true)), ["Track muted"])
+    expectLabels (synth::SpectrumView::trackScope (quiet, m, bass(gain = 0.0)), ["Track gain is zero"])
+
+sceneRenderingChecks (masterMeters, trackMeters) =
+    bass = bassTestTrack ()
+    init = synth::EditorState::initial ()
+    base = init(song = timeline [bass], track = 0, selectedNote = -1)
+    combined = listConcat masterMeters trackMeters
+    m = synth::SongLayout::timeline base
+    mix = synth::SongLayout::mix base
+    mb = synth::RoutingCanvas::masterBox mix
+    idleScopeChecks (base, bass, m, mb, combined)
+    playingEmpty = base(songTicket = "daw-song:live:test", meters = [])
+    liveScopeChecks (playingEmpty(meters = combined), bass, m, mix, mb)
+    silentCableScope (playingEmpty, bass, m)
+    hotMeters = masterTone 1.5
+    expect ((daw::Meters::of (hotMeters, daw::TrackAnalysis::peakKey (daw::Meters::master, 5))).red, true)
+    expect (hasRedBox (synth::SpectrumView::masterCard (playingEmpty(meters = hotMeters), mb)), true)
+
+shortLeadTrack () =
+    base = chainTrack (pianoName (), keysNodes (), 0.005)
+    oneNote (base, struck (72, 0.0, 0.01, 0.9))
+
+analyzeSongChecks () =
+    succeeds (daw::TrackAnalysis::analyzeSong (timeline [shortLeadTrack ()]), \report =>
+        expect (contains report "Master (", true)
+        expect (contains report "dBFS", true)
+        containsAll (report, ["true peak", "dBTP", "width (side/mid dB):"])
+        expect (contains report (pianoName ()), true)
+        expect (contains report "bands (rms/pk dB):", true))
+    // [DAW-DYNAMICS-LIMITER] A 45-degree-phase Nyquist/4 wave stays <= 0.85 sample peak (-1.4 dBFS) while
+    // inter-sample true peak exceeds 1.15 (+1.2 dBTP), proving sample ceiling alone misses inter-sample overs.
+    intersample = synth::Sequences::mapIndices (256, \i => 1.2 * sin (1.5707963267948966 * (toFloat i + 0.5)))
+    peaks = daw::TrackAnalysis::masterPeaks (intersample, intersample)
+    expect (peaks.peak < 0.86, true)
+    expect (peaks.truePeak > 1.15, true)
+    expect (startsWith peaks.truePeakDb "+", true)
+    // [DAW-ANALYSIS] Stereo width by band separates a mono bass from wide highs and measures overall side/mid dB.
+    monoTone = pureTone (100.0, 1.0, 2048)
+    highTone = pureTone (4000.0, 1.0, 2048)
+    succeeds (daw::TrackAnalysis::stereoWidth (monoTone, monoTone, 48000.0), \w =>
+        expect (w.overallDb < -60.0, true)
+        expect (w.lowCorr > 0.98, true))
+    wideL = synth::Sequences::mapIndices (2048, \i => 0.5 * (listGet monoTone i ?: 0.0) + 0.5 * (listGet highTone i ?: 0.0))
+    wideR = synth::Sequences::mapIndices (2048, \i => 0.5 * (listGet monoTone i ?: 0.0) - 0.5 * (listGet highTone i ?: 0.0))
+    succeeds (daw::TrackAnalysis::stereoWidth (wideL, wideR, 48000.0), \w =>
+        expect (w.overallDb > -2.0 && w.overallDb < 2.0, true)
+        expect (w.lowCorr > 0.95, true)
+        expect (length w.bands, 10)
+        expect ((listGet w.bands 2 ?: { centre = 0.0, sideMidDb = 0.0 }).sideMidDb < -20.0, true)
+        expect ((listGet w.bands 7 ?: { centre = 0.0, sideMidDb = -99.0 }).sideMidDb > 20.0, true))
+
+stepFocusedCheck () =
+    leadBase = namedTrack (pianoName ())
+    bassBase = namedTrack "Robot · Jaw"
+    lead = oneNote (leadBase, struck (72, 0.0, 0.25, 0.8))
+    bass = oneNote (bassBase, struck (36, 0.0, 0.25, 0.8))
+    song = timeline [bass, lead]
+    succeeds (daw::Playback::start song, \start =>
+        succeeds (daw::Playback::step (song, start, 512), \plain =>
+            succeeds (daw::Playback::stepFocused (song, start, 512, true, 0), \focused =>
+                expect (focused.played.left, plain.left)
+                expect (focused.played.right, plain.right)
+                expect (focused.played.levels, plain.levels)
+                expect (length focused.focusLeft, 512)
+                expect (daw::Meters::peak focused.focusLeft > 0.0, true))))
+
+analyzerUiJourney () =
+    dbCurveChecks ()
+    lowSamples = pureTone (62.5, 0.5, 2048)
+    lowMeters = meterRoundTrip (daw::Meters::master, lowSamples)
+    midMeters = masterTone 0.5
+    highMeters = meterRoundTrip ("track:0", pureTone (8000.0, 0.5, 2048))
+    lowBands = checkToneBand (lowMeters, daw::Meters::master, 1)
+    _midBands = checkToneBand (midMeters, daw::Meters::master, 5)
+    highBands = checkToneBand (highMeters, "track:0", 8)
+    roleInferenceChecks ()
+    verdictChecks (lowSamples, lowBands, highBands)
+    sceneRenderingChecks (midMeters, highMeters)
+    stepFocusedCheck ()
+    analyzeSongChecks ()

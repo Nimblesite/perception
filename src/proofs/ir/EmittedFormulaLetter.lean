@@ -3,6 +3,7 @@
    else 0. -/
 import LlvmSubset
 import Emitted
+import EveryInput
 
 namespace EmittedFormulaLetter
 open LlvmSubset
@@ -22,5 +23,11 @@ theorem rejectedBytes :
      answer (-9223372036854775808), answer 9223372036854775807] =
     [some (.int 0), some (.int 0), some (.int 0), some (.int 0),
      some (.int 0), some (.int 0)] := by kernel_rfl
+
+set_option maxHeartbeats 1000000 in
+/-- For every 64-bit signed input: `'a'` to `'z'`, `'A'` to `'Z'` and nothing else. -/
+theorem every (byte : Int) : answer byte =
+    some (.int (if (intLe 97 (asSigned 64 byte) && intLe (asSigned 64 byte) 122) ||
+        (intLe 65 (asSigned 64 byte) && intLe (asSigned 64 byte) 90) then 1 else 0)) := by every_input
 
 end EmittedFormulaLetter

@@ -4,19 +4,64 @@ namespace synth
 (** Decides after each event whether the song has a finished edit to hand over. *)
 module Autosave
     // Something the pointer still holds is not an edit yet.
-    settled editor = editor.dragging < 0 && editor.dial == DialIdle && editor.paletteDrag == "" && !editor.wireDragging && editor.rollDrag == RollIdle && editor.armedNote == -1 && !(DawSession::holding editor)
+    settled editor = editor.dragging < 0 && editor.dial == DialIdle && editor.paletteDrag == "" && !editor.wireDragging && editor.rollDrag == RollIdle && editor.clipDrag == ClipIdle && editor.armedNote == -1 && !(DawSession::holding editor)
 
     touched (before, after) = before.revision != after.revision || before.layoutRevision != after.layoutRevision || before.playStart != after.playStart || before.playEnd != after.playEnd || before.looping != after.looping || !(settled before)
 
     (** [DAW-STORE-GIT] Hand a finished edit to the background saver wherever it was made: a patch, a marker or Loop needs no
         Save. A patch that is not yet whole waits for the edit that completes it. *)
-    export finished (before, after) = match Handover::offered after && settled after && before.songPath == after.songPath && touched (before, after)
+    export finished (before, after) = match Handover::offered after && settled after && before.songPath == after.songPath && length after.keeping.queued <= length before.keeping.queued && touched (before, after)
         false => after
         true => match DawSession::draft after
             Error _ => after
             Success song => Handover::queued (after, "", Markers::onto (after, song))
 
     standing editor = Markers::onto (editor, DawSession::draft editor ?: editor.song)
+
+    // The track of the same name where it is now, else the nearest there is.
+    seat (before: daw::Arrangement, after: daw::Arrangement, index) = match listGet before.tracks index
+        Error _ => index
+        Success track =>
+            at = ui::Lists::position (after.tracks, \t => t.name == track.name)
+            ui::Pick::either (at >= 0, at, max 0 (min index (satSub (length after.tracks) 1)))
+
+    named (song: daw::Arrangement, index) = Outcomes::carried (listGet song.tracks index, \t => Success(value = t.name)) ?: ""
+
+    // A patch window whose track is gone has nothing left to show.
+    window (before, after: daw::Arrangement) =
+        at = seat (before.song, after, before.patchTrack)
+        ui::Pick::either (before.patchTrack >= 0 && named (before.song, before.patchTrack) == named (after, at), at, -1)
+
+    // The markers move only when the other program moved them.
+    remarked (before: daw::Arrangement, next) = match before.playhead == next.song.playhead && before.endBeat == next.song.endBeat && before.loops == next.song.loops
+        true => next
+        false => Markers::placed next
+
+    landed (editor, one) = placed (editor, "open", one.merged, brought (editor.song, one.merged, one.clashes))
+
+    (** The editor with `song` in place of its own, as one step of undo logged as `how`: the page, the zoom and, by its
+        name, the track stay. *)
+    export placed (editor, how, song, words) =
+        next = remarked (editor.song, DawSession::found (editor, how, song))
+        shown = next(track = seat (editor.song, song, editor.track), patchTrack = window (editor, song), revision = satAdd next.revision 1, laneTraces = TimelineView::tracesFor next, laneCurves = TimelineView::curvesFor next, overview = Header::overview song, message = words)
+        PromptDesk::seated shown
+
+    // What the other program changed, in the history's own words.
+    brought (before, after, clashes) = match clashes
+        [] => "Changed outside Studio: ${join (listTake (daw::SongChanges::between (before, after)) 2) ", "}."
+        _ => daw::SongMerge::told clashes
+
+    (** [DAW-STORE-WATCH] The editor once a watch on its file has ended: what another program wrote is shown in place, as one
+        step of undo. While something is held or on its way out, the next watch brings it. *)
+    export refreshed (editor, ticket) = match Handover::watched (editor, ticket)
+        false => editor
+        true =>
+            free = Handover::unwatched editor
+            match settled editor && editor.keeping.ticket == "" && length editor.keeping.queued == 0 && daw::SongCopies::news editor.songPath
+                false => free
+                true => match Outcomes::carried (DawSession::synced free, \ready => Outcomes::carried (daw::SongCopies::taken (ready.songPath, ready.song), \one => Success(value = landed (ready, one))))
+                    Error _ => free
+                    Success shown => shown
 
     unedited editor = editor.promptBox.promptMark == -1
 

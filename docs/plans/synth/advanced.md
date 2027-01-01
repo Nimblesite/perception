@@ -64,6 +64,38 @@ The sample-backed Grain Cloud slice is delivered before another family expands [
 - [ ] The Combined module's Texture, Material, Body memory, Interaction and Energy controls, contact map, timeline, energy inspector, numeric and keyboard alternatives and controller selection, compared under matched loudness and latency with routed grains, open-loop contacts, analytic feedback and learned control without energy features; negative results retained [STUDIO-ADVANCED-HYBRID].
 - [ ] Resampling quality thresholds, membrane and tube reference models, runtime and redistributable model selection, platform memory and performance limits and the hybrid training dataset resolved by their named experiments [STUDIO-ADVANCED-DELIVERY].
 
+## GPU synthesis [SYNTH-GPU]
+
+The [rules and the measurements so far](../../specs/synth/gpu.md). An item is done when it beats the CPU code it replaces and its output is judged.
+
+- [x] One shared launcher: `synth::GpuLaunch` (`src/synth/src/gpu_launch.ospml`) handles `GpuBackend`, falls back to the CPU path and reports via `GpuFallback` effect + `fallback` diagnostic (journey: `gpuSpectraJourney` in `src/synth/tests/gpu_spectra_journeys.ospml`); Studio launchers (`src/studio/launcher.sh`, `src/studio/ferroui.sh`, `src/studio/windows/launch.cmd`) default `OSPREY_GPU=auto` (propagated to the `daw` renderer, preserving explicit overrides, checked in `src/studio/bundle-check.sh`) [SYNTH-GPU-RULES].
+- [ ] Pitch tracking lag sums in `PitchTrackers` [SYNTH-GPU-OPPORTUNITIES].
+- [x] Spectra for mix and track analysis, every frame at once: `Spectra::bands` / `bandsDetailed` (`src/synth/src/spectra.ospml`) batches all frames (`>= 64`, measured crossover on Apple M4 Max Metal: 2.3×–6.2× faster warm and up to 3.5× faster cold than shipped CPU radix-2 FFT over 200–2,000 frames of 2,048 samples, within `0.00001 dB` on audible bands; journey `gpuSpectraJourney` in `src/synth/tests/gpu_spectra_journeys.ospml`) [SYNTH-GPU] [DAW-ANALYSIS-SPECTRUM].
+- [ ] `Convolvers` and `LinearPhaseEqs`, measured against their FFT versions.
+- [ ] `Fitting` and envelope matching candidates scored together.
+- [ ] `PartialBanks` and `Wavetables`, with a sine whose error is bounded.
+- [ ] `Oversamplers` and true-peak filters over whole blocks: `Limiters::peak`/`peakDetailed`, `Limiters::gains`/`gainsDetailed` and `Loudness::truePeakDb` (`src/synth/src/limiters.ospml`) now dispatch the 16×24 true-peak FIR on GPU (`>= 4096` frames, 2.5×–9.0× faster on Apple M4 Max Metal, `< 1e-7` linear diff, verified in `gpuSpectraJourney`); still owed: `Oversamplers` block path [SYNTH-GPU].
+- [ ] Offline voices and tracks rendered side by side.
+
+## Proofs attacked with Mutant Kit [SYNTH-DSP-PROOFS-MUTANTS]
+
+- [x] Mutant Kit 0.5.1 generates mutants for our modules: 5 in `interpolation`, 116 in `spectral_math`, 211 in `eq_math`.
+- [x] `make _proof-mutants` runs each mutant of the generated formulas through the theorems, with a refuter that finds the input that breaks the statement: 100% killed.
+- [x] `mutantkit fake-check` judges every theorem about a generated formula, and must refuse the planted fakes [SYNTH-DSP-PROOFS-FAKES].
+- [ ] The same for the older production proofs.
+- [ ] Every survivor in the proven modules killed by a stronger theorem or listed as not proven.
+- [ ] CI runs it on changed proven modules, and the kill score only goes up.
+
+## Proofs that match the code [SYNTH-DSP-PROOFS-MATCH]
+
+- [x] Every handmade model marked `EXPLANATORY ONLY` with its mismatch, which side is wrong, and why it cannot generate the code; `make _synth-proofs` fails without the note.
+- [x] `Waves::wrap` returned 1.0 for a tiny negative phase, found by checking `accumulatedPhaseDrift` against the code.
+- [ ] Prove the code itself and delete the model: `BlockRenderer::rampAt`, `BlockKernels::delayBlock` and `scanTry`, `BlockInstrumentKernels::shiftChunk`, `tapAt` and `tapSlice`, `WaveFiles::stereoFloat`, `Streams::packetFrames`.
+- [x] A generator from Lean to Osprey (`osprey math`), for code Osprey cannot prove itself [SYNTH-DSP-PROOFS-GENERATED].
+- [ ] Every synth module's formulas generated and proven, or its doc comment says why not. Formulas moved so far are listed in [SYNTH-DSP-PROOFS-GENERATED]. A module's doc comment lists the proofs of the formulas it calls, and says when its own code has none.
+- [ ] The `reflect/` theorems judged with `fake-check` and moved to generated formulas, module by module.
+- [ ] Rounding bounds for the production proofs that hold in exact arithmetic only.
+
 ## Advanced synthesis delivery plan [STUDIO-ADVANCED-PLAN]
 
 Acceptance ([SYNTH-ADVANCED-VERIFY], the [acceptance matrix](../../specs/synth/advanced.md#acceptance-contract-synth-advanced-verify)) and handoff ([SYNTH-ADVANCED-DELIVERY]). Results are recorded for the stated workload, backend and host; a module is marked production only with measured evidence.

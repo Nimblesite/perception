@@ -1,8 +1,13 @@
+// osprey: types=hm
 // [SYNTH-DSP] 4-operator multi-algorithm DX7/TX81Z-style FM synthesizer with authentic 2-sample
 // averaged self-feedback, 8 classic routing algorithms, electric-piano/bell presets and bit-exact splits.
 namespace synth
 
-(** 4-operator multi-algorithm phase-modulation FM synthesizer [SYNTH-DSP]. *)
+(** 4-operator multi-algorithm phase-modulation FM synthesizer [SYNTH-DSP].
+
+    Proof: none yet.
+
+    Source: [Chowning, JAES 21(7), 1973](https://aes.org/publications/elibrary-page/?id=1954). *)
 module FmSynths
     twoPi = 6.283185307179586
 
@@ -29,13 +34,16 @@ module FmSynths
 
     car (phase, modRad, lvl) = evalOp (phase, modRad) * lvl
 
+    // An operator's output as a modulator: its wave scaled by its modulation index.
+    indexed (phase, modRad, op: FmOperator) = evalOp (phase, modRad) * op.index
+
     routeAlgo (c: FmConfig, st: FmState, o4, m4) = match c.algorithm
-        FmStack => car (st.p1, evalOp (st.p2, evalOp (st.p3, m4) * c.op3.index) * c.op2.index, c.op1.level)
-        FmTree => car (st.p1, evalOp (st.p2, m4 + evalOp (st.p3, 0.0) * c.op3.index) * c.op2.index, c.op1.level)
-        FmBranch => car (st.p1, evalOp (st.p3, m4) * c.op3.index + evalOp (st.p2, 0.0) * c.op2.index, c.op1.level)
-        FmParallelPairs => 0.5 * (car (st.p1, evalOp (st.p2, 0.0) * c.op2.index, c.op1.level) + car (st.p3, m4, c.op3.level))
+        FmStack => car (st.p1, indexed (st.p2, indexed (st.p3, m4, c.op3), c.op2), c.op1.level)
+        FmTree => car (st.p1, indexed (st.p2, m4 + indexed (st.p3, 0.0, c.op3), c.op2), c.op1.level)
+        FmBranch => car (st.p1, indexed (st.p3, m4, c.op3) + indexed (st.p2, 0.0, c.op2), c.op1.level)
+        FmParallelPairs => 0.5 * (car (st.p1, indexed (st.p2, 0.0, c.op2), c.op1.level) + car (st.p3, m4, c.op3.level))
         FmFan => floatDiv (car (st.p1, m4, c.op1.level) + car (st.p2, m4, c.op2.level) + car (st.p3, m4, c.op3.level), 3.0)
-        FmTripleStack => 0.5 * (car (st.p1, 0.0, c.op1.level) + car (st.p2, evalOp (st.p3, m4) * c.op3.index, c.op2.level))
+        FmTripleStack => 0.5 * (car (st.p1, 0.0, c.op1.level) + car (st.p2, indexed (st.p3, m4, c.op3), c.op2.level))
         FmSingleMod => floatDiv (car (st.p1, 0.0, c.op1.level) + car (st.p2, 0.0, c.op2.level) + car (st.p3, m4, c.op3.level), 3.0)
         FmAdditive => 0.25 * (car (st.p1, 0.0, c.op1.level) + car (st.p2, 0.0, c.op2.level) + car (st.p3, 0.0, c.op3.level) + o4 * c.op4.level)
 
@@ -44,10 +52,10 @@ module FmSynths
         o4 = evalOp (st.p4, fbMod)
         { y = routeAlgo (c, st, o4, o4 * c.op4.index), o4 = o4 }
 
-    stepFrame (acc, c, s1, s2, s3, s4) =
-        res = routeSample (c, acc.st)
-        nextSt = FmState(p1 = Waves::wrap (acc.st.p1 + s1), p2 = Waves::wrap (acc.st.p2 + s2), p3 = Waves::wrap (acc.st.p3 + s3), p4 = Waves::wrap (acc.st.p4 + s4), fbPrev = res.o4, fbPrev2 = acc.st.fbPrev)
-        { st = nextSt, out = listPrepend acc.out res.y }
+    stepFrame (st, c, s1, s2, s3, s4) =
+        res = routeSample (c, st)
+        nextSt = FmState(p1 = Waves::wrap (st.p1 + s1), p2 = Waves::wrap (st.p2 + s2), p3 = Waves::wrap (st.p3 + s3), p4 = Waves::wrap (st.p4 + s4), fbPrev = res.o4, fbPrev2 = st.fbPrev)
+        { next = nextSt, sample = res.y }
 
     (** Render `frames` samples of 4-operator FM synthesis from state `prior`, bit-identical across
         arbitrary block splits [SYNTH-DSP].
@@ -62,14 +70,13 @@ module FmSynths
     *)
     // @bound frames in 0..9223372036854775807
     export block (frames, prior: FmState, c: FmConfig) = match validConfig (frames, c)
-        false => Error(message = InvalidConfiguration(detail = why))
+        false => Outcomes::invalid why
         true =>
             s1 = opStep (c.frequency, c.sampleRate, c.op1)
             s2 = opStep (c.frequency, c.sampleRate, c.op2)
             s3 = opStep (c.frequency, c.sampleRate, c.op3)
             s4 = opStep (c.frequency, c.sampleRate, c.op4)
-            done = foldList (toList (range (0, frames)), { st = prior, out = [] }, \(acc, _) => stepFrame (acc, c, s1, s2, s3, s4))
-            Success(value = { samples = listReverse done.out, next = done.st })
+            Channels::streamIndexed (frames, prior, \(st, _) => stepFrame (st, c, s1, s2, s3, s4))
 
     mkOp (r, d, l, idx, fb) = FmOperator(ratio = r, detuneCents = d, level = l, index = idx, feedback = fb)
 

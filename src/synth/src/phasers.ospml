@@ -3,7 +3,13 @@
 namespace synth
 
 (** Stereo 2-to-12-stage 1st-order bilinear allpass phaser with quadrature LFO sweep and soft-limited
-    resonance feedback [SYNTH-DSP]. *)
+    resonance feedback [SYNTH-DSP].
+
+    Proof: `firstAllpass` and `coefficientStable` in [AllpassStages.lean](../../proofs/synth/exact/AllpassStages.lean), about each stage's
+    formulas, which are generated from [allpass_stages.lean](allpass_stages.lean). The feedback loop has no proof yet.
+
+    Source: P. A. Regalia, S. K. Mitra and P. P. Vaidyanathan, "The digital all-pass filter: a versatile signal processing
+    building block", 1988, [doi:10.1109/5.3286](https://doi.org/10.1109/5.3286). *)
 module Phasers
     why = "A phaser needs rate 8 to 384 kHz, even stages 2 to 12, LFO 0 to 20 Hz, 40 <= minHz <= maxHz <= 0.45 of rate, feedback -0.9 to 0.9, stereoPhase 0 to 0.5 and mix 0 to 1."
 
@@ -21,15 +27,11 @@ module Phasers
     Success(4)
     ```
     *)
-    export initial (c: PhaserConfig) = match validConfig c
-        false => Error(message = InvalidConfiguration(detail = why))
-        true =>
-            z = Sequences::zeros c.stages
-            Success(value = PhaserState(leftIn = z, leftOut = z, rightIn = z, rightOut = z, fbLeft = 0.0, fbRight = 0.0, phase = 0.0))
+    export initial (c: PhaserConfig) = Ranges::guard (validConfig c, why, \() =>
+        z = Sequences::zeros c.stages
+        Success(value = PhaserState(leftIn = z, leftOut = z, rightIn = z, rightOut = z, fbLeft = 0.0, fbRight = 0.0, phase = 0.0)))
 
-    allpassCoeff (freq, rate) =
-        t = VoiceMath::warped (freq, rate)
-        floatDiv (t - 1.0, t + 1.0)
+    allpassCoeff (freq, rate) = AllpassStages::coefficient (VoiceMath::warped (freq, rate))
 
     sweepHz (c: PhaserConfig, phase) = match c.rateHz == 0.0 || c.minHz == c.maxHz
         true => c.minHz
@@ -37,10 +39,10 @@ module Phasers
 
     cascadeOne (x, prevIns, prevOuts, coeff, stages) =
         start = { sig = x, ins = [], outs = [] }
-        done = foldList (toList (range (0, stages)), start, \(acc, k) =>
+        done = Sequences::foldIndices (stages, start, \(acc, k) =>
             pIn = listGet prevIns k ?: 0.0
             pOut = listGet prevOuts k ?: 0.0
-            y = (coeff + 0.0) * acc.sig + pIn - coeff * pOut
+            y = AllpassStages::first (coeff, acc.sig, pIn, pOut)
             { sig = y, ins = listAppend acc.ins acc.sig, outs = listAppend acc.outs y })
         done
 
@@ -52,7 +54,7 @@ module Phasers
         next = PhaserState(leftIn = resL.ins, leftOut = resL.outs, rightIn = resR.ins, rightOut = resR.outs, fbLeft = resL.sig, fbRight = resR.sig, phase = Waves::wrap (st.phase + stepPhase))
         Channels::mixedFrame (next, inL, inR, resL.sig, resR.sig, c.mix)
 
-    validState (channels, prior: PhaserState, stages) = length channels == 2 && Channels::aligned channels && length prior.leftIn == stages && length prior.leftOut == stages && length prior.rightIn == stages && length prior.rightOut == stages
+    validState (channels, prior: PhaserState, stages) = Channels::isStereo channels && length prior.leftIn == stages && length prior.leftOut == stages && length prior.rightIn == stages && length prior.rightOut == stages
 
     (** Stream one stereo block `[left, right]` through the analog allpass phaser, bit-identical
         across arbitrary block splits [SYNTH-DSP].

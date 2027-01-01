@@ -1,10 +1,15 @@
+// osprey: types=hm
 // [DAW-ANALYSIS] [DAW-ANALYSIS-GATE] [DAW-ANALYSIS-GENRE] Mix analysis engine: versioned genre
 // target curves, inter-track frequency masking report, actionable EQ advice and full mix-gate audit.
 namespace synth
 
 (** Genre mastering targets, inter-track octave-band masking detection, EQ advice against a target
     curve, and one-call mix audit combining ITU-R BS.1770-4 LUFS, 16× true peak, clipping, mono
-    low-end correlation and tonal balance. *)
+    low-end correlation and tonal balance.
+
+    Proof: its own code has none yet. Formulas it calls have proofs: [fitClipBounds](../../proofs/synth/ProductionControl.lean.in); [advertisedSizesAccepted, negativeFrameRejected, validatedTransformSchedule](../../proofs/synth/ProductionTransform.lean.in).
+
+    Source: [ITU-R BS.1770](https://www.itu.int/rec/R-REC-BS.1770/en). *)
 module MixAnalysis
     genreWhy = "Unknown genre target; use electronic, pop, rock, ambient, classical or hip-hop."
 
@@ -22,7 +27,7 @@ module MixAnalysis
         true => Success(value = item)
         false => found
 
-    lookup (items, same, why) = foldList (items, Error(message = InvalidConfiguration(detail = why)), \(found, item) => pickItem (same, found, item))
+    lookup (items, same, why) = foldList (items, Outcomes::invalid why, \(found, item) => pickItem (same, found, item))
 
     silentBand = SpectrumBand(centre = 0.0, level = -120.0, peak = -120.0)
 
@@ -68,15 +73,15 @@ module MixAnalysis
 
     // @bound size in 64..4096
     // @bound hop in 1..9223372036854775807
-    measureTrack (name, samples, rate, size, hop) = Outcomes::carried (Spectra::bands (samples, rate, size, hop), \bands => Success(value = { name = name, bands = bands }))
+    measureTrack (name, samples, rate, size, hop) = Outcomes::mapped (Spectra::bands (samples, rate, size, hop), \bands => { name = name, bands = bands })
 
     // @bound size in 64..4096
     // @bound hop in 1..9223372036854775807
-    measureAll (names, tracks, rate, size, hop) = foldList (toList (range (0, length names)), Success(value = []), \(acc, i) =>
+    measureAll (names, tracks, rate, size, hop) = Sequences::foldIndices (length names, Success(value = []), \(acc, i) =>
         Outcomes::carried (acc, \list =>
             name = listGet names i ?: ""
             samples = listGet tracks i ?: []
-            Outcomes::carried (measureTrack (name, samples, rate, size, hop), \item => Success(value = listAppend list item))))
+            Outcomes::mapped (measureTrack (name, samples, rate, size, hop), \item => listAppend list item)))
 
     (** Report every `(trackA, trackB, centre)` octave band where two named tracks carry > −40 dB energy within
         `marginDb` of each other [DAW-ANALYSIS].
@@ -90,9 +95,7 @@ module MixAnalysis
     *)
     // @bound size in 64..4096
     // @bound hop in 1..9223372036854775807
-    export masking (names, tracks, rate, size, hop, marginDb) = match length names == length tracks && Ffts::valid size && hop >= 1 && Ranges::audioRate rate && Ranges::within (marginDb, 0.0, 24.0)
-        false => Error(message = InvalidConfiguration(detail = maskWhy))
-        true => Outcomes::carried (measureAll (names, tracks, rate, size, hop), \measured => Success(value = allPairs (measured, marginDb)))
+    export masking (names, tracks, rate, size, hop, marginDb) = Ranges::guard (length names == length tracks && Ffts::valid size && hop >= 1 && Ranges::audioRate rate && Ranges::within (marginDb, 0.0, 24.0), maskWhy, \() => Outcomes::mapped (measureAll (names, tracks, rate, size, hop), \measured => allPairs (measured, marginDb)))
 
     referenceLevel bands =
         active = filterList (bands, \b => b.level > -60.0)
@@ -171,9 +174,7 @@ module MixAnalysis
     Success(false)
     ```
     *)
-    export audit (channels, rate, genre) = match Channels::aligned channels && Ranges::audioRate rate
-        false => Error(message = InvalidConfiguration(detail = auditWhy))
-        true => Channels::finite (channels, \() => Outcomes::carried (genreTarget genre, \target => runAudit (channels, rate, target)))
+    export audit (channels, rate, genre) = Ranges::guard (Channels::aligned channels && Ranges::audioRate rate, auditWhy, \() => Channels::finite (channels, \() => Outcomes::carried (genreTarget genre, \target => runAudit (channels, rate, target))))
 
     roleEntry (name, lowHz, highHz) = { name = name, span = { lowHz = lowHz, highHz = highHz } }
 
@@ -197,37 +198,54 @@ module MixAnalysis
     Success(40.0) Error(InvalidConfiguration { detail: "Unknown track role; use sub, bass, kick, snare, pad, lead, vocal or hats." })
     ```
     *)
-    export roleRange role = Outcomes::carried (lookup (roleTable (), \r => r.name == role, roleWhy), \r => Success(value = r.span))
+    export roleRange role = Outcomes::mapped (lookup (roleTable (), \r => r.name == role, roleWhy), \r => r.span)
 
     bandPower db = match db <= -100.0
         true => 0.0
         false => pow (10.0, floatDiv (db, 10.0))
 
-    strongerBand (best, band) = match band.level > best.level
-        true => band
-        false => best
-
-    lowerFloat (a: float, b) = match a < b
-        true => a
-        false => b
-
-    mkVerdict (passed, role, lo, hi, dom, summary) = { passed = passed, role = role, expectedLowHz = lo, expectedHighHz = hi, dominantHz = dom, summary = summary }
+    (** A frequency in plain words, for a report a person reads [DAW-ANALYSIS-SPECTRUM].
+    # Examples
+    ```osprey
+    print "${MixAnalysis::shortHz 63.0}, ${MixAnalysis::shortHz 8000.0}"
+    ```
+    ```output
+    63 Hz, 8 kHz
+    ```
+    *)
+    export shortHz hz = match hz < 1000.0
+        true => "${toString (floatToInt (SpectralMath::nearest hz) ?: 0)} Hz"
+        false => "${toString (floatToInt (SpectralMath::nearest (hz / 1000.0)) ?: 0)} kHz"
 
     bandEnergy bands = foldList (bands, 0.0, \(s, b) => s + bandPower b.level)
 
-    verdictFromBands (role, lo, hi, bands) =
-        dom = foldList (bands, silentBand, \(best, band) => strongerBand (best, band))
+    (** The verdict on `bands` for a `role` expected between `low` and `high` Hz, or wider where the MIDI notes `minMidi` to `maxMidi` reach
+        further: too much energy above or below that range fails, and so does silence [DAW-ANALYSIS-TRACK].
+    # Examples
+    ```osprey
+    v = MixAnalysis::bandsVerdict ("bass", { lowHz = 40.0, highHz = 250.0 }, 36, 48, [])
+    print v.summary
+    ```
+    ```output
+    bass: silent (no audible energy)
+    ```
+    *)
+    export bandsVerdict (role, span, minMidi, maxMidi, bands) =
+        lo = min span.lowHz (PitchTrackers::midiToHz (toFloat minMidi))
+        hi = TableMath::larger (span.highHz, PitchTrackers::midiToHz (toFloat maxMidi) * 2.0)
+        dom = Sequences::highest (bands, silentBand, \band => band.level)
         total = bandEnergy bands
         below = bandEnergy (filterList (bands, \b => b.centre < lo))
         above = bandEnergy (filterList (bands, \b => b.centre > hi))
-        verdict = \(passed, summary) => mkVerdict (passed, role, lo, hi, dom.centre, "${role}: ${summary}")
+        verdict = \(passed, summary) => { passed = passed, role = role, expectedLowHz = lo, expectedHighHz = hi, dominantHz = dom.centre, summary = "${role}: ${summary}" }
+        dominant = "(dominant at ${shortHz dom.centre})"
         match dom.level <= -70.0 || total <= 0.0
             true => verdict (false, "silent (no audible energy)")
             false => match floatDiv (above, total) > 0.5
-                true => verdict (false, "most energy above ${hi} Hz (dominant at ${dom.centre} Hz)")
+                true => verdict (false, "most energy above ${shortHz hi} ${dominant}")
                 false => match floatDiv (below, total) > 0.5
-                    true => verdict (false, "most energy below ${lo} Hz (dominant at ${dom.centre} Hz)")
-                    false => verdict (true, "balanced in expected range (${lo} to ${hi} Hz, dominant at ${dom.centre} Hz)")
+                    true => verdict (false, "most energy below ${shortHz lo} ${dominant}")
+                    false => verdict (true, "balanced in ${shortHz lo}–${shortHz hi} ${dominant}")
 
     (** Plain-word spectral verdict for a track given its `role`, played MIDI note span `[minMidi, maxMidi]`
         and rendered audio: compares where the energy sits against what the role and notes ask for [DAW-ANALYSIS-TRACK].
@@ -241,10 +259,6 @@ module MixAnalysis
     *)
     // @bound minMidi in 0..127
     // @bound maxMidi in 0..127
-    export trackVerdict (role, minMidi, maxMidi, samples, rate) = match minMidi >= 0 && minMidi <= maxMidi && maxMidi <= 127 && length samples >= 2048 && Ranges::audioRate rate
-        false => Error(message = InvalidConfiguration(detail = verdictWhy))
-        true => Channels::finite ([samples], \() => Outcomes::carried (roleRange role, \span =>
-            Outcomes::carried (Spectra::bands (samples, rate, 2048, 1024), \bands =>
-                lo = lowerFloat (span.lowHz, PitchTrackers::midiToHz (toFloat minMidi))
-                hi = TableMath::larger (span.highHz, PitchTrackers::midiToHz (toFloat maxMidi) * 2.0)
-                Success(value = verdictFromBands (role, lo, hi, bands)))))
+    export trackVerdict (role, minMidi, maxMidi, samples, rate) = Ranges::guard (minMidi >= 0 && minMidi <= maxMidi && maxMidi <= 127 && length samples >= 2048 && Ranges::audioRate rate, verdictWhy, \() => Channels::finite ([samples], \() => Outcomes::carried (roleRange role, \span =>
+        Outcomes::carried (Spectra::bands (samples, rate, 2048, 1024), \bands =>
+            Success(value = bandsVerdict (role, span, minMidi, maxMidi, bands))))))

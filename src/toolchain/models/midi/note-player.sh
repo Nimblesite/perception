@@ -1,7 +1,7 @@
 #!/bin/sh
 # [LIVE-NOTES-CONDUCTOR] Keep every note module of a playing project supplied: a model and its conductor for each track,
 # started when a track gets its module, even while the song plays, and again when it asks for another model.
-#   note-player.sh <daw> <project.json> <folder> <from-beat> <beats> <controls>
+#   note-player.sh <daw> <project> <folder> <from-beat> <beats> <controls>
 # NOTE_PYTHON names the Python that has the models' runtimes; what the environment leaves out comes from setup.sh's settings. Each model is one adapter beside this file, by its id.
 daw=$1 project=$2 folder=$3 from=$4 beats=$5 controls=$6
 here=$(cd "$(dirname "$0")" && pwd)

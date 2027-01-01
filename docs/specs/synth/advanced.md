@@ -199,7 +199,7 @@ An AI instrument's patch is one module wired to the output. Its first dial picks
 - Changing the model keeps the prompt and every setting both models have, held to the new model's range. The rest start where the new model starts them. A track that is given a model, loses it or changes it while the song plays keeps the sound it has, and the new one is heard from the next Play.
 - `moves` change a setting at a beat, so a render and a play hear the same automation.
 - A value past the range, a setting the model does not have or a model that is not listed is refused.
-- A track made ahead of the play keeps the sound it has; a dial turned meanwhile is heard on the next Play. A loop of written notes is made in its first pass and repeats it exactly ([DAW-TRANSPORT-LOOP]), so a dial turned in a later pass is heard on the next Play too. A track with a note module hears new notes and dials in every pass.
+- A dial turned while a model is ahead of the play is heard from the first frame not made yet. A track made whole before the play keeps the sound it has, and the dial is heard on the next Play. A loop of written notes is made in its first pass and repeats it exactly ([DAW-TRANSPORT-LOOP]), so a dial turned in a later pass is heard on the next Play too. A track with a note module hears new notes and dials in every pass.
 - Effects go on the bus the instrument plays into, not in its patch. A send carries the instrument's sound to a second bus at the send's level.
 
 ### The render clock waits [DAW-RENDER-CLOCK]
@@ -209,7 +209,8 @@ A song is played in blocks of frames. Its clock is the count of frames made, nev
 - Rendering prints how far the song has come and its speed beside real time, such as `played 3 of 22 s at 0.14x real time`.
 - A model's sound is kept in `<folder>/models/<key>/take.raw`, keyed by the track context, prompt and settings, so an unchanged track is read back instead of made again.
 - An audio device cannot wait. Before live playing, a model is timed: at 1.5 times real time or faster it plays live, otherwise its whole track is made first, to the last frame the play can reach, and `<folder>/progress.txt` says how far it has come.
-- A model ends with its play: when the song is over, when another track is refused, and within a second when the renderer is stopped or killed.
+- Every track's model name is checked before any model starts, so a song with a bad one starts none.
+- A model ends with its play: when the song is over, when another track's model stops, and within a second when the renderer is stopped or killed.
 - `src/toolchain/models/install.sh` installs Magenta RealTime 2 for the app and for a checkout. The installed app carries the adapters and their manifests, and its launcher names their folder in `PERCEPTION_ADAPTERS`.
 
 ### Combined grain and body method [SYNTH-ADVANCED-HYBRID]

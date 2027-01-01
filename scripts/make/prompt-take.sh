@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # [SYNTH-ADVANCED-NEURAL] Play one track of a project on a prompt-driven instrument, into a WAV or the speakers.
-#   prompt-take.sh <project.json> <track> <seconds> <prompt> <out.wav|live> [adapter options]
+#   prompt-take.sh <project> <track> <seconds> <prompt> <out.wav|live> [adapter options]
 # MODEL names the adapter (default magenta_rt2.py), MODEL_PYTHON the interpreter that has its runtime.
 set -euo pipefail
 project=$1 track=$2 seconds=$3 prompt=$4 out=$5

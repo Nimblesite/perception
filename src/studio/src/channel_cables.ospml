@@ -18,13 +18,18 @@ module ChannelCables
 
     member (names, name) = ui::Lists::any (names, \entry => entry == name)
 
+    (** `0` when `holds`, else `why` as the refusal. *)
+    export require (holds, why) = match holds
+        true => Success(value = 0)
+        false => Error(message = why)
+
     sameCable (a: ChannelCable, b: ChannelCable) = a.fromBus == b.fromBus && a.source == b.source && a.destination == b.destination
 
     (** Derive one unity cable per track from legacy `Track.bus` fields. *)
-    export fromTracks (tracks: List<Track>) = mapList (tracks, \t => ChannelCable(fromBus = false, source = t.name, destination = t.bus, level = unity))
+    export fromTracks (tracks: List<Track>) = mapList (tracks, \t => cableOf (false, t.name, t.bus, unity))
 
     (** Derive one unity cable per bus from legacy `Bus.output` fields. *)
-    export fromBuses (buses: List<Bus>) = mapList (buses, \b => ChannelCable(fromBus = true, source = b.name, destination = b.output, level = unity))
+    export fromBuses (buses: List<Bus>) = mapList (buses, \b => cableOf (true, b.name, b.output, unity))
 
     (** Derive all channel cables from legacy `Bus.output` and `Track.bus` fields. *)
     export fromLegacy (buses, tracks) = listConcat (fromTracks tracks) (fromBuses buses)
@@ -53,39 +58,40 @@ module ChannelCables
     (** Every cable remaining after removing track `name`. *)
     export withoutTrack (cables: List<ChannelCable>, name) = filterList (cables, \c => c.fromBus || c.source != name)
 
-    hasTrack (tracks: List<Track>, name) = ui::Lists::any (tracks, \t => t.name == name)
+    hasTrack (tracks: List<Track>, name) = member (mapList (tracks, \t => t.name), name)
 
-    hasBus (buses: List<Bus>, name) = ui::Lists::any (buses, \b => b.name == name)
+    hasBus (buses: List<Bus>, name) = member (mapList (buses, \b => b.name), name)
 
-    validDestination (buses, destination) = match destination == master || hasBus (buses, destination)
-        true => Success(value = destination)
-        false => Error(message = "Bus output ${destination} is not in the project.")
+    validDestination (buses, destination) = require (destination == master || hasBus (buses, destination), "Bus output ${destination} is not in the project.")
 
     validSource (buses, tracks, fromBus, source) = match fromBus
-        true => match hasBus (buses, source)
-            true => Success(value = source)
-            false => Error(message = "Bus ${source} is not in the song.")
-        false => match hasTrack (tracks, source)
-            true => Success(value = source)
-            false => Error(message = "Track ${source} is not in the song.")
+        true => require (hasBus (buses, source), "Bus ${source} is not in the song.")
+        false => require (hasTrack (tracks, source), "Track ${source} is not in the song.")
 
-    validCableLevel level = match validLevel level
-        true => Success(value = level)
-        false => Error(message = "Cable level must be 0 to 4.")
+    validEndpoints (buses, tracks, fromBus, source, destination) =
+        use _ <- Outcomes::carried (validSource (buses, tracks, fromBus, source))
+        validDestination (buses, destination)
+
+    (** `next` once `(fromBus, source)` and `destination` are both in `song`, or why they are not. *)
+    inSong (song: Arrangement, fromBus, source, destination, next) = Outcomes::carried (validEndpoints (song.buses, song.tracks, fromBus, source, destination), next)
+
+    validCableLevel level = require (validLevel level, "Cable level must be 0 to 4.")
+
+    // `next` once `level` is a cable's and both ends of the cable are in `song`.
+    leveled (song: Arrangement, fromBus, source, destination, level, next) =
+        use _ <- Outcomes::carried (validCableLevel level)
+        inSong (song, fromBus, source, destination, next)
 
     checkUniqueNames (groups: List<Bus>) =
         names = mapList (groups, \b => toLowerCase b.name)
         invalid = ui::Lists::any (groups, \b => trim b.name == "" || toLowerCase b.name == "master" || length (filterList (names, \n => n == toLowerCase b.name)) > 1)
-        match invalid
-            true => Error(message = "Group buses need unique names other than Master.")
-            false => Success(value = groups)
+        require (!invalid, "Group buses need unique names other than Master.")
 
     busCables cables = filterList (cables, \c => c.fromBus)
 
     checkBusEndpoints (groups, cables) = foldList (busCables cables, Success(value = groups), \(outcome, c) =>
         use _ <- Outcomes::carried outcome
-        use _ <- Outcomes::carried (validSource (groups, [], true, c.source))
-        use _ <- Outcomes::carried (validDestination (groups, c.destination))
+        use _ <- Outcomes::carried (validEndpoints (groups, [], true, c.source, c.destination))
         Success(value = groups))
 
     // Find a directed bus cycle reachable from `origin` when adding `origin -> target`.
@@ -138,24 +144,23 @@ module ChannelCables
 
     duplicateCable () = "That cable is already connected."
 
-    checkDuplicate (cables, cable) = match length (filterList (cables, \other => sameCable (other, cable))) > 1
-        true => Error(message = duplicateCable ())
-        false => Success(value = cable)
+    cableOf (fromBus, source, destination, level) = ChannelCable(fromBus = fromBus, source = source, destination = destination, level = level)
+
+    hasCable (cables, target) = ui::Lists::any (cables, \c => sameCable (c, target))
+
+    checkDuplicate (cables, cable) = require (length (filterList (cables, \other => sameCable (other, cable))) <= 1, duplicateCable ())
 
     checkOne (song: Arrangement, cable: ChannelCable) =
-        use _ <- Outcomes::carried (validCableLevel cable.level)
-        use _ <- Outcomes::carried (validSource (song.buses, song.tracks, cable.fromBus, cable.source))
-        use _ <- Outcomes::carried (validDestination (song.buses, cable.destination))
+        use _ <- leveled (song, cable.fromBus, cable.source, cable.destination, cable.level)
         checkDuplicate (song.cables, cable)
 
     (** Validate every bus and every channel cable in `song`: sources, destinations, levels, uniqueness and acyclicity. *)
     export check (song: Arrangement) =
         use _ <- Outcomes::carried (orderBuses (song.buses, song.cables))
-        use _ <- Outcomes::carried (foldList (song.cables, Success(value = song), \(outcome, c) =>
+        foldList (song.cables, Success(value = song), \(outcome, c) =>
             use _ <- Outcomes::carried outcome
             use _ <- Outcomes::carried (checkOne (song, c))
-            Success(value = song)))
-        Success(value = song)
+            Success(value = song))
 
     firstDest (cables, fromBus, source) = match outgoing (cables, fromBus, source)
         [first, ..._] => first.destination
@@ -173,38 +178,41 @@ module ChannelCables
             Success loop => Error(message = "Bus output cycle: ${join loop " → "}.")
             Error _ => Success(value = destination)
 
+    commitAdded (song: Arrangement, base, cable: ChannelCable) =
+        use _ <- Outcomes::carried (checkCycle (base, cable.fromBus, cable.source, cable.destination))
+        next = listAppend base cable
+        use _ <- Outcomes::carried (orderBuses (song.buses, next))
+        Success(value = syncLegacy (song, next))
+
     (** Connect one channel output (`fromBus`, `source`) to `destination` (bus name or `""` for Master) at `level`. *)
     export connect (song: Arrangement, fromBus, source, destination, level) =
-        use _ <- Outcomes::carried (validCableLevel level)
-        use _ <- Outcomes::carried (validSource (song.buses, song.tracks, fromBus, source))
-        use _ <- Outcomes::carried (validDestination (song.buses, destination))
-        cable = ChannelCable(fromBus = fromBus, source = source, destination = destination, level = level)
-        match ui::Lists::any (song.cables, \existing => sameCable (existing, cable))
-            true => Error(message = duplicateCable ())
-            false =>
-                use _ <- Outcomes::carried (checkCycle (song.cables, fromBus, source, destination))
-                next = listAppend song.cables cable
-                use _ <- Outcomes::carried (orderBuses (song.buses, next))
-                Success(value = syncLegacy (song, next))
+        use _ <- leveled (song, fromBus, source, destination, level)
+        cable = cableOf (fromBus, source, destination, level)
+        use _ <- Outcomes::carried (require (!hasCable (song.cables, cable), duplicateCable ()))
+        commitAdded (song, song.cables, cable)
+
+    requireCable (cables, fromBus, source, destination) =
+        target = cableOf (fromBus, source, destination, unity)
+        use _ <- Outcomes::carried (require (hasCable (cables, target), missingCable ()))
+        Success(value = target)
+
+    (** `next` given the cable between `(fromBus, source)` and `destination` of `song`, or why there is none. *)
+    connected (song: Arrangement, fromBus, source, destination, next) = Outcomes::carried (requireCable (song.cables, fromBus, source, destination), next)
 
     (** Disconnect one cable between `(fromBus, source)` and `destination`; refuses if no such cable exists. *)
     export unplug (song: Arrangement, fromBus, source, destination) =
-        target = ChannelCable(fromBus = fromBus, source = source, destination = destination, level = unity)
-        match ui::Lists::any (song.cables, \c => sameCable (c, target))
-            false => Error(message = missingCable ())
-            true => Success(value = syncLegacy (song, filterList (song.cables, \c => !sameCable (c, target))))
+        use target <- connected (song, fromBus, source, destination)
+        Success(value = syncLegacy (song, filterList (song.cables, \c => !sameCable (c, target))))
 
     (** Change the linear gain (`0` to `4`) of an existing cable. *)
     export setLevel (song: Arrangement, fromBus, source, destination, level) =
         use _ <- Outcomes::carried (validCableLevel level)
-        target = ChannelCable(fromBus = fromBus, source = source, destination = destination, level = level)
-        match ui::Lists::any (song.cables, \c => sameCable (c, target))
-            false => Error(message = missingCable ())
-            true => Success(value = song(cables = mapList (song.cables, \c => ui::Pick::either (sameCable (c, target), c(level = level), c))))
+        use target <- connected (song, fromBus, source, destination)
+        Success(value = song(cables = mapList (song.cables, \c => ui::Pick::either (sameCable (c, target), c(level = level), c))))
 
     (** Move an existing cable from `oldDest` to `newDest`, keeping its level and refusing cycles or duplicates atomically. *)
     export move (song: Arrangement, fromBus, source, oldDest, newDest) =
-        target = ChannelCable(fromBus = fromBus, source = source, destination = oldDest, level = unity)
+        target = cableOf (fromBus, source, oldDest, unity)
         match ui::Lists::find (song.cables, \c => sameCable (c, target))
             Error _ => Error(message = missingCable ())
             Success existing => match oldDest == newDest
@@ -215,13 +223,9 @@ module ChannelCables
 
     (** Replace every outgoing cable of `(fromBus, source)` with a single unity cable to `destination`. *)
     export replaceOutput (song: Arrangement, fromBus, source, destination) =
-        use _ <- Outcomes::carried (validSource (song.buses, song.tracks, fromBus, source))
-        use _ <- Outcomes::carried (validDestination (song.buses, destination))
+        use _ <- inSong (song, fromBus, source, destination)
         kept = filterList (song.cables, \c => !(c.fromBus == fromBus && c.source == source))
-        use _ <- Outcomes::carried (checkCycle (kept, fromBus, source, destination))
-        next = listAppend kept (ChannelCable(fromBus = fromBus, source = source, destination = destination, level = unity))
-        use _ <- Outcomes::carried (orderBuses (song.buses, next))
-        Success(value = syncLegacy (song, next))
+        commitAdded (song, kept, cableOf (fromBus, source, destination, unity))
 
     columnOf (assigned, name) = match ui::Lists::find (assigned, \entry => entry.name == name)
         Success entry => entry.column

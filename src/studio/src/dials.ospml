@@ -11,6 +11,9 @@ module Dials
     (** Rows are this far apart. *)
     export pitch () = 52.0
 
+    // The centre of row `index`, the first row's on `top`.
+    rowY (top, index) = top + toFloat index * pitch ()
+
     radius () = 16.0
 
     pageSize () = 10
@@ -30,7 +33,7 @@ module Dials
 
     pages (editor, n, x, top, width) =
         start = offset (editor, n)
-        y = top + toFloat (length (shown (editor, n))) * pitch () - 16.0
+        y = rowY (top, length (shown (editor, n))) - 16.0
         back = ui::Pick::either (start > 0, [pageButton (previous (), x, y, width)], [])
         more = ui::Pick::either (satAdd start (pageSize ()) < length n.parameters, [pageButton ("Next parameters", x + width / 2.0, y, width)], [])
         listConcat back more
@@ -51,9 +54,17 @@ module Dials
     (** A parameter's value as its dial and its module's card write it. *)
     export reading p = "${signed p.initial}${suffix p}"
 
-    current (p, mode) = match ParameterModes::selected (p, mode.options)
+    // The choice `p` stands at among `mode`'s options, or none when it stands at none of them.
+    picked (p, mode) = ParameterModes::selected (p, mode.options)
+
+    current (p, mode) = match picked (p, mode)
         Success option => option.choiceLabel
         Error _ => reading p
+
+    (** What the parameter reads as while it stands at `value`: its unit, or the name of a choice. *)
+    export standing (p, value) =
+        there = p(initial = value)
+        current (there, ParameterModes::describe there)
 
     (** The same short label and current value fit on the module card. *)
     export summary p =
@@ -63,12 +74,10 @@ module Dials
     (** A packed scene colour as a solid paint. *)
     export paint colour = ui::Solid(tint = Scenes::hex (shiftRight colour 8, 1.0))
 
-    stroke width = ui::Line(width = width, dashes = [], bevel = false)
-
     // The ring round the dial being turned.
     ring (cx, cy, r, depth) =
         outer = r + 6.0
-        Scenes::path ([ui::MoveTo(toX = cx - outer, toY = cy), ui::ArcTo(radiusX = outer, radiusY = outer, rotation = 0.0, large = false, sweep = true, toX = cx + outer, toY = cy), ui::ArcTo(radiusX = outer, radiusY = outer, rotation = 0.0, large = false, sweep = true, toX = cx - outer, toY = cy)], stroke 1.5, paint (Scenes::rgb (167, 139, 250)), depth)
+        Scenes::path ([ui::MoveTo(toX = cx - outer, toY = cy), DeviceArt::arc (outer, outer, false, cx + outer, cy), DeviceArt::arc (outer, outer, false, cx - outer, cy)], DeviceArt::stroke 1.5, paint (Scenes::rgb (167, 139, 250)), depth)
 
     (** [DAW-CONTROLS-DIAL] The device's knob at `cx`, `cy` with outer arc radius `r`, for Patch Controls and
         module cards; `lit` rings the one being turned. *)
@@ -88,7 +97,7 @@ module Dials
         [name, detail] => [EditorView::text (name, x, cy - 15.0, 13.0, 225, depth), EditorView::text ("(${detail}", x, cy + 2.0, 10.0, 190, depth)]
         _ => [EditorView::text (label, x, cy - 8.0, 13.0, 225, depth)]
 
-    fineCue (editor, n, p, x, cy, depth) = match editor.fineHeld && lit (editor, n, p)
+    fineCue (editor, n, p, x, cy, depth) = match editor.keysHeld.fineHeld && lit (editor, n, p)
         false => []
         true => [EditorView::text ("Fine adjustment", x, cy + 10.0, 10.0, 220, depth)]
 
@@ -109,7 +118,7 @@ module Dials
 
     (** The dial rows of module `n`: labels from `x`, values ending at `x + width`, the first row centred on `top`. *)
     export shapes (editor, n, x, top, width, depth) =
-        rows = Sequences::mapIndexed (shown (editor, n), \(index, p) => row (editor, n, p, x, top + toFloat index * pitch (), width, depth))
+        rows = Sequences::mapIndexed (shown (editor, n), \(index, p) => row (editor, n, p, x, rowY (top, index), width, depth))
         ui::Lists::flatten (listConcat rows (mapList (pages (editor, n, x, top, width), \a => pageShape (a, depth))))
 
     area (editor, n, p, x, cy, width) =
@@ -118,7 +127,7 @@ module Dials
 
     (** Each dial with its number as one hit area, named after the module and the parameter and carrying its value and range. *)
     export access (editor, n, x, top, width) =
-        rows = Sequences::mapIndexed (shown (editor, n), \(index, p) => area (editor, n, p, x, top + toFloat index * pitch (), width))
+        rows = Sequences::mapIndexed (shown (editor, n), \(index, p) => area (editor, n, p, x, rowY (top, index), width))
         listConcat rows (pages (editor, n, x, top, width))
 
     (** The choice a macro's first target stands at, when that parameter is a list of named choices. *)
@@ -126,15 +135,15 @@ module Dials
         [] => Error(message = "")
         [lead, ..._] => Outcomes::carried (parameterOf (editor, lead.node, lead.key), \p => choiceWords p)
 
-    choiceWords p = match ParameterModes::selected (p, (ParameterModes::describe p).options)
+    choiceWords p = match picked (p, ParameterModes::describe p)
         Error _ => Error(message = "")
         Success option => Success(value = option.choiceLabel)
 
     parameterOf (editor, identity, key) = match Graphs::node (editor.graph, identity)
         Invalid _ => Error(message = "")
-        Valid n => ui::Lists::find (n.parameters, \p => p.key == key)
+        Valid n => ParameterModes::keyed (n.parameters, key)
 
-    fine editor = ui::Pick::either (editor.fineHeld, 1.0, 0.0)
+    fine editor = ui::Pick::either (editor.keysHeld.fineHeld, 1.0, 0.0)
 
     turnedTo (editor, identity, key, startY, startValue, py) = match parameterOf (editor, identity, key)
         Error _ => editor
@@ -166,7 +175,7 @@ module Dials
             false => Error(message = "")
             true =>
                 nav = pages (editor, n, x, top, width)
-                match listGet nav (EditorView::areaAt (nav, px, py))
+                match CanvasView::hit (nav, px, py)
                     Success a =>
                         start = offset (editor, n)
                         next = ui::Pick::either (a.accessLabel == previous (), satSub start (pageSize ()), satAdd start (pageSize ()))
@@ -187,7 +196,7 @@ module Dials
         match mode.options
             [] => ui::Field(label = p.label, value = "${p.initial}", prompt = "${p.minimum} to ${p.maximum}", secure = false, multiline = false, commit = ui::OnSubmit, bind = action)
             _ =>
-                key = match ParameterModes::selected (p, mode.options)
+                key = match picked (p, mode)
                     Success choice => choice.choiceKey
                     Error _ => ""
                 ui::Ui::picker (mode.title, mode.options, key, action)

@@ -1,7 +1,12 @@
+// osprey: types=hm
 // [SYNTH-HOST-GRAPH] Checked clip routing shares graph identities and port contracts.
 namespace synth
 
-(** Resolve rendered audio and event inputs without implicit conversions. *)
+(** Resolve rendered audio and event inputs without implicit conversions.
+
+    Proof: none yet.
+
+    Source: none recorded. *)
 module ClipInputs
     (** Find exactly one completed source, never substitute silence for a missing cable.
     # Examples
@@ -15,10 +20,10 @@ module ClipInputs
     *)
     export completed (clips, identity) = match filterList (clips, \clip => clip.clipNode == identity)
         [clip] => Success(value = clip)
-        _ => Error(message = MissingResource(detail = "A graph source has not rendered exactly once."))
+        _ => Outcomes::missing "A graph source has not rendered exactly once."
 
     // A Split stores one interleaved clip. Consumers that ask for a complete inlet need just the wired outlet.
-    splitOutlet (clip, outlet) = Ranges::guardLayout (outlet >= 0 && outlet < clip.clipChannels && length clip.clipSamples % clip.clipChannels == 0, "The split outlet is outside its audio layout.", \() =>
+    splitOutlet (clip: NodeClip, outlet) = Ranges::guardLayout (outlet >= 0 && outlet < clip.clipChannels && length clip.clipSamples % clip.clipChannels == 0, "The split outlet is outside its audio layout.", \() =>
         Outcomes::carried (filterIndexedChannel (clip, outlet), \samples => Success(value = clip(clipChannels = 1, clipSamples = samples))))
 
     (** Append a checked audio sample to an interleaved or extracted channel.
@@ -34,8 +39,20 @@ module ClipInputs
         Error _ => Error(message = Outcomes::indexOutOfBounds)
         Success sample => Success(value = listAppend values sample)
 
-    filterIndexedChannel (clip, outlet) = foldList (toList (range (0, intDiv (length clip.clipSamples) clip.clipChannels)), Success(value = []), \(result, frame) =>
-        Outcomes::carried (result, \samples => appended (samples, listGet clip.clipSamples (satAdd (satMul frame clip.clipChannels) outlet))))
+    (** Sample `channel` of frame `frame` in interleaved `clip`; an absent sample is an Error.
+    # Examples
+    ```osprey
+    clip = NodeClip(clipNode = 1, clipChannels = 2, clipSamples = [0.25, 0.75, 0.5, 1.0], clipNotes = [])
+    print "${ClipInputs::interleavedAt (clip, 1, 0) ?: -1.0} ${ClipInputs::interleavedAt (clip, 2, 0) ?: -1.0}"
+    ```
+    ```output
+    0.5 -1.0
+    ```
+    *)
+    export interleavedAt (clip, frame, channel) = listGet clip.clipSamples (satAdd (satMul frame clip.clipChannels) channel)
+
+    filterIndexedChannel (clip, outlet) = Sequences::foldIndices (intDiv (length clip.clipSamples) clip.clipChannels, Success(value = []), \(result, frame) =>
+        Outcomes::carried (result, \samples => appended (samples, interleavedAt (clip, frame, outlet))))
 
     fromOutlet (graph, source, outlet, clip) =
         use n <- Outcomes::carried (nodeOr (graph, source, "The routed source is missing."))
@@ -45,15 +62,23 @@ module ClipInputs
 
     // A graph node by identity, else the fault naming what is missing.
     nodeOr (graph, source, detail) = match Graphs::node (graph, source)
-        Invalid _ => Error(message = MissingResource(detail = detail))
+        Invalid _ => Outcomes::missing detail
         Valid n => Success(value = n)
 
     // One declared outlet of a node by index, else the given fault.
-    outletOr (n, index, fault) = match listGet n.outputs index
-        Error _ => Error(message = fault)
-        Success port => Success(value = port)
+    outletOr (n, index, fault) = Outcomes::itemOr (n.outputs, index, fault)
 
-    audioOutlet port = port.rate == Audio && port.unit == Amplitude
+    (** Whether `port` carries exactly `rate` and `unit`: the contract a cable, bus or inlet must match.
+    # Examples
+    ```osprey
+    audio = Port(name = "in", rate = Audio, channels = 1, unit = Amplitude)
+    print "${ClipInputs::hasContract (audio, Audio, Amplitude)} ${ClipInputs::hasContract (audio, Events, Notes)}"
+    ```
+    ```output
+    true false
+    ```
+    *)
+    export hasContract (port, rate, unit) = port.rate == rate && port.unit == unit
 
     (** Resolve an actual audio outlet by node identity and port index.
     # Examples
@@ -70,7 +95,7 @@ module ClipInputs
     export audioPort (graph, identity, outlet) =
         use n <- Outcomes::carried (nodeOr (graph, identity, "The send source node is missing."))
         use port <- Outcomes::carried (outletOr (n, outlet, MissingResource(detail = "The send source outlet is missing.")))
-        Ranges::guardLayout (audioOutlet port, "A bus send needs an audio outlet.", \() => Success(value = port))
+        Ranges::guardLayout (hasContract (port, Audio, Amplitude), "A bus send needs an audio outlet.", \() => Success(value = port))
 
     (** Read one channel of an internal audio outlet from a completed block, preserving its existing cables.
     # Examples
@@ -104,9 +129,35 @@ module ClipInputs
     Error(InvalidConfiguration { detail: "Every graph input needs exactly one connected source." })
     ```
     *)
-    export routed (graph, clips, identity, inlet) = match filterList (graph.cables, \c => c.destination == identity && c.inlet == inlet)
+    export routed (graph, clips, identity, inlet) = match arriving (graph, identity, inlet)
         [cable] => Outcomes::carried (completed (clips, cable.source), \clip => fromOutlet (graph, cable.source, cable.outlet, clip))
-        _ => Error(message = InvalidConfiguration(detail = "Every graph input needs exactly one connected source."))
+        _ => Outcomes::invalid "Every graph input needs exactly one connected source."
+
+    (** The cables in `graph` that land on `identity`'s inlet `inlet`.
+    # Examples
+    ```osprey
+    cable = Cable(source = 1, outlet = 0, destination = 2, inlet = 0)
+    graph = Graph(modulations = [], nodes = [], cables = [cable])
+    print "${length (ClipInputs::arriving (graph, 2, 0))} ${length (ClipInputs::arriving (graph, 2, 1))}"
+    ```
+    ```output
+    1 0
+    ```
+    *)
+    export arriving (graph, identity, inlet) = filterList (arrivingAt (graph, identity), \c => c.inlet == inlet)
+
+    (** The cables in `graph` that land on `identity`, whatever their inlet.
+    # Examples
+    ```osprey
+    cable = Cable(source = 1, outlet = 0, destination = 2, inlet = 0)
+    graph = Graph(modulations = [], nodes = [], cables = [cable])
+    print "${length (ClipInputs::arrivingAt (graph, 2))} ${length (ClipInputs::arrivingAt (graph, 1))}"
+    ```
+    ```output
+    1 0
+    ```
+    *)
+    export arrivingAt (graph, identity) = filterList (graph.cables, \c => c.destination == identity)
 
     (** Control signals broadcast across audio channels without changing audio cable widths; a split
         outlet carries exactly one channel of its interleaved clip, named by the outlet index.
@@ -136,10 +187,10 @@ module ClipInputs
     channels ports = match ports
         [] => Success(value = 0)
         [port] => Success(value = port.channels)
-        _ => Error(message = IncompatibleLayout(detail = "The VST host supports one audio bus per direction."))
+        _ => Outcomes::misfit "The VST host supports one audio bus per direction."
 
     // The ports of one rate and unit: the worker counts buses by their exact contracts.
-    portsWith (ports, rate, unit) = filterList (ports, \p => p.rate == rate && p.unit == unit)
+    portsWith (ports, rate, unit) = filterList (ports, \p => hasContract (p, rate, unit))
 
     (** The worker must confirm these exact audio and MIDI bus counts.
     # Examples
@@ -158,14 +209,10 @@ module ClipInputs
         use outputs <- Outcomes::carried (channels (portsWith (n.outputs, Audio, Amplitude)))
         Success(value = HostLayout(inputChannels = inputs, outputChannels = outputs, acceptsNotes = length (portsWith (n.inputs, Events, Notes)) == 1))
 
-    matchingRate (n, rate, index) = match listGet n.inputs index
-        Error _ => false
-        Success port => port.rate == rate
-
     // The node's first inlet of `rate` read through `read`, or empty when it has no such inlet.
-    inputSamples (graph, clips, n, rate, read) = match Seek::first (toList (range (0, length n.inputs)), \index => matchingRate (n, rate, index))
+    inputSamples (graph, clips, n, rate, read) = match Seek::first (Sequences::mapIndexed (n.inputs, \(index, port) => { index = index, rate = port.rate }), \inlet => inlet.rate == rate)
         Error _ => Success(value = [])
-        Success inlet => Outcomes::carried (routed (graph, clips, n.identity, inlet), \clip => Success(value = read clip))
+        Success inlet => Outcomes::mapped (routed (graph, clips, n.identity, inlet.index), \clip => read clip)
 
     (** Assemble audio, events and current normalized controls into one bounded worker request.
     # Examples

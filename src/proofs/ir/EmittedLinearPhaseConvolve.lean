@@ -3,6 +3,7 @@
    127/128, 255/256, 511/512, 1023/1024 and int64 extremes. -/
 import LlvmSubset
 import Emitted
+import EveryInput
 
 namespace EmittedLinearPhaseConvolve
 open LlvmSubset
@@ -22,5 +23,44 @@ theorem tierBoundaries :
 theorem extremes :
     [answer (-9223372036854775808), answer 9223372036854775807] =
     [some (.int 256), some (.int 4096)] := by kernel_rfl
+
+/-- The smallest of 256, 512, 1024, 2048 and 4096 above twice the taps. -/
+def tier (taps : Nat) : Int :=
+  if 2 * taps < 256 then 256 else if 2 * taps < 512 then 512 else if 2 * taps < 1024 then 1024
+  else if 2 * taps < 2048 then 2048 else 4096
+
+/-- Whether the compiled code answers its tier for the first `count` of the taps from 33 up. -/
+def agrees : Nat → Bool
+  | 0 => true
+  | count + 1 => (match answer (.ofNat (33 + count)) with
+      | some (.int size) => decide (size = tier (33 + count))
+      | _ => false) && agrees count
+
+theorem reached : ∀ (count k : Nat), agrees count = true → k < count →
+    answer (.ofNat (33 + k)) = some (.int (tier (33 + k)))
+  | 0, _, _, below => absurd below (Nat.not_lt_zero _)
+  | count + 1, k, all, below => by
+    unfold agrees at all
+    cases found : (match answer (.ofNat (33 + count)) with
+      | some (.int size) => decide (size = tier (33 + count))
+      | _ => false) with
+    | false => rw [found] at all; exact Bool.noConfusion all
+    | true =>
+      rw [found] at all
+      rcases Nat.lt_or_eq_of_le (Nat.le_of_lt_succ below) with lower | same
+      · exact reached count k all lower
+      · subst same
+        revert found
+        cases h : answer (.ofNat (33 + k)) with
+        | none => intro impossible; exact Bool.noConfusion impossible
+        | some value =>
+          cases value with
+          | int size => intro held; rw [of_decide_eq_true held]
+          | _ => intro impossible; exact Bool.noConfusion impossible
+
+/-- For every number of taps the function accepts, 33 to 1025 (its `@bound`): the smallest tier above twice the
+    taps. -/
+theorem every (k : Nat) (allowed : k < 993) : answer (.ofNat (33 + k)) = some (.int (tier (33 + k))) :=
+  reached 993 k (by kernel_rfl) allowed
 
 end EmittedLinearPhaseConvolve

@@ -1,0 +1,229 @@
+// [MACOS-C] Any C function of any macOS framework, by name, through the system's own libffi. No C is written or built.
+// @link(macos): ffi
+// @link(macos): objc
+namespace macos
+
+extern dlopen (path : string, mode : int32) -> Ptr ![]
+extern dlsym (library : Ptr, name : string) -> Ptr ![]
+// libffi's `count` is an `unsigned`: on 64-bit ARM and x86 it is the low half of the register an `int` fills.
+extern ffi_prep_cif (cif : Ptr, abi : int32, count : int, result : Ptr, kinds : Ptr) -> int32 ![]
+extern ffi_call (cif : Ptr, code : Ptr, result : Ptr, values : Ptr) ![]
+extern osprey_ffi_is_null (p : Ptr) -> int ![]
+extern osprey_ffi_null -> Ptr ![]
+extern osprey_ffi_free (cell : Ptr) -> int ![]
+extern osprey_ffi_new_ptr (count : int, initial : Ptr) -> Ptr ![]
+extern osprey_ffi_write_ptr (cells : Ptr, index : int, value : Ptr) -> bool ![]
+extern osprey_ffi_read_ptr (cells : Ptr, index : int) -> Result<Ptr, string> ![]
+extern osprey_ffi_new_int (count : int, initial : int) -> Ptr ![]
+extern osprey_ffi_read_int (cells : Ptr, index : int) -> Result<int, string> ![]
+extern osprey_ffi_new_narrow (count : int, initial : int32) -> Ptr ![]
+extern osprey_ffi_new_flag (count : int, initial : bool) -> Ptr ![]
+extern osprey_ffi_new_real (count : int, initial : float) -> Ptr ![]
+extern osprey_ffi_borrow_real (cells : Ptr, count : int, index : int) -> Result<float, string> ![]
+
+(** An argument of a C call, named by its C type: `Pointer` is any pointer or object, `Whole` is `int64_t`, `size_t` or
+    `NSInteger`, `Narrow` is `int32_t` or an enum, `Flag` is `bool` or `BOOL`, and `Real` is `double` or `CGFloat`. *)
+type Argument =
+    Pointer
+        address : Ptr
+    Whole
+        whole : int
+    Narrow
+        narrow : int32
+    Flag
+        flag : bool
+    Real
+        real : float
+
+(** C functions by library and name. *)
+module C
+    libffi = "/usr/lib/libffi.dylib"
+
+    (** The pointer, or `why` when C gave back null.
+    # Examples
+    ```osprey
+    print "${C::carried (C::present (osprey_ffi_null (), "nothing there"), \_ => Success(value = "found"))}"
+    ```
+    ```output
+    Error(nothing there)
+    ```
+    *)
+    export present (address, why) = match osprey_ffi_is_null address
+        0 => Success(value = address)
+        _ => Error(message = why)
+
+    (** An error passes through; a value goes on to `step`.
+    # Examples
+    ```osprey
+    print "${C::carried (Success(value = 2), \two => Success(value = satAdd two 1))}"
+    ```
+    ```output
+    Success(3)
+    ```
+    *)
+    export carried (outcome, step) = match outcome
+        Error why => Error(message = why)
+        Success held => step held
+
+    (** The open library at `path`.
+    # Examples
+    ```osprey
+    print "${C::carried (C::opened "/nowhere.dylib", \_ => Success(value = "open"))}"
+    ```
+    ```output
+    Error(macOS has no /nowhere.dylib)
+    ```
+    *)
+    export opened path = present (dlopen (path, 1), "macOS has no ${path}")
+
+    (** The address of a function or constant in the library at `path`.
+    # Examples
+    ```osprey
+    print "${C::carried (C::symbol (C::path "AppKit", "NoSuchThing"), \_ => Success(value = "found"))}"
+    ```
+    ```output
+    Error(/System/Library/Frameworks/AppKit.framework/AppKit has no NoSuchThing)
+    ```
+    *)
+    export symbol (path, name) = carried (opened path, \library => present (dlsym (library, name), "${path} has no ${name}"))
+
+    (** Where a framework of the system lives.
+    # Examples
+    ```osprey
+    print (C::path "AppKit")
+    ```
+    ```output
+    /System/Library/Frameworks/AppKit.framework/AppKit
+    ```
+    *)
+    export path framework = "/System/Library/Frameworks/${framework}.framework/${framework}"
+
+    kindName argument = match argument
+        Pointer _ => "pointer"
+        Whole _ => "sint64"
+        Narrow _ => "sint32"
+        Flag _ => "uint8"
+        Real _ => "double"
+
+    cell argument = match argument
+        Pointer address => osprey_ffi_new_ptr (1, address)
+        Whole whole => osprey_ffi_new_int (1, whole)
+        Narrow narrow => osprey_ffi_new_narrow (1, narrow)
+        Flag flag => osprey_ffi_new_flag (1, flag)
+        Real real => osprey_ffi_new_real (1, real)
+
+    freed cells = foldList (cells, 0, \(_, held) => osprey_ffi_free held)
+
+    (** A C array of pointers, one longer than the list so that an empty one is still an array. Free it with `osprey_ffi_free`.
+    # Examples
+    ```osprey
+    print "${osprey_ffi_free (C::pointers [])}"
+    ```
+    ```output
+    0
+    ```
+    *)
+    export pointers items =
+        cells = osprey_ffi_new_ptr (satAdd (length items) 1, osprey_ffi_null ())
+        _count = foldList (items, 0, \(at, item) =>
+            _written = osprey_ffi_write_ptr (cells, at, item)
+            satAdd at 1)
+        cells
+
+    (** Every value in order, or the first error.
+    # Examples
+    ```osprey
+    print "${C::gathered [Success(value = 1), Success(value = 2)]} ${C::gathered [Success(value = 1), Error(message = "no")]}"
+    ```
+    ```output
+    Success([1, 2]) Error(no)
+    ```
+    *)
+    export gathered outcomes = carried (foldList (outcomes, Success(value = []), \(held, next) => carried (held, \sofar => carried (next, \one => Success(value = listPrepend sofar one)))), \all => Success(value = listReverse all))
+
+    // libffi's default convention is 1 on Apple silicon and 2 on an Intel Mac, where 1 is refused.
+    shaped (shape, result, kinds, count) = match toInt (ffi_prep_cif (shape, 1, count, result, kinds)) == 0 || toInt (ffi_prep_cif (shape, 2, count, result, kinds)) == 0
+        true => Success(value = shape)
+        false => Error(message = "libffi refused the signature")
+
+    described name = symbol (libffi, "ffi_type_${name}")
+
+    (** libffi's description of a C signature: the kind of the result, such as `void` or `pointer`, then of each argument.
+        It is kept for good, because C may hold a handler that needs it.
+    # Examples
+    ```osprey
+    print "${C::carried (C::prepared ("void", ["pointer", "nonsense"]), \_ => Success(value = "ready"))}"
+    ```
+    ```output
+    Error(/usr/lib/libffi.dylib has no ffi_type_nonsense)
+    ```
+    *)
+    export prepared (result, names) =
+        use back <- carried (described result)
+        use kinds <- carried (gathered (mapList (names, described)))
+        shaped (osprey_ffi_new_int (8, 0), back, pointers kinds, length names)
+
+    // Runs the function, reads its result with `read`, then frees everything the call used but its signature.
+    called (code, result, arguments, read) = carried (prepared (result, mapList (arguments, kindName)), \shape =>
+        cells = mapList (arguments, cell)
+        values = pointers cells
+        answer = osprey_ffi_new_int (4, 0)
+        _called = ffi_call (shape, code, answer, values)
+        held = read answer
+        _freed = freed (listConcat cells [values, answer, shape])
+        held)
+
+    (** Calls a C function that gives back a pointer or an object.
+    # Examples
+    ```osprey
+    print "${C::carried (C::symbol ("/usr/lib/libSystem.B.dylib", "calloc"), \code => C::carried (C::pointer (code, [Whole(whole = 1), Whole(whole = 8)]), \_ => Success(value = "made")))}"
+    ```
+    ```output
+    Success(made)
+    ```
+    *)
+    export pointer (code, arguments) = called (code, "pointer", arguments, \answer => osprey_ffi_read_ptr (answer, 0))
+
+    (** Calls a C function that gives back an `int64_t`, a `size_t` or an `NSInteger`.
+    # Examples
+    ```osprey
+    print "${C::carried (C::symbol ("/usr/lib/libSystem.B.dylib", "llabs"), \code => C::whole (code, [Whole(whole = -7)]))}"
+    ```
+    ```output
+    Success(7)
+    ```
+    *)
+    export whole (code, arguments) = called (code, "sint64", arguments, \answer => osprey_ffi_read_int (answer, 0))
+
+    (** Calls a C function that gives back a `bool`, an `int32_t` or an enum.
+    # Examples
+    ```osprey
+    print "${C::carried (C::symbol ("/usr/lib/libSystem.B.dylib", "toupper"), \code => C::narrow (code, [Narrow(narrow = 97)]))}"
+    ```
+    ```output
+    Success(65)
+    ```
+    *)
+    export narrow (code, arguments) = called (code, "sint32", arguments, \answer => osprey_ffi_read_int (answer, 0))
+
+    (** Calls a C function that gives back a `double` or `CGFloat`.
+    # Examples
+    ```osprey
+    print "${C::carried (C::symbol ("/usr/lib/libSystem.B.dylib", "pow"), \code => C::real (code, [Real(real = 2.0), Real(real = 10.0)]))}"
+    ```
+    ```output
+    Success(1024.0)
+    ```
+    *)
+    export real (code, arguments) = called (code, "double", arguments, \answer => osprey_ffi_borrow_real (answer, 1, 0))
+
+    (** Calls a C function that gives back nothing.
+    # Examples
+    ```osprey
+    print "${C::carried (C::symbol ("/usr/lib/libSystem.B.dylib", "free"), \code => C::run (code, [Pointer(address = osprey_ffi_null ())]))}"
+    ```
+    ```output
+    Success(0)
+    ```
+    *)
+    export run (code, arguments) = called (code, "void", arguments, \_ => Success(value = 0))

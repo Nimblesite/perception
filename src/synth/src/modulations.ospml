@@ -1,11 +1,16 @@
+// osprey: types=hm
 // [DAW-MODULATORS] [STUDIO-ROUTING-MODULATION] Any automatable parameter is a modulation target: a modulator's control
 // value times the modulation's depth is added to the dial, clamped to the dial's range, on every sample.
 namespace synth
 
-(** Checked modulations and the parameter values they move. *)
+(** Checked modulations and the parameter values they move.
+
+    Proof: its own code has none yet. Formulas it calls have proofs: [fitClipBounds](../../proofs/synth/ProductionControl.lean.in).
+
+    Source: none recorded. *)
 module Modulations
     // The automatable parameter `key` of `destination`, a finite depth, or the fault that refuses it.
-    target (destination, m) = match Seek::first (destination.parameters, \p => p.key == m.key)
+    target (destination, m) = match Graphs::parameterNamed (destination, m.key)
         Error _ => Invalid(fault = MissingParameter)
         Success p => match p.automatable && Ranges::finite m.depth
             true => Valid(value = m)
@@ -56,9 +61,11 @@ module Modulations
         [] => true
         [first, ...rest] => !(repeated (rest, first)) && distinct rest
 
+    unsourced = Error(message = MissingResource(detail = "A modulation source has no value on this sample."))
+
     // @bound idx in 0..9223372036854775807
     findIndex (sourceIds, id, idx) = match listGet sourceIds idx
-        Error _ => Error(message = MissingResource(detail = "A modulation source has no value on this sample."))
+        Error _ => unsourced
         Success src => match src == id
             true => Success(value = idx)
             false => findIndex (sourceIds, id, satAdd idx 1)
@@ -67,22 +74,22 @@ module Modulations
     sourced (sourceIds: List<int>, values: List<float>, m) =
         use idx <- Outcomes::carried (findIndex (sourceIds, m.source, 0))
         match listGet values idx
-            Error _ => Error(message = MissingResource(detail = "A modulation source has no value on this sample."))
+            Error _ => unsourced
             Success v => Success(value = m.depth * v)
 
-    offset (sourceIds, values, into) = foldList (into, Success(value = 0.0), \(sum, m) => Outcomes::carried (sum, \total => Outcomes::carried (sourced (sourceIds, values, m), \moved => Success(value = total + moved))))
+    offset (sourceIds, values, into) = Outcomes::folded (into, 0.0, \(total, m) => Outcomes::mapped (sourced (sourceIds, values, m), \moved => total + moved))
 
     // `value` moved by every modulation of its parameter, clamped to the parameter's declared range.
-    moved (n, sourceIds, values, into, value) = match Seek::first (n.parameters, \p => p.key == value.key)
+    moved (n, sourceIds, values, into, value) = match Graphs::parameterNamed (n, value.key)
         Error _ => Success(value = value)
-        Success p => Outcomes::carried (offset (sourceIds, values, filterList (into, \m => m.key == value.key)), \by => Success(value = value(value = FitMath::clip (value.value + by, p.minimum, p.maximum))))
+        Success p => Outcomes::mapped (offset (sourceIds, values, filterList (into, \m => m.key == value.key)), \by => value(value = FitMath::clip (value.value + by, p.minimum, p.maximum)))
 
     // `value`, moved when it is one of `n`'s parameters.
     movedOne (n, sourceIds, values, into, value) = match value.node == n.identity
         true => moved (n, sourceIds, values, into, value)
         false => Success(value = value)
 
-    movedAll (n, sourceIds, values, into, params) = foldList (params, Success(value = []), \(done, value) => Outcomes::carried (done, \kept => Outcomes::carried (movedOne (n, sourceIds, values, into, value), \next => Success(value = listAppend kept next))))
+    movedAll (n, sourceIds, values, into, params) = Outcomes::every (params, \value => movedOne (n, sourceIds, values, into, value))
 
     (** Whether any modulation moves a parameter of component `identity`.
     # Examples
@@ -113,4 +120,4 @@ module Modulations
     *)
     export applied (graph, snapshot, sourceIds, values, n) = match filterList (graph.modulations, \m => m.destination == n.identity)
         [] => Success(value = snapshot)
-        into => Outcomes::carried (movedAll (n, sourceIds, values, into, snapshot.parameters), \params => Success(value = snapshot(parameters = params)))
+        into => Outcomes::mapped (movedAll (n, sourceIds, values, into, snapshot.parameters), \params => snapshot(parameters = params))

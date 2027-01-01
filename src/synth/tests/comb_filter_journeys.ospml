@@ -7,9 +7,12 @@ combCfg (freq, fb, damp, mix) = synth::CombConfig(sampleRate = rate, frequency =
 
 bankCfg (freqs, fb, damp, spread, mix) = synth::ResonatorBankConfig(sampleRate = rate, frequencies = freqs, feedback = fb, damping = damp, stereoSpread = spread, mix = mix)
 
+// A block holding one NaN sample under `cfg` is refused with the finite fault.
+nanRefused (block, st, cfg) = refusedWith (block ([floatDiv (0.0, 0.0)], st, cfg), finiteWhy)
+
 combBankChunks (samples, cuts, st0, cfg) =
     done = foldList (cuts, { offset = 0, st = st0, ch = [[], []] }, \(acc, size) =>
-        chunk = mapList (toList (range (acc.offset, satAdd acc.offset size)), \i => listGet samples i ?: 0.0)
+        chunk = mapList (toList (range (acc.offset, satAdd acc.offset size)), \i => sampleOf (samples, i))
         match CombFilters::bankBlock (chunk, acc.st, cfg)
             Error _ => acc
             Success res => { offset = satAdd acc.offset size, st = res.next, ch = joinChannels (acc.ch, res.channels) })
@@ -20,15 +23,11 @@ combPitchAndPolarity () =
     // Dry mix=0 returns input bit-exact; positive comb at 220 Hz rings at exact 220 Hz!
     posCfg = combCfg (220.0, 0.94, 0.0, 1.0)
     succeeds (CombFilters::initial posCfg, \st =>
-        succeeds (CombFilters::block (imp, st, posCfg(mix = 0.0)), \dry => expect (dry.samples, imp))
-        succeeds (CombFilters::block (imp, st, posCfg), \pos =>
-            expectBounded (pos.samples, 1.5)
-            expectPitch (pos.samples, 1024, 100.0, 500.0, 220.0, 2.0)))
+        passesMono (CombFilters::block (imp, st, posCfg(mix = 0.0)), imp)
+        ringsAt220 (imp, st, posCfg))
     // Negative comb at 440 Hz (hollow odd-harmonic pipe) rings one octave lower at exact 220 Hz!
     negCfg = combCfg (440.0, -0.94, 0.0, 1.0)
-    succeeds (CombFilters::initial negCfg, \st =>
-        succeeds (CombFilters::block (imp, st, negCfg), \neg =>
-            expectPitch (neg.samples, 1024, 100.0, 500.0, 220.0, 2.0)))
+    succeeds (CombFilters::initial negCfg, \st => ringsAt220 (imp, st, negCfg))
     // Loop damping warms decay tail energy relative to undamped comb + bit-identical block splits!
     brightCfg = combCfg (330.0, 0.9, 0.0, 1.0)
     warmCfg = brightCfg(damping = 0.65)
@@ -38,7 +37,12 @@ combPitchAndPolarity () =
             succeeds (CombFilters::initial warmCfg, \stW =>
                 succeeds (CombFilters::block (burst, stW, warmCfg), \warm =>
                     expect (dynRms (bright.samples, 512) - dynRms (warm.samples, 512) > 3.0, true)
-                    expect (streamMonoChunks (burst, cuts1024, stW, \(blk, s) => CombFilters::block (blk, s, warmCfg)), warm.samples)))))
+                    expect (streamMonoChunks (burst, cuts1024, stW, stepping (warmCfg, CombFilters::block)), warm.samples)))))
+
+// An impulse through the comb `cfg` rings at 220 Hz.
+ringsAt220 (imp, st, cfg) = succeeds (CombFilters::block (imp, st, cfg), \rung =>
+    expectBounded (rung.samples, 1.5)
+    expectPitch (rung.samples, 1024, 100.0, 500.0, 220.0, 2.0))
 
 combBankAndRefusals () =
     // 3-note C-major sympathetic resonator bank: mono parity at spread=0, stereo width at spread=1, bit-exact splits!
@@ -59,10 +63,10 @@ combBankAndRefusals () =
         refusedWith (CombFilters::initial bad, cWhy))
     forEachList ([monoBank(frequencies = []), monoBank(frequencies = [100.0, 200.0, 300.0, 400.0, 500.0, 600.0, 700.0]), monoBank(feedback = 0.99), monoBank(stereoSpread = 1.5)], \bad =>
         refusedWith (CombFilters::bankInitial bad, bWhy))
-    succeeds (CombFilters::initial base, \st => refusedWith (CombFilters::block ([floatDiv (0.0, 0.0)], st, base), finiteWhy))
+    succeeds (CombFilters::initial base, \st => nanRefused (CombFilters::block, st, base))
     succeeds (CombFilters::bankInitial monoBank, \st =>
         refusedWith (CombFilters::bankBlock ([0.5], st, monoBank(frequencies = [220.0])), sWhy)
-        refusedWith (CombFilters::bankBlock ([floatDiv (0.0, 0.0)], st, monoBank), finiteWhy))
+        nanRefused (CombFilters::bankBlock, st, monoBank))
 
 combFilterJourney () =
     combPitchAndPolarity ()

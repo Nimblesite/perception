@@ -8,10 +8,7 @@ import synth::Outcomes
 import synth::Parameters
 import synth::RenderInputs
 import synth::RenderKernels
-import synth::Sequences
 import synth::Wavetables
-
-bkCut (lanes, start, count) = mapList (lanes, \xs => Sequences::take (Sequences::drop (xs, start), count))
 
 bkSet (node, key, value) = node(parameters = mapList (node.parameters, \p => either (p.key == key, p(initial = value), p)))
 
@@ -28,9 +25,9 @@ bkRunOne (rate, sched, held, lanes, in0, in1, count) = BlockKernels::run (rate, 
 // Split 96 frames into 13 + 35 + 48 and check samples and final state against one 96-frame block.
 bkSplitCheck (step, held, lanes, tol) =
     successOr (step (held, lanes, 96), \whole =>
-        successOr (step (held, bkCut (lanes, 0, 13), 13), \r0 =>
-            successOr (step (r0.held, bkCut (lanes, 13, 35), 35), \r1 =>
-                successOr (step (r1.held, bkCut (lanes, 48, 48), 48), \r2 =>
+        successOr (step (held, sliceChannels (lanes, 0, 13), 13), \r0 =>
+            successOr (step (r0.held, sliceChannels (lanes, 13, 35), 35), \r1 =>
+                successOr (step (r1.held, sliceChannels (lanes, 48, 48), 48), \r2 =>
                     joined = listConcat (listConcat r0.samples r1.samples) r2.samples
                     expect (length whole.samples, 96)
                     sameWithin (joined, whole.samples, tol)
@@ -42,11 +39,14 @@ bkBatch (rate, lanes, i0, i1, tol, nodes) = forEachList (nodes, \node =>
     bkWithPlan (bkSolo node, node.identity, rate, \(_, _, held, sched) =>
         bkSplitCheck (\(st, ls, n) => bkRunOne (rate, sched, st, ls, i0, i1, n), held, lanes, tol)))
 
+// `node` plain, then with `key` switched to 1.
+bkBatchSwitched (rate, lanes, i0, i1, tol, node, key) = bkBatch (rate, lanes, i0, i1, tol, [node, bkSet (node, key, 1.0)])
+
 bkLinearNodes (rate, sig, ctrl, imp) =
     del = Components::delay (1, 5)
     bkWithPlan (bkSolo del, 1, rate, \(_, _, held, sched) =>
         successOr (bkRunOne (rate, sched, held, [imp], 0, -1, 16), \r =>
-            forEachList ([{ idx = 0, want = 0.0 }, { idx = 5, want = 1.0 }, { idx = 6, want = 0.0 }], \row => near (listGet r.samples row.idx ?: -1.0, row.want, 0.0))))
+            expectNearPairs (r.samples, [{ i = 0, v = 0.0 }, { i = 5, v = 1.0 }, { i = 6, v = 0.0 }], 0.0)))
     sh = Components::shaper (1, 0.0, 4.0)
     res = Components::resonator (1, 440.0)
     sm = Components::smoother (1, 0.01)
@@ -54,9 +54,9 @@ bkLinearNodes (rate, sig, ctrl, imp) =
     sf = Components::shifter (1, 120.0)
     bkBatch (rate, [sig], 0, -1, 0.0, [del, Components::fractionalDelay (1, 4.25, 16), Components::allpass (1, 0.65), Components::lossFilter (1, 0.96, 0.7), sh, bkSet (Components::shaper (1, 2.0, 4.0), "oversample", 1.0)])
     bkBatch (rate, [imp], 0, -1, 0.0, [Components::strikeComb (1, 220.0, 512), res, bkSet (res, "response", 0.0)])
-    bkBatch (rate, [ctrl], 0, -1, 0.0, [sm, bkSet (sm, "linear", 1.0)])
+    bkBatchSwitched (rate, [ctrl], 0, -1, 0.0, sm, "linear")
     bkBatch (rate, [], -1, -1, 0.0, [ex, bkSet (ex, "excitation", 0.0)])
-    bkBatch (rate, [sig], 0, -1, 0.000000000001, [sf, bkSet (sf, "ring", 1.0)])
+    bkBatchSwitched (rate, [sig], 0, -1, 0.000000000001, sf, "ring")
     bkBatch (rate, [sig, ctrl], 0, 1, 0.0, [Components::modulatedLowpass (1, 1200.0, 0.7)])
 
 bkInstrumentNodes (rate, sig, ctrl, imp) =
@@ -65,7 +65,7 @@ bkInstrumentNodes (rate, sig, ctrl, imp) =
     op = Components::phaseOperator (1, 330.0, 2.0)
     bkBatch (rate, [imp], 0, -1, 0.0, [rev, bkSet (rev, "freeze", 1.0), wg, bkSet (wg, "pickup", 0.25)])
     bkBatch (rate, [], -1, -1, 0.0, [Components::bowed (1, 220.0, 512)])
-    bkBatch (rate, [sig, ctrl], 0, 1, 0.0, [op, bkSet (op, "oversample", 1.0)])
+    bkBatchSwitched (rate, [sig, ctrl], 0, 1, 0.0, op, "oversample")
     successOr (BlockInstrumentKernels::tapPrep (4, 1.5), \tp => near (BlockInstrumentKernels::tapAt ([1.0, 2.0, 3.0, 4.0], 0, tp), 3.5, 0.0))
     sameStructure (BlockInstrumentKernels::shiftLine ([1.0, 2.0, 3.0, 4.0], 2, [6.0, 5.0]), [3.0, 4.0, 5.0, 6.0])
     forEachList ([0.5, 5.0], \bad => renderRefused (BlockInstrumentKernels::tapPrep (4, bad)))
@@ -102,9 +102,10 @@ bkRefusals () =
     bkRefuse (Components::delay (1, 4), \h => h(delay = []), [[1.0, 0.0]], 0, -1, 2)
 
 blockKernelJourney () =
-    sig = toList (map (range (0, 96), \i => 0.4 * sin (toFloat i * 0.17) + 0.2 * cos (toFloat i * 0.43)))
-    ctrl = toList (map (range (0, 96), \i => 0.5 + 0.4 * sin (toFloat i * 0.09)))
-    imp = toList (map (range (0, 96), \i => either (i == 0, 1.0, 0.0)))
+    swing = \(i, step) => 0.4 * sin (toFloat i * step)
+    sig = indices (96, \i => swing (i, 0.17) + 0.2 * cos (toFloat i * 0.43))
+    ctrl = indices (96, \i => 0.5 + swing (i, 0.09))
+    imp = indices (96, \i => either (i == 0, 1.0, 0.0))
     forEachList ([44100.0, 48000.0, 96000.0], \rate =>
         bkLinearNodes (rate, sig, ctrl, imp)
         bkInstrumentNodes (rate, sig, ctrl, imp)

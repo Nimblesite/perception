@@ -9,17 +9,8 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 : "${OSPREY_BIN:?the released compiler}"
 out="$root/target/proof/ir-lean"
-tag=$(tr -d '[:space:]' < "$root/scripts/osprey-version")
-kit="$HOME/.cache/perception/ir-lean/$tag"
+kit=$(bash "$root/scripts/osprey-source.sh" ir-lean /src/osprey/packages/ir_lean/ /src/osprey/packages/xdsl/ /src/osprey/examples/proof/ir_lean/ /src/toolchain/benchmarks/proof/tools/)
 mlir=${MLIR_BIN:-$(dirname "$(command -v mlir-translate || echo /opt/homebrew/opt/llvm/bin/mlir-translate)")}
-if [ ! -f "$kit/.fetched" ]; then
-    mkdir -p "$kit"
-    git -C "$kit" init --quiet
-    git -C "$kit" sparse-checkout set --no-cone /src/osprey/packages/ir_lean/ /src/osprey/packages/xdsl/ /src/osprey/examples/proof/ir_lean/ /src/toolchain/benchmarks/proof/tools/
-    git -C "$kit" fetch --quiet --depth 1 --filter=blob:none https://github.com/Nimblesite/osprey.git "refs/tags/$tag"
-    GIT_LFS_SKIP_SMUDGE=1 git -C "$kit" -c advice.detachedHead=false checkout --quiet --force FETCH_HEAD
-    touch "$kit/.fetched"
-fi
 mkdir -p "$out"
 "$OSPREY_BIN" "$kit/src/osprey/examples/proof/ir_lean" --compile --quiet --no-warnings -o "$out/ir_lean"
 "$OSPREY_BIN" "$root/src/proofs/ir/drive" --llvm > "$out/program.ll"
@@ -98,61 +89,61 @@ verify_ir_function '_6x52616e676573_9x76616c696453656564' validSeed EmittedValid
     every minSeed typicalSeed maxSeed zeroSeedRejected negativeSeedRejected modulusRejected minInt64SeedRejected maxInt64SeedRejected
 
 verify_ir_function '_6x52616e676573_10x736d616c6c6572496e74' smallerInt EmittedSmallerInt \
-    's/icmp slt i64/icmp sgt i64/' firstSmaller \
-    firstSmaller secondSmaller equalValues negativeFirst bothNegative extremeMin extremeMax
+    's/icmp slt i64/icmp sgt i64/' every \
+    every firstSmaller secondSmaller equalValues negativeFirst bothNegative extremeMin extremeMax
 
 verify_ir_function '_12x477261696e43617074757265_6x636f6e666967' grainCaptureConfig EmittedGrainCaptureConfig \
-    's/1048576/1048575/' validBounds \
-    validBounds rejectedBounds
+    's/1048576/1048575/' every \
+    every validBounds rejectedBounds
 
 verify_ir_function '_9x4f7363496e70757473_13x69735061747465726e42797465' isPatternByte EmittedOscPatternByte \
-    's/, 42$/, 43/' patternBytesRejected \
-    patternBytesRejected ordinaryBytesAllowed
+    's/, 42$/, 43/' every \
+    every patternBytesRejected ordinaryBytesAllowed
 
 verify_ir_function '_14x4c696e6561725068617365457173_10x64657369676e53697a65' designSize EmittedLinearPhaseSize \
-    's/icmp sgt i64/icmp sge i64/' designBoundaries \
-    designBoundaries
+    's/icmp sgt i64/icmp sge i64/' every \
+    every designBoundaries
 
 verify_ir_function '_14x4c696e6561725068617365457173_12x636f6e766f6c766553697a65' convolveSize EmittedLinearPhaseConvolve \
-    's/, 511$/, 510/' tierBoundaries \
-    tierBoundaries extremes
+    's/, 511$/, 510/' agrees \
+    every tierBoundaries extremes
 
 verify_ir_function '_13x486f7374526573706f6e736573_5x636f756e74' hostChunkCount EmittedHostChunkCount \
-    's/icmp slt i64/icmp sgt i64/' belowCap \
-    belowCap atAndAboveCap
+    's/icmp slt i64/icmp sgt i64/' every \
+    every belowCap atAndAboveCap
 
 verify_ir_function '_13x486f7374526573706f6e736573_9x73616d654e6f746573' sameNotes EmittedHostSameNotes \
-    's/, 1$/, 2/' matchingFlags \
-    matchingFlags mismatchedFlags
+    's/, 1$/, 2/' everyTaken \
+    everyTaken everyIdle matchingFlags mismatchedFlags
 
 verify_ir_function '_8x466f726d756c6173_5x6469676974' formulaDigit EmittedFormulaDigit \
     's/, 57$/, 56/' every \
     every validDigits rejectedBytes
 
 verify_ir_function '_8x466f726d756c6173_6x6c6574746572' formulaLetter EmittedFormulaLetter \
-    's/, 122$/, 121/' validLetters \
-    validLetters rejectedBytes
+    's/, 122$/, 121/' every \
+    every validLetters rejectedBytes
 
 verify_ir_function '_3x4f7363_5x7374616d70' oscStamp EmittedOscStamp \
-    's/4294967295/4294967294/' validStamps \
-    validStamps rejectedStamps
+    's/4294967295/4294967294/' every \
+    every validStamps rejectedStamps
 
 verify_ir_function "_6x52616e676573_6x77697468696e\$mono" rangesWithin EmittedRangesWithin \
-    's/icmp sle i64/icmp slt i64/' inBounds \
-    inBounds outOfBounds
+    's/icmp sle i64/icmp slt i64/' every \
+    every inBounds outOfBounds
 
 verify_ir_function "_11x42656174536c6963657273_10x636c616d705570706572\$mono" beatClampUpper EmittedBeatClampUpper \
-    's/icmp sle i64/icmp sgt i64/' belowAndAtUpper \
-    belowAndAtUpper aboveUpper
+    's/icmp sle i64/icmp sgt i64/' every \
+    every belowAndAtUpper aboveUpper
 
 verify_ir_function "_6x486f73746564_5x6c61746572\$mono" hostedLater EmittedHostedLater \
-    's/icmp sgt i64/icmp slt i64/' firstLater \
-    firstLater secondOrEqual
+    's/icmp sgt i64/icmp slt i64/' every \
+    every firstLater secondOrEqual
 
 verify_ir_function "_12x477261696e43617074757265_14x72657461696e65644672616d6573\$mono" grainRetained EmittedGrainRetained \
-    's/icmp slt i64/icmp sgt i64/' underCapacity \
-    underCapacity atAndOverCapacity
+    's/icmp slt i64/icmp sgt i64/' every \
+    every underCapacity atAndOverCapacity
 
 verify_ir_function "_13x537065637472616c5065616b73_6x61744d6f7374\$mono" spectralAtMost EmittedSpectralAtMost \
-    's/icmp sgt i64/icmp slt i64/' withinLimit \
-    withinLimit clampedToLimit
+    's/icmp sgt i64/icmp slt i64/' every \
+    every withinLimit clampedToLimit

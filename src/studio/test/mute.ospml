@@ -1,0 +1,101 @@
+// [DAW-MIX-MUTE] Every track and every bus has an M: pressed, the channel is unheard everywhere it goes and the rest
+// of the mix is untouched; pressed again it comes back in place, in a stopped song, a playing one and a reopened one.
+
+import uitest::Drive
+
+muteTracks () = [cableTrack ("one", 60), cableTrack ("two", 67)]
+
+// Track "one" reaches Master and, by a send, bus Sum; track "two" reaches only Master.
+muteSong () = cableSong ([flatBus (rcSum (), 0.5)], muteTracks (), [rcWire (false, rcOne (), "", 1.0), rcWire (false, rcOne (), rcSum (), 0.5), rcWire (false, rcTwo (), "", 1.0), rcWire (true, rcSum (), "", 1.0)])
+
+// The song at `path` opened on `page`.
+openedOn (path, page) = studioTap (editorLaunched ["--song", path], page)
+
+// `song` with only the cables that leave the channels in `kept`.
+onlyWired (song, kept) = song(cables = filterList (song.cables, \cable => ui::Lists::any (kept, \name => name == cable.source)))
+
+sameSound (song, wanted) = renderPair (wanted, rcFrames (), \(left, right) => renderPair (song, rcFrames (), \(l, r) =>
+    scaledClose (l, left, 1.0)
+    scaledClose (r, right, 1.0)))
+
+mtMuteSum song = daw::Projects::muteBus (song, rcSum ())
+
+mtRoundTrip (expected, transform) = encoded (expected, \text => decoded (transform text, \read => expect (structuralEquals (read, expected), true)))
+
+mutedSoundJourney () =
+    whole = muteSong ()
+    use one <- succeeds (daw::Projects::muteTrack (whole, 0))
+    sameSound (one, onlyWired (whole, [rcTwo ()]))
+    use none <- succeeds (daw::Projects::muteTrack (one, 1))
+    renderPair (none, rcFrames (), \(l, r) =>
+        expect ([ui::Lists::any (l, \x => x != 0.0), ui::Lists::any (r, \x => x != 0.0)], [false, false]))
+    use bus <- succeeds (mtMuteSum whole)
+    sameSound (bus, whole(cables = filterList (whole.cables, \cable => cable.source != rcSum ())))
+    use back <- succeeds (mtMuteSum bus)
+    expect (structuralEquals (back, whole), true)
+    sameSound (back, whole)
+    failsWith (daw::Projects::muteTrack (whole, 2), "There is no track 3.")
+    errs (daw::Projects::muteBus (whole, "missing"))
+    expect ([daw::SongChanges::between (whole, one), daw::SongChanges::between (one, whole), daw::SongChanges::between (whole, bus)], [["one: muted"], ["one: unmuted"], ["Sum bus: muted"]])
+    // Saved and reopened it is still muted; a song saved before there was a mute opens with every channel heard.
+    use both <- succeeds (mtMuteSum one)
+    mtRoundTrip (both, \t => t)
+    mtRoundTrip (whole, \t => swapped (t, "\"muted\":false,", ""))
+
+muteOne () = "Mute one"
+
+// The M of each channel is on its Timeline row, its Routing card and the inspector, and presses only itself.
+muteButtonsJourney () =
+    ed = mixPageOf (muteSong (), 1440.0, 940.0)
+    muteTwo = [{ label = muteOne (), index = 0 }, { label = "Mute two", index = 1 }]
+    forEachList (listAppend muteTwo { label = "Mute selected track", index = 0 }, \row => tapIs (ed, row.label, 0.5, synth::MuteTrack(index = row.index)))
+    tapIs (ed, "Mute Sum bus", 0.5, synth::MuteBus(name = rcSum ()))
+    rows = ed(page = synth::TimelinePage)
+    forEachList (muteTwo, \row => laneTapIs (rows, row.label, synth::MuteTrack(index = row.index)))
+
+// Pressed while the song plays, M silences a held note at the next block, and pressed again brings it back.
+liveMuteJourney group =
+    place = madeRoom (ui::Pick::either (group, "live-mute-bus", "live-mute"))
+    keys = keysTrack ()
+    track = keys(bus = ui::Pick::either (group, "pads", ""), notes = [beatNote 0.125])
+    score = routedTo (timeline [track], ui::Pick::either (group, [padsBus (1.0, "")], []))
+    liveLaunched (place, ui::Pick::either (group, "Bus routing", "Timeline"), score, \(source, started) =>
+        label = ui::Pick::either (group, "Mute pads bus", "Mute ${track.name}")
+        off = studioTap (started, label)
+        heardStream (score, 512, \stream => liveDialBlock (place, stream, \(quiet, muted) =>
+            bothSilent quiet
+            expect (daw::SongChanges::between (score, (Drive::holding off).song), ["${ui::Pick::either (group, "pads bus", track.name)}: muted"])
+            saved = Drive::press (off, "Save")
+            succeeds (readFile source, \text => decoded (text, \disk => expect (daw::SongChanges::between ((Drive::holding saved).song, disk), [])))
+            on = studioTap (saved, label)
+            liveDialBlock (place, muted, \(loud, heard) =>
+                bothAudible loud
+                onEd = Drive::holding on
+                startEd = Drive::holding started
+                expect ([heard.playing.cursor > muted.playing.cursor, onEd.songTicket == startEd.songTicket], [true, true])
+                expect (daw::SongChanges::between (startEd.song, onEd.song), [])))))
+
+// The mouse trembles while a button is held, and every tremble arrives as one more move with the button down.
+trembles = [[], [0.0], [1.0], [1.0, -1.0], [1.0, 0.0, 1.0], [2.0, -2.0, 1.0, 0.0], [0.0, 40.0, 0.0], [0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0]]
+
+// One click on `label`: pressed, trembling by `moves`, and let go where it began.
+trembled (driven, label, moves) =
+    at = controlPoint (driven, label, 0.5)
+    held = foldList (moves, Drive::pointer (driven, at.pointX, at.pointY, true), \(sofar, dx) => Drive::pointer (sofar, at.pointX + dx, at.pointY, true))
+    Drive::pointer (held, at.pointX, at.pointY, false)
+
+mutedNames driven = mapList (filterList ((Drive::holding driven).song.tracks, \t => t.muted), \t => t.name)
+
+// [DAW-MIX-MUTE] One click is one change, however the mouse trembles, so a channel heard again never falls silent by itself.
+oneClickJourney () =
+    // A mute is saved at once, so each page opens a song of its own.
+    path = daw::SongFiles::named "${madeRoom "one-click"}/song"
+    forEachList (["Timeline", "Bus routing"], \page => succeeds (daw::Projects::saved (muteSong (), path), \_ =>
+        opened = openedOn (path, page)
+        expect ([page, join (mutedNames opened) ","], [page, ""])
+        forEachList (trembles, \moves =>
+            off = trembled (opened, muteOne (), moves)
+            expect (mutedNames off, ["one"])
+            expect ((Drive::holding off).armedNote, -1)
+            on = trembled (off, muteOne (), moves)
+            expect ([mutedNames on, mutedNames (trembled (on, "Mute two", moves))], [[], ["two"]]))))

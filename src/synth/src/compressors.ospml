@@ -1,3 +1,4 @@
+// osprey: types=hm
 // [SYNTH-DYNAMICS-COMPRESSOR] [DAW-DYNAMICS] Feed-forward compressor over a whole buffer of any channel count, every
 // channel linked.
 namespace synth
@@ -7,7 +8,11 @@ namespace synth
     one (falling at the release time, rising at ten times it) smooth the reduction in the log domain and the deeper wins, so a lone transient recovers
     fast and dense material does not pump; make-up restores `makeup` (0–1) of what a 0 dB signal lost. The buffer
     analysed is the key: pass a sidechain to key the gains from it. Formulas:
-    dynamics_math.ospml. *)
+    dynamics_math.ospml.
+
+    Proof: its own code has none yet. Formulas it calls have proofs: [compressorBelowKnee, compressorMakeupUnity, dynamicsEndpoints, dynamicsMeanSquareEquilibrium](../../proofs/synth/ProductionControl.lean.in); [dynamicsInstantCoefficient, dynamicsParallelBlend, dynamicsProgrammedAndHeld, dynamicsSmoothedDetector](../../proofs/synth/ProductionDynamics.lean.in).
+
+    Source: [Giannoulis, Massberg and Reiss, JAES 60(6), 2012](https://aes.org/publications/elibrary-page/?id=16354). *)
 module Compressors
     // The slow detector's times, as multiples of the fast one's.
     slowness = 10.0
@@ -15,12 +20,12 @@ module Compressors
     // One channel's level: its peak and RMS (from its new mean square) blended by `detector`.
     level (square, sample, detector) = DynamicsMath::detected (DynamicsMath::decibels sample, DynamicsMath::rmsLevel square, detector)
 
-    loudest (squares, channels, index, detector) = foldList (toList (range (0, length channels)), -180.0, \(high, k) => DynamicsMath::linked (high, level (listGet squares k ?: 0.0, listGet (listGet channels k ?: []) index ?: 0.0, detector)))
+    loudest (squares, channels, index, detector) = Sequences::foldIndices (length channels, -180.0, \(high, k) => DynamicsMath::linked (high, level (listGet squares k ?: 0.0, Channels::sampleAt (channels, k, index), detector)))
 
     // One frame: every channel's mean square moves on, the loudest asks for its reduction, and a fast and a slow
     // detector chase it; the deeper one wins.
     step (prior, channels, index, c, t) =
-        squares = mapList (toList (range (0, length channels)), \k => DynamicsMath::meanSquare (listGet prior.squares k ?: 0.0, listGet (listGet channels k ?: []) index ?: 0.0, t.window))
+        squares = Sequences::mapIndices (length channels, \k => DynamicsMath::meanSquare (listGet prior.squares k ?: 0.0, Channels::sampleAt (channels, k, index), t.window))
         target = DynamicsMath::reduction (loudest (squares, channels, index, c.detector), c.threshold, c.ratio, c.knee)
         fast = DynamicsMath::smoothed (prior.fast, target, t.attack, t.release)
         slow = DynamicsMath::smoothed (prior.slow, target, t.slowAttack, t.slowRelease)
@@ -31,7 +36,7 @@ module Compressors
     runFrom (channels, held, c) =
         t = times c
         start = { squares = held.squares, fast = held.fast, slow = held.slow, gains = [] }
-        last = foldList (toList (range (0, Channels::frames channels)), start, \(prior, index) => step (prior, channels, index, c, t))
+        last = Sequences::foldIndices (Channels::frames channels, start, \(prior, index) => step (prior, channels, index, c, t))
         { gains = listReverse last.gains, next = { squares = last.squares, fast = last.fast, slow = last.slow } }
 
     run (channels, c) = (runFrom (channels, initial (length channels), c)).gains
@@ -49,7 +54,7 @@ module Compressors
     ```
     *)
     // @bound count in 0..9223372036854775807
-    export initial count = { squares = mapList (toList (range (0, count)), \_ => 0.0), fast = 0.0, slow = 0.0 }
+    export initial count = { squares = Sequences::mapIndices (count, \_ => 0.0), fast = 0.0, slow = 0.0 }
 
     (** Stream one multichannel block from `held`, returning `{ gains, next }` bit-identical across arbitrary
         block splits to running `gains` over the whole buffer [DAW-DYNAMICS].
@@ -63,7 +68,7 @@ module Compressors
     ```
     *)
     export block (channels, held, c: CompressorConfig) = match valid (channels, c) && validHeld (channels, held)
-        false => Error(message = InvalidConfiguration(detail = why))
+        false => Outcomes::invalid why
         true => Channels::finite (channels, \() => Success(value = runFrom (channels, held, c)))
 
     valid (channels, c) = Channels::aligned channels && Ranges::audioRate c.sampleRate && Ranges::within (c.threshold, -96.0, 0.0) && Ranges::within (c.ratio, 1.0, 100.0) && Ranges::within (c.knee, 0.0, 48.0) && Ranges::within (c.attack, 0.0, 1.0) && Ranges::within (c.release, 0.001, 5.0) && Ranges::within (c.window, 0.0001, 1.0) && Ranges::within (c.detector, 0.0, 1.0) && Ranges::within (c.makeup, 0.0, 1.0)
@@ -90,7 +95,7 @@ module Compressors
         true => Success(value = run (channels, c))
         false =>
             band = EqBand(shape = HighPass, frequency = highPass, gain = 0.0, q = butterworthQ, slope = slope)
-            Outcomes::carried (Equalisers::filtered (channels, c.sampleRate, [band]), \key => Success(value = run (key, c)))
+            Outcomes::mapped (Equalisers::filtered (channels, c.sampleRate, [band]), \key => run (key, c))
 
     (** Linked linear gains from `channels` keyed through a Butterworth high-pass sidechain filter from the EQ's
         biquads at `highPass` Hz and `slope` dB/oct (6 to 48 in steps of 6); `highPass` 0.0 bypasses the filter
@@ -118,5 +123,5 @@ module Compressors
     ```
     *)
     export applied (side, gains, mix) = match length side == length gains && Ranges::within (mix, 0.0, 1.0)
-        false => Error(message = IncompatibleLayout(detail = "A compressor applies one gain per sample at a mix of 0 to 1."))
-        true => Success(value = mapList (toList (range (0, length side)), \index => DynamicsMath::blended (listGet side index ?: 0.0, (listGet side index ?: 0.0) * (listGet gains index ?: 1.0), mix)))
+        false => Outcomes::misfit "A compressor applies one gain per sample at a mix of 0 to 1."
+        true => Success(value = Sequences::mapIndices (length side, \index => DynamicsMath::blended (listGet side index ?: 0.0, Channels::gainedAt (side, gains, index), mix)))

@@ -55,6 +55,8 @@ Drag from an output socket to a compatible input socket to draw a cable, or clic
 
 **File → Settings…** sets the VST3 folder. Perception Studio discovers plug-ins in the background at startup and whenever a new folder is saved. For now, each bundle runs in its own Perception Modular worker process. This is a **temporary workaround** until Studio hosts VST3 directly ([SYNTH-HOST-VST-TEMPORARY], [SYNTH-HOST-VST-INPROCESS]). Its instruments and effects appear in the [module browser](#module-browser-studio-module-browser) as independent instances. A failed scan or descriptor is reported, never replaced with a fake success.
 
+When a plug-in is missing or replaced by a newer version, the [plug-in data editor](plugin-data.md) points its module at another plug-in and matches the parameters that changed [STUDIO-PLUGIN-DATA].
+
 ### Grain cloud [SYNTH-ADVANCED-GRAINS-INTEGRATION]
 
 **Add module → Grain cloud** adds an independent granular instrument whose card shows its real source waveform. It starts with a built-in 1,024-frame harmonic sample. With playback stopped, select the cloud, open **Patch controls** and choose **Load WAV sample**; **Use built-in harmonic sample** restores the original. The import accepts what `WaveImport.decode` accepts ([SYNTH-ADVANCED-GRAINS-PLAYBACK]), takes middle C (MIDI 60) as the root, and averages stereo to mono. A cancelled choice or failed import keeps the current source. Undo and Redo keep samples in patch history.

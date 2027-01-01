@@ -1,0 +1,62 @@
+// [DAW-MIX-BUS-EQ] A bus's parametric EQ end to end: saved in the project, heard as its analytic curve, the same
+// whatever the block size, and refused when a band is out of range.
+bandOf (shape, frequency, gain) = daw::BusBand(shape = shape, frequency = frequency, gain = gain, q = 1.0, slope = 24)
+
+banded bands =
+    flat = padsBus (1.0, "")
+    flat(bands = bands)
+
+// A quarter-amplitude sine at `hz`, `count` samples long.
+toneAt (hz, count) = pureTone (hz, 0.25, count)
+
+tonedGroup side = daw::Buses(left = [], right = [], groups = [daw::Stereo(name = "pads", left = side, right = side)], keys = [])
+
+// The loudest sample once the filters have settled.
+settledPeak side = daw::Meters::peak (listDrop side 4800)
+
+// How many dB a tone at `hz` moves through `bands`.
+movedBy (song, bands, hz, check) =
+    side = toneAt (hz, 9600)
+    succeeds (mastered (song, [banded bands], tonedGroup side), \master =>
+        check (synth::DynamicsMath::decibels (settledPeak master.left) - synth::DynamicsMath::decibels (settledPeak side)))
+
+nearDb want = \got => expect (abs (got - want) < 0.1, true)
+
+beyondDb most = \got => expect (got < most, true)
+
+// The tone in blocks of `size`, each block from the state the last one left.
+inBlocks (song, side, size) = synth::Sequences::foldIndices (intDiv (length side) size, { left = [], states = [] }, \(acc, at) =>
+    part = listTake (listDrop side (at * size)) size
+    match daw::BusMix::stepped (song, tonedGroup part, acc.states)
+        Success done => { left = listConcat acc.left done.buses.left, states = done.states }
+        Error _ => acc)
+
+busBandsJourney () =
+    song = timeline [bellTrack ()]
+    bell = bandOf (daw::BellBand, 1000.0, 6.0)
+    forEachList ([
+    { bands = [bell], hz = 1000.0, check = nearDb 6.0 },
+    { bands = [bell], hz = 50.0, check = nearDb 0.0 },
+    { bands = [bell, bandOf (daw::BellBand, 1000.0, -6.0)], hz = 1000.0, check = nearDb 0.0 },
+    { bands = [bandOf (daw::LowShelfBand, 1000.0, -9.0)], hz = 50.0, check = nearDb -9.0 },
+    { bands = [bandOf (daw::HighShelfBand, 500.0, 4.0)], hz = 12000.0, check = nearDb 4.0 },
+    { bands = [bandOf (daw::HighPassBand, 2000.0, 0.0)], hz = 250.0, check = beyondDb -60.0 },
+    { bands = [bandOf (daw::LowPassBand, 250.0, 0.0)], hz = 2000.0, check = beyondDb -60.0 },
+    { bands = [bandOf (daw::NotchBand, 1000.0, 0.0)], hz = 1000.0, check = beyondDb -60.0 },
+    { bands = [bandOf (daw::PassBand, 1000.0, 0.0)], hz = 1000.0, check = nearDb 0.0 },
+    { bands = [bandOf (daw::TiltBand, 1000.0, 6.0)], hz = 1000.0, check = nearDb 0.0 }], \row => movedBy (song, row.bands, row.hz, row.check))
+    // No bands, and bands at 0 dB, leave the bus as it was.
+    side = toneAt (440.0, 1200)
+    succeeds (mastered (song, [banded []], tonedGroup side), \plain =>
+        succeeds (mastered (song, [banded [bandOf (daw::BellBand, 1000.0, 0.0)]], tonedGroup side), \flat =>
+            forEachList ([0, 1, 599, 1199], \i => sampleAt (flat.left, i, listGet plain.left i ?: 9.0))))
+    wired = routedTo (song, [banded [bell, bandOf (daw::HighPassBand, 120.0, 0.0)]])
+    expect ((inBlocks (wired, side, 100)).left, (inBlocks (wired, side, 1200)).left)
+    countOf ((inBlocks (wired, side, 100)).left, 1200)
+    busesSaved wired
+    forEachList ([bandOf (daw::BellBand, 5.0, 0.0), bandOf (daw::BellBand, 1000.0, 25.0), bell(q = 0.0), bell(slope = 7)], \bad =>
+        match mastered (song, [banded [bad]], tonedGroup side)
+            Success _ => expect ("played", "refused")
+            Error why => expect (startsWith why "Bus pads: An EQ needs", true))
+    encoded (wired, \text =>
+        failsWith (daw::SongFiles::decode (replace text "BellBand" "WarmBand" ?: ""), "An EQ band is a BellBand, LowShelfBand, HighShelfBand, NotchBand, PassBand, TiltBand, HighPassBand or LowPassBand."))

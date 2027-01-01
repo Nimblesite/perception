@@ -5,7 +5,13 @@
 namespace synth
 
 (** Zero-Delay Feedback 4-pole nonlinear transistor ladder filter with self-oscillation,
-    passband bass compensation, four pole-mix modes and audio-rate cutoff modulation [SYNTH-DSP]. *)
+    passband bass compensation, four pole-mix modes and audio-rate cutoff modulation [SYNTH-DSP].
+
+    Proof: `trapezoidal` and `loopSolved` in [LadderStages.lean](../../proofs/synth/exact/LadderStages.lean), about the
+    formulas generated from [ladder_stages.lean](ladder_stages.lean). They cover the loop without its two `tanh` stages,
+    which have no proof yet.
+
+    Source: Zavalishin, The Art of VA Filter Design, revision 2.1.2, 2020. *)
 module LadderFilters
     why = "A ladder filter needs rate 8 to 384 kHz, cutoff 10 Hz to 0.45 of rate, resonance 0 to 4.5, drive 0.1 to 10 and bassComp 0 to 1."
 
@@ -36,7 +42,7 @@ module LadderFilters
     Success(1000.0) Error(InvalidConfiguration { detail: "A ladder filter needs rate 8 to 384 kHz, cutoff 10 Hz to 0.45 of rate, resonance 0 to 4.5, drive 0.1 to 10 and bassComp 0 to 1." })
     ```
     *)
-    export configure (c: LadderConfig) = Outcomes::requiring (validConfig c, \() => c, InvalidConfiguration(detail = why))
+    export configure (c: LadderConfig) = Ranges::checked (validConfig c, why, \() => c)
 
     poleMix (mode, u, y1, y2, y3, y4) = match mode
         LadderLp24 => y4
@@ -45,27 +51,18 @@ module LadderFilters
         LadderHp24 => u - 4.0 * y1 + 6.0 * y2 - 4.0 * y3 + y4
 
     stepCore (held, x, c, gGain) =
-        g2 = gGain * gGain
-        g3 = g2 * gGain
-        g4 = g2 * g2
-        fb = g3 * held.s1 + g2 * held.s2 + gGain * held.s3 + held.s4
+        fb = LadderStages::echo (held.s1, held.s2, held.s3, held.s4, gGain)
         comp = 1.0 + c.bassComp * 0.5 * c.resonance
         driven = NonlinearMath::tanh (c.drive * comp * x)
-        u = floatDiv (driven - c.resonance * NonlinearMath::tanh fb, 1.0 + c.resonance * g4)
-        v1 = (u - held.s1) * gGain
-        y1 = v1 + held.s1
-        v2 = (y1 - held.s2) * gGain
-        y2 = v2 + held.s2
-        v3 = (y2 - held.s3) * gGain
-        y3 = v3 + held.s3
-        v4 = (y3 - held.s4) * gGain
-        y4 = v4 + held.s4
+        u = LadderStages::entering (driven, NonlinearMath::tanh fb, c.resonance, gGain)
+        y1 = LadderStages::passed (u, held.s1, gGain)
+        y2 = LadderStages::passed (y1, held.s2, gGain)
+        y3 = LadderStages::passed (y2, held.s3, gGain)
+        y4 = LadderStages::passed (y3, held.s4, gGain)
         out = floatDiv (poleMix (c.mode, u, y1, y2, y3, y4), c.drive)
-        LadderSample(sample = out, next = LadderState(s1 = y1 + v1, s2 = y2 + v2, s3 = y3 + v3, s4 = y4 + v4))
+        LadderSample(sample = out, next = LadderState(s1 = LadderStages::stored (y1, held.s1), s2 = LadderStages::stored (y2, held.s2), s3 = LadderStages::stored (y3, held.s3), s4 = LadderStages::stored (y4, held.s4)))
 
-    gFor (cutoff, rate) =
-        g = VoiceMath::warped (cutoff, rate)
-        floatDiv (g, 1.0 + g)
+    gFor (cutoff, rate) = LadderStages::share (VoiceMath::warped (cutoff, rate))
 
     (** Advance one sample through the validated ZDF 4-pole ladder filter [SYNTH-DSP].
     # Examples

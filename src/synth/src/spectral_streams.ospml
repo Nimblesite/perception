@@ -1,7 +1,12 @@
+// osprey: types=hm
 // [SYNTH-ADVANCED-SPECTRAL-CORE] Streaming STFT: Hann analysis, transformation, Hann synthesis, overlap-add.
 namespace synth
 
-(** Latency is `size - 1` samples; the dry path reads the same delayed sample, so `mix` is phase-aligned. *)
+(** Latency is `size - 1` samples; the dry path reads the same delayed sample, so `mix` is phase-aligned.
+
+    Proof: in exact arithmetic only, [overlapReconstructs, overlapNecessary](../../proofs/synth/ProductionSpectral.lean.in).
+
+    Source: [Smith, Weighted Overlap Add, equation (9.44)](https://www.dsprelated.com/freebooks/SASP/Weighted_Overlap_Add.html); [Allen and Rabiner, 1977](https://doi.org/10.1109/proc.1977.10770). *)
 module SpectralStreams
     transformValid config = match config.transform
         SpectralPass => true
@@ -23,9 +28,7 @@ module SpectralStreams
     Success({ sampleRate: 48000.0, size: 64, hop: 16, transform: SpectralPass, mix: 1.0 }) Error(InvalidConfiguration { detail: "Invalid spectral rate, size, hop, mix or transformation range." })
     ```
     *)
-    export configure config = match config.sampleRate >= 8000.0 && config.sampleRate <= 384000.0 && Ffts::valid config.size && (config.hop == intDiv config.size 4 || config.hop == intDiv config.size 8) && config.mix >= 0.0 && config.mix <= 1.0 && transformValid config
-        true => Success(value = config)
-        false => Error(message = InvalidConfiguration(detail = "Invalid spectral rate, size, hop, mix or transformation range."))
+    export configure config = Ranges::checked (Ranges::audioRate config.sampleRate && Ffts::valid config.size && (config.hop == intDiv config.size 4 || config.hop == intDiv config.size 8) && config.mix >= 0.0 && config.mix <= 1.0 && transformValid config, "Invalid spectral rate, size, hop, mix or transformation range.", \() => config)
 
     (** Algorithmic latency in samples of a transform of `size`, for aligning parallel routes.
     # Examples
@@ -87,17 +90,19 @@ module SpectralStreams
     // @bound i in 0..9223372036854775807
     // @bound count in 0..9223372036854775807
     windowedLoop (samples, sizeF, i, count, acc) = match i < count
-        true => windowedLoop (samples, sizeF, satAdd i 1, count, listAppend acc ((listGet samples i ?: 0.0) * SpectralMath::hann (toFloat i, sizeF)))
+        true => windowedLoop (samples, sizeF, satAdd i 1, count, listAppend acc (SpectralMath::windowedSample (listGet samples i ?: 0.0, toFloat i, sizeF)))
         false => acc
 
     windowed (samples, size) = windowedLoop (samples, toFloat size, 0, length samples, [])
 
+    forwardWindow (samples, size) = Ffts::forward (windowed (samples, size))
+
     // Only morphing analyses the side input; other transformations ignore it.
     sides (config, side) = match config.transform
-        SpectralMorph _ _ => Ffts::forward (windowed (side, config.size))
+        SpectralMorph _ _ => forwardWindow (side, config.size)
         SpectralSeries steps => match Seek::count (steps, \step => morphing step) == 0
             true => Success(value = [])
-            false => Ffts::forward (windowed (side, config.size))
+            false => forwardWindow (side, config.size)
         _ => Success(value = [])
 
     morphing step = match step
@@ -112,22 +117,19 @@ module SpectralStreams
     // @bound count in 0..9223372036854775807
     overlapLoop (output, samples, sizeF, scale, i, count, acc) = match i < count
         true =>
-            w = (listGet samples i ?: 0.0) * SpectralMath::hann (toFloat i, sizeF)
+            w = SpectralMath::windowedSample (listGet samples i ?: 0.0, toFloat i, sizeF)
             overlapLoop (output, samples, sizeF, scale, satAdd i 1, count, listAppend acc (overlapped (listGet output i ?: 0.0, w, scale)))
         false => acc
 
-    synthesised (config, held, frame) = match Ffts::inverse (frame.bins, config.size)
-        Error why => Error(message = why)
-        Success samples =>
-            scale = overlapScale (toFloat config.size, toFloat config.hop)
-            added = overlapLoop (held.output, samples, toFloat config.size, scale, 0, min (length held.output) (length samples), [])
-            Success(value = held(output = added, memory = frame.memory, motion = frame.motion, captured = frame.captured, frames = satAdd held.frames 1, countdown = config.hop))
+    synthesised (config, held, frame) =
+        use samples <- Outcomes::carried (Ffts::inverse (frame.bins, config.size))
+        scale = overlapScale (toFloat config.size, toFloat config.hop)
+        added = overlapLoop (held.output, samples, toFloat config.size, scale, 0, min (length held.output) (length samples), [])
+        Success(value = held(output = added, memory = frame.memory, motion = frame.motion, captured = frame.captured, frames = satAdd held.frames 1, countdown = config.hop))
 
-    processed (config, held) = match Ffts::forward (windowed (held.input, config.size))
-        Error why => Error(message = why)
-        Success bins => match sides (config, held.side)
-            Error why => Error(message = why)
-            Success other => Outcomes::carried (SpectralFrames::apply (config, bins, other, held), \frame => synthesised (config, held, frame))
+    processed (config, held) =
+        use bins <- Outcomes::carried (forwardWindow (held.input, config.size))
+        Outcomes::carried (sides (config, held.side), \other => Outcomes::carried (SpectralFrames::apply (config, bins, other, held), \frame => synthesised (config, held, frame)))
 
     framed (config, held) = match held.countdown <= 0
         true => processed (config, held)
@@ -136,9 +138,9 @@ module SpectralStreams
     valid (config, held) = length held.input == config.size && length held.side == config.size && length held.output == config.size && length held.memory == satAdd (intDiv config.size 2) 1 && length held.motion == length held.memory && held.countdown >= 1 && held.countdown <= config.hop
 
     emitted (config, held) = match held.output
-        [] => Error(message = MissingResource(detail = "Spectral output buffer is empty."))
+        [] => Outcomes::missing "Spectral output buffer is empty."
         [wet, ...rest] => match held.input
-            [] => Error(message = MissingResource(detail = "Spectral input buffer is empty."))
+            [] => Outcomes::missing "Spectral input buffer is empty."
             [dry, ..._older] => Success(value = SpectralSample(sample = Interpolation::linear (dry, wet, config.mix), next = held(output = listAppend rest 0.0)))
 
     (** One sample of main and side input; a frame is analysed and overlap-added every hop.
@@ -152,9 +154,7 @@ module SpectralStreams
     Error(IncompatibleLayout { detail: "Spectral state does not match its configuration." })
     ```
     *)
-    export next (config, held, input, side) = match valid (config, held)
-        false => Error(message = IncompatibleLayout(detail = "Spectral state does not match its configuration."))
-        true => Outcomes::carried (framed (config, held(input = Sequences::shifted (held.input, input), side = Sequences::shifted (held.side, side), countdown = satSub held.countdown 1)), \advanced => emitted (config, advanced))
+    export next (config, held, input, side) = Ranges::guardLayout (valid (config, held), "Spectral state does not match its configuration.", \() => Outcomes::carried (framed (config, held(input = Sequences::shifted (held.input, input), side = Sequences::shifted (held.side, side), countdown = satSub held.countdown 1)), \advanced => emitted (config, advanced)))
 
     // @bound i in 0..9223372036854775807
     mixSpanLoop (input, output, mix, i, step, acc) = match i < step
@@ -171,13 +171,7 @@ module SpectralStreams
         false => acc
 
     // @bound i in 0..9223372036854775807
-    shiftOutLoop (prior, keep, step, i, size, acc) = match i < size
-        true =>
-            v = match i < keep
-                true => listGet prior (satAdd i step) ?: 0.0
-                false => 0.0
-            shiftOutLoop (prior, keep, step, satAdd i 1, size, listAppend acc v)
-        false => acc
+    shiftOutLoop (prior, keep, step, i, size, acc) = shiftInLoop (prior, [], 0, keep, step, i, size, acc)
 
     fastSpan (config, held, inputs, sides, offset, step) =
         keep = satSub config.size step
@@ -217,9 +211,7 @@ module SpectralStreams
     ```
     *)
     // @bound count in 0..9223372036854775807
-    export block (config, held, inputs, sides, count) = match valid (config, held)
-        false => Error(message = IncompatibleLayout(detail = "Spectral state does not match its configuration."))
-        true => blockLoop (config, held, inputs, sides, 0, count, [])
+    export block (config, held, inputs, sides, count) = Ranges::guardLayout (valid (config, held), "Spectral state does not match its configuration.", \() => blockLoop (config, held, inputs, sides, 0, count, []))
 
     bin (config, index, value) = SpectralBin(index = index, frequency = SpectralMath::binFrequency (toFloat index, toFloat config.size, config.sampleRate), magnitude = SpectralMath::magnitude (value.re, value.im), re = SpectralMath::unitRe (value.re, value.im), im = SpectralMath::unitIm (value.re, value.im))
 
@@ -236,4 +228,4 @@ module SpectralStreams
     Error(InvalidConfiguration { detail: "FFT size must be a power of two from 64 to 4096." })
     ```
     *)
-    export view (config, held, channel, position) = Outcomes::carried (Ffts::forward (windowed (held.input, config.size)), \bins => Success(value = SpectralView(channel = channel, position = position, size = config.size, bins = Sequences::mapIndexed (bins, \(index, value) => bin (config, index, value)))))
+    export view (config, held, channel, position) = Outcomes::mapped (Ffts::forward (windowed (held.input, config.size)), \bins => SpectralView(channel = channel, position = position, size = config.size, bins = Sequences::mapIndexed (bins, \(index, value) => bin (config, index, value))))

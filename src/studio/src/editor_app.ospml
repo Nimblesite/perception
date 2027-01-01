@@ -48,6 +48,43 @@ module EditorApp
 
     tapped (context, editor, action) = acted (context, letGo editor, action)
 
+    savedTrack (editor, outcome) = DawSession::savedTrack (editor, editor.track, outcome)
+
+    moveMarker (editor, code, bar) = match code
+        -3 => DawSession::ended (editor, bar)
+        -4 => DawSession::started (editor, bar)
+        _ => DawSession::scrubbed (editor, bar)
+
+    markerBar (editor, code, x) = match code
+        -3 => TimelineView::endAt (editor, x)
+        -4 => TimelineView::startAt (editor, x)
+        _ => Header::overviewBar (editor, x)
+
+    resumedMarker (editor, code, bar) = DawSession::resumed (DawSession::playing editor, moveMarker (editor, code, bar))
+
+    viewAction (editor, action) = match action
+        ShowSettings => editor(outputEdit = PluginSettings(folder = editor.pluginPath))
+        PickTrack index bar => TimelineView::following (DawSession::pickedAt (editor(selectedCable = -1), index, bar))
+        SelectNote index => editor(selectedNote = index)
+        SoloChannel one => soloed (editor, daw::Solos::toggled (editor.soloed, one))
+        SoloAlone one => soloed (editor, [one])
+        ClearSolos => soloed (editor, [])
+        PickRouteCable index => editor(selectedCable = index)
+        ScrollLanes top => TimelineView::scrolled (editor, top)
+        ZoomLanes factor => TimelineView::zoomedBy (editor, factor)
+        PanLanes beat => TimelineView::panned (editor, beat)
+        ZoomCanvas factor => CanvasView::zoomedBy (editor, factor)
+        CloseOutput => editor(outputEdit = OutputClosed)
+        ShowErrors => editor(outputEdit = ErrorList(openError = 0))
+        OpenError index => Troubles::opened (editor, index)
+        ClearErrors => Troubles::cleared editor
+        NewGroup => editor(outputEdit = NamingGroup(proposed = ""), message = "")
+        UseKeymap name => Keymaps::chosen (editor, Keymaps::preset name)
+        PickVersion versionId => PastChoice::picked (editor, versionId)
+        StepVersions steps => PastChoice::stepped (editor, steps)
+        ClearMeter name => DawSession::unlit (editor, name)
+        _ => EditorState::tapped (editor, action)
+
     acted (context, editor, action) = match action
         ShowModules => patchTool (editor, editor(instrumentShown = false, paletteTop = 0, paletteShown = !(patchEditing editor) || !editor.paletteShown))
         ShowDetails => patchTool (editor, ui::Pick::either (patchEditing editor && (EditorView::paneled editor).detailsShown, editor(detailsShown = false, selected = -1), editor(instrumentShown = false, detailsShown = true)))
@@ -60,41 +97,35 @@ module EditorApp
         EditTempoAt beat => SongTimingEditor::open (editor, beat)
         ClearTiming => SongTimingEditor::clear editor
         ApplyTiming => SongTimingEditor::apply editor
-        ShowSettings => Runtime::step (editor(outputEdit = PluginSettings(folder = editor.pluginPath)))
         ClosePluginWindow identity => PluginWindows::close (editor, identity)
         OpenPluginWindow identity => PluginWindows::open (editor, identity, context.platform)
         SaveSettings => Plugins::save editor
+        CopyError index => Troubles::copied (editor, context, index)
         ShowPage page => DawSession::shown (TimelineView::arriving (editor(outputEdit = OutputClosed), page), page)
-        PickTrack index bar => Runtime::step (TimelineView::following (DawSession::pickedAt (editor(selectedCable = -1), index, bar)))
-        SelectNote index => Runtime::step (editor(selectedNote = index))
         SetVelocity value => DawSession::velocity (editor, value)
         AdjustMix index gain pan => DawSession::adjusted (editor, index, gain, pan)
-        AdjustBusGain name gain => DawSession::savedTrack (editor, editor.track, daw::Projects::busGain (editor.song, name, gain))
-        PickRouteCable index => Runtime::step (editor(selectedCable = index))
-        AdjustCableLevel fromBus source dest level => DawSession::savedTrack (editor, editor.track, daw::ChannelCables::setLevel (editor.song, fromBus, source, dest, level))
+        AdjustBusGain name gain => savedTrack (editor, daw::Projects::busGain (editor.song, name, gain))
+        EditClip clipEdit => ClipLane::edited (editor, clipEdit)
+        MuteTrack index => savedTrack (editor, daw::Projects::muteTrack (editor.song, index))
+        MuteBus name => savedTrack (editor, daw::Projects::muteBus (editor.song, name))
+        AdjustCableLevel fromBus source dest level => savedTrack (editor, daw::ChannelCables::setLevel (editor.song, fromBus, source, dest, level))
         UnplugCable fromBus source dest => DawSession::unplugged (editor, fromBus, source, dest)
-        ScrollLanes top => Runtime::step (TimelineView::scrolled (editor, top))
-        ZoomLanes factor => Runtime::step (TimelineView::zoomedBy (editor, factor))
-        ZoomCanvas factor => Runtime::step (CanvasView::zoomedBy (editor, factor))
         ChooseOutput index offset => RoutingPicker::open (editor, index, offset)
-        CloseOutput => Runtime::step (editor(outputEdit = OutputClosed))
-        NewGroup => Runtime::step (editor(outputEdit = NamingGroup(proposed = ""), message = ""))
         CommitGroup => DawSession::group editor
         AssignBus index bus => DawSession::routed (editor, index, bus)
         OpenTrack index => match index == -2
             true => DawSession::saving (editor, DawSession::choose)
             false => DawSession::saving (editor, \saved => Runtime::step (DawSession::detached (saved, index)))
         SaveProject => DawSession::save editor
-        UseKeymap name => Runtime::step (Keymaps::chosen (editor, Keymaps::preset name))
-        LoadKeymap => Runtime::asking (editor, [ui::Requests::ask ("studio-keys", ui::ChooseFile(types = ["json"], chosenLimit = 0, chosenSlice = ""))])
+        LoadKeymap => Runtime::asking (editor, [SamplePicker::choosing ("studio-keys", "json")])
         PlaySong => DawSession::saving (editor, DawSession::play)
         RenderSong => DawSession::saving (editor, DawSession::renderSong)
         StopSong => DawSession::stop editor
         ToggleLoop => DawSession::looped editor
-        MoveEnd bar => DawSession::ended (editor, bar)
-        MoveStart bar => DawSession::started (editor, bar)
-        ScrubSong bar => DawSession::scrubbed (editor, bar)
-        ClearMeter name => Runtime::step (DawSession::unlit (editor, name))
+        MoveEnd bar => resumedMarker (editor, endHeld, bar)
+        MoveStart bar => resumedMarker (editor, startHeld, bar)
+        ScrubSong bar => resumedMarker (editor, overviewHeld, bar)
+        RestoreVersion => HistoryDesk::restore editor
         ShowPalette => Palette::open editor
         ShowPrompt aim => VoiceDesk::warmed ((PromptDesk::open (editor, aim)).stepStore)
         ChooseMode mode => PromptDesk::moded (editor, mode)
@@ -115,29 +146,33 @@ module EditorApp
             true => NoteDesk::tapped (editor, "remove")
             false => Runtime::step (EditorState::tapped (editor, action))
         RunCommand name => ran (context, editor(outputEdit = OutputClosed), Palette::chosen (editor, name))
-        _ => Runtime::step (EditorState::tapped (editor, action))
+        _ => Runtime::step (viewAction (editor, action))
 
     // [DAW-COMMANDS] A command run from the palette goes through the same step as one run from its menu.
     ran (context, editor, chosen) = match chosen
         Success action => tapped (context, editor, action)
         Error why => Runtime::step (editor(message = why))
 
+    typedView (editor, action, value) = match action
+        GroupName => editor(outputEdit = NamingGroup(proposed = value), message = "")
+        SingWith => SingingDesk::modelled (editor, value)
+        SingAs => SingingDesk::voiced (editor, value)
+        SingTo => SingingDesk::tuned (editor, value)
+        PluginPath => editor(outputEdit = PluginSettings(folder = value))
+        _ => EditorState::typed (editor, action, value)
+
+    agentLinkEdited (action, value, link) = match action
+        AgentAddress => link(linkAddress = value)
+        AgentKeyFile => link(linkTokenFile = value)
+        _ => link(linkHeader = value)
+
     typed (editor, action, value) = match action
-        GroupName => Runtime::step (editor(outputEdit = NamingGroup(proposed = value), message = ""))
         PaletteText => Palette::typed (editor, value)
         PromptText => PromptDesk::typed (editor, value)
-        TempoText => SongTimingEditor::typed (editor, TempoText, value)
-        SinceText => SongTimingEditor::typed (editor, SinceText, value)
-        PickMeter => SongTimingEditor::typed (editor, PickMeter, value)
-        AgentAddress => PromptDesk::pointed (editor, \link => link(linkAddress = value))
-        AgentKeyFile => PromptDesk::pointed (editor, \link => link(linkTokenFile = value))
-        AgentKeyHeader => PromptDesk::pointed (editor, \link => link(linkHeader = value))
-        SingWith => Runtime::step (SingingDesk::modelled (editor, value))
-        SingAs => Runtime::step (SingingDesk::voiced (editor, value))
-        SingTo => Runtime::step (SingingDesk::tuned (editor, value))
+        TempoText | SinceText | PickMeter => SongTimingEditor::typed (editor, action, value)
+        AgentAddress | AgentKeyFile | AgentKeyHeader => PromptDesk::pointed (editor, \link => agentLinkEdited (action, value, link))
         NoteField name => NoteDesk::typed (editor, name, value)
-        PluginPath => Runtime::step (editor(outputEdit = PluginSettings(folder = value)))
-        _ => Runtime::step (EditorState::typed (editor, action, value))
+        _ => Runtime::step (typedView (editor, action, value))
 
     // [PROMPT-VOICE-COMMANDS] Spoken actions go through the same step as tapped ones, in the order they were said.
     voiced (context, news) = foldList (news.acts, news.step, \(before, action) => joined (before, tapped (context, before.stepStore, action)))
@@ -146,37 +181,24 @@ module EditorApp
 
     settled (context, editor, ticket, outcome) = match VoiceDesk::owns ticket
         true => voiced (context, VoiceDesk::completed (editor, ticket, outcome))
-        false => completed (editor, ticket, outcome)
+        false => match Troubles::owns ticket
+            true => Runtime::step (Troubles::completed (editor, outcome))
+            false => completed (editor, ticket, outcome)
 
-    completed (editor, ticket, outcome) = match startsWith ticket "studio-sample:"
-        true => SamplePicker::completed (editor, ticket, outcome)
-        false => match ticket == "studio-keys"
-            true => Runtime::step (Keymaps::loaded (editor, outcome))
-            false => otherCompletion (editor, ticket, outcome)
-
-    otherCompletion (editor, ticket, outcome) = match Handover::answers ticket
-        true => Runtime::step (Handover::completed (editor, ticket, outcome))
-        false => songCompletion (editor, ticket, outcome)
-
-    songCompletion (editor, ticket, outcome) = match startsWith ticket "daw-"
-        true => DawSession::completed (editor, ticket, outcome)
-        false => toolCompletion (editor, ticket, outcome)
-
-    toolCompletion (editor, ticket, outcome) = match startsWith ticket "studio-editor:"
-        true => PluginWindows::completed (editor, ticket, outcome)
-        false => workerCompletion (editor, ticket, outcome)
-
-    workerCompletion (editor, ticket, outcome) = match startsWith ticket "perception-modular:"
-        true => Plugins::completed (editor, ticket, outcome)
-        false => match SingingDesk::owns ticket
-            true => PromptDesk::sung (editor, ticket, outcome)
-            false => PromptDesk::completed (editor, ticket, outcome)
+    completed (editor, ticket, outcome) = match ui::Lists::position ([startsWith ticket "studio-sample:", ticket == "studio-keys", Handover::answers ticket, HistoryDesk::owns ticket, Handover::watches ticket, startsWith ticket "daw-", startsWith ticket "studio-editor:", startsWith ticket "perception-modular:", SingingDesk::owns ticket], \hit => hit)
+        0 => SamplePicker::completed (editor, ticket, outcome)
+        1 => Runtime::step (Keymaps::loaded (editor, outcome))
+        2 => Runtime::step (Handover::completed (editor, ticket, outcome))
+        3 => Runtime::step (HistoryDesk::completed (editor, ticket, outcome))
+        4 => Runtime::step (Autosave::refreshed (editor, ticket))
+        5 => DawSession::completed (editor, ticket, outcome)
+        6 => PluginWindows::completed (editor, ticket, outcome)
+        7 => Plugins::completed (editor, ticket, outcome)
+        8 => PromptDesk::sung (editor, ticket, outcome)
+        _ => PromptDesk::completed (editor, ticket, outcome)
 
     surfacePointer (context, editor, x, y, down) = match editor.outputEdit
-        SongTiming _ _ _ => Runtime::step editor
-        OpenFailed _ _ => Runtime::step editor
-        PluginSettings _ => Runtime::step editor
-        CommandPalette _ => Runtime::step editor
+        SongTiming _ _ _ | OpenFailed _ _ | PluginSettings _ | CommandPalette _ | ErrorList _ => Runtime::step editor
         NodeMenu id left top => NodeContext::pointed (editor, id, left, top, x, y, down)
         _ => workspacePointer (context, editor, x, y, down)
 
@@ -184,8 +206,16 @@ module EditorApp
         PatchPage => modePointer (context, editor, x, y, down)
         TimelinePage => match editor.rollDrag
             RollHeld motion => RollEdits::pointer (editor, motion, x, y, down)
-            RollIdle => songPointer (context, editor, x, y, down)
+            RollIdle => match ClipPanel::handles (editor, x, y, down)
+                true => ClipPanel::pointer (editor, x, y)
+                false => clipPointer (context, editor, x, y, down)
         _ => songPointer (context, editor, x, y, down)
+
+    clipPointer (context, editor, x, y, down) = match ClipLane::handles (editor, x, y, down)
+        true => ClipLane::pointer (editor, x, y, down)
+        false => match SectionLane::handles (editor, x, y)
+            true => SectionLane::pointer (editor, x, y, down)
+            false => songPointer (context, editor, x, y, down)
 
     // [STUDIO-INSTRUMENT-MODES] The mode toggle answers in both modes unless a drag holds the pointer. In Instrument
     // mode the knobs have the rest of the surface below the header.
@@ -193,71 +223,87 @@ module EditorApp
         Success shown => tapped (context, editor, ShowInstrument(shown = shown))
         Error _ => match editor.instrumentShown
             false => patchPointer (context, editor, x, y, down)
-            true => match InstrumentFace::pointed (editor, x, y, down)
-                Success next => Runtime::step next
-                Error _ => headerPointer (context, editor, x, y, down)
+            true => orStep (InstrumentFace::pointed (editor, x, y, down), \() => headerPointer (context, editor, x, y, down))
 
     headerPointer (context, editor, x, y, down) = match EditorView::toolbarAt (editor, x, y)
         Success index => toolbarPointer (context, editor, index, down)
         Error _ => Runtime::step editor
 
-    // [DAW-TRANSPORT-RANGE] `armedNote` while the end marker's handle is held.
+    // [DAW-TRANSPORT-RANGE] `armedNote` while a marker or overview is held.
     endHeld = -3
-
-    // The held end marker follows the pointer to the nearest bar line.
-    endDrag (editor, x, down) = heldDrag (editor, down, \held => DawSession::ended (held, TimelineView::endAt (held, x)))
+    startHeld = -4
+    overviewHeld = -5
 
     // [DAW-MIX-DRAG] The held fader takes the value under the pointer; off the fader it keeps its last value.
+    faderMatch (editor, expected, slid) = ui::Pick::either (structuralEquals (editor.mixFader, expected), slid, editor)
+
     faderAt (editor, x, y) = match DawSession::tappedAt (editor, x, y)
-        Success (AdjustMix index gain pan) => match structuralEquals (editor.mixFader, TrackFader(index = index))
-            true => DawSession::slid (editor, index, gain, pan)
-            false => editor
-        Success (AdjustBusGain name gain) => match structuralEquals (editor.mixFader, GroupFader(name = name))
-            true => DawSession::busSlid (editor, name, gain)
-            false => editor
-        Success (AdjustCableLevel fromBus source dest level) => match structuralEquals (editor.mixFader, CableSlider(fromBus = fromBus, source = source, destination = dest))
-            true => DawSession::cableSlid (editor, fromBus, source, dest, level)
-            false => editor
-        Success _ => editor
-        Error _ => editor
+        Success (AdjustMix index gain pan) => faderMatch (editor, TrackFader(index = index), DawSession::slid (editor, index, gain, pan))
+        Success (AdjustBusGain name gain) => faderMatch (editor, GroupFader(name = name), DawSession::busSlid (editor, name, gain))
+        Success (AdjustCableLevel fromBus source dest level) => faderMatch (editor, CableSlider(fromBus = fromBus, source = source, destination = dest), DawSession::cableSlid (editor, fromBus, source, dest, level))
+        _ => editor
 
     faderDrag (editor, x, y, down) = match down
         true => Runtime::step (faderAt (editor, x, y))
         false => DawSession::dropped (faderAt (editor, x, y))
 
-    // [DAW-TRANSPORT-RANGE] `armedNote` while the start marker is held.
-    startHeld = -4
+    // [DAW-TRANSPORT-RANGE] The `armedNote` of marker `code` when its press stopped a playing song.
+    pausing code = satSub code 10
 
-    // [DAW-HEADER] `armedNote` while the song overview is scrubbed.
-    overviewHeld = -5
+    holds (editor, code) = editor.armedNote == code || editor.armedNote == pausing code
 
-    // A held marker follows the pointer by `moved`; release lets go.
+    heldMarker editor = ui::Lists::find ([endHeld, startHeld, overviewHeld], \code => holds (editor, code))
+
+    // A held marker follows the pointer by `moved`; release lets go, and a song its press stopped plays the new range.
     heldDrag (editor, down, moved) = match down
         true => moved editor
-        false => Runtime::step (editor(armedNote = -1))
+        false => DawSession::resumed (editor.armedNote <= pausing endHeld, Runtime::step (editor(armedNote = -1)))
 
-    // The held start marker follows the pointer to the nearest bar line before the end marker.
-    startDrag (editor, x, down) = heldDrag (editor, down, \held => DawSession::started (held, TimelineView::startAt (held, x)))
-
-    // The scrubbed overview follows the pointer to the bar under it, as far as the song's ends.
-    overviewDrag (editor, x, down) = heldDrag (editor, down, \held => DawSession::scrubbed (held, Header::overviewBar (held, x)))
-
-    // A marker pressed is held under `code` and moved by `moved`; a release over it changes nothing.
-    grabbed (editor, down, code, moved) = match down
-        true => moved (editor(armedNote = code))
+    // A marker pressed is held under `code` and moved to `bar`; a release over it changes nothing.
+    grabbed (editor, down, code, bar) = match down
+        true => moveMarker (editor(armedNote = ui::Pick::either (DawSession::playing editor, pausing code, code)), code, bar)
         false => Runtime::step editor
 
-    songPointer (context, editor, x, y, down) = match editor.page == MixPage && RoutingGestures::active editor
+    // [DAW-MIX-SOLO] Solo is how the song is heard and never part of it: nothing is saved and there is nothing to undo.
+    soloed (editor, chosen) = editor(soloed = chosen, message = soloWords chosen)
+
+    soloWords chosen = match chosen
+        [] => "Every channel is heard again."
+        _ => "Only ${join (mapList (chosen, \c => c.soloedName)) ", "} heard. The mix is unchanged."
+
+    // [DAW-MIX-MUTE] `armedNote` once a press has done its work: the button is still down, and every move of the mouse
+    // until its release says so again.
+    spent = -2
+
+    // What follows the pointer while the button is held. Anything else happens once a press.
+    follows action = match action
+        ScrollLanes _ => true
+        PickTrack _ _ => true
+        PanLanes _ => true
+        _ => false
+
+    // A press that stays in this view has its release still to come; one that opens another view may never see it.
+    stays (before, after) = after.page == before.page && after.outputEdit == OutputClosed && after.patchWindowSerial == before.patchWindowSerial && after.songPath == before.songPath
+
+    // The step of one press, which its own trembling does not repeat.
+    pressed (context, editor, action) =
+        step = tapped (context, editor(armedNote = -1), action)
+        next = step.stepStore
+        match !(follows action) && next.armedNote == -1 && stays (editor, next)
+            true => step(stepStore = next(armedNote = spent))
+            false => step
+
+    songPointer (context, editor, x, y, down) = match editor.armedNote == spent
+        true => Runtime::step (editor(armedNote = ui::Pick::either (down, spent, -1)))
+        false => gesturePointer (context, editor, x, y, down)
+
+    gesturePointer (context, editor, x, y, down) = match editor.page == MixPage && RoutingGestures::active editor
         true => RoutingGestures::pointer (editor, x, y, down)
-        false => match editor.armedNote == endHeld
-            true => endDrag (editor, x, down)
-            false => match editor.armedNote == startHeld
-                true => startDrag (editor, x, down)
-                false => match editor.armedNote == overviewHeld
-                    true => overviewDrag (editor, x, down)
-                    false => match DawSession::holding editor
-                        true => faderDrag (editor, x, y, down)
-                        false => songTap (context, editor, x, y, down)
+        false => match heldMarker editor
+            Success code => heldDrag (editor, down, \held => moveMarker (held, code, markerBar (held, code, x)))
+            Error _ => match DawSession::holding editor
+                true => faderDrag (editor, x, y, down)
+                false => songTap (context, editor, x, y, down)
 
     // An open output chooser or bus form holds the canvas, so no cable is grabbed behind it.
     songTap (context, editor, x, y, down) = match (editor.page == MixPage && down && editor.outputEdit == OutputClosed)
@@ -273,26 +319,22 @@ module EditorApp
         Success action => pagePointer (context, editor, action, down)
         Error _ => Runtime::step (editor(armedNote = -1))
 
+    slidOnPress (editor, down, next) = Runtime::step (ui::Pick::either (down, next, editor))
+
     pagePointer (context, editor, action, down) = match action
-        MoveEnd bar => grabbed (editor, down, endHeld, \held => DawSession::ended (held, bar))
-        MoveStart bar => grabbed (editor, down, startHeld, \held => DawSession::started (held, bar))
-        ScrubSong bar => grabbed (editor, down, overviewHeld, \held => DawSession::scrubbed (held, bar))
-        AdjustMix index gain pan => match down
-            true => Runtime::step (DawSession::slid (editor, index, gain, pan))
-            false => Runtime::step editor
-        AdjustBusGain name gain => match down
-            true => Runtime::step (DawSession::busSlid (editor, name, gain))
-            false => Runtime::step editor
-        AdjustCableLevel fromBus source dest level => match down
-            true => Runtime::step (DawSession::cableSlid (editor, fromBus, source, dest, level))
-            false => Runtime::step editor
+        MoveEnd bar => grabbed (editor, down, endHeld, bar)
+        MoveStart bar => grabbed (editor, down, startHeld, bar)
+        ScrubSong bar => grabbed (editor, down, overviewHeld, bar)
+        AdjustMix index gain pan => slidOnPress (editor, down, DawSession::slid (editor, index, gain, pan))
+        AdjustBusGain name gain => slidOnPress (editor, down, DawSession::busSlid (editor, name, gain))
+        AdjustCableLevel fromBus source dest level => slidOnPress (editor, down, DawSession::cableSlid (editor, fromBus, source, dest, level))
         SetVelocity _ => match down
             true => Runtime::step (editor(armedNote = editor.selectedNote))
             false => match editor.selectedNote >= 0 && editor.armedNote == editor.selectedNote
                 true => tapped (context, editor(armedNote = -1), action)
                 false => Runtime::step editor
         _ => match down
-            true => tapped (context, editor(armedNote = -1), action)
+            true => pressed (context, editor, action)
             false => Runtime::step (editor(armedNote = -1))
 
     capturedPointer (editor, x, y, down) =
@@ -304,7 +346,7 @@ module EditorApp
                     true => Runtime::step next
                     false => match DawSession::synced next
                         Success saved => Runtime::step saved
-                        Error why => Runtime::step (next(message = why))
+                        Error why => Runtime::step (Troubles::failed (next, "Patch", why))
                 [] => Runtime::step next
 
     patchPointer (context, editor, x, y, down) = match editor.panning
@@ -320,28 +362,33 @@ module EditorApp
         true => match NoteCards::held editor
             true => NoteDesk::dragged (editor, x, y, down)
             false => heldPointer (editor, x, y, down)
-        false => match CableCanvas::deleteAt (editor, CanvasView::canvasX (editor, x), CanvasView::canvasY (editor, y))
-            true => Runtime::step (ui::Pick::either (down, EditorState::tapped (editor, RemoveCable), editor))
-            false => uncapturedPointer (context, editor, x, y, down)
+        false =>
+            cx = CanvasView::canvasX (editor, x)
+            cy = CanvasView::canvasY (editor, y)
+            match CableCanvas::deleteAt (editor, cx, cy)
+                true => Runtime::step (ui::Pick::either (down, EditorState::tapped (editor, RemoveCable), editor))
+                false => uncapturedPointer (context, editor, x, y, cx, cy, down)
 
-    uncapturedPointer (context, editor, x, y, down) = match EditorView::toolbarAt (editor, x, y)
+    uncapturedPointer (context, editor, x, y, cx, cy, down) = match EditorView::toolbarAt (editor, x, y)
         Error _ => match EditorView::paletteAt (editor, x, y)
             true => Runtime::step (EditorView::pointed (editor, x, y, down))
-            false => notedPointer (editor, x, y, down)
+            false => notedPointer (editor, x, y, cx, cy, down)
         Success index => toolbarPointer (context, editor, index, down)
 
     // [LIVE-NOTES-CARD] The AI notes card is above the canvas and below its menus.
-    notedPointer (editor, x, y, down) = match NoteCards::pressed (editor, CanvasView::canvasX (editor, x), CanvasView::canvasY (editor, y))
-        "" => canvasPointer (editor, x, y, down)
+    notedPointer (editor, x, y, cx, cy, down) = match NoteCards::pressed (editor, cx, cy)
+        "" => canvasPointer (editor, x, y, cx, cy, down)
         name => match down
             true => NoteDesk::tapped (editor, name)
             false => Runtime::step editor
 
-    canvasPointer (editor, x, y, down) = match CanvasView::pointed (editor, x, y, down)
+    // The step `pointed` asks for, or `otherwise` when it asks for none.
+    orStep (outcome, otherwise) = match outcome
         Success next => Runtime::step next
-        Error _ => match StudioArt::pointed (editor, CanvasView::canvasX (editor, x), CanvasView::canvasY (editor, y), down)
-            Success next => Runtime::step next
-            Error _ => Runtime::step (EditorView::pointed (editor, x, y, down))
+        Error _ => otherwise ()
+
+    canvasPointer (editor, x, y, cx, cy, down) =
+        orStep (CanvasView::pointed (editor, x, y, down), \() => orStep (StudioArt::pointed (editor, cx, cy, down), \() => Runtime::step (EditorView::pointed (editor, x, y, down))))
 
     // A header control acts on the release of a press that began on it.
     toolbarPointer (context, editor, index, down) = match down
@@ -357,7 +404,22 @@ module EditorApp
             true => Runtime::step editor
             false => Runtime::step (editor(skin = skin, layoutRevision = satAdd editor.layoutRevision 1))
 
-    surfaceKey (editor, key, down) = match editor.outputEdit
+    shifted (editor, down) = editor(keysHeld = HeldKeys(fineHeld = down, commandHeld = editor.keysHeld.commandHeld))
+
+    commandHeld (editor, down) = editor(keysHeld = HeldKeys(fineHeld = editor.keysHeld.fineHeld, commandHeld = down))
+
+    // A held key repeats, so a command key works once until it is let go.
+    surfaceKey (context, editor, key, down) = match key == "space"
+        true => match (down && !editor.keysHeld.commandHeld && editor.outputEdit == OutputClosed)
+            true => commandKey (context, commandHeld (editor, true), "Space")
+            false => Runtime::step (commandHeld (editor, down))
+        false => plainKey (editor, key, down)
+
+    commandKey (context, editor, keys) = match StudioCommands::keyed (editor, keys)
+        Success action => tapped (context, editor, action)
+        Error _ => Runtime::step editor
+
+    plainKey (editor, key, down) = match editor.outputEdit
         ChoosingOutput focus => RoutingPicker::key (editor, focus, key, down)
         OutputClosed => match key == "v"
             true => VoiceDesk::held (editor, down)
@@ -366,11 +428,16 @@ module EditorApp
 
     pageKey (editor, key, down) = match editor.page
         MixPage => RoutingGestures::keyed (editor, key, down)
-        _ => match (key == "escape" && down && editor.rollDrag != RollIdle)
-            true => Runtime::step (editor(rollDrag = RollIdle))
-            false => match (key == "escape" && down && editor.dial != DialIdle)
-                true => Runtime::step (InstrumentFace::escaped editor)
-                false => Runtime::step (ui::Pick::either (InstrumentFace::playing editor, editor, CableCanvas::keyed (editor, key, down)))
+        HistoryPage => Runtime::step (PastChoice::keyed (editor, key, down))
+        _ => match SectionLane::takes (editor, key)
+            true => SectionLane::keyed (editor, key, down)
+            false => rollKey (editor, key, down)
+
+    rollKey (editor, key, down) = match (key == "escape" && down && (editor.rollDrag != RollIdle || editor.clipDrag != ClipIdle))
+        true => Runtime::step (editor(rollDrag = RollIdle, clipDrag = ClipIdle))
+        false => match (key == "escape" && down && editor.dial != DialIdle)
+            true => Runtime::step (InstrumentFace::escaped editor)
+            false => Runtime::step (ui::Pick::either (InstrumentFace::playing editor, editor, CableCanvas::keyed (editor, key, down)))
 
     controlled (context, editor, action, input) = match action
         PatchSurface =>
@@ -392,14 +459,14 @@ module EditorApp
     // [DAW-PAGES-PATCH-WINDOW] The patch's room follows the window drawing the patch; the song page keeps its own window's size.
     surface (context, editor, input) = surfaced (context, editor, input, \(w, h) => viewed (TimelineView::resized (editor, w, h), w, h))
 
-    surfaced (context, editor, input, sized) = ui::Inputs::route (input, \(key, down) => surfaceKey (editor, key, down), \(x, y, down, shift) => surfacePointer (context, editor(fineHeld = shift), x, y, down), sized, \(x, y) => menuAt (editor, x, y))
+    surfaced (context, editor, input, sized) = ui::Inputs::route (input, \(key, down) => surfaceKey (context, editor, key, down), \(x, y, down, shift) => surfacePointer (context, shifted (editor, shift), x, y, down), sized, \(x, y) => menuAt (editor, x, y))
 
     // A module's own menu belongs to the canvas, not to the instrument's face.
     menuAt (editor, x, y) = match InstrumentFace::playing editor
         true => Runtime::step editor
         false => NodeContext::open (editor, x, y)
 
-    dialInput (editor, input) = ui::Inputs::route (input, \(key, down) => Runtime::step (ui::Pick::either (down && key == "escape", Dials::escaped editor, editor)), \(x, y, down, shift) => Runtime::step (EditorView::dialled (editor(fineHeld = shift), x, y, down)), \(_, _) => Runtime::step editor, \(_, _) => Runtime::step editor)
+    dialInput (editor, input) = ui::Inputs::route (input, \(key, down) => Runtime::step (ui::Pick::either (down && key == "escape", Dials::escaped editor, editor)), \(x, y, down, shift) => Runtime::step (EditorView::dialled (shifted (editor, shift), x, y, down)), \(_, _) => Runtime::step editor, \(_, _) => Runtime::step editor)
 
     phased (editor, phase) = match editor.patchTrack >= 0 && startsWith phase "closed:window:${editor.patchWindowSerial}:"
         true => Runtime::step (editor(patchTrack = -1))
@@ -415,8 +482,9 @@ module EditorApp
         view = match accepted.selected == editor.selected && accepted.patchTrack == editor.patchTrack && accepted.songPath == editor.songPath
             true => accepted
             false => accepted(dialOffset = 0)
-        kept = Autosave::finished (editor, CardArts::refreshed (editor, EditorHistory::record (editor, view)))
-        Handover::posted (step(stepStore = VoiceDesk::dipped (editor, Autosave::heeded (editor, kept))))
+        kept = ClipLane::remembered (editor, Autosave::finished (editor, CardArts::refreshed (editor, EditorHistory::record (editor, view))))
+        done = HistoryDesk::refreshed (editor, Handover::guarded (Handover::posted (step(stepStore = VoiceDesk::dipped (editor, Autosave::heeded (editor, kept))))))
+        done(stepStore = Troubles::stamped (done.stepStore, context.now))
 
     (** Native controls and the canvas observe the same typed graph and applied edit revision. *)
     export program () = ui::Surfaces::themed (initial, update, EditorView::regions, EditorView::theme ())
@@ -428,7 +496,7 @@ module SamplePicker
         title = match Graphs::node (editor.graph, editor.selected)
             Valid n => Descriptors::title n.processor
             Invalid _ => "Module"
-        Runtime::step (editor(sampleTicket = "", message = "${title} ${editor.selected}: ${text}"))
+        Runtime::step (Troubles::failed (editor(sampleTicket = ""), "Sample", "${title} ${editor.selected}: ${text}"))
 
     (** Open the native WAV chooser for the selected grain cloud. *)
     export choose editor = match editor.sampleSerial < 9223372036854775807
@@ -440,22 +508,27 @@ module SamplePicker
                 _ => problem (editor, "Select a Sample or Grain cloud to load a WAV sample.")
             Invalid _ => problem (editor, "Select a Sample or Grain cloud to load a WAV sample.")
 
+    (** The host's native chooser of files ending in `extension`, asked under `key`. *)
+    export choosing (key, extension) = ui::Requests::ask (key, ui::ChooseFile(types = [extension], chosenLimit = 0, chosenSlice = ""))
+
     request editor =
         serial = satAdd editor.sampleSerial 1
         key = ticket (editor, serial)
-        Runtime::asking (editor(sampleSerial = serial, sampleTicket = key), [ui::Requests::ask (key, ui::ChooseFile(types = ["wav"], chosenLimit = 0, chosenSlice = ""))])
+        Runtime::asking (editor(sampleSerial = serial, sampleTicket = key), [choosing (key, "wav")])
 
-    retained (previous, rate, descriptor) = match descriptor.key == "rate"
-        true => descriptor(initial = rate)
-        false => match listGet (filterList (previous, \p => p.key == descriptor.key)) 0
+    // A region marks out one recording, so a new recording starts with all of it.
+    retained (previous, rate, descriptor) = match descriptor.key
+        "rate" => descriptor(initial = rate)
+        "regionStart" => descriptor
+        "regionEnd" => descriptor
+        _ => match listGet (filterList (previous, \p => p.key == descriptor.key)) 0
             Error _ => descriptor
             Success p => descriptor(initial = ui::Pick::either (p.initial > descriptor.maximum, descriptor.maximum, p.initial))
 
     replaceNode (editor, old, resource, capacity, seed, rate) =
         fresh = Components::granular (old.identity, resource, capacity, seed)
         next = fresh(parameters = mapList (fresh.parameters, \p => retained (old.parameters, rate, p)))
-        graph = editor.graph
-        draft = graph(nodes = mapList (graph.nodes, \n => ui::Pick::either (n.identity == old.identity, next, n)))
+        draft = EditorState::swapped (editor.graph, next)
         match GrainGraph::prepare next
             Error why => problem (editor, why)
             Success _ => publish (editor, draft, resource)
@@ -469,10 +542,7 @@ module SamplePicker
     apply (editor, resource) = match Graphs::node (editor.graph, editor.selected)
         Invalid _ => problem (editor, "Select a Sample or Grain cloud.")
         Valid n => match n.processor
-            SamplePlayer _ =>
-                graph = editor.graph
-                next = n(processor = SamplePlayer(resource = resource))
-                publish (editor, graph(nodes = mapList (graph.nodes, \item => ui::Pick::either (item.identity == next.identity, next, item))), resource)
+            SamplePlayer _ => publish (editor, EditorState::swapped (editor.graph, n(processor = SamplePlayer(resource = resource))), resource)
             Granular _ capacity seed => match SampleResources::playbackRate (resource, toFloat editor.note, 48000.0)
                 Error why => problem (editor, why)
                 Success rate => replaceNode (editor, n, resource, capacity, seed, rate)

@@ -3,7 +3,13 @@
 namespace synth
 
 (** Mastering stereo imager: Mid/Side width (0 mono to 2 wide), Side-only 24 dB/oct high-pass bass
-    mono-maker (keeps sub-bass phase-coherent while preserving high stereo width) and stereo balance [DAW-MIX-BUS]. *)
+    mono-maker (keeps sub-bass phase-coherent while preserving high stereo width) and stereo balance [DAW-MIX-BUS].
+
+    Proof: `rebuilt`, `widthMovesSideOnly` and `power` in [StereoField.lean](../../proofs/synth/exact/StereoField.lean), about the Mid/Side
+    formulas this module calls, which are generated from [stereo_field.lean](stereo_field.lean). The high-pass and the
+    balance have no proof yet.
+
+    Source: A. D. Blumlein, British patent 394325, 1933. *)
 module StereoImagers
     halfPi = 1.5707963267948966
 
@@ -26,7 +32,7 @@ module StereoImagers
     ```
     *)
     export initial (c: ImagerConfig) = match validConfig c
-        false => Error(message = InvalidConfiguration(detail = why))
+        false => Outcomes::invalid why
         true => match c.monoBelowHz == 0.0
             true => Success(value = [])
             false => Equalisers::initial (1, c.sampleRate, [sideHpBand c.monoBelowHz])
@@ -50,9 +56,8 @@ module StereoImagers
     decodeStereo (mid, side, c: ImagerConfig) =
         gL = balGainLeft c.balance
         gR = balGainRight c.balance
-        outL = mapList (toList (range (0, length mid)), \i => scaled ((listGet mid i ?: 0.0) + c.width * (listGet side i ?: 0.0), gL))
-        outR = mapList (toList (range (0, length mid)), \i => scaled ((listGet mid i ?: 0.0) - c.width * (listGet side i ?: 0.0), gR))
-        [outL, outR]
+        decoded = \(formula, gain) => Sequences::mapIndices (length mid, \i => scaled (formula (listGet mid i ?: 0.0, listGet side i ?: 0.0, c.width), gain))
+        [decoded (StereoField::left, gL), decoded (StereoField::right, gR)]
 
     filterSide (side, prior, c: ImagerConfig) = match c.monoBelowHz == 0.0
         true => Success(value = { side = side, next = prior })
@@ -62,10 +67,9 @@ module StereoImagers
     runImager (channels, prior, c) = match c.width == 1.0 && c.monoBelowHz == 0.0 && c.balance == 0.0
         true => Success(value = { channels = channels, next = prior })
         false =>
-            inL = listGet channels 0 ?: []
-            inR = listGet channels 1 ?: []
-            mid = mapList (toList (range (0, length inL)), \i => 0.5 * ((listGet inL i ?: 0.0) + (listGet inR i ?: 0.0)))
-            side = mapList (toList (range (0, length inL)), \i => 0.5 * ((listGet inL i ?: 0.0) - (listGet inR i ?: 0.0)))
+            sides = Channels::pair channels
+            mid = Sequences::combined (sides.left, sides.right, StereoField::mid)
+            side = Sequences::combined (sides.left, sides.right, StereoField::side)
             Outcomes::carried (filterSide (side, prior, c), \f =>
                 Success(value = { channels = decodeStereo (mid, f.side, c), next = f.next }))
 
@@ -80,7 +84,7 @@ module StereoImagers
     Success([[0.5], [-0.25]])
     ```
     *)
-    export block (channels, prior, c: ImagerConfig) = Channels::checkedBlock (validConfig c, why, length channels == 2 && Channels::aligned channels, stereoWhy, channels, \() => runImager (channels, prior, c))
+    export block (channels, prior, c: ImagerConfig) = Channels::checkedBlock (validConfig c, why, Channels::isStereo channels, stereoWhy, channels, \() => runImager (channels, prior, c))
 
     (** Process a whole stereo buffer `[left, right]` from silent filter state [DAW-MIX-BUS].
     # Examples

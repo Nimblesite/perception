@@ -1,7 +1,12 @@
+// osprey: types=hm
 // [SYNTH-ADVANCED-PHYSICAL-INSTRUMENTS] Bounded modal banks: independent resonators with declared mode sets.
 namespace synth
 
-(** Eight mode slots, of which 1–8 sound; ratios are idealised bodies, and strike weighting is exact only for an ideal string. *)
+(** Eight mode slots, of which 1–8 sound; ratios are idealised bodies, and strike weighting is exact only for an ideal string.
+
+    Proof: its own code has none yet. Formulas it calls have proofs: [energyDecays, turnsByAngle](../../proofs/synth/exact/CoupledModes.lean).
+
+    Source: none recorded. *)
 module ModalBanks
     ratio (modes, index) = match modes
         HarmonicModes => PhysicalMath::harmonicRatio index
@@ -34,7 +39,7 @@ module ModalBanks
     Error(InvalidConfiguration { detail: "Invalid modal rate, frequency, decay, brightness, strike or mode count." })
     ```
     *)
-    export configure config = Outcomes::requiring (Resonators::validFrequency (config.sampleRate, config.frequency, config.decay) && Ranges::within (config.brightness, 0.0, 1.0) && Ranges::within (config.strike, 0.01, 0.99) && config.count >= 1 && config.count <= 8, \() => ModalBank(modes = mapList (toList (range (0, 8)), \index => mode (config, index))), InvalidConfiguration(detail = "Invalid modal rate, frequency, decay, brightness, strike or mode count."))
+    export configure config = Ranges::checked (Resonators::validFrequency (config.sampleRate, config.frequency, config.decay) && Ranges::within (config.brightness, 0.0, 1.0) && Ranges::within (config.strike, 0.01, 0.99) && config.count >= 1 && config.count <= 8, "Invalid modal rate, frequency, decay, brightness, strike or mode count.", \() => ModalBank(modes = Sequences::mapIndices (8, \index => mode (config, index))))
 
     (** Zero stored energy in every mode.
     # Examples
@@ -48,7 +53,7 @@ module ModalBanks
     *)
     export initial bank = ModalState(modes = mapList (bank.modes, \_ => Resonators::initial))
 
-    mismatch () = Error(message = IncompatibleLayout(detail = "Modal state does not match its bank."))
+    mismatch () = Outcomes::misfit "Modal state does not match its bank."
 
     // @bound index in 0..9223372036854775807
     sumModes (modes, states, index, count, input, total) = match index >= count
@@ -71,6 +76,10 @@ module ModalBanks
         next = toList (map (range (0, count), \index => nextMode (modes, states, index, input)))
         Success(value = ModalSample(sample = total, next = ModalState(modes = next)))
 
+    checkedBank (bank, held, cont) = match length bank.modes == length held.modes
+        false => mismatch ()
+        true => cont ()
+
     (** Excite every mode with the same input and sum them; mismatched state is an error.
     # Examples
     ```osprey
@@ -81,17 +90,15 @@ module ModalBanks
     Success({ sample: 0.0, next: { modes: [{ real: 0.5, imag: 0.0 }] } }) Error(IncompatibleLayout { detail: "Modal state does not match its bank." })
     ```
     *)
-    export next (bank, held, input) = match length bank.modes == length held.modes
-        false => mismatch ()
-        true => stepped (bank.modes, held.modes, input)
+    export next (bank, held, input) = checkedBank (bank, held, \() => stepped (bank.modes, held.modes, input))
 
     // Advance one resonator across the input and add it to the preceding modes in bank order.
     // @bound i in 0..9223372036854775807
     // @bound count in 0..9223372036854775807
     scan (c, input, sum, i, count, re, im, samples) = match i < count
         true =>
-            nextIm = PhysicalMath::flushed (PhysicalMath::coupledImag (re, im, c.cosine, c.sine))
-            nextRe = PhysicalMath::flushed (PhysicalMath::coupledReal (re, im, c.cosine, c.sine, c.input * (listGet input i ?: 0.0)))
+            nextIm = Resonators::imaginary (re, im, c)
+            nextRe = Resonators::real (re, im, c, listGet input i ?: 0.0)
             scan (c, input, sum, satAdd i 1, count, nextRe, nextIm, listAppend samples ((listGet sum i ?: 0.0) + nextIm))
         false => { mode = ResonatorState(real = re, imag = im), samples = samples }
 
@@ -101,10 +108,10 @@ module ModalBanks
     pairScan (a, b, input, sum, i, count, ar, ai, br, bi, samples) = match i < count
         true =>
             x = listGet input i ?: 0.0
-            aj = PhysicalMath::flushed (PhysicalMath::coupledImag (ar, ai, a.cosine, a.sine))
-            bj = PhysicalMath::flushed (PhysicalMath::coupledImag (br, bi, b.cosine, b.sine))
-            ak = PhysicalMath::flushed (PhysicalMath::coupledReal (ar, ai, a.cosine, a.sine, a.input * x))
-            bk = PhysicalMath::flushed (PhysicalMath::coupledReal (br, bi, b.cosine, b.sine, b.input * x))
+            aj = Resonators::imaginary (ar, ai, a)
+            bj = Resonators::imaginary (br, bi, b)
+            ak = Resonators::real (ar, ai, a, x)
+            bk = Resonators::real (br, bi, b, x)
             pairScan (a, b, input, sum, satAdd i 1, count, ak, aj, bk, bj, listAppend samples (((listGet sum i ?: 0.0) + aj) + bj))
         false => { first = ResonatorState(real = ar, imag = ai), second = ResonatorState(real = br, imag = bi), samples = samples }
 
@@ -134,6 +141,4 @@ module ModalBanks
     ```
     *)
     // @bound count in 0..9223372036854775807
-    export block (bank, held, input, count) = match length bank.modes == length held.modes
-        false => mismatch ()
-        true => scanned (bank.modes, held.modes, input, 0, count, Sequences::zeros count, [])
+    export block (bank, held, input, count) = checkedBank (bank, held, \() => scanned (bank.modes, held.modes, input, 0, count, Sequences::zeros count, []))

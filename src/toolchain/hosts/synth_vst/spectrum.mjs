@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { projectFile } from '../../../../scripts/make/project-files.mjs';
 
 const [pluginFolder, scenario = 'dragonfly', mode = 'headless'] = process.argv.slice(2);
 assert(pluginFolder && ['dragonfly', 'tal', 'patch', 'latency', 'song'].includes(scenario), 'Pass the VST3 folder and dragonfly, tal, patch, latency or song');
@@ -167,8 +168,8 @@ function replay(name, actions, appArgs = ['--empty']) {
 
 const lines = file => readFileSync(file, 'utf8').trim().split('\n');
 if (scenario === 'song') {
-    const song = join(run, 'project.json');
-    const project = JSON.parse(readFileSync(process.env.PLAYBACK_SONG ?? 'src/studio/tracks/codex-version.json'));
+    const song = join(run, projectFile('project'));
+    const project = JSON.parse(readFileSync(process.env.PLAYBACK_SONG ?? projectFile('src/studio/tracks/codex-version')));
     const beats = 9 * (project.meterTop ?? 4) * 4 / (project.meterBottom ?? 4);
     writeFileSync(song, JSON.stringify({ ...project, playhead: 0, endBeat: beats, loops: false }));
     replay('song', steps, ['--song', song, '--renderer', resolve('target/daw/daw')]);

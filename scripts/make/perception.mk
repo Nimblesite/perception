@@ -1,6 +1,8 @@
 # Perception's targets, run from this checkout's root by the root Makefile with BIN, the released compiler at
 # scripts/osprey-version [REPO-SPLIT-DISTRIBUTION]: make -f scripts/make/perception.mk BIN=<osprey> <goal>.
 BIN ?= $(shell scripts/osprey-compiler.sh)
+# [SYNTH-ARRANGEMENT-FILE] As song_files.ospml declares it.
+PROJECT_EXTENSION := $(shell bash scripts/project-extension.sh)
 UNAME_S := $(shell uname -s)
 # Every platform builds the renderer under ARC [DAW-PERF].
 DAW_MEMORY := arc
@@ -19,20 +21,36 @@ CANARY_GOLDENS ?= $(filter Darwin,$(UNAME_S))
 canary:
 	$(if $(PERCEPTION_COVERAGE),mkdir -p $(dir $(PERCEPTION_COVERAGE)))
 	mkdir -p target/daw
-	$(BIN) src/osc --doctests
-	$(BIN) test src/osc/tests$(if $(PERCEPTION_COVERAGE), --coverage-json $(basename $(PERCEPTION_COVERAGE))-osc.json)
-	$(BIN) test src/synth/tests$(if $(PERCEPTION_COVERAGE), --coverage-json $(basename $(PERCEPTION_COVERAGE))-synth.json)
-	$(BIN) test src/studio/test$(if $(PERCEPTION_COVERAGE), --coverage-json $(PERCEPTION_COVERAGE))
-	$(BIN) test src/osprey/examples/pocket_orchestra/test
-	$(BIN) build src/studio/render --memory=arc --quiet -o target/daw/daw
-	$(if $(filter Windows_NT,$(OS)),,node scripts/make/daw-loop-switch.mjs target/daw/daw src/studio/tracks/elise-motif.json 0 2)
-	$(if $(filter Windows_NT,$(OS)),,node scripts/make/daw-history-playback.mjs target/daw/daw src/studio/tracks/elise-motif.json 4 untimed)
+	$(DAW_MAKE) -j3 _canary-studio _canary-synth _daw-renderer
+	$(if $(filter Windows_NT,$(OS)),,node scripts/make/daw-loop-switch.mjs target/daw/daw src/studio/tracks/elise-motif.$(PROJECT_EXTENSION) 0 2)
+	$(if $(filter Windows_NT,$(OS)),,node scripts/make/daw-history-playback.mjs target/daw/daw src/studio/tracks/elise-motif.$(PROJECT_EXTENSION) 4 untimed)
 	$(if $(filter Windows_NT,$(OS)),,bash scripts/make/render-clock.sh target/daw/daw)
 	$(if $(filter Windows_NT,$(OS)),,node scripts/make/live-models.mjs target/daw/daw)
+	$(if $(filter Windows_NT,$(OS)),,node scripts/make/debounce.mjs target/daw/daw src/studio/tracks/rust-choir.$(PROJECT_EXTENSION))
 	$(if $(filter Windows_NT,$(OS)),,python3 src/toolchain/models/midi/test_notes.py)
 	$(if $(filter Windows_NT,$(OS)),,python3 scripts/make/child-talks.py)
 	$(if $(filter Darwin,$(UNAME_S)),OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --smoke)
 	$(if $(CANARY_GOLDENS),$(MAKE) -f $(firstword $(MAKEFILE_LIST)) studio-goldens)
+
+# The canary's independent parts, built and tested side by side: one after another they fill a Mac runner's half hour.
+.PHONY: _canary-studio _canary-synth
+_canary-studio:
+	$(BIN) test src/studio/test$(if $(PERCEPTION_COVERAGE), --coverage-json $(PERCEPTION_COVERAGE))
+
+_canary-synth:
+	$(BIN) src/osc --doctests
+	$(BIN) test src/osc/tests$(if $(PERCEPTION_COVERAGE), --coverage-json $(basename $(PERCEPTION_COVERAGE))-osc.json)
+	$(BIN) test src/synth/tests$(if $(PERCEPTION_COVERAGE), --coverage-json $(basename $(PERCEPTION_COVERAGE))-synth.json)
+	$(BIN) test src/osprey/examples/pocket_orchestra/test
+	$(BIN) test src/studio/record/test
+	$(if $(filter Darwin,$(UNAME_S)),$(BIN) src/macos --doctests)
+
+## studio-record: [STUDIO-RECORD] Film the Studio on screen while it plays its marked section. OUT=<file.mp4> picks the file.
+.PHONY: studio-record
+studio-record:
+	@mkdir -p target/daw
+	@$(BIN) build src/studio/record -o target/daw/record --quiet
+	@target/daw/record $(if $(OUT),"$(OUT)")
 
 ## studio-goldens: Every Studio screen drawn headless in the FerroUI host and compared with src/studio/goldens/ferroui [STUDIO-GOLDENS].
 .PHONY: studio-goldens
@@ -44,11 +62,11 @@ studio-goldens:
 HUNT_DRIVERS := src/synth/hunt/wave:24 src/synth/hunt/worker:16 src/studio/hunt/project:3 src/studio/hunt/plugin:8 src/osc/hunt/packet:16 src/studio/hunt/osc:12
 # Heaviest first, so the longest checks start at once and the slowest bounds the step, not the last one queued.
 LINT_JOBS ?= $(if $(GITHUB_ACTIONS),$(shell getconf _NPROCESSORS_ONLN),1)
-LINT_PROJECTS := src/studio/test src/studio/agent src/studio/.osprey/build $(foreach driver,$(HUNT_DRIVERS),$(firstword $(subst :, ,$(driver)))) src/studio/render src/synth/tests src/synth src/osc/tests src/osc src/osprey/examples/pocket_orchestra/test src/osprey/examples/pocket_orchestra/kernel scripts/proof/spectral src/proofs/ir/drive src/proofs/guarantees
+LINT_PROJECTS := src/studio/test src/studio/agent src/studio/.osprey/build $(foreach driver,$(HUNT_DRIVERS),$(firstword $(subst :, ,$(driver)))) src/studio/render src/synth/tests src/synth src/osc/tests src/osc src/macos src/studio/record src/studio/record/test src/osprey/examples/pocket_orchestra/test src/osprey/examples/pocket_orchestra/kernel scripts/proof/spectral src/proofs/ir/drive src/proofs/guarantees src/macos src/studio/record
 perception-lint: _studio-app
 	bash scripts/proof/guarantees.sh --lay
 	printf '%s\n' $(LINT_PROJECTS) | xargs -P $(LINT_JOBS) -I{} nice $(BIN) --check --warnings-as-errors {}
-	$(BIN) fmt --check src/osc src/synth $(STUDIO_SOURCES) src/osprey/examples/pocket_orchestra
+	$(BIN) fmt --check src/macos src/osc src/synth $(STUDIO_SOURCES) src/osprey/examples/pocket_orchestra
 
 # Perception Studio is a registry project [REPO-SPLIT-DISTRIBUTION]: its packages are src/studio/osprey.toml's
 # [dependencies], pinned by osprey.local.lock, with Perception's own synth and osc overridden to this checkout
@@ -124,13 +142,9 @@ _vst_worker_test:
 _vst_worker_live_latency:
 	python3 src/toolchain/hosts/synth_vst/build.py --live-latency
 
-## synth-proofs: [SYNTH-DSP-PROOFS] Every Synthesis theorem, then every production FFT, spectral-frame and
+## synth-proofs: [SYNTH-DSP-PROOFS] The EXPLANATORY ONLY models, then every production FFT, spectral-frame and
 ##               waveshaper theorem derived from src/synth and src/studio, replays in the Osprey kernel built
 ##               for gc, arc and wasm32 with no axioms; each source mutation is rejected. Needs Lean (elan), cargo and node.
-SYNTHESIS_THEOREMS := weightedOverlapAdd travelingWavePropagation additivePeriod overlapNormalizationNecessary interpolatorFactor interpolatorEndpoints interpolatorConstant zeroPulseIndices hannEndpoints
-SYNTHESIS_THEOREMS += allpassMagnitude allpassRecurrence antiderivativeAverage antiderivativeOffset antiderivativeConstantCurve hannQuarterEnergy hannEighthEnergy
-SYNTHESIS_THEOREMS += radixTwoSplit radixTwoUpper realBinConjugate binAdditive binHomogeneous
-SYNTHESIS_THEOREMS += accumulatedPhaseDrift blockPhaseDrift accumulatorClosedForm blockPartitionExact blockLoopIsScan delayLineBlock shiftLineBlock chunkedTapExact anchoredRampPartition rampRunSplit waveguideHistoryTap stereoPacketSplit stereoFrameAt balancedMasterTail
 ## guarantees: [SYNTH-GUARANTEES] Every `// @bound p in lo..hi` promise in src/synth/src holds for every call the
 ##             checker can bound, inside a module and between modules; promises and proved calls only rise. Needs jq.
 .PHONY: guarantees
@@ -154,8 +168,19 @@ spectral-judge:
 	nice target/spectral/judge > target/spectral/renders.txt
 	uv run -q --no-project --with numpy==2.5.5 --with mpmath==1.4.1 python -I scripts/proof/spectral/analyse.py target/spectral/renders.txt
 
+## generated-proofs: [SYNTH-DSP-PROOFS-GENERATED] Theorems about the formula files (src/synth/src/*.lean) the compiler
+##                    generates the shipped Osprey from, replayed in Osprey's kernel (gc, arc, wasm, no axioms). Needs Lean, cargo and node.
+.PHONY: generated-proofs
+generated-proofs:
+	OSPREY_BIN="$(abspath $(BIN))" bash scripts/proof/generated.sh
+
+## proof-mutants: [SYNTH-DSP-PROOFS-FAKES] [SYNTH-DSP-PROOFS-MUTANTS] Mutant Kit refuses every generated-formula theorem
+##                 that stays true for useless code, then breaks the formulas. FORMULA=<stem> picks files. Needs Lean and mutantkit.
+.PHONY: proof-mutants
+proof-mutants:
+	bash scripts/proof/mutants.sh $(FORMULA)
+
 .PHONY: synth-proofs
-synth-proofs: export SYNTHESIS_THEOREMS := $(SYNTHESIS_THEOREMS)
 synth-proofs:
 	OSPREY_BIN="$(abspath $(BIN))" bash scripts/proof/production-fft.sh
 
@@ -182,7 +207,9 @@ STUDIO_APP = src/studio/build/Perception Studio.app
 
 ## studio-bundle: Build "Perception Studio.app" in src/studio/build with the released FerroUI kit and prove it whole
 ##                (src/studio/bundle-check.sh): its name, launcher, Dock logo, VST worker and arguments. CI's Studio job runs this [DAW-HOST-FERROUI].
-studio-bundle: _daw-renderer
+# The renderer and the app are separate programs, so they compile at the same time.
+studio-bundle:
+	$(DAW_MAKE) -j2 _daw-renderer _studio-host-app
 	set -o pipefail; app=$$(OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --bundle | tail -1) && \
 	  test "$$app" = "$(CURDIR)/$(STUDIO_APP)" || { echo "studio-bundle: no bundle built (got '$$app')" >&2; exit 1; }
 	bash src/studio/bundle-check.sh "$(STUDIO_APP)"
@@ -190,12 +217,15 @@ studio-bundle: _daw-renderer
 studio: SONG =
 studio: studio-bundle
 	ditto "$(STUDIO_APP)" "/Applications/Perception Studio.app"
-	open "/Applications/Perception Studio.app"$(if $(SONG), --args --song "$(abspath $(SONG))")
+	@signer=$$(bash scripts/installers/sign.sh "/Applications/Perception Studio.app" "Apple Development: .*" --timestamp=none) && \
+	  { test -n "$$signer" || echo "No Apple Development certificate in this keychain: macOS will forget the app's access to Documents and the microphone at every rebuild."; }
+	@! pgrep -qf '/Applications/Perception Studio.app/Contents/MacOS/ferroui' || echo "An older Perception Studio is still open. Save your song there and quit it: the window opening now is the new build."
+	open -n "/Applications/Perception Studio.app"$(if $(SONG), --args --song "$(abspath $(SONG))")
 
 
 ## daw-render: Render a song project with the daw to target/daw/<project>/song.wav via native binary WAV
 ##               output (faster than real time; no ffmpeg or xxd). SONG picks the project. [SYNTH-ARRANGEMENT-PLAYER]
-SONG ?= src/studio/tracks/phosphor-drift.json
+SONG ?= src/studio/tracks/phosphor-drift.$(PROJECT_EXTENSION)
 SONG_DIR = target/daw/$(basename $(notdir $(SONG)))
 SONG_WAV = $(SONG_DIR)/song.wav
 daw-render: _daw-renderer
@@ -205,7 +235,13 @@ daw-render: _daw-renderer
 .PHONY: _daw-renderer
 _daw-renderer:
 	mkdir -p target/daw
-	$(BIN) build src/studio/render --memory=$(DAW_MEMORY) -o target/daw/daw
+	scripts/unless-unchanged.sh renderer target/daw/daw "$(BIN) $(DAW_MEMORY)" src/studio/render/osprey.toml -- \
+	  $(BIN) build src/studio/render --memory=$(DAW_MEMORY) -o target/daw/daw
+
+# Perception Studio compiled into its host, with nothing beside it yet.
+.PHONY: _studio-host-app
+_studio-host-app:
+	OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --app
 
 ## daw-play: Play SONG's rendered WAV with afplay; it never renders (run daw-render first).
 daw-play:
@@ -221,7 +257,7 @@ daw-master-test: studio-bundle
 ##                    song) of every project live and render to WAV: sound on both Master channels, zero late
 ##                    packets, bit-exact live-vs-WAV parity, and offline WAV export faster than real time.
 DAW_RATE_RENDERER ?= target/daw-profile/rate-renderer
-DAW_RATE_SONGS ?= $(sort $(wildcard src/studio/tracks/*.json) $(wildcard src/studio/tracks/chatmusician/*.json))
+DAW_RATE_SONGS ?= $(sort $(wildcard src/studio/tracks/*.$(PROJECT_EXTENSION)) $(wildcard src/studio/tracks/chatmusician/*.$(PROJECT_EXTENSION)))
 DAW_RATE_BARS ?= 8
 .PHONY: daw-playback-rate
 daw-playback-rate:
@@ -231,7 +267,7 @@ daw-playback-rate:
 
 ## daw-history-playback: [DAW-STORE-GIT-PLAYBACK] Play DAW_HISTORY_SECONDS of DAW_HISTORY_SONG in real time, alone and while
 ##                       it is edited with a slowed git and a busy disk: the same samples and no missed block.
-DAW_HISTORY_SONG ?= src/studio/tracks/codex-version2.json
+DAW_HISTORY_SONG ?= src/studio/tracks/codex-version2.$(PROJECT_EXTENSION)
 DAW_HISTORY_SECONDS ?= 20
 .PHONY: daw-history-playback
 daw-history-playback: _daw-renderer

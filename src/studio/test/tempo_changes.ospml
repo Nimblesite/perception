@@ -41,13 +41,14 @@ pacedNotesJourney () =
 // [LIVE-NOTES-RENDER] A note module's note stands on its written beat, where an LFO reads the tempo and the place in the song.
 plannedNotesJourney () =
     voice = pluckTrack ()
-    player = daw::NotePlayer(model = "chat", prompt = "calm", seed = 1, steps = 4, low = 48, high = 72, voices = 1, controls = [], enabled = true, target = 1)
+    player = calmChat ()
     base = arrangedSong (120.0, 48000, [voice(notes = [struck (60, 0.0, 1.0, 0.8)], players = [player])])
     song = base(tempos = [paceFrom (8.0, 60.0)])
     notes = mapList ([96000, 192000, 240000, 336000], \due => daw::PlannedNote(due = due, frames = 1000, pitch = 60, velocity = 0.5, held = false))
     outputMade ()
     succeeds (daw::Playback::start song, \playing =>
-        stream = daw::LiveStream(playing = playing, controlVersion = 0, controlScore = song, noteFolders = [], meters = [], metered = 0, looping = false, pass = 0, dip = 1.0, readers = [daw::PlanReader(track = 0, plan = daw::NotePlan(version = 1, notes = notes, moves = []), heard = [])], models = [])
+        quiet = liveStream (song, playing)
+        stream = quiet(readers = [daw::PlanReader(track = 0, plan = daw::NotePlan(version = 1, notes = notes, moves = []), heard = [])])
         cued = daw::PlanPlayer::cues ("${outputFolder ()}/planned", stream, 0, 480000, 480000)
         expect (ui::Lists::flatten (mapList (cued.playing.tracks, \track => mapList (track.pending, \cue => [toFloat cue.due, cue.note.start]))), [[96000.0, 4.0], [192000.0, 8.0], [240000.0, 9.0], [336000.0, 11.0]]))
 
@@ -58,11 +59,24 @@ playedFrom (song, beat) =
         succeeds (daw::Arrangements::frame (song, beat + on), \want => succeeds (daw::Arrangements::frame (piece, on), \got => expect (abs (toFloat (satSub got (satSub want begins))) <= 1.0, true)))))
 
 pieceJourney () =
-    song = pacedSong []
+    // [DAW-REFERENCE] Repeated seeks add elapsed frames to the file trim, even across tempo changes.
+    voice = pluckTrack ()
+    song = pacedSong [voice(audioFile = "reference.wav", audioOffset = 19), bellTrack ()]
     forEachList ([0.0, 8.0, 38.0, 40.0, 44.0, 47.0, 50.0, 60.0], \beat => playedFrom (song, beat))
     piece = daw::Projects::excerpt (song, 44.0, 8.0)
-    expect ([piece.tempo, toFloat (length piece.tempos)], [120.0, 2.0])
-    expect (mapList (piece.tempos, \c => [c.beat, c.tempo]), [[2.5, 87.3], [6.0, 133.0]])
+    resumed = daw::Projects::excerpt (piece, 6.0, 2.0)
+    offsets = mapList ([song, piece, resumed], \section => mapList (section.tracks, \track => track.audioOffset))
+    expect (offsets, [[19, 0], [1296019, 0], [1471483, 0]])
+    paceIs (piece, 120.0, 2)
+    pacesAre (piece, [[2.5, 87.3], [6.0, 133.0]])
+
+// `song` starts at `tempo` and changes it `changes` times.
+paceIs (song, tempo, changes) =
+    expect (song.tempo, tempo)
+    countOf (song.tempos, changes)
+
+// The tempo changes of `song`, each as its beat and its tempo.
+pacesAre (song, want) = expect (mapList (song.tempos, \c => [c.beat, c.tempo]), want)
 
 pacedText () = "{\"title\":\"Paced\",\"tempo\":96.0,\"tempos\":[{\"beat\":40.0,\"tempo\":120.0}],\"sampleRate\":48000,\"tracks\":[]}"
 
@@ -71,8 +85,8 @@ refusedPaces (from, to, why) = failsWith (daw::SongFiles::decode (replace (paced
 // The changes are saved with the song, a song from before them has none, and a malformed one is refused.
 pacedFileJourney () =
     decoded (pacedText (), \song =>
-        expect (mapList (song.tempos, \c => [c.beat, c.tempo]), [[40.0, 120.0]])
-        encoded (song, \text => decoded (text, \again => alike (again, song))))
+        pacesAre (song, [[40.0, 120.0]])
+        encoded (song, \text => readsAs (text, song)))
     decoded ("{\"title\":\"Old\",\"tempo\":96.0,\"sampleRate\":48000,\"tracks\":[]}", \song => countOf (song.tempos, 0))
     order = "Tempo changes stand in beat order after the song's start, each from 20 to 400 BPM."
     refusedPaces ("\"beat\":40.0", "\"beat\":0.0", order)
@@ -94,7 +108,7 @@ askedJourney () =
     song = pacedSong []
     pacedAt (song, 44.0, 140.0, \next => expect (pacesOf next, ["40.0 120.0", "44.0 140.0", "46.5 87.3", "50.0 133.0"]))
     pacedAt (song, 40.0, 60.0, \next => expect (pacesOf next, ["40.0 60.0", "46.5 87.3", "50.0 133.0"]))
-    pacedAt (song, 0.0, 60.0, \next => expect ([next.tempo, toFloat (length next.tempos)], [60.0, 3.0]))
+    pacedAt (song, 0.0, 60.0, \next => paceIs (next, 60.0, 3))
     pacedBy (song, "clear_tempo_at", askedAt (46.5, 0.0), \next => expect (pacesOf next, ["40.0 120.0", "50.0 133.0"]))
     failsWith (daw::ProjectEdits::apply (song, daw::ClearTempoAt(editBeat = 41.0)), "No tempo change stands on beat 41.0.")
     failsWith (daw::ProjectEdits::apply (song, daw::SetTempoAt(editBeat = 4.0, editTempo = 401.0)), "The tempo goes from 20 to 400 BPM.")
@@ -107,8 +121,7 @@ spansJourney () = succeeds (daw::TrackContexts::of (pacedSong [barLined (pluckTr
 // A note model's bars tile a play that the tempo changes inside, on the lines the notes keep.
 barsJourney () = forEachList ([[0.0, 64.0], [36.0, 16.0], [42.0, 13.0]], \played =>
     clock = daw::LiveNotes::clock (pacedSong [], listGet played 0 ?: 0.0, listGet played 1 ?: 0.0)
-    forEachList (toList (range (0, 20)), \index => tiled (clock, index))
-    forEachList ([0, 1, 47999, 90000, 180000, 300000, 1000000], \frame => firstOpen (clock, frame)))
+    tiledAlong (clock, 20, [0, 1, 47999, 90000, 180000, 300000, 1000000]))
 
 alikeCues cues = match cues
     [one, other] => Success(value = daw::Arrangements::same (one.note, other.note))
@@ -121,12 +134,10 @@ pacedSounds (settings, tempos) =
     song = timeline [twice]
     synth::Outcomes::carried (daw::Arrangements::opened (song(tempos = tempos), twice), \play => alikeCues play.pending)
 
-synced () = [fixed ("sync", 1.0), fixed ("division", 9.0)]
-
 soundsJourney () =
     gives (pacedSounds ([], []), true)
-    gives (pacedSounds (synced (), []), true)
-    gives (pacedSounds (synced (), [paceFrom (2.0, 60.0)]), false)
+    gives (pacedSounds (eighthSynced (), []), true)
+    gives (pacedSounds (eighthSynced (), [paceFrom (2.0, 60.0)]), false)
     gives (pacedSounds ([fixed ("retrigger", 0.0)], []), false)
 
 tempoMapJourney () =
@@ -146,12 +157,11 @@ retimed (editing, bpm, bar) = Drive::press (Drive::choose (Drive::choose (editin
 
 // In Studio the BPM dialog sets a change from a bar on, opens on the one sounding at the start marker, and removes it.
 tempoDialogJourney () = hosted (\() =>
-    path = "${outputFolder ()}/tempos.json"
-    songSaved path
+    path = songSavedAs "tempos"
     session = editorLaunched ["--song", path]
     first = (Drive::holding session).song.tempo
     refused = retimed (studioTap (session, "Edit BPM"), "150", "0")
-    expect ((Drive::holding refused).message, "Enter the bar the tempo starts on, such as 1, or 11.3 for its third beat.")
+    says (refused, "Enter the bar the tempo starts on, such as 1, or 11.3 for its third beat.")
     faster = retimed (refused, "150", "2")
     expect (pacesOf (Drive::holding faster).song, ["4.0 150.0"])
     twice = retimed (studioTap (faster, "Edit BPM"), "75", "3.2")
@@ -170,7 +180,7 @@ tempoDialogJourney () = hosted (\() =>
 tempoFlagJourney () =
     editor = synth::EditorState::initial ()
     steady = song ()
-    ready = editor(song = steady(tempos = [paceFrom (4.0, 150.0)]), songPath = "target/flag.json")
+    ready = editor(song = steady(tempos = [paceFrom (4.0, 150.0)]), songPath = (daw::SongFiles::named "target/flag"))
     m = synth::SongLayout::timeline ready
     x = synth::TimelineGeometry::laneXIn (4.0, 0.0, synth::TimelineView::beats ready, m.lanesSpan)
     laneActionAt (ready, synth::EditTempoAt(beat = 4.0), [[x, 185.0], [x + 60.0, 190.0]])

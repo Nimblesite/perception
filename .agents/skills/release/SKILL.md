@@ -23,6 +23,8 @@ ci-prep → submit-pr → watch CI, fix root causes → squash merge on green
 - Every review finding ends in a fix SHA or a stated reason, never ignored. The captain lists the sign-offs in the release report.
 - A silent agent is pinged after 15 minutes; after 15 more it is marked `absent` and a pi reviews and signs off in its place.
 
+🚨 **RELEASE = INSTALLERS ([RELEASE-INSTALLERS]): one for Mac, one for Windows and one for Linux, plus the website.** ❌ Never upload source code to a release, in any form, for any reason. ❌ Never publish with any installer missing. Sign and notarize with Nimblesite's certificates wherever possible ([RELEASE-SIGNING]); while an installer is unsigned, the notes say how to open it.
+
 ### 1. `/ci-prep`
 
 Skip only if the diff is docs-only or `make ci` passed on this exact HEAD; say why in the PR body.
@@ -50,8 +52,10 @@ A full review of `main` HEAD against the last tag. Each confirmed regression is 
 
 ### 6. Loop or tag
 
+- **Before tagging, `make _issue-graph` passes [PLAN-INDEX-GRAPH]:** every open issue has its label and its row in the [plan index](../../../docs/plans/README.md). The release's website run then publishes the graph at <https://perceptionsynth.studio/learn/issues/>.
+
 - **Regressions:** branch off `main`, fix each by root cause with a pinning test, and go back to step 1.
-- **Clean on the exact HEAD, with every sign-off ([RELEASE-SIGN-OFF]) on it:** bump from `gh release view --json tagName -q .tagName` (minor for features, patch for fixes only), `git tag vX.Y.Z && git push origin vX.Y.Z`. That starts `release.yml`, which makes the release from the tagged source; then put the notes on it with `gh release edit vX.Y.Z --notes-file <notes.md>` (Added / Changed / Fixed, spec IDs cited). Where tags can't be pushed, such as a cloud session, start the same workflow by hand, and it makes the tag after its checks ([RELEASE-DISPATCH]): `gh api -X POST repos/Nimblesite/perception/actions/workflows/release.yml/dispatches -f ref=main -f 'inputs[tag]=vX.Y.Z'`, while `main` is still the signed-off commit.
+- **Clean on the exact HEAD, with every sign-off ([RELEASE-SIGN-OFF]) on it:** bump from the newest tag, `git ls-remote --tags --sort=-v:refname origin 'v*' | head -1` (minor for features, patch for fixes only), `git tag vX.Y.Z && git push origin vX.Y.Z`. That starts `release.yml`, which builds and proves the Mac, Windows and Linux installers, publishes exactly those three files and releases the website; then put the notes on it with `gh release edit vX.Y.Z --notes-file <notes.md>` (Added / Changed / Fixed, spec IDs cited). Where tags can't be pushed, such as a cloud session, start the same workflow by hand, and it makes the tag after its checks ([RELEASE-DISPATCH]): `gh api -X POST repos/Nimblesite/perception/actions/workflows/release.yml/dispatches -f ref=main -f 'inputs[tag]=vX.Y.Z'`, while `main` is still the signed-off commit.
 
 ### 7. `verify-release`
 

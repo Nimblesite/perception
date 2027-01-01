@@ -1,0 +1,79 @@
+// [DAW-MIX-SOLO] Hearing chosen tracks and buses alone.
+namespace daw
+
+(** Solo keeps only the cables that run through a soloed channel: those that feed it, those that leave it, and those that
+    carry it on through its buses to Master. It works on the copy of the song the player is given, so no mute, cable or
+    level of the project ever changes, and a track left unheard still keys a sidechain. *)
+module Solos
+    same (a, b) = a.soloedBus == b.soloedBus && a.soloedName == b.soloedName
+
+    among (chosen, one) = ui::Lists::any (chosen, \c => same (c, one))
+
+    track name = Soloed(soloedBus = false, soloedName = name)
+
+    bus name = Soloed(soloedBus = true, soloedName = name)
+
+    // A channel renamed or removed since it was soloed no longer silences the others.
+    standing (song, chosen) = filterList (chosen, \c => standsIn (song, c))
+
+    standsIn (song: Arrangement, one) = match one.soloedBus
+        true => ui::Lists::any (song.buses, \b => b.name == one.soloedName)
+        false => ui::Lists::any (song.tracks, \t => t.name == one.soloedName)
+
+    (** Whether any channel of the song is soloed. *)
+    export any (song, chosen) = length (standing (song, chosen)) > 0
+
+    (** Whether this channel is soloed. *)
+    export has (chosen, isBus, name) = among (chosen, Soloed(soloedBus = isBus, soloedName = name))
+
+    (** The soloed channels as text, so a screen redraws when they change. *)
+    export stamp chosen = join (mapList (chosen, \c => "${c.soloedBus}/${c.soloedName}"), ",")
+
+    (** `one` added to the soloed channels, or taken away when it is there already. *)
+    export toggled (chosen, one) = match among (chosen, one)
+        true => filterList (chosen, \c => !same (c, one))
+        false => listAppend chosen one
+
+    source (cable: ChannelCable) = Soloed(soloedBus = cable.fromBus, soloedName = cable.source)
+
+    // A patch's sends are cables too, until they become them [DAW-TERMS-GAPS].
+    sends (voice: Track) = mapList (filterList (voice.sends, \s => s.enabled), \s => ChannelCable(fromBus = false, source = voice.name, destination = s.bus, level = 1.0))
+
+    wires (song: Arrangement) = listConcat song.cables (ui::Lists::flatten (mapList (song.tracks, sends)))
+
+    // `known` with the channel each cable that `meets` it `gives`, again and again until there are no more. Cables make no loops.
+    grown (cables, known, meets, gives) =
+        found = foldList (cables, known, \(sofar, cable) => ui::Pick::either (meets (sofar, cable) && !(among (sofar, gives cable)), listAppend sofar (gives cable), sofar))
+        match length found == length known
+            true => known
+            false => grown (cables, found, meets, gives)
+
+    into (cable: ChannelCable) = bus cable.destination
+
+    leaves (known, cable: ChannelCable) = cable.destination != ChannelCables::master && among (known, source cable)
+
+    enters (known, cable) = among (known, into cable)
+
+    // What the soloed channels feed, and what feeds them; both hold the soloed channels themselves.
+    reach (song, chosen) =
+        cables = wires song
+        { fed = grown (cables, chosen, leaves, into), feeding = grown (cables, chosen, enters, source) }
+
+    carries (near, cable: ChannelCable) = among (near.fed, source cable) || enters (near.feeding, cable)
+
+    sounding (near, chosen, voice: Track) = voice(muted = voice.muted && !(has (chosen, false, voice.name)), sends = mapList (voice.sends, \s => s(enabled = s.enabled && (has (chosen, false, voice.name) || among (near.feeding, bus s.bus)))))
+
+    (** The song as it is heard with these channels soloed; the song itself when none is. *)
+    export heard (song: Arrangement, chosen) = match standing (song, chosen)
+        [] => song
+        alone =>
+            near = reach (song, alone)
+            song(cables = filterList (song.cables, \c => carries (near, c)), tracks = mapList (song.tracks, \t => sounding (near, alone, t)), buses = mapList (song.buses, \b => b(muted = b.muted && !(has (alone, true, b.name)))))
+
+    (** The channels that a solo of others leaves unheard. *)
+    export silenced (song: Arrangement, chosen) = match standing (song, chosen)
+        [] => []
+        alone =>
+            near = reach (song, alone)
+            every = listConcat (mapList (song.tracks, \t => track t.name)) (mapList (song.buses, \b => bus b.name))
+            filterList (every, \c => !(among (near.fed, c) || among (near.feeding, c)))

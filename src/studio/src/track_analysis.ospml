@@ -1,0 +1,284 @@
+// [DAW-ANALYSIS-SPECTRUM] [DAW-ANALYSIS-TRACK] Pure octave-band spectrum, track scope waveform,
+// role inference and plain-word range verdict shared by live metering, Studio UI and `daw analyze`.
+namespace daw
+
+import synth::Limiters
+import synth::Loudness
+import synth::MixAnalysis
+import synth::Outcomes
+import synth::Sequences
+import synth::Spectra
+import synth::SpectralMath
+import synth::TableMath
+
+(** Octave-band spectrum encoding, waveform envelopes and plain-word track verdicts. *)
+module TrackAnalysis
+    (** Display floor in dBFS corresponding to meter level 0.0. *)
+    export floorDb = -72.0
+
+    (** Short labels for the ten octave bands from 31.25 Hz to 16 kHz. *)
+    export bandLabels = ["31", "63", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"]
+
+    (** Meter key for band `band` (0..9) mean RMS level under `scope` ("master", "bus:<name>", "track:<idx>"). *)
+    export bandKey (scope, band) = "spec:${scope}:${band}"
+
+    (** Meter key for band `band` (0..9) peak level under `scope`. *)
+    export peakKey (scope, band) = "specpk:${scope}:${band}"
+
+    (** Meter key for waveform envelope bin `bin` (0..15) under `scope`. *)
+    export waveKey (scope, bin) = "wave:${scope}:${bin}"
+
+    (** Map dBFS to meter units: -72..0 dBFS -> 0..1, >0 dBFS -> >1 so clip detection lights red. *)
+    export dbToMeter db = match db <= floorDb
+        true => 0.0
+        false => match db <= 0.0
+            true => floatDiv (db - floorDb, 0.0 - floorDb)
+            false => 1.0 + floatDiv (db, 24.0)
+
+    (** Inverse of `dbToMeter`: meter units back to dBFS. *)
+    export meterToDb level = match level <= 0.0
+        true => floorDb
+        false => match level <= 1.0
+            true => level * (0.0 - floorDb) + floorDb
+            false => (level - 1.0) * 24.0
+
+    hasWord (text, words) = ui::Lists::any (words, \w => contains text w)
+
+    roleFromPitch (notes: List<Note>) = match notes
+        [] => "lead"
+        _ =>
+            span = noteSpan notes
+            mid = intDiv (satAdd span.low span.high) 2
+            match mid < 48
+                true => "bass"
+                false => ui::Pick::either (mid < 60, "pad", "lead")
+
+    roleFromInstrument (voice: Track) = match voice.instrument
+        DrumInstrument => "kick"
+        PromptInstrument _ _ _ drums _ _ => ui::Pick::either (drums, "kick", "lead")
+        _ => roleFromPitch voice.notes
+
+    (** Infer the MixAnalysis role (`sub`, `bass`, `kick`, `snare`, `hats`, `vocal`, `pad`, `lead`) from
+        track name, instrument kind and note register [DAW-ANALYSIS-TRACK]. *)
+    export inferRole (voice: Track) =
+        name = toLowerCase voice.name
+        match hasWord (name, ["sub"])
+            true => "sub"
+            false => match hasWord (name, ["kick", "bd"])
+                true => "kick"
+                false => match hasWord (name, ["snare", "clap", "rim"])
+                    true => "snare"
+                    false => match hasWord (name, ["hat", "ride", "shaker", "crash", "cymbal", "metal"])
+                        true => "hats"
+                        false => inferMelodic (name, voice)
+
+    inferMelodic (name, voice: Track) = match hasWord (name, ["voice", "vocal", "choir", "sing", "vowel"])
+        true => "vocal"
+        false => match hasWord (name, ["bass", "growl", "jaw", "downshift", "whoop", "siren", "robot"])
+            true => "bass"
+            false => match hasWord (name, ["pad", "halo", "air", "wind", "tail", "drone", "string"])
+                true => "pad"
+                false => roleFromInstrument voice
+
+    (** Lowest and highest MIDI pitch across `notes`, defaulting to middle C when empty. *)
+    export noteSpan (notes: List<Note>) = match notes
+        [] => { low = 60, high = 60 }
+        _ => foldList (notes, { low = 127, high = 0 }, \(acc, note: Note) => { low = min acc.low note.pitch, high = max acc.high note.pitch })
+
+    pairCombine (left, right, sign, i, count, acc) = match i < count
+        true => pairCombine (left, right, sign, satAdd i 1, count, listPrepend acc (0.5 * ((listGet left i ?: 0.0) + sign * (listGet right i ?: 0.0))))
+        false => listReverse acc
+
+    // Half of `left` plus `sign` times `right`, as long as the shorter one.
+    combined (left, right, sign) = pairCombine (left, right, sign, 0, min (length left) (length right), [])
+
+    (** Average a stereo pair into mono (mid) samples. *)
+    export monoSum (left, right) = match length right == 0
+        true => left
+        false => combined (left, right, 1.0)
+
+    (** Difference of a stereo pair into side (`0.5 * (L - R)`) samples [DAW-ANALYSIS]. *)
+    export sideSum (left, right) = match length right == 0
+        true => Sequences::zeros (length left)
+        false => combined (left, right, -1.0)
+
+    binPeak (samples, start, stop, most) = match start < stop
+        true => binPeak (samples, satAdd start 1, stop, TableMath::larger (most, abs (listGet samples start ?: 0.0)))
+        false => most
+
+    (** Downsample `samples` into `bins` peak-amplitude envelope bins in `[0, inf)`. *)
+    export waveBins (samples, bins) = match length samples == 0 || bins <= 0
+        true => []
+        false =>
+            n = length samples
+            Sequences::mapIndices (bins, \i =>
+                lo = intDiv (satMul i n) bins
+                hi = max (satAdd lo 1) (intDiv (satMul (satAdd i 1) n) bins)
+                binPeak (samples, lo, min hi n, 0.0))
+
+    bandLevels (scope, bands) =
+        rms = Sequences::mapIndexed (bands, \(i, b: synth::SpectrumBand) => Level(name = bandKey (scope, i), peak = dbToMeter b.level))
+        peaks = Sequences::mapIndexed (bands, \(i, b: synth::SpectrumBand) => Level(name = peakKey (scope, i), peak = dbToMeter b.peak))
+        listConcat rms peaks
+
+    waveLevels (scope, mono) = Sequences::mapIndexed (waveBins (mono, 16), \(i, v) => Level(name = waveKey (scope, i), peak = v))
+
+    (** Compute live 10-band octave RMS + peak levels (single 2048-sample FFT window to keep live playback cheap)
+        and 16-bin waveform levels for `scope`. *)
+    export levelsFor (scope, left, right, rate) =
+        mono = monoSum (left, right)
+        frame = ui::Lists::slice (mono, 0, min 2048 (length mono))
+        match Spectra::bands (frame, rate, 2048, 2048)
+            Error _ => []
+            Success bands => listConcat (bandLevels (scope, bands)) (waveLevels (scope, mono))
+
+    (** The octave bands of `samples` at `rate`, refused in the song's own words. *)
+    bandsOf (samples, rate) = PatchVoices::told (Spectra::bands (samples, rate, 2048, 1024))
+
+    (** Read the 10 live octave bands for `scope` from Studio meters, or `[]` before any reading arrives. *)
+    export readBands (meters: List<Meter>, scope) = match Meters::has (meters, bandKey (scope, 0))
+        false => []
+        true => Sequences::mapIndexed (Spectra::centres, \(i, centre) =>
+            rms = meterToDb (Meters::of (meters, bandKey (scope, i))).level
+            pk = meterToDb (Meters::of (meters, peakKey (scope, i))).level
+            synth::SpectrumBand(centre = centre, level = rms, peak = pk))
+
+    (** Read the focused track index from LiveControls at `path`, or -1 when absent or unreadable. *)
+    export liveFocus path = match path == ""
+        true => -1
+        false => match Loops::ended (readFile path ?: "", "no head")
+            Error _ => -1
+            Success rev =>
+                body = readFile "${path}.${rev % 2}" ?: ""
+                match split body "\n" ?: []
+                    [head, focusLine, ..._] => ui::Pick::either (head == toString rev, parseInt focusLine ?: -1, -1)
+                    _ => -1
+
+    (** Read the 16 live waveform envelope bins for `scope`, or `[]` before any reading arrives. *)
+    export readWave (meters: List<Meter>, scope) = match Meters::has (meters, waveKey (scope, 0))
+        false => []
+        true => Sequences::mapIndices (16, \i => (Meters::of (meters, waveKey (scope, i))).level)
+
+    (** Plain-word range verdict computed directly from a track's 10-band spectrum [DAW-ANALYSIS-TRACK]. *)
+    export verdictFromBands (voice: Track, bands) =
+        role = inferRole voice
+        span = noteSpan voice.notes
+        MixAnalysis::bandsVerdict (role, MixAnalysis::roleRange role ?: { lowHz = 120.0, highHz = 8000.0 }, span.low, span.high, bands)
+
+    (** Run `synth::MixAnalysis::trackVerdict` for `voice` on rendered mono `samples` at `rate`. *)
+    export verdict (voice: Track, samples, rate) =
+        span = noteSpan voice.notes
+        PatchVoices::told (MixAnalysis::trackVerdict (inferRole voice, span.low, span.high, samples, rate))
+
+    wholeDb level = toString (floatToInt (SpectralMath::nearest level) ?: -120)
+
+    // The label of band `i`, as the band list spells it.
+    bandLabel i = listGet bandLabels i ?: "?"
+
+    (** Format ten octave bands as `"31 -26/-16 · 63 -19/-7 · ..."` (mean / peak dBFS). *)
+    export formatBands bands = join (Sequences::mapIndexed (bands, \(i, b: synth::SpectrumBand) => "${bandLabel i} ${wholeDb b.level}/${wholeDb b.peak}")) " · "
+
+    renderChunks (solo, plain, play, cursor, total, acc) = match cursor < total
+        false => Success(value = Sequences::flattened (listReverse acc))
+        true =>
+            until = min total (satAdd cursor Playback::block)
+            Outcomes::carried (Arrangements::advanceWindow (solo, Arrangements::empty, plain, play, cursor, until), \step =>
+                mono = monoSum (step.buses.left, step.buses.right)
+                scale = floatDiv (1.0, ArrangeMath::panLeft 0.0)
+                renderChunks (solo, plain, step.play, until, total, listPrepend acc (mapList (mono, \s => s * scale))))
+
+    (** Render one track soloed into mono samples over `frames` frames for isolated spectral analysis. *)
+    export soloSamples (song: Arrangement, voice: Track, frames) =
+        solo = song(cables = [ChannelCable(fromBus = false, source = voice.name, destination = "", level = 1.0)])
+        plain = voice(muted = false, gain = 1.0, pan = 0.0, bus = "", sends = [])
+        Outcomes::carried (Arrangements::opened (solo, plain), \play => renderChunks (solo, plain, play, 0, frames, []))
+
+    trackReport (song: Arrangement, voice: Track, frames) =
+        rate = toFloat song.sampleRate
+        Outcomes::carried (soloSamples (song, voice, frames), \mono =>
+            peak = Meters::peak mono
+            Outcomes::carried (bandsOf (mono, rate), \bands =>
+                v = verdictFromBands (voice, bands)
+                status = ui::Pick::either (v.passed, "OK", "CHECK")
+                Success(value = "  [${status}] ${voice.name} (peak ${wholeDb (synth::DynamicsMath::decibels peak)} dB): ${v.summary}\n       bands (rms/pk dB): ${formatBands bands}")))
+
+    masterStep (song: Arrangement, playing, cursor, total, accL, accR) = match cursor < total
+        false => Success(value = { left = Sequences::flattened (listReverse accL), right = Sequences::flattened (listReverse accR) })
+        true =>
+            stepFrames = min Playback::block (satSub total cursor)
+            Outcomes::carried (Playback::step (song, playing, stepFrames), \played =>
+                masterStep (song, played.playing, satAdd cursor stepFrames, total, listPrepend accL played.left, listPrepend accR played.right))
+
+    rmsOf samples = match length samples == 0
+        true => 0.0
+        false =>
+            sumSq = foldList (samples, 0.0, \(acc, s: float) => acc + s * s)
+            sqrt (floatDiv (sumSq, toFloat (length samples)))
+
+    sideToMidDb (midRms, sideRms) = match midRms <= 0.000001 && sideRms <= 0.000001
+        true => -120.0
+        false => synth::DynamicsMath::decibels sideRms - synth::DynamicsMath::decibels midRms
+
+    bandSideOverMid (midBands, sideBands) = Sequences::mapIndexed (midBands, \(i, m: synth::SpectrumBand) =>
+        s = listGet sideBands i ?: synth::SpectrumBand(centre = m.centre, level = -120.0, peak = -120.0)
+        diff = match m.level <= -100.0 && s.level <= -100.0
+            true => -120.0
+            false => s.level - m.level
+        { centre = m.centre, sideMidDb = diff })
+
+    monoWidthBands midBands = mapList (midBands, \(m: synth::SpectrumBand) => { centre = m.centre, sideMidDb = -120.0 })
+
+    stereoWidthWith (left, right, mid, midBands, rate) =
+        side = sideSum (left, right)
+        sideRms = rmsOf side
+        match sideRms <= 0.000001
+            true => Success(value = { overallDb = -120.0, lowCorr = 1.0, bands = monoWidthBands midBands })
+            false =>
+                overall = sideToMidDb (rmsOf mid, sideRms)
+                lowCorr = Loudness::lowEndCorrelation (left, right, rate, 120.0) ?: 1.0
+                Outcomes::carried (bandsOf (side, rate), \sideBands =>
+                    Success(value = { overallDb = overall, lowCorr = lowCorr, bands = bandSideOverMid (midBands, sideBands) }))
+
+    (** [DAW-ANALYSIS] Measure stereo width (side relative to mid in dB) overall, per octave band, and low-end
+        correlation (< 120 Hz) for a stereo Master buffer at `rate`. *)
+    export stereoWidth (left, right, rate) =
+        mid = monoSum (left, right)
+        Outcomes::carried (bandsOf (mid, rate), \midBands =>
+            stereoWidthWith (left, right, mid, midBands, rate))
+
+    tenthsSigned value =
+        t = Meters::inTenths value
+        match t == 0
+            true => "0.0"
+            false => "${ui::Pick::either (value > 0.0, "+", "-")}${intDiv t 10}.${t % 10}"
+
+    formatWidth bands = join (Sequences::mapIndexed (bands, \(i, b) => "${bandLabel i} ${wholeDb b.sideMidDb}")) " · "
+
+    (** [DAW-DYNAMICS-LIMITER] Measure sample peak and 16× oversampled inter-sample true peak of stereo Master. *)
+    export masterPeaks (left, right) =
+        peak = Meters::pair (left, right)
+        truePeak = Limiters::peak [left, right] ?: peak
+        { peak = peak, truePeak = truePeak, peakDb = Meters::dbText (peak, "-"), truePeakDb = Meters::dbText (truePeak, "-") }
+
+    masterReport (song: Arrangement, frames) =
+        rate = toFloat song.sampleRate
+        Outcomes::carried (Playback::start song, \playing =>
+            Outcomes::carried (masterStep (song, playing, 0, frames, [], []), \mix =>
+                mono = monoSum (mix.left, mix.right)
+                peaks = masterPeaks (mix.left, mix.right)
+                Outcomes::carried (bandsOf (mono, rate), \bands =>
+                    Outcomes::carried (stereoWidthWith (mix.left, mix.right, mono, bands, rate), \width =>
+                        Success(value = "Master (${frames} frames, peak ${peaks.peak} / ${peaks.peakDb} dBFS, true peak ${peaks.truePeak} / ${peaks.truePeakDb} dBTP):\n  bands (rms/pk dB): ${formatBands bands}\n  width (side/mid dB): overall ${tenthsSigned width.overallDb} dB, low-corr ${tenthsSigned width.lowCorr} | ${formatWidth width.bands}")))))
+
+    activeTrack (voice: Track) = voice.gain > 0.0 && !voice.muted && (length voice.notes > 0 || voice.audioFile != "")
+
+    (** Render Master and every sounding track of `song`, reporting 10-band octave spectra and verdicts. *)
+    export analyzeSong (song: Arrangement) =
+        Outcomes::carried (Arrangements::frames song, \count =>
+            frames = max count 2048
+            Outcomes::carried (masterReport (song, frames), \head =>
+                active = filterList (song.tracks, activeTrack)
+                Outcomes::carried (foldList (active, Success(value = [head]), \(acc, voice) =>
+                    Outcomes::carried (acc, \lines =>
+                        Outcomes::carried (trackReport (song, voice, frames), \line => Success(value = listAppend lines line)))), \lines =>
+                    Success(value = join lines "\n"))))

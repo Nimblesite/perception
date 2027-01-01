@@ -15,5 +15,5 @@ description: Brings Perception's docs, mostly the website docs, in line with the
 2. ✅ **Run every step** exactly as written: every patch, module example and build step works on the released build. A failing step is a doc bug or a `/fix-bug`
 3. 🧱 **Each page:** the concept in 1–3 sentences, then real examples with real output, then screenshots or video where there is UI (descriptive `alt`), then rules
 4. ✂️ **Cut** filler ("seamlessly", "robust", "powerful", "leverage", "simply", "comprehensive"), hedges and repetition. Numbers over adjectives
-5. 🌐 **Light audit** of changed pages: title and meta description, links, headings, `alt` text. `make website` passes
+5. 🌐 **Light audit** of changed pages: title and meta description, links, headings, `alt` text. `make -C src/studio/website build` passes
 6. 📋 Commit with explicit paths; report facts fixed, steps run, pages changed

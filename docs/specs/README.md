@@ -7,20 +7,24 @@ What Perception is, who it is for and how it is described come from the [Percept
 ## Synth package `@osprey/synth`
 
 - [Graph, signals and rendering](synth/graph.md) [SYNTH] [SYNTH-GRAPH] [SYNTH-GRAPH-API] [SYNTH-SIGNALS] [SYNTH-RENDER]
-- [DSP, spectral processing and formula melodies](synth/dsp.md) [SYNTH-DSP] [SYNTH-SPECTRAL] [SYNTH-FORMULA-NOTES]
+- [DSP, spectral processing and formula melodies](synth/dsp.md) [SYNTH-DSP] [SYNTH-DSP-PROOFS-GENERATED] [SYNTH-DSP-PROOFS-MUTANTS] [SYNTH-DSP-PROOFS-FAKES] [SYNTH-SPECTRAL] [SYNTH-FORMULA-NOTES]
 - [VST3 hosting and hosted graphs](synth/vst-hosting.md) [SYNTH-HOST-VST] [SYNTH-HOST-MIDI-OSCILLATOR-RELEASE] [SYNTH-HOST-STREAM]
 - [Grains and advanced synthesis](synth/advanced.md) [SYNTH-ADVANCED] [SYNTH-ADVANCED-GRAINS-PLAYBACK] [SYNTH-ADVANCED-GRAINS-SCHEDULING] [SYNTH-ADVANCED-GRAINS-IMPORT] [SYNTH-ADVANCED-BUILT] [SYNTH-ADVANCED-LEARNED]
+- [GPU synthesis](synth/gpu.md) [SYNTH-GPU]
 - [Research sources](synth/research.md) [SYNTH-RESEARCH]
 
 ## Perception Studio
 
 - [Perception Studio](studio/studio.md) [DAW]. Read [what track, patch, channel and bus mean](studio/studio.md#-critical-a-track-is-not-a-channel-daw-terms-) first [DAW-TERMS]
 - [AI notes: a note model that plays a sound source live](studio/live-notes.md) [LIVE-NOTES]
+- [Spectral Goldens: check how a song sounds without listening](studio/spectral-goldens.md) [DAW-GOLDENS]
 - [Patch editor and instrument builder](studio/patch-editor.md) [STUDIO-ROUTING-EDITOR] [STUDIO-INSTRUMENT]
+- [Plug-in data: see, repoint and remap a VST3](studio/plugin-data.md) [STUDIO-PLUGIN-DATA]
 - [Perception Modular: one patch as a VST3 plug-in](studio/vst3-instrument.md) [STUDIO-VST]
 - [How Studio uses the synth package](studio/package.md) [PERCEPTION-SYNTH]
 - [Prompting: the prompt box, voice and any ACP agent](studio/prompting.md) [PROMPT-BOX] [PROMPT-TOOLS] [PROMPT-VOICE] [PROMPT-AGENT-ACP]
 - [Singing: say a line, hear it sung](studio/singing.md) [SINGING-DESK] [SINGING-MELODY] [SINGING-MODELS] [SINGING-ADAPTER]
+- [Filming Studio, and the macOS package](studio/recording.md) [STUDIO-RECORD] [STUDIO-RECORD-SOUND] [MACOS]
 - [FerroUI host contract](studio/ferroui-host.md) [DAW-HOST-FERROUI] [DAW-HOST-FERROUI-CONTRACT]
 
 ## Perception device
@@ -37,8 +41,11 @@ The device is compiled with the [embedded targets](https://github.com/Nimblesite
 ## Continuous integration
 
 - [Lint, hunt and CI jobs](ci/ci.md) [CI] [CI-LINT] [CI-HUNT] [CI-JOBS]
+- [Continuous integration and releases: a release is the Mac, Windows and Linux installers](ci/ci.md) [CI] [RELEASE-INSTALLERS]
+- [Incremental builds](ci/builds.md) [BUILD-INCREMENTAL] [BUILD-UNCHANGED] [BUILD-INCREMENTAL-COMPILER]
 - [Released Osprey distribution](ci/osprey-distribution.md) [REPO-SPLIT-DISTRIBUTION]
 
 ## Delivery plans
 
-- [Perception Studio](../plans/studio/studio.md) · [advanced synthesis](../plans/synth/advanced.md) · [one engine (done)](../plans/synth/one-engine.md) · [released Osprey](../plans/repo-split/released-osprey.md) · [device](../plans/device/device.md) · [Pocket Orchestra](../plans/orchestra/pocket-orchestra.md)
+- [Plan index: the backlog of plans, and the open bugs, each most important first](../plans/README.md) [PLAN-INDEX] [PLAN-INDEX-GRAPH]
+- [Perception Studio](../plans/studio/studio.md) · [Spectral Goldens](../plans/studio/spectral-goldens.md) · [plug-in data](../plans/studio/plugin-data.md) · [advanced synthesis](../plans/synth/advanced.md) · [one engine (done)](../plans/synth/one-engine.md) · [released Osprey](../plans/repo-split/released-osprey.md) · [device](../plans/device/device.md) · [Pocket Orchestra](../plans/orchestra/pocket-orchestra.md)

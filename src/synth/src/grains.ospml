@@ -1,7 +1,12 @@
+// osprey: types=hm
 // [SYNTH-ADVANCED-GRAINS-PLAYBACK] Allocating reference kernel; no callback-safety claim.
 namespace synth
 
-(** Bounded sampled grains with explicit state, stereo placement and independent lifetime/pitch. *)
+(** Bounded sampled grains with explicit state, stereo placement and independent lifetime/pitch.
+
+    Proof: its own code has none yet. Formulas it calls have proofs: [grainDensityGuard, grainEqualPowerPan, grainWeightedAndPlaced](../../proofs/synth/ProductionAudio.lean.in); [grainHannBoundarySamples, grainHannEndpoints, grainHannInterior, interpolationEndpoints, interpolationInterior, interpolationWeights](../../proofs/synth/ProductionFft.lean.in); [grainAsrBoundarySamples, grainAsrInterior](../../proofs/synth/ProductionSpectral.lean.in).
+
+    Source: none recorded. *)
 module Grains
     (** Refusal for an invalid prepared source or grain-pool capacity.
     # Examples
@@ -12,7 +17,7 @@ module Grains
     Error(InvalidConfiguration { detail: "Grains require 2–1048576 finite normalised mono samples and capacity 1–256." })
     ```
     *)
-    export invalidSource () = Error(message = InvalidConfiguration(detail = "Grains require 2–1048576 finite normalised mono samples and capacity 1–256."))
+    export invalidSource () = Outcomes::invalid "Grains require 2–1048576 finite normalised mono samples and capacity 1–256."
 
     sourceSample value = Ranges::within (value, -1.0, 1.0)
 
@@ -61,7 +66,7 @@ module Grains
     *)
     export prepare (source, capacity) =
         pool = GrainPool(region = fullRegion (source, LoopSource), source = source, retiredSource = [], retiredBefore = 0, capacity = capacity, voices = [], revision = 0, position = 0, nextIdentity = 0)
-        match layout pool && Seek::count (source, \item => sourceSample item) == length source
+        match layout pool && Ranges::normalised source
             true => Success(value = pool)
             false => invalidSource ()
 
@@ -77,7 +82,7 @@ module Grains
     *)
     export withRegion (pool, region) = match layout pool && regionValid (length pool.source, region)
         true => Success(value = pool(region = region))
-        false => Error(message = InvalidConfiguration(detail = "Invalid grain pool or source region."))
+        false => Outcomes::invalid "Invalid grain pool or source region."
 
     (** Prepare a new mono source off the audio thread. At most one retired buffer may drain.
     # Examples
@@ -90,14 +95,18 @@ module Grains
     ```
     *)
     export replaceSource (pool, source) = match layout pool
-        false => Error(message = InvalidConfiguration(detail = "Invalid grain pool."))
+        false => Outcomes::invalid "Invalid grain pool."
         true => match length pool.retiredSource > 0
-            true => Error(message = InvalidConfiguration(detail = "The previous sample still has active grains."))
-            false => match prepare (source, pool.capacity)
-                Error why => Error(message = why)
-                Success ready => match length pool.voices == 0
-                    true => Success(value = pool(region = fullRegion (ready.source, pool.region.boundary), source = ready.source))
-                    false => Success(value = pool(region = fullRegion (ready.source, pool.region.boundary), source = ready.source, retiredSource = pool.source, retiredBefore = pool.nextIdentity))
+            true => Outcomes::invalid "The previous sample still has active grains."
+            false =>
+                use ready <- Outcomes::carried (prepare (source, pool.capacity))
+                rebased = pool(region = fullRegion (ready.source, pool.region.boundary), source = ready.source)
+                match length pool.voices == 0
+                    true => Success(value = rebased)
+                    false => Success(value = rebased(retiredSource = pool.source, retiredBefore = pool.nextIdentity))
+
+    // The pool with one more grain at the next identity: its revision and next identity both move on.
+    admitted (pool, settings) = pool(voices = listAppend pool.voices (GrainVoice(region = pool.region, identity = pool.nextIdentity, controls = settings, cursor = settings.start, age = 0)), revision = satAdd pool.revision 1, nextIdentity = satAdd pool.nextIdentity 1)
 
     (** A new grain sounds from the pool's current sample and reads the source from `settings.start`; zero rate holds it there.
         [SYNTH-ADVANCED-GRAINS-OVERLOAD] Reject-new policy: a full pool returns accepted=false and counted state, preserving every active grain.
@@ -113,10 +122,10 @@ module Grains
     ```
     *)
     export trigger (pool, settings) = match layout pool && inside (pool.region, settings.start) && controls (length pool.source, settings) && pool.revision < 9223372036854775807 && pool.nextIdentity < 9223372036854775807
-        false => Error(message = InvalidConfiguration(detail = "Invalid grain source, controls or revision."))
+        false => Outcomes::invalid "Invalid grain source, controls or revision."
         true => match length pool.voices < pool.capacity
             false => Success(value = GrainAdmission(pool = pool(revision = satAdd pool.revision 1), accepted = false))
-            true => Success(value = GrainAdmission(pool = pool(voices = listAppend pool.voices (GrainVoice(region = pool.region, identity = pool.nextIdentity, controls = settings, cursor = settings.start, age = 0)), revision = satAdd pool.revision 1, nextIdentity = satAdd pool.nextIdentity 1), accepted = true))
+            true => Success(value = GrainAdmission(pool = admitted (pool, settings), accepted = true))
 
     interpolated (source, cursor, region) = Outcomes::whole (floor cursor, \index => tapped (source, cursor, region, index))
 
@@ -133,19 +142,18 @@ module Grains
             match listGet source following
                 Error _ => Error(message = Outcomes::indexOutOfBounds)
                 Success b => match sourceSample a && sourceSample b
-                    false => Error(message = NumericalFailure(detail = "A grain read a nonfinite or unnormalised source sample."))
+                    false => Outcomes::unsound "A grain read a nonfinite or unnormalised source sample."
                     true => Success(value = Interpolation::linear (a, b, GrainMath::fraction cursor))
 
     // Only reached from checked entry points; advancing preserves cursor/lifetime invariants.
-    contribution (source, voice) = match interpolated (source, voice.cursor, voice.region)
-        Error why => Error(message = why)
-        Success sample =>
-            c = voice.controls
-            shaped = GrainMath::weighted (sample, c.amplitude, GrainWindows::value (c.window, voice.age, c.duration))
-            next = voice(cursor = GrainMath::regionCursor (voice.cursor, c.rate, toFloat voice.region.first, toFloat voice.region.limit, voice.region.boundary == LoopSource), age = satAdd voice.age 1)
-            Success(value = GrainContribution(left = GrainMath::placed (shaped, GrainMath::leftGain c.pan), right = GrainMath::placed (shaped, GrainMath::rightGain c.pan), next = next))
+    contribution (source, voice) =
+        use sample <- Outcomes::carried (interpolated (source, voice.cursor, voice.region))
+        c = voice.controls
+        shaped = GrainMath::weighted (sample, c.amplitude, GrainWindows::value (c.window, voice.age, c.duration))
+        next = voice(cursor = GrainMath::regionCursor (voice.cursor, c.rate, toFloat voice.region.first, toFloat voice.region.limit, voice.region.boundary == LoopSource), age = satAdd voice.age 1)
+        Success(value = GrainContribution(left = GrainMath::placed (shaped, GrainMath::leftGain c.pan), right = GrainMath::placed (shaped, GrainMath::rightGain c.pan), next = next))
 
-    summedPart (outcome, part) = Outcomes::carried (outcome, \mix => Outcomes::carried (part, \p => Success(value = mix(left = GrainMath::summed (mix.left, p.left), right = GrainMath::summed (mix.right, p.right)))))
+    summedPart (outcome, part) = Outcomes::carried (outcome, \mix => Outcomes::mapped (part, \p => mix(left = GrainMath::summed (mix.left, p.left), right = GrainMath::summed (mix.right, p.right))))
 
     advancedVoice (part, voice) = match part
         Success p => p.next
@@ -167,11 +175,9 @@ module Grains
     // only once every contribution has succeeded.
     advanced pool =
         parts = mapList (pool.voices, \voice => contribution (voiceSource (pool, voice), voice))
-        match foldList (parts, Success(value = GrainSample(left = 0.0, right = 0.0, next = pool)), summedPart)
-            Error why => Error(message = why)
-            Success rendered =>
-                survivors = filterList (Sequences::combined (parts, pool.voices, advancedVoice), alive)
-                Success(value = rendered(next = releaseRetired (pool(voices = survivors, position = satAdd pool.position 1))))
+        use rendered <- Outcomes::carried (foldList (parts, Success(value = GrainSample(left = 0.0, right = 0.0, next = pool)), summedPart))
+        survivors = filterList (Sequences::combined (parts, pool.voices, advancedVoice), alive)
+        Success(value = rendered(next = releaseRetired (pool(voices = survivors, position = satAdd pool.position 1))))
 
     (** Render one sample with a periodic source and its latched window. Summed peaks can exceed unity; gain staging belongs to the caller.
     # Examples
@@ -244,11 +250,11 @@ module Grains
             true =>
                 s = event.controls
                 match inside (pool.region, s.start) && controls (length pool.source, s) && pool.revision < 9223372036854775807 && pool.nextIdentity < 9223372036854775807
-                    false => Error(message = InvalidConfiguration(detail = "Invalid grain source, controls or revision."))
+                    false => Outcomes::invalid "Invalid grain source, controls or revision."
                     true =>
                         next = match length pool.voices < pool.capacity
                             false => pool(revision = satAdd pool.revision 1)
-                            true => pool(voices = listAppend pool.voices (GrainVoice(region = pool.region, identity = pool.nextIdentity, controls = s, cursor = s.start, age = 0)), revision = satAdd pool.revision 1, nextIdentity = satAdd pool.nextIdentity 1)
+                            true => admitted (pool, s)
                         admitAt (next, events, satAdd evIdx 1, pos)
 
     // @bound k in 0..9223372036854775807
@@ -256,9 +262,14 @@ module Grains
         true => Sequences::drop (prev, k)
         false => Sequences::zeros (satSub span k)
 
-    badWhole = Error(message = NumericalFailure(detail = "A whole-number value is not finite or is out of range."))
+    badWhole () = Outcomes::unsound "A whole-number value is not finite or is out of range."
 
-    badSource = Error(message = NumericalFailure(detail = "A grain read a nonfinite or unnormalised source sample."))
+    badSource () = Outcomes::unsound "A grain read a nonfinite or unnormalised source sample."
+
+    // What the voices before this one left at sample `k`.
+    sampleBefore (prev, hasPrev, k) = match hasPrev
+        true => listGet prev k ?: 0.0
+        false => 0.0
 
     // @bound srcLen in 0..9223372036854775807
     // @bound k in 0..9223372036854775807
@@ -268,7 +279,7 @@ module Grains
             true =>
                 fl = floor cursor
                 match floatToInt fl
-                    Error _ => badWhole
+                    Error _ => badWhole ()
                     Success index =>
                         following = nextIndex (index, lastIdx, first, looping)
                         match index >= 0 && index < srcLen && following >= 0 && following < srcLen
@@ -277,15 +288,11 @@ module Grains
                                 a = listGet src index ?: 2.0
                                 b = listGet src following ?: 2.0
                                 match sourceSample a && sourceSample b
-                                    false => badSource
+                                    false => badSource ()
                                     true =>
                                         shaped = GrainMath::weighted (Interpolation::linear (a, b, cursor - fl), amp, GrainWindows::value (win, age, dur))
-                                        baseL = match hasPrev
-                                            true => listGet prevL k ?: 0.0
-                                            false => 0.0
-                                        baseR = match hasPrev
-                                            true => listGet prevR k ?: 0.0
-                                            false => 0.0
+                                        baseL = sampleBefore (prevL, hasPrev, k)
+                                        baseR = sampleBefore (prevR, hasPrev, k)
                                         voiceSpanLoop (src, srcLen, first, lastIdx, firstF, limitF, looping, win, rate, dur, amp, lGain, rGain, prevL, prevR, hasPrev, satAdd k 1, span, GrainMath::regionCursor (cursor, rate, firstF, limitF, looping), satAdd age 1, listAppend accL (GrainMath::summed (baseL, GrainMath::placed (shaped, lGain))), listAppend accR (GrainMath::summed (baseR, GrainMath::placed (shaped, rGain))))
         false => Success(value = { cursor = cursor, age = age, left = accL, right = accR })
 
@@ -298,18 +305,13 @@ module Grains
     // @bound vIdx in 0..9223372036854775807
     voicesLoop (pool, voices, vIdx, span, curL, curR, hasPrev, survivors) = match listGet voices vIdx
         Error _ => Success(value = { left = curL, right = curR, survivors = survivors })
-        Success voice => match runVoiceSpan (pool, voice, curL, curR, hasPrev, span)
-            Error why => Error(message = why)
-            Success done =>
-                advancedV = voice(cursor = done.cursor, age = done.age)
-                nextSurv = match alive advancedV
-                    true => listAppend survivors advancedV
-                    false => survivors
-                voicesLoop (pool, voices, satAdd vIdx 1, span, done.left, done.right, true, nextSurv)
-
-    joinBlock (prior, added) = match length prior == 0
-        true => added
-        false => listConcat prior added
+        Success voice =>
+            use done <- Outcomes::carried (runVoiceSpan (pool, voice, curL, curR, hasPrev, span))
+            advancedV = voice(cursor = done.cursor, age = done.age)
+            nextSurv = match alive advancedV
+                true => listAppend survivors advancedV
+                false => survivors
+            voicesLoop (pool, voices, satAdd vIdx 1, span, done.left, done.right, true, nextSurv)
 
     scheduledLoop (pool, events: List<GrainEvent>, evIdx, pos, end, outL, outR) = match pos >= end
         true => Success(value = GrainBlock(left = outL, right = outR, next = pool))
@@ -324,10 +326,10 @@ module Grains
                 match p.voices
                     [] =>
                         zeros = Sequences::zeros span
-                        scheduledLoop (releaseRetired (p(position = nextPos)), events, admitted.evIdx, nextPos, end, joinBlock (outL, zeros), joinBlock (outR, zeros))
+                        scheduledLoop (releaseRetired (p(position = nextPos)), events, admitted.evIdx, nextPos, end, Channels::joined (outL, zeros), Channels::joined (outR, zeros))
                     voices => match voicesLoop (p, voices, 0, span, [], [], false, [])
                         Error why => Error(message = why)
-                        Success rendered => scheduledLoop (releaseRetired (p(voices = rendered.survivors, position = nextPos)), events, admitted.evIdx, nextPos, end, joinBlock (outL, rendered.left), joinBlock (outR, rendered.right))
+                        Success rendered => scheduledLoop (releaseRetired (p(voices = rendered.survivors, position = nextPos)), events, admitted.evIdx, nextPos, end, Channels::joined (outL, rendered.left), Channels::joined (outR, rendered.right))
 
     (** Events must be sorted, within [pool.position, pool.position + frames), and at most 2048. Equal positions preserve caller order.
     # Examples
@@ -342,7 +344,7 @@ module Grains
     *)
     // @bound frames in 1..2048
     export scheduled (pool, frames, events) = match layout pool && frames >= 1 && frames <= 2048 && pool.position >= 0 && pool.position <= satSub 9223372036854775807 frames && length events <= 2048
-        false => Error(message = InvalidConfiguration(detail = "Invalid grain block size, clock or event capacity."))
+        false => Outcomes::invalid "Invalid grain block size, clock or event capacity."
         true => match foldList (events, pool.position, \(previous, event) => orderedEvent (pool.position, satAdd pool.position frames, previous, event)) >= 0
-            false => Error(message = InvalidConfiguration(detail = "Grain events must be ordered and belong to this block's half-open sample interval."))
+            false => Outcomes::invalid "Grain events must be ordered and belong to this block's half-open sample interval."
             true => scheduledLoop (pool, events, 0, pool.position, satAdd pool.position frames, [], [])

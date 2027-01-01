@@ -1,7 +1,12 @@
+// osprey: types=hm
 // [SYNTH-ADVANCED-TABLES] Prepared wavetable banks: spectra become octave mip levels, each exactly bandlimited.
 namespace synth
 
-(** Build outside rendering; playback picks the richest level whose top harmonic stays below 0.45 of the rate. *)
+(** Build outside rendering; playback picks the richest level whose top harmonic stays below 0.45 of the rate.
+
+    Proof: in exact arithmetic only, [additivePeriod](../../proofs/synth/ProductionSpectral.lean.in).
+
+    Source: [Puckette, Periodic Signals](https://msp.ucsd.edu/techniques/latest/book-html/node14.html). *)
 module Wavetables
     // Pair amplitudes with phases; unequal lengths leave the shorter count, which preparation rejects.
     harmonics (amplitudes, phases, number) = match amplitudes
@@ -60,12 +65,10 @@ module Wavetables
     ```
     *)
     export prepare (size, spectra) = match spectra
-        [] => Error(message = InvalidConfiguration(detail = "A wavetable needs at least one spectrum."))
+        [] => Outcomes::invalid "A wavetable needs at least one spectrum."
         [first, ..._rest] =>
             count = length first.amplitudes
-            match validSize (size, count) && length spectra <= 64 && Seek::count (spectra, \s => validSpectrum (count, s)) == length spectra
-                false => Error(message = InvalidConfiguration(detail = "Invalid wavetable size, frame count or spectrum."))
-                true => Success(value = Wavetable(size = size, harmonics = count, frames = mapList (spectra, \s => frame (size, count, harmonics (s.amplitudes, s.phases, 1)))))
+            Ranges::checked (validSize (size, count) && length spectra <= 64 && Seek::count (spectra, \s => validSpectrum (count, s)) == length spectra, "Invalid wavetable size, frame count or spectrum.", \() => Wavetable(size = size, harmonics = count, frames = mapList (spectra, \s => frame (size, count, harmonics (s.amplitudes, s.phases, 1)))))
 
     // @bound count in 1..256
     shaped (size, count, numbers, amplitude) = frame (size, count, mapList (numbers, \n => TableHarmonic(number = n, amplitude = amplitude (toFloat n), phase = 0.0)))
@@ -83,11 +86,9 @@ module Wavetables
     ```
     *)
     // @bound count in 1..256
-    export classic (size, count) = match validSize (size, count)
-        false => Error(message = InvalidConfiguration(detail = "Invalid wavetable size, frame count or spectrum."))
-        true =>
-            numbers = Sequences::oneBasedIndices count
-            Success(value = Wavetable(size = size, harmonics = count, frames = [shaped (size, count, numbers, TableMath::sineAmplitude), shaped (size, count, numbers, TableMath::triangleAmplitude), shaped (size, count, numbers, TableMath::squareAmplitude), shaped (size, count, numbers, TableMath::sawAmplitude)]))
+    export classic (size, count) = Ranges::guard (validSize (size, count), "Invalid wavetable size, frame count or spectrum.", \() =>
+        numbers = Sequences::oneBasedIndices count
+        Success(value = Wavetable(size = size, harmonics = count, frames = [shaped (size, count, numbers, TableMath::sineAmplitude), shaped (size, count, numbers, TableMath::triangleAmplitude), shaped (size, count, numbers, TableMath::squareAmplitude), shaped (size, count, numbers, TableMath::sawAmplitude)])))
 
     (** Rate 8–384 kHz; negative frequency plays backwards and zero holds; position 0–1 morphs frames;
         phase 0–1 offsets the read point (phase modulation) without changing the running phase.
@@ -100,7 +101,7 @@ module Wavetables
     Success({ sampleRate: 48000.0, frequency: 12000.0, position: 0.0, amplitude: 0.5, phase: 0.0 }) Error(InvalidConfiguration { detail: "Invalid wavetable rate, frequency, position or amplitude." })
     ```
     *)
-    export configure config = Outcomes::requiring (Ranges::audioRate config.sampleRate && TableMath::magnitude config.frequency < config.sampleRate * 0.45 && Ranges::within (config.position, 0.0, 1.0) && Ranges::within (config.amplitude, 0.0, 1.0) && Ranges::within (config.phase, 0.0, 1.0), \() => config, InvalidConfiguration(detail = "Invalid wavetable rate, frequency, position or amplitude."))
+    export configure config = Ranges::checked (Ranges::audioRate config.sampleRate && TableMath::magnitude config.frequency < config.sampleRate * 0.45 && Ranges::within (config.position, 0.0, 1.0) && Ranges::within (config.amplitude, 0.0, 1.0) && Ranges::within (config.phase, 0.0, 1.0), "Invalid wavetable rate, frequency, position or amplitude.", \() => config)
 
     (** Zero phase. Hard sync is `reset`, which returns this state.
     # Examples
@@ -143,21 +144,32 @@ module Wavetables
     *)
     export selectLevel (levels, limit) = selectLoop (levels, limit, 0)
 
+    // The whole number at or below `place`, or `why` when it is not finite.
+    below (place, why) = Outcomes::orFault (floatToInt (floor place), NumericalFailure(detail = why))
+
+    outsideTable = InvalidConfiguration(detail = "Wavetable phase is outside the table.")
+
     read (frame, limit, phase) = match selectLevel (frame.levels, limit)
         Error _ => Success(value = 0.0)
         Success chosen =>
             position = phase * toFloat (length chosen.samples)
-            match floatToInt (floor position)
-                Error _ => Error(message = NumericalFailure(detail = "Wavetable phase is not finite."))
-                Success index => match listGet chosen.samples index
-                    Error _ => Error(message = InvalidConfiguration(detail = "Wavetable phase is outside the table."))
-                    Success a => match listGet chosen.samples ((satAdd index 1) % length chosen.samples)
-                        Error _ => Error(message = InvalidConfiguration(detail = "Wavetable phase is outside the table."))
-                        Success b => Success(value = Interpolation::linear (a, b, GrainMath::fraction position))
+            use index <- Outcomes::carried (below (position, "Wavetable phase is not finite."))
+            use a <- Outcomes::carried (Outcomes::itemOr (chosen.samples, index, outsideTable))
+            use b <- Outcomes::carried (Outcomes::itemOr (chosen.samples, (satAdd index 1) % length chosen.samples, outsideTable))
+            Success(value = Interpolation::linear (a, b, GrainMath::fraction position))
 
     frameAt (table, index) = BlockKernels::itemAt (table.frames, index, "Wavetable frame is missing.")
 
-    upper (lower, fraction) = match fraction > 0.0
+    (** The frame above a position `fraction` of the way past frame `lower`: the same frame when it is exactly on it.
+    # Examples
+    ```osprey
+    print "${Wavetables::upper (3, 0.25)} ${Wavetables::upper (3, 0.0)}"
+    ```
+    ```output
+    4 3
+    ```
+    *)
+    export upper (lower, fraction) = match fraction > 0.0
         true => satAdd lower 1
         false => lower
 
@@ -173,13 +185,10 @@ module Wavetables
     *)
     export framePair (table, position) =
         place = position * toFloat (satSub (length table.frames) 1)
-        match floatToInt (floor place)
-            Error _ => Error(message = NumericalFailure(detail = "Wavetable position is not finite."))
-            Success lower =>
-                fraction = GrainMath::fraction place
-                use one <- Outcomes::carried (frameAt (table, lower))
-                use other <- Outcomes::carried (frameAt (table, upper (lower, fraction)))
-                Success(value = { first = one, second = other, fraction = fraction })
+        use lower <- Outcomes::carried (below (place, "Wavetable position is not finite."))
+        fraction = GrainMath::fraction place
+        use one <- Outcomes::carried (frameAt (table, lower))
+        Outcomes::mapped (frameAt (table, upper (lower, fraction)), \other => { first = one, second = other, fraction = fraction })
 
     blended (one, other, config, held, fraction) =
         limit = TableMath::harmonicLimit (config.frequency, config.sampleRate)

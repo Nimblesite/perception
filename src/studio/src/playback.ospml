@@ -29,11 +29,11 @@ module Playback
 
     voiceReady (song, playing, index, voice, play, from, checkVoice) = match checkVoice
         false => ok play
-        true => Outcomes::carried (Projects::required (playing.score.tracks, index, "The playing track has no previous patch."), \prior =>
+        true => Outcomes::carried (Outcomes::itemOr (playing.score.tracks, index, "The playing track has no previous patch."), \prior =>
             Arrangements::refreshed (song, voice, prior, play, from))
 
-    trackStep (song, playing, held, index, from, until, checkVoice) = Outcomes::carried (Projects::required (song.tracks, index, "A track is missing."), \voice =>
-        Outcomes::carried (Projects::required (playing.tracks, index, "A track is missing."), \play =>
+    trackStep (song, playing, held, index, from, until, checkVoice) = Outcomes::carried (Outcomes::itemOr (song.tracks, index, "A track is missing."), \voice =>
+        Outcomes::carried (Outcomes::itemOr (playing.tracks, index, "A track is missing."), \play =>
             Outcomes::carried (voiceReady (song, playing, index, voice, play, from, checkVoice), \ready =>
                 Outcomes::carried (Arrangements::advanceWindow (song, held.buses, voice, ready, from, until), \step => ok (Heard(plays = listAppend held.plays step.play, buses = step.buses, peaks = listAppend held.peaks step.peak))))))
 
@@ -53,6 +53,39 @@ module Playback
 
     (** Play the next `frames` frames when live controls have not changed the song since the last block. *)
     export stepUnchanged (playing, frames) = stepWith (playing.score, playing, frames, false)
+
+    sumSides (a, b) = Arrangements::bused (a, b, 0, 1.0)
+
+    focusAudio (isolated: Buses) =
+        base = { left = isolated.left, right = isolated.right }
+        foldList (isolated.groups, base, \(acc, g) => { left = sumSides (acc.left, g.left), right = sumSides (acc.right, g.right) })
+
+    mergeGroup (buses, g: Stereo) = Arrangements::feedGroup (buses, g.name, g.left, g.right, 1.0)
+
+    mergeBuses (base: Buses, extra: Buses) =
+        withMaster = base(left = sumSides (base.left, extra.left), right = sumSides (base.right, extra.right), keys = listConcat base.keys extra.keys)
+        foldList (extra.groups, withMaster, mergeGroup)
+
+    focusedStep (song, playing, acc, index, from, until, checkVoice, focus, frames) = match index == focus
+        false => Outcomes::carried (trackStep (song, playing, acc.heard, index, from, until, checkVoice), \next => ok (acc(heard = next)))
+        true =>
+            empty = Heard(plays = [], buses = seeded (song, frames), peaks = [])
+            Outcomes::carried (trackStep (song, playing, empty, index, from, until, checkVoice), \iso =>
+                side = focusAudio iso.buses
+                merged = Heard(plays = listConcat acc.heard.plays iso.plays, buses = mergeBuses (acc.heard.buses, iso.buses), peaks = listConcat acc.heard.peaks iso.peaks)
+                ok { heard = merged, focusLeft = side.left, focusRight = side.right })
+
+    (** [DAW-ANALYSIS-TRACK] Like `step`, also returning the isolated stereo output of track `focus` without
+        double-synthesizing it (empty lists when `focus` is out of range). *)
+    export stepFocused (song, playing, frames, checkVoice, focus) = match focus >= 0 && focus < length song.tracks
+        false => Outcomes::carried (stepWith (song, playing, frames, checkVoice), \played => ok { played = played, focusLeft = [], focusRight = [] })
+        true =>
+            from = playing.cursor
+            until = satAdd from frames
+            init = { heard = Heard(plays = [], buses = seeded (song, frames), peaks = []), focusLeft = [], focusRight = [] }
+            Outcomes::carried (foldList (ArrangeMath::indices song.tracks, ok init, \(outcome, idx) => Outcomes::carried (outcome, \acc => focusedStep (song, playing, acc, idx, from, until, checkVoice, focus, frames))), \tracked =>
+                Outcomes::carried (BusMix::stepped (song, tracked.heard.buses, playing.states), \master =>
+                    ok { played = Played(playing = Playing(score = song, cursor = until, tracks = tracked.heard.plays, states = master.states), left = master.buses.left, right = master.buses.right, levels = Meters::block (tracked.heard.peaks, master.levels, master.buses.left, master.buses.right)), focusLeft = tracked.focusLeft, focusRight = tracked.focusRight }))
 
 (** [DAW-TRANSPORT-LOOP] Loop switched while the song plays. Studio writes what it wants beside the live controls
     and the renderer reads it between blocks: with Loop on a pass ends at the end marker and starts again, with

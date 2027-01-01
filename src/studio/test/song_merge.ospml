@@ -1,0 +1,138 @@
+// [DAW-STORE-MERGE] An open song changed by another program: neither change is lost, and the history holds both.
+
+// Another program writes the song the way Studio would, or as `text`.
+rewritten (path, score) = succeeds (daw::SongFiles::encode score, \text => wrote (path, text))
+
+// Studio opens the song at `path`, holding `score`.
+openedHere (path, score) =
+    rewritten (path, score)
+    foundAs (path, score)
+
+// Studio's edit reaches the saver, which says `want` of it.
+savedHere (path, score, want) =
+    takenUp (path, [byHand score], \said => expect (contains said want, true))
+    committedNow path
+
+fileHolds (path, check) = succeeds (readFile path, \text => decoded (text, check))
+
+firstGain (score: daw::Arrangement) = match score.tracks
+    [first, ..._] => first.gain
+    [] => -1.0
+
+bothInFile () = "Both changes are in the file"
+
+// The file is `score` with every fader at `gain`.
+fadersIn (path, score, gain) = fileHolds (path, \now => alike (now, louder (score, gain)))
+
+keptApart path =
+    base = song ()
+    openedHere (path, base)
+    slowed = base(tempo = 91.0)
+    // The file has a new tempo from elsewhere, and Studio, which has not seen it, turns every fader.
+    rewritten (path, slowed)
+    savedHere (path, louder (base, 0.31), bothInFile ())
+    fadersIn (path, slowed, 0.31)
+    tempoFoundOnce path
+    // Studio still has the old tempo in memory. Its next edits do not bring it back, and nothing is said twice.
+    takenUp (path, [byHand (louder (base, 0.42)), byHand (louder (base, 0.53))], \said => expect (said, ""))
+    committedNow path
+    fadersIn (path, slowed, 0.53)
+    base
+
+// Both change the tempo: Studio's stays, it says so, and the other is in the history.
+clashing (path, base) =
+    rewritten (path, louder (base(tempo = 77.0), 0.53))
+    savedHere (path, louder (base(tempo = 66.0), 0.53), "Both changed tempo")
+    fileHolds (path, \now => expect ([now.tempo, firstGain now], [66.0, 0.53]))
+    expect (contains (inHistory (path, ["log", "--format=%B", "main"])) "Tempo 91 to 77 BPM", true)
+
+// Notes: one added elsewhere and one dropped here leave a song with neither lost.
+notesKept path =
+    base = song ()
+    tune = \(score, change) => score(tracks = mapList (score.tracks, \(t: daw::Track) => t(notes = change t.notes)))
+    extra = daw::Note(pitch = 61, start = 0.25, length = 0.5, velocity = 0.5)
+    openedHere (path, base)
+    rewritten (path, tune (base, \notes => listAppend notes extra))
+    savedHere (path, tune (base, \notes => listDrop notes 1), bothInFile ())
+    count = \score => foldList (score.tracks, 0, \(sum, t: daw::Track) => satAdd sum (length t.notes))
+    fileHolds (path, \now => expect (count now, count (tune (base, \notes => listAppend (listDrop notes 1) extra))))
+    fileHolds (path, \now => forEachList (now.tracks, \(t : daw::Track) => expect (length (filterList (t.notes, \n => n.pitch == 61 && n.start == 0.25)), 1)))
+
+// The Save button never writes over someone else's change, and a file that is no longer a song is kept aside.
+saveButton path =
+    base = song ()
+    openedHere (path, base)
+    succeeds (daw::SongCopies::saved (louder (base, 0.2), path), \_ => holdsSong (path, louder (base, 0.2)))
+    savedHere (path, louder (base, 0.2), "")
+    rewritten (path, base(tempo = 88.0))
+    errs (daw::SongCopies::saved (louder (base, 0.6), path))
+    holdsSong (path, base(tempo = 88.0))
+    succeeds (writeFile path "{\"tit", \_ => savedHere (path, louder (base, 0.7), ""))
+    holdsSong (path, louder (base, 0.7))
+    kept = filterList (listDir (daw::SongJournal::home path) ?: [], \name => contains name "unreadable-")
+    expect (length kept, 1)
+
+hushed (score: daw::Arrangement, on) = score(tracks = mapList (score.tracks, \(t: daw::Track) => t(muted = on)))
+
+firstMuted (score: daw::Arrangement) = foldList (listTake score.tracks 1, false, \(_, t: daw::Track) => t.muted)
+
+// [DAW-STORE-MERGE-BASE] Another program read the song while its tracks were muted, and writes that copy back with a
+// tempo of its own after they were heard again, one save for each of `gains` ago. The tracks stay heard.
+stalePress (path, gains, committed) =
+    base = song ()
+    openedHere (path, base)
+    muted = hushed (base, true)
+    savedHere (path, muted, "")
+    forEachList (gains, \gain => takenUp (path, [byHand (louder (hushed (base, false), gain))], \said => expect (said, "")))
+    match committed
+        true => committedNow path
+        false => expect (committed, false)
+    rewritten (path, muted(tempo = 83.0))
+    louder (hushed (base, false), listGet (listReverse gains) 0 ?: 0.0)
+
+heardAgain (path, gain) = fileHolds (path, \now =>
+    expect (firstMuted now, false)
+    expect ([now.tempo, firstGain now], [83.0, gain]))
+
+// Studio saves next: its edit and the other program's tempo are both kept.
+staleSaved (path, gains, committed) =
+    mine = stalePress (path, gains, committed)
+    savedHere (path, louder (mine, 0.9), bothInFile ())
+    heardAgain (path, 0.9)
+
+// The watcher looks next: it puts the file right before Studio reads it, and no later save brings the mute back.
+staleWatched (path, gains, committed) =
+    mine = stalePress (path, gains, committed)
+    expect (daw::SongKeeper::watching (path, 2), true)
+    heardAgain (path, firstGain mine)
+    succeeds (daw::SongCopies::taken (path, mine), \one =>
+        expect (firstMuted one.merged, false)
+        expect (one.merged.tempo, 83.0)
+        expect (one.clashes, []))
+    savedHere (path, louder (mine, 0.9), "")
+    heardAgain (path, 0.9)
+
+staleCopies () = forEachList ([[0.2], [0.2, 0.3, 0.4]], \gains => forEachList ([false, true], \committed =>
+    name = "${length gains}-${committed}"
+    staleSaved (historySong "stale-save-${name}", gains, committed)
+    staleWatched (historySong "stale-watch-${name}", gains, committed)))
+
+changedElsewhere work =
+    handle ui::Slices
+        fetch _ => daw::SongMerge::told []
+    work ()
+
+// The saver's notice is Studio's status line, not a fault of the history.
+noticed path =
+    held = (carried (synth::Handover::queued (keeper (path, song ()), "", louder (song (), 0.1)))).stepStore
+    told = changedElsewhere (\() => synth::Handover::completed (held, held.keeping.ticket, Success(value = "{\"status\":0,\"stderr\":\"\"}")))
+    expect (told.message, daw::SongMerge::told [])
+    expect (told.keeping.trouble, "")
+
+outsideEditsJourney () =
+    path = historySong "outside"
+    clashing (path, keptApart path)
+    notesKept (historySong "outside-notes")
+    saveButton (historySong "outside-save")
+    noticed (historySong "outside-notice")
+    staleCopies ()

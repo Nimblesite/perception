@@ -1,0 +1,175 @@
+// [DAW-MIDI-ENVELOPES-MATCH] Measure a reference track's level or brightness over a beat range and fit
+// an editable SectionEnvelope (with wobbles when periodic) through the shared EnvelopeFit fitter, stating
+// what was measured and the exact maximum error in dB or Hz.
+namespace daw
+
+import synth::DynamicsMath
+import synth::Ffts
+import synth::FitMath
+import synth::Outcomes
+import synth::SpectralMath
+
+(** Reference-track level and brightness envelope matching [DAW-MIDI-ENVELOPES-MATCH]. *)
+module EnvelopeMatch
+    windowSize = 1024
+
+    defaultLowHz = 120.0
+
+    defaultHighHz = 12000.0
+
+    // ---- audio windowing and feature extraction ----
+
+    stepCount beats = min 256 (max 8 (floatToInt (beats * 16.0) ?: 16))
+
+    windowStart (n, step, steps, size) =
+        center = intDiv (satMul step n) (max 1 steps)
+        half = intDiv size 2
+        max 0 (min (satSub n size) (satSub center half))
+
+    rmsWindow (samples, start, count) =
+        end = min (length samples) (satAdd start count)
+        span = max 1 (satSub end start)
+        sumSq = foldList (toList (range (start, end)), 0.0, \(acc, i) =>
+            v = listGet samples i ?: 0.0
+            acc + v * v)
+        sqrt (floatDiv (sumSq, toFloat span))
+
+    stepped (beats, f) =
+        steps = stepCount beats
+        synth::Sequences::mapIndices (satAdd steps 1, \i => f (i, steps, beats * floatDiv (toFloat i, toFloat steps)))
+
+    levelRaw (samples, beats) =
+        n = length samples
+        size = min n windowSize
+        stepped (beats, \(i, steps, beat) => { beat = beat, value = rmsWindow (samples, windowStart (n, i, steps, size), size) })
+
+    frameCentroid (samples, start, rate, lowHz, highHz) = match Ffts::forward (synth::Spectra::frame (samples, windowSize, start))
+        Error _ => { hz = lowHz, energy = 0.0 }
+        Success bins =>
+            half = satAdd (intDiv windowSize 2) 1
+            acc = foldList (toList (range (1, half)), { num = 0.0, den = 0.0 }, \(st, k) =>
+                freq = SpectralMath::binFrequency (toFloat k, toFloat windowSize, rate)
+                match freq >= lowHz && freq <= highHz
+                    false => st
+                    true => match listGet bins k
+                        Error _ => st
+                        Success bin =>
+                            m = SpectralMath::magnitude (bin.re, bin.im)
+                            { num = st.num + freq * m, den = st.den + m })
+            { hz = ui::Pick::either (acc.den > 0.0001, floatDiv (acc.num, acc.den), lowHz), energy = acc.den }
+
+    brightnessRaw (samples, rate, beats, lowHz, highHz) =
+        n = length samples
+        stepped (beats, \(i, steps, beat) =>
+            c = frameCentroid (samples, windowStart (n, i, steps, windowSize), rate, lowHz, highHz)
+            { beat = beat, hz = c.hz, energy = c.energy })
+
+    // ---- error reporting in dB and Hz ----
+
+    export tenthsText value =
+        t = Meters::inTenths value
+        "${intDiv t 10}.${t % 10}"
+
+    dbStep (curve: SectionEnvelope, peak, floorRms, best, r) = match r.value < floorRms
+        true => best
+        false =>
+            actual = FitMath::clip (floatDiv (r.value, peak), 0.0001, 1.0)
+            fitted = FitMath::clip (Sections::value (curve, r.beat), 0.0001, 1.0)
+            max best (abs (DynamicsMath::decibels fitted - DynamicsMath::decibels actual))
+
+    maxDbError (curve: SectionEnvelope, raw, peak) =
+        floorRms = peak * 0.004
+        foldList (raw, 0.0, \(best, r) => dbStep (curve, peak, floorRms, best, r))
+
+    hzStep (curve: SectionEnvelope, lowHz, highHz, best, r) = match r.energy <= 0.0001
+        true => best
+        false =>
+            fittedHz = FitMath::logarithmic (FitMath::clip (Sections::value (curve, r.beat), 0.0, 1.0), lowHz, highHz)
+            max best (abs (fittedHz - r.hz))
+
+    maxHzError (curve: SectionEnvelope, raw, lowHz, highHz) = foldList (raw, 0.0, \(best, r) => hzStep (curve, lowHz, highHz, best, r))
+
+    // ---- sample-level matching ----
+
+    finishFit (trace, tolerance, slot, control, unit, errOf) =
+        Outcomes::carried (EnvelopeFit::fit (trace, tolerance), \fitted =>
+            curve = SectionEnvelope(slot = slot, control = control, off = false, points = fitted.points)
+            Success(value = { curve = curve, maxError = errOf curve, unit = unit, wobbles = fitted.wobbles, points = length fitted.points }))
+
+    (** Fit a level envelope to mono `samples` covering `beats` beats; reports exact max error in dB. *)
+    export matchLevelSamples (samples, beats, tolerance, slot, control) = match length samples >= 16 && beats > 0.0
+        false => Error(message = "Level matching needs audio samples and a positive beat span.")
+        true =>
+            raw = levelRaw (samples, beats)
+            peak = foldList (raw, 0.0, \(hi, r) => max hi r.value)
+            match peak < 0.0001
+                true => Error(message = "Reference audio is silent in this range.")
+                false =>
+                    trace = mapList (raw, \r => EnvelopeFit::sample (r.beat, FitMath::clip (floatDiv (r.value, peak), 0.0, 1.0)))
+                    finishFit (trace, tolerance, slot, control, "dB", \curve => maxDbError (curve, raw, peak))
+
+    (** Fit a spectral-centroid brightness envelope to mono `samples` at `rate`; reports exact max error in Hz. *)
+    export matchBrightnessSamples (samples, rate, beats, lowHz, highHz, tolerance, slot, control) = match length samples >= windowSize && beats > 0.0 && lowHz > 0.0 && highHz > lowHz
+        false => Error(message = "Brightness matching needs at least 1024 samples, a positive beat span and an ordered Hz range.")
+        true =>
+            raw = brightnessRaw (samples, rate, beats, lowHz, highHz)
+            match ui::Lists::any (raw, \r => r.energy > 0.0001)
+                false => Error(message = "Reference audio has no energy in ${tenthsText lowHz}–${tenthsText highHz} Hz.")
+                true =>
+                    trace = mapList (raw, \r =>
+                        clamped = FitMath::clip (r.hz, lowHz, highHz)
+                        EnvelopeFit::sample (r.beat, FitMath::clip (FitMath::logarithmicControl (clamped, lowHz, highHz), 0.0, 1.0)))
+                    finishFit (trace, tolerance, slot, control, "Hz", \curve => maxHzError (curve, raw, lowHz, highHz))
+
+    // ---- project track extraction and honest summary ----
+
+    referenceMono (song: Arrangement, refTrack: Track, fromBeat, beats) = match refTrack.audioFile == ""
+        false =>
+            Outcomes::carried (Arrangements::frame (song, fromBeat), \start =>
+                Outcomes::carried (Arrangements::frame (song, fromBeat + beats), \stop =>
+                    Outcomes::carried (Backing::heard (refTrack.audioFile, satAdd refTrack.audioOffset start, satSub stop start), \lanes =>
+                        Success(value = TrackAnalysis::monoSum (listGet lanes 0 ?: [], listGet lanes 1 ?: [])))))
+        true =>
+            piece = Projects::excerpt (song, fromBeat, beats)
+            Outcomes::carried (Arrangements::frame (piece, beats), \frames =>
+                match ui::Lists::find (piece.tracks, \(t: Track) => t.name == refTrack.name)
+                    Error _ => Error(message = "Track ${refTrack.name} not found in excerpt.")
+                    Success voice => TrackAnalysis::soloSamples (piece, voice, max frames windowSize))
+
+    summary (refTrack: Track, mode, res) =
+        sourceNote = ui::Pick::either (refTrack.audioFile != "", "full mix carries every sound in range", "isolated track")
+        pitchNote = ui::Pick::either (mode == "brightness", "; brightness also rises with pitch", "")
+        "Measured ${refTrack.name} ${mode} (${sourceNote}${pitchNote}): ${res.points} points (${res.wobbles} wobbles), max error ${tenthsText res.maxError} ${res.unit}."
+
+    (** Match `mode` (`"level"` or `"brightness"`) of track `refName` in `song` over `[fromBeat, fromBeat + beats]`
+        and propose a compact editable `SectionEnvelope` with its stated error [DAW-MIDI-ENVELOPES-MATCH]. *)
+    export matchTrack (song: Arrangement, refName, mode, fromBeat, beats, tolerance, slot, control) = match ui::Lists::find (song.tracks, \(t: Track) => t.name == refName)
+        Error _ => Error(message = "Reference track \"${refName}\" is not in the song.")
+        Success refTrack => Outcomes::carried (referenceMono (song, refTrack, fromBeat, beats), \mono =>
+            outcome = match mode
+                "level" => matchLevelSamples (mono, beats, tolerance, slot, control)
+                "brightness" => matchBrightnessSamples (mono, toFloat song.sampleRate, beats, defaultLowHz, defaultHighHz, tolerance, slot, control)
+                _ => Error(message = "Match mode must be \"level\" or \"brightness\", got \"${mode}\".")
+            Outcomes::carried (outcome, \res => Success(value = { curve = res.curve, maxError = res.maxError, unit = res.unit, wobbles = res.wobbles, points = res.points, summary = summary (refTrack, mode, res) })))
+
+    waveName wave = match wave
+        WobbleSine => "WobbleSine"
+        WobbleTriangle => "WobbleTriangle"
+        WobbleFall => "WobbleFall"
+        WobbleRise => "WobbleRise"
+
+    j (k, v) = JsonMember k v
+
+    kinded name = j ("kind", JsonString name)
+
+    shapeJson shape = match shape
+        ShapeLine => JsonObject [kinded "ShapeLine"]
+        ShapeHold => JsonObject [kinded "ShapeHold"]
+        ShapeBend bend => JsonObject [kinded "ShapeBend", j ("bend", JsonFloat bend)]
+        ShapeEase easeFrom easeUntil => JsonObject [kinded "ShapeEase", j ("easeFrom", JsonFloat easeFrom), j ("easeUntil", JsonFloat easeUntil)]
+        ShapeWobble wave depth fromRate toRate phase carries => JsonObject [kinded "ShapeWobble", j ("wave", JsonString (waveName wave)), j ("depth", JsonFloat depth), j ("fromRate", JsonFloat fromRate), j ("toRate", JsonFloat toRate), j ("phase", JsonFloat phase), j ("carries", JsonBool carries)]
+
+    pointJson (p: SectionPoint) = JsonObject [j ("beat", JsonFloat p.beat), j ("amount", JsonFloat p.amount), j ("shape", shapeJson p.shape)]
+
+    (** Encode a proposed `SectionEnvelope` in the project JSON format [DAW-MIDI-ENVELOPES-MATCH]. *)
+    export encodeCurve (curve: SectionEnvelope) = ui::Doc::write (JsonObject [j ("slot", JsonInt curve.slot), j ("control", JsonString curve.control), j ("off", JsonBool curve.off), j ("points", JsonArray (mapList (curve.points, pointJson)))])

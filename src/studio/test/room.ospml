@@ -22,6 +22,16 @@ madeRoom name =
     _room = makeDir "${outputFolder ()}/${name}"
     "${outputFolder ()}/${name}"
 
+// `song` saved as "song" in the room `name`, which is handed to `check`.
+savedRoom (name, score, check) =
+    place = madeRoom name
+    succeeds (daw::Projects::saved (score, daw::SongFiles::named "${place}/song"), \_ => check place)
+
+// The suite's output folder, made, and the project file `name` under it.
+outputSong name =
+    _folder = makeDir (outputFolder ())
+    daw::SongFiles::named "${outputFolder ()}/${name}"
+
 // A middle C struck at beat 0 with full velocity, ringing for `beats` beats.
 beatNote beats = struck (60, 0.0, beats, 1.0)
 
@@ -35,8 +45,7 @@ editorUiJourney () =
         match shape
             ui::Rect _ _ _ _ angle _ _ => expect (angle, 0.0)
             _ => expect (true, true)))
-    offeredIn (output, "Canvas output 0:0", true)
-    offeredIn (output, "Canvas Oscillator 0", true)
+    offeredAll (output, ["Canvas output 0:0", "Canvas Oscillator 0"])
     unlettered (output, "Oscillator 0")
     offeredIn (output, canvasInput10, true)
     portAt (output, canvasInput10, 505.0, 157.5)
@@ -464,7 +473,7 @@ refusedWindow (source, start, span) = errs (synth::MidiClips::window (source, st
 modulatedBy (graph, key) = synth::HostModulation::connect (graph, 5, 0, 0, key)
 
 // A cached module clip of constant `sample`, which the graph must refuse.
-deadClip (identity, frames, sample) = synth::NodeClip(clipNode = identity, clipChannels = 1, clipSamples = mapList (toList (range (0, frames)), \_ => sample), clipNotes = [])
+deadClip (identity, frames, sample) = synth::NodeClip(clipNode = identity, clipChannels = 1, clipSamples = steady (sample, frames), clipNotes = [])
 
 // The graph advanced by `frames` frames over `clips`, which must be refused.
 refuses (graph, clips, frames) = errs (graphAdvanced (graph, clips, frames))
@@ -614,32 +623,30 @@ liveDialBlock (place, stream, check) = succeeds (daw::LiveControls::receive ("${
 
 liveDialJourney () =
     place = madeRoom "live-dial"
-    track = keysTrack ()
-    score = timeline [track(notes = [beatNote 1.0])]
-    use _ <- succeeds (daw::Projects::saved (score, "${place}/knobs.json"))
-    session = editorLaunched ["--song", "${place}/knobs.json", "--renderer", "${place}/daw", "--vst-worker", "${place}/worker"]
+    score = timeline [keysPlaying [beatNote 1.0]]
+    use _ <- succeeds (daw::Projects::saved (score, knobsSong place))
+    session = roomSession place
     started = Drive::press (session, "Play Song")
     chosen = inspectorSelected (Drive::press (started, patchControls), 2)
     use dial <- reads (dialOf (chosen, "Gain"))
-    at = uitest::Semantics::point (dial, 0.5)
-    down = dialPointer (chosen, at.pointX, at.pointY, true, false)
-    moving = dialPointer (down, at.pointX, at.pointY + 160.0, true, false)
-    expect ((Drive::holding moving).dial != synth::DialIdle, true)
-    expect ((Drive::holding moving).songTicket, "daw-song:live:${place}/knobs/live")
-    reads (dialOf (moving, "Gain"), \seen => expect (seen.accessValue, 0.0))
+    at = centreOf dial
+    down = dialPress (chosen, at, false)
+    moving = dialMoved (down, at, 160.0, true, false)
+    dialHeld moving
+    liveSongIs (moving, place)
+    dialValueIs (moving, "Gain", 0.0)
     use _, stream <- playedLive (score, 512)
     use quiet, muted <- liveDialBlock (place, stream)
     bothSilent quiet
-    louder = dialPointer (moving, at.pointX, at.pointY - 60.0, true, false)
-    expect ((Drive::holding louder).dial != synth::DialIdle, true)
+    louder = dialMoved (moving, at, 0.0 - 60.0, true, false)
+    dialHeld louder
     use raised <- reads (dialOf (louder, "Gain"))
     expect (raised.accessValue > dial.accessValue, true)
     use loud, applied <- liveDialBlock (place, muted)
     expect (applied.controlVersion > muted.controlVersion, true)
     audible loud.left
-    released = dialPointer (louder, at.pointX, at.pointY - 60.0, false, false)
-    expect ((Drive::holding released).dial, synth::DialIdle)
-    reads (dialOf (released, "Gain"), \kept => expect (kept.accessValue, raised.accessValue))
+    released = dialLetGo (louder, at, 60.0)
+    dialValueIs (released, "Gain", raised.accessValue)
     use after, settled <- liveDialBlock (place, applied)
     expect (settled.playing.cursor, 704)
     use expected <- succeeds (daw::Playback::step (applied.controlScore, applied.playing, 64))
@@ -702,6 +709,16 @@ stereoTrackJourney () =
 masterPlayJourney () =
     liveKnobJourney ()
     song = playedSong 4.0
+    // [DAW-MASTER-LIMITER] Roundtrip, then cross a peak on irregular device boundaries.
+    master = flatBus ("Master limiter", 4.0)
+    hit = playedKick [playedNote (0.0, 0.1)]
+    driven = routedTo (timeline [hit(bus = master.name)], [master(limiterCeiling = 0.62)])
+    succeeds (daw::SongFiles::encode driven, \text => succeeds (daw::SongFiles::decode text, \read =>
+        expect (read.buses, driven.buses)
+        playedIn (read, [6000], \limited =>
+            highs = listConcat (sideOf (limited, false)) (sideOf (limited, true))
+            closeTo (loudest highs, 0.62)
+            playedIn (read, [3, 127, 2048, 55, 3767], \split => sameMaster (limited, split)))))
     playedIn (song, [6000], \whole =>
         audible (sideOf (whole, false))
         audible (sideOf (whole, true))
@@ -740,6 +757,9 @@ sceneEvent (d, wanted, kind, x, y, down, shift) = match sceneBound (d, wanted)
 // The host measuring the region drawn by the `wanted` scene at `width` by `height` scene units.
 regionViewed (d, wanted, width, height) = sceneEvent (d, wanted, ui::Hosting::viewed, width, height, false, false)
 
+// A press and release at `x`, `y` on the scene bound to `wanted`.
+sceneClick (d, wanted, x, y) = sceneEvent (sceneEvent (d, wanted, ui::Hosting::pointer, x, y, true, false), wanted, ui::Hosting::pointer, x, y, false, false)
+
 // The patch's room as each window holds it: the patch window's spare width and height, and the room the main window's song page fills ([DAW-LAYOUT-FIXED-SCALE]).
 patchRoom (d, spareWidth, spareHeight, songWide, songHigh) =
     editor = Drive::holding d
@@ -753,15 +773,18 @@ patchRoom (d, spareWidth, spareHeight, songWide, songHigh) =
     lanes = synth::SongLayout::timeline editor
     expect ([198.0, lanes.lanesRight], [198.0, 1092.0 + songWide])
 
+// The second track of the song saved in `place`, opened from the Timeline.
+secondTrackOpened place =
+    session = editorLaunched ["--song", daw::SongFiles::named "${place}/song"]
+    lane = uitest::Semantics::element (session.drivenSeen.renderedAccess, "Track 2")
+    clickAt (session, 100.0, lane.accessTop + lane.accessHeight / 2.0)
+
 // [DAW-PAGES-PATCH-WINDOW] A track's patch opened in its own window is all canvas and keeps that window's room: the
 // main window growing or shrinking around the song page never moves the patch's module inspector off the patch
 // window, the patch window's own resizes still move it, and the song page stays centred in its own window.
 detachedRoomJourney () =
-    place = madeRoom "detached-room"
-    succeeds (daw::Projects::saved (timeline [bellTrack (), keysTrack ()], "${place}/song.json"), \_ =>
-        session = editorLaunched ["--song", "${place}/song.json"]
-        lane = uitest::Semantics::element (session.drivenSeen.renderedAccess, "Track 2")
-        opened = clickAt (session, 100.0, lane.accessTop + lane.accessHeight / 2.0)
+    savedRoom ("detached-room", timeline [bellTrack (), keysTrack ()], \place =>
+        opened = secondTrackOpened place
         expect ([(Drive::holding opened).patchWindowSerial, (Drive::holding opened).patchTrack], [1, 1])
         pageIs (opened, synth::TimelinePage)
         patchScene = sceneBound (opened, synth::PatchSurface) ?: -1
@@ -780,10 +803,10 @@ detachedRoomJourney () =
         [1536.0, 828.0, 0.0, 0.0, 1560.0, 1060.0]
         ]
         expect (length scenes, length rooms)
-        panelShowsChosen (foldList (toList (range (0, length rooms)), opened, \(d, i) => resized (d, listGet scenes i ?: synth::Surface, listGet rooms i ?: []))))
+        panelShowsChosen (synth::Sequences::foldIndices (length rooms, opened, \(d, i) => resized (d, listGet scenes i ?: synth::Surface, listGet rooms i ?: []))))
 
-// The header's controls: Modules, Undo, Redo and the three page tabs, by label and by their centres.
-patchHeader = ["Modules", "Undo", "Redo", "Timeline", "Track patch", "Bus routing"]
+// The header's controls: Modules, Undo, Redo and the page tabs, by label and by their centres.
+patchHeader = ["Modules", "Undo", "Redo", "Timeline", "Bus routing", "History"]
 
 headerPoints = [[1010.0, 33.0], [1128.0, 33.0], [1180.0, 33.0], [370.0, 32.0], [500.0, 32.0], [635.0, 32.0]]
 
@@ -816,7 +839,7 @@ allCanvas d =
     headerHits closed
 
 // Every pixel on a 24 by 8 grid over the top 72 rows of a windowed patch misses the header.
-headerGrid () = foldList (toList (range (0, 64)), [], \(all, i) => listConcat all (mapList (toList (range (0, 10)), \j => [24.0 * toFloat i, 8.0 * toFloat j])))
+headerGrid () = synth::Sequences::foldIndices (64, [], \(all, i) => listConcat all (synth::Sequences::mapIndices (10, \j => [24.0 * toFloat i, 8.0 * toFloat j])))
 
 // The header control under the point `at`, or -1 where none is hit.
 hitAt (editor, at) = synth::EditorView::toolbarAt (editor, listGet at 0 ?: 0.0, listGet at 1 ?: 0.0) ?: -1
@@ -867,13 +890,10 @@ parametersDocked (d, count, shown) =
 // properties are in the docked patch panel and nowhere on that canvas; `check` goes on from there.
 chooseGain (d, wanted, identity, check) =
     parametersDocked (d, 0, false)
-    cards = filterList (sceneAccess (d, wanted), \a => startsWith a.accessLabel "Canvas " && !contains a.accessLabel ":")
+    cards = canvasCards (d, wanted)
     expect (length cards, 3)
     reads (listGet (filterList (cards, \a => startsWith a.accessLabel "Canvas Gain")) 0, \card =>
-        x = card.accessLeft + card.accessWidth / 2.0
-        y = card.accessTop + 16.0
-        chosen = sceneEvent (sceneEvent (d, wanted, ui::Hosting::pointer, x, y, true, false), wanted, ui::Hosting::pointer, x, y, false, false)
-        expect ((Drive::holding chosen).selected, identity)
+        chosen = cardPressed (d, wanted, card, card.accessWidth / 2.0, 16.0, identity)
         noDetails chosen
         parametersDocked (chosen, 1, true)
         reads (dialOf (chosen, "Gain"), \dial => expect (dial.accessWidth > 0.0, true))
@@ -935,7 +955,7 @@ soundFrom (side, found, i) = match found < 0 && abs (listGet side i ?: 0.0) > 0.
     true => i
     false => found
 
-firstSound side = foldList (toList (range (0, length side)), -1, \(found, i) => soundFrom (side, found, i))
+firstSound side = synth::Sequences::foldIndices (length side, -1, \(found, i) => soundFrom (side, found, i))
 
 framesOf (side, from, until) = mapList (toList (range (from, until)), \i => listGet side i ?: 0.0)
 
@@ -971,4 +991,4 @@ subHeard song =
         eachSide (edited, others, alike)
         eachSide (bass, others, differs))))
 
-codexSubJourney () = shipped ("codex-version.json", subHeard)
+codexSubJourney () = shipped (daw::SongFiles::named "codex-version", subHeard)

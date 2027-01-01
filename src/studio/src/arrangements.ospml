@@ -11,11 +11,14 @@ import synth::Outcomes
 module Arrangements
     ok value = Success(value = value)
 
-    ordered (one, other) = match one.start < other.start
+    (** −1, 0 or 1 as `one` is before, equal to or after `other`: the order `listSortBy` takes. *)
+    export rank (one, other) = match one < other
         true => -1
-        false => match one.start > other.start
+        false => match one > other
             true => 1
             false => 0
+
+    ordered (one, other) = rank (one.start, other.start)
 
     longer (one, other) = match one > other
         true => one
@@ -41,6 +44,7 @@ module Arrangements
             Error _ => Error(message = "The arrangement length is not finite.")
             Success count => Projects::limited (count, 1, 28800000, "An arrangement must last 1 to 28800000 frames.")
 
+    // The mixer runs on every block of live play, so a block that starts with its bus skips the offset arithmetic.
     busedAligned (existing, samples, gain, i, count, acc) = match i < count
         true => busedAligned (existing, samples, gain, satAdd i 1, count, listAppend acc (ArrangeMath::bused (listGet existing i ?: 0.0, gain, listGet samples i ?: 0.0)))
         false => acc
@@ -74,9 +78,7 @@ module Arrangements
         true => Success(value = buses(left = bused (buses.left, left, offset, ArrangeMath::scaled (gain, ArrangeMath::balanceLeft pan)), right = bused (buses.right, right, offset, ArrangeMath::scaled (gain, ArrangeMath::balanceRight pan))))
 
     (** The frame at which `beat` starts, through every tempo change before it. *)
-    export frame (arrangement, beat) = match floatToInt (ArrangeMath::beatFrames (TempoMap::clockBeat (arrangement, beat), arrangement.tempo, toFloat arrangement.sampleRate))
-        Error _ => Error(message = "A start beat is not finite.")
-        Success start => Success(value = start)
+    export frame (arrangement, beat) = Outcomes::orFault (floatToInt (ArrangeMath::beatFrames (TempoMap::clockBeat (arrangement, beat), arrangement.tempo, toFloat arrangement.sampleRate)), "A start beat is not finite.")
 
     keyedLoop (left, right, scale, i, count, acc) = match i < count
         true => keyedLoop (left, right, scale, satAdd i 1, count, listAppend acc (ArrangeMath::scaled ((listGet left i ?: 0.0) + (listGet right i ?: 0.0), scale)))
@@ -94,8 +96,6 @@ module Arrangements
 
     others (buses, name) = filterList (buses.groups, \g => g.name != name)
 
-    joined (buses, name, fed) = Buses(left = buses.left, right = buses.right, groups = listAppend (others (buses, name)) (Stereo(name = name, left = fed.left, right = fed.right)), keys = buses.keys)
-
     // [DAW-MIX-CABLES] Feed one outgoing track cable at its own level after track gain and pan.
     feedCable (buses, voice, left, right, cable: ChannelCable) = match ChannelCables::validLevel cable.level
         false => Error(message = "Cable level must be 0 to 4.")
@@ -104,25 +104,25 @@ module Arrangements
             rGain = ArrangeMath::scaled (ArrangeMath::scaled (voice.gain, ArrangeMath::balanceRight voice.pan), cable.level)
             match cable.destination == ChannelCables::master
                 true => Success(value = buses(left = bused (buses.left, left, 0, lGain), right = bused (buses.right, right, 0, rGain)))
-                false =>
-                    inner = group (buses, cable.destination)
-                    fed = Buses(left = bused (inner.left, left, 0, lGain), right = bused (inner.right, right, 0, rGain), groups = [], keys = [])
-                    Success(value = joined (buses, cable.destination, fed))
+                false => Success(value = grouped (buses, cable.destination, left, right, lGain, rGain))
 
     routed (song, buses, voice, left, right) = match ArrangeMath::mixable (voice.gain, voice.pan)
         false => Error(message = "Gain must be 0 to 4, pan -1 to 1 and the offset not negative.")
         true => foldList (ChannelCables::outgoing (song.cables, false, voice.name), Success(value = buses), \(outcome, cable) =>
             Outcomes::carried (outcome, \acc => feedCable (acc, voice, left, right, cable)))
 
-    (** Sum a stereo signal into a named group without a second pan stage. *)
-    export feedGroup (buses, name, left, right, gain) =
+    // A stereo signal into a named group, each side at its own gain, without a second pan stage.
+    grouped (buses, name, left, right, lGain, rGain) =
         previous = group (buses, name)
-        next = Stereo(name = name, left = bused (previous.left, left, 0, gain), right = bused (previous.right, right, 0, gain))
+        next = Stereo(name = name, left = bused (previous.left, left, 0, lGain), right = bused (previous.right, right, 0, rGain))
         buses(groups = listAppend (others (buses, name)) next)
 
+    (** Sum a stereo signal into a named group without a second pan stage. *)
+    export feedGroup (buses, name, left, right, gain) = grouped (buses, name, left, right, gain, gain)
+
     // Lanes `index` and the next one: `next` takes the pair, or a missing lane is `left` or `right`.
-    sides (lanes, index, left, right, next) = Outcomes::carried (Projects::required (lanes, index, left), \first =>
-        Outcomes::carried (Projects::required (lanes, satAdd index 1, right), \second => next (first, second)))
+    sides (lanes, index, left, right, next) = Outcomes::carried (Outcomes::itemOr (lanes, index, left), \first =>
+        Outcomes::carried (Outcomes::itemOr (lanes, satAdd index 1, right), \second => next (first, second)))
 
     // Overlay the send's two channels without panning the stereo signal a second time.
     sentGroup (buses, routeSend, lanes, index) = sides (lanes, satAdd 2 (satMul 2 index), "The send has no left channel.", "The send has no right channel.", \(left, right) => Success(value = feedGroup (buses, routeSend.bus, left, right, 1.0)))
@@ -139,9 +139,13 @@ module Arrangements
     // module can still change as they come due.
     cued voice = match voice.instrument
         PromptInstrument _ _ _ _ _ _ => ui::Pick::either (length voice.players > 0, listSortBy (voice.notes, ordered), [])
-        _ => listSortBy ((AiTakes::performed voice).notes, ordered)
+        // [DAW-REFERENCE] A recording takes the place of notes.
+        _ => ui::Pick::either (Backing::patched voice, [], listSortBy ((AiTakes::performed voice).notes, ordered))
 
-    dialled (item: PatchNode, key, standing) = match ui::Lists::find (item.settings, \s => s.key == key)
+    (** The dial setting called `key` on a patch module. *)
+    export settingOf (item: PatchNode, key) = ui::Lists::find (item.settings, \s => s.key == key)
+
+    dialled (item: PatchNode, key, standing) = match settingOf (item, key)
         Success s => s.value
         Error _ => standing
 
@@ -149,7 +153,7 @@ module Arrangements
     wandering (song: Arrangement, item: PatchNode) = item.component == "lfo" && (dialled (item, "retrigger", 1.0) == 0.0 || dialled (item, "sync", 0.0) == 1.0 && length song.tempos > 0)
 
     placeless (song, voice) = match voice.instrument
-        PatchInstrument routing => !ui::Lists::any (routing.nodes, \item => wandering (song, item))
+        PatchInstrument routing => !Sections::automated voice && !ui::Lists::any (routing.nodes, \item => wandering (song, item))
         _ => true
 
     // [DAW-TEMPO-CHANGES] A cued note lasts steady beats, so it ends on its written beat whatever the tempo does while it
@@ -158,7 +162,8 @@ module Arrangements
 
     cue (song, voice, note) = match frame (song, note.start)
         Error _ => Error(message = "${voice.name}: a note start is not finite.")
-        Success due => match due >= 0
+        // Play from the middle of a held note cues it before the piece; it is still down when the piece starts.
+        Success due => match due >= 0 || note.start + note.length > 0.0
             false => Error(message = "${voice.name}: a note starts before the piece.")
             true => ok (Cue(due = due, note = placed (song, voice, note)))
 
@@ -175,8 +180,8 @@ module Arrangements
 
     (** A track before it plays: every note cued at its start frame in start order, with its live sends. A
         note start that is not finite or before the piece, or a bus the song lacks, fails here. *)
-    export opened (song, voice) = Outcomes::carried (reachable (song, voice), \_ => Outcomes::carried (live (song, voice), \sends =>
-        Outcomes::carried (SendRenders::collect (cued voice, \note => cue (song, voice, note)), \cues => ok (TrackPlay(pending = cues, sounding = [], sends = sends, made = [], shapes = shaped voice)))))
+    export opened (song, voice) = Outcomes::carried (Outcomes::carried (Backing::checked (song, voice), \v => reachable (song, v)), \_ => Outcomes::carried (live (song, voice), \sends =>
+        Outcomes::carried (SendRenders::collect (cued voice, \note => cue (song, voice, note)), \cues => Outcomes::carried (ReferenceVoice::started (song, voice, 0), \recording => ok (TrackPlay(pending = cues, sounding = recording, sends = sends, made = [], shapes = shaped voice))))))
 
     // [DAW-TRANSPORT-LIVE-SPEED] The track's patch, made once with its samples loaded: a note that starts with
     // nothing else sounding is repatched from it instead of reading and decoding its samples again.
@@ -198,19 +203,30 @@ module Arrangements
     export same (one: Note, other: Note) = one.start == other.start && one.pitch == other.pitch && one.length == other.length && one.velocity == other.velocity
 
     // [DAW-TRANSPORT-LIVE-SPEED] A note starts sounding at its frame; a note a maker has kept is read, not made.
-    struck (song, voice, play, due) = match ui::Lists::find (play.made, \m => same (m.struck, due.note))
+    struck (song, voice, play, due, from) = match ui::Lists::find (play.made, \m => same (m.struck, due.note))
         Success made => ok (play(sounding = listAppend play.sounding (Sounding(cue = due, at = due.due, driver = RecordedNote, lanes = made.chord))))
-        Error _ => Outcomes::carried (started (song, voice, play.sends, due, play.sounding, play.shapes), \sound => ok (play(sounding = listAppend play.sounding sound)))
+        Error _ => Outcomes::carried (started (song, voice, play.sends, due, play.sounding, play.shapes), \sound => Outcomes::carried (aged (song, sound, due.due, from), \heard => ok (play(sounding = listAppend play.sounding heard))))
+
+    // [DAW-TRANSPORT-LIVE] A note struck before `from` runs unheard up to it, a second at a time, so it is heard at its age.
+    aged (song, sound, at, from) = match at < from
+        false => ok sound
+        true =>
+            next = min from (satAdd at song.sampleRate)
+            Outcomes::carried (SendRenders::window (sound, at, next, toFloat song.sampleRate), \on => aged (song, on, next, from))
 
     (** Only the instrument and its sends decide how a sounding note continues. *)
-    export sameVoice (voice, prior) = structuralEquals (voice.instrument, prior.instrument) && structuralEquals (voice.sends, prior.sends)
+    export sameVoice (voice, prior) = structuralEquals (voice.instrument, prior.instrument) && structuralEquals (voice.sends, prior.sends) && structuralEquals (voice.envelopes, prior.envelopes)
 
     (** When the instrument or sends change, every sounding note continues at its own age under the new voice. *)
     export refreshed (song, voice, prior, play, from) = match sameVoice (voice, prior)
         true => ok play
         false => Outcomes::carried (live (song, voice), \sends =>
-            Outcomes::carried (SendRenders::collect (play.sounding, \sound => revised (song, voice, sends, sound, from)), \sounds =>
+            Outcomes::carried (continued (song, voice, sends, play, from), \sounds =>
                 ok (play(sounding = sounds, sends = sends, made = [], shapes = shaped voice))))
+
+    continued (song, voice, sends, play, from) = match Backing::patched voice
+        true => ReferenceVoice::revised (song, voice, play.sounding, from)
+        false => SendRenders::collect (play.sounding, \sound => revised (song, voice, sends, sound, from))
 
     // A model's sound is one block already made: the model itself hears a turned dial [SYNTH-ADVANCED-NEURAL-SETTINGS].
     revised (song, voice, sends, sound, from) = match voice.instrument
@@ -223,11 +239,17 @@ module Arrangements
         Success cue => cue.due < until
         Error _ => false
 
+    (** The cues that fall due before frame `until`. *)
+    export reached (cues: List<Cue>, until) = filterList (cues, \c => c.due < until)
+
+    (** The cues that fall due at or after frame `until`. *)
+    export unreached (cues: List<Cue>, until) = filterList (cues, \c => c.due >= until)
+
     // Notes due before `until` start sounding.
-    begun (song, voice, play, until) = match dueBefore (play, until)
+    begun (song, voice, play, from, until) = match dueBefore (play, until)
         false => ok play
-        true => Outcomes::carried (foldList (filterList (play.pending, \c => c.due < until), ok play, \(outcome, c) => Outcomes::carried (outcome, \held => struck (song, voice, held, c))), \next =>
-            ok (next(pending = filterList (play.pending, \c => c.due >= until))))
+        true => Outcomes::carried (foldList (reached (play.pending, until), ok play, \(outcome, c) => Outcomes::carried (outcome, \held => struck (song, voice, held, c, from))), \next =>
+            ok (next(pending = unreached (play.pending, until))))
 
     // A sounding note's sample at song frame `at`, silent before its block starts.
     heard (samples, start, at) = match at >= start
@@ -264,12 +286,15 @@ module Arrangements
                 false => stacked sounding
             _ => stacked sounding
 
+    // Whether a note performed for `total` frames goes past `until`.
+    rings (voice, total, until) = satAdd voice.cue.due total > until
+
     (** Whether a sounding note still has sound after frame `until`. *)
     export lasting (until, voice) = match voice.driver
         RecordedNote => satAdd voice.at (length (listGet voice.lanes 0 ?: [])) > until
-        PerformingNote patch => satAdd voice.cue.due patch.span.total > until
-        PerformingOperator pair => satAdd voice.cue.due pair.span.total > until
-        PerformingVoice built => satAdd voice.cue.due built.span.total > until
+        PerformingNote patch => rings (voice, patch.span.total, until)
+        PerformingOperator pair => rings (voice, pair.span.total, until)
+        PerformingVoice built => rings (voice, built.span.total, until)
 
     activeLane (voices, lane, from, until, filled) = match filled && length voices == 0
         true => []
@@ -282,7 +307,7 @@ module Arrangements
 
     (** Advance one track over song frames `from` up to `until` into `buses`: notes due start sounding, each
         sounding note makes this block, each lane is summed and routed, and notes that have ended stop. *)
-    export advanceWindow (song, buses, voice, play, from, until) = PatchVoices::named (voice.name, Outcomes::carried (begun (song, voice, play, until), \began =>
+    export advanceWindow (song, buses, voice, play, from, until) = PatchVoices::named (voice.name, Outcomes::carried (begun (song, voice, play, from, until), \began =>
         Outcomes::carried (sounding (song, began, from, until), \next => mixedWindow (song, buses, voice, next, from, until))))
 
     silentWindow (song, buses, voice, next) =
@@ -293,11 +318,16 @@ module Arrangements
 
     mixedWindow (song, buses, voice, next, from, until) =
         filled = length buses.left >= satSub until from && length buses.right >= satSub until from
-        match filled && length next.sounding == 0
+        match filled && length next.sounding == 0 && voice.audioFile == ""
             true => silentWindow (song, buses, voice, next)
             false =>
                 lanes = toList (map (range (0, satAdd 2 (satMul 2 (length next.sends))), \lane => activeLane (next.sounding, lane, from, until, filled)))
-                Outcomes::carried (fed (song, buses, voice, next.sends, lanes), \into => ok (Advanced(play = next(sounding = filterList (next.sounding, \v => lasting (until, v))), buses = into, peak = level (voice, lanes))))
+                Outcomes::carried (Backing::read (voice, from, until, lanes), \mixed =>
+                    shaped = Sections::shaped (song, voice, from, until, mixed)
+                    // [DAW-MIX-MUTE] A muted track plays on unheard: no cable or send carries it, and it still keys a sidechain.
+                    heard = voice(gain = ui::Pick::either (voice.muted, 0.0, voice.gain))
+                    sends = ui::Pick::either (voice.muted, [], next.sends)
+                    Outcomes::carried (fed (song, buses, heard, sends, shaped), \into => ok (Advanced(play = next(sounding = filterList (next.sounding, \v => lasting (until, v))), buses = into, peak = level (heard, shaped)))))
 
     // [DAW-TRANSPORT-OVERLOAD] The track's level after its fader and pan: the louder side's peak in this window.
     level (voice, lanes) = synth::TableMath::larger (Meters::peak (listGet lanes 0 ?: []) * ArrangeMath::scaled (voice.gain, ArrangeMath::balanceLeft voice.pan), Meters::peak (listGet lanes 1 ?: []) * ArrangeMath::scaled (voice.gain, ArrangeMath::balanceRight voice.pan))

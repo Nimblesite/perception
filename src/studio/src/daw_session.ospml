@@ -7,7 +7,7 @@ import ui::Requests
 (** Loading a song, picking a track, opening its patch in Perception Studio and playing the whole song. *)
 module DawSession
     (** No song loaded: the timeline asks for one. *)
-    export blank () = daw::Arrangement(title = "", tempo = 120.0, tempos = [], meterTop = 4, meterBottom = 4, sampleRate = 48000, playhead = 0.0, endBeat = 0.0, loops = false, buses = [], tracks = [], cables = [])
+    export blank () = daw::Arrangement(title = "", tempo = 120.0, tempos = [], meterTop = 4, meterBottom = 4, sampleRate = 48000, playhead = 0.0, endBeat = 0.0, loops = false, buses = [], clips = [], tracks = [], cables = [])
 
     (** The bar (from 0, four beats each) a beat falls in. *)
     export measure song = TimelineGeometry::measure (toFloat song.meterTop, toFloat song.meterBottom)
@@ -15,6 +15,9 @@ module DawSession
     export unit song = TimelineGeometry::measure (1.0, toFloat song.meterBottom)
 
     export bar (song, beat) = floatToInt (TimelineGeometry::bar (beat, measure song)) ?: 0
+
+    (** The bar `beat` falls in, numbered from 1 as the ruler numbers it. *)
+    export numbered (song, beat) = satAdd (bar (song, beat)) 1
 
     firstBar (song, track) = match listGet track.notes 0
         Error _ => 0
@@ -24,7 +27,7 @@ module DawSession
     export picked (editor, index) = match listGet editor.song.tracks index
         Error _ => editor
         Success track =>
-            next = editor(track = index, rollDrag = RollIdle, outputEdit = OutputClosed, selectedNote = -1, rollBar = firstBar (editor.song, track), message = "${track.name}: ${length track.notes} notes.")
+            next = editor(track = index, rollDrag = RollIdle, clipFrom = -1.0, sectionSlot = ui::Pick::either (index == editor.track, editor.sectionSlot, -2), sectionHold = SectionFree, sectionAt = -1, proposal = NoProposal, outputEdit = OutputClosed, selectedNote = -1, rollBar = firstBar (editor.song, track), message = "${track.name}: ${length track.notes} notes.")
             TimelineView::scrolled (next, TimelineView::keeping (next, index))
 
     (** Select a track and keep the piano roll on `at`. *)
@@ -38,6 +41,9 @@ module DawSession
     export focused (editor, index) = match editor.track == index
         true => editor
         false => pickedAt (editor, index, editor.rollBar)
+
+    (** The selected track, or why there is none to act on. *)
+    export voice editor = synth::Outcomes::itemOr (editor.song.tracks, editor.track, "Select a track first.")
 
     (** Open this track in a separate patch window while keeping the arrangement visible. *)
     export detached (editor, index) =
@@ -54,34 +60,30 @@ module DawSession
         Success track =>
             ready = focused (editor, index)
             match daw::TrackPatches::patch track
-                Error why => ready(message = "${track.name}: ${why}")
+                Error why => Troubles::failed (ready, "Patch", "${track.name}: ${why}")
                 Success graph => match Graphs::prepare graph
                     Invalid fault => ready(message = EditorState::faultText fault)
                     Valid plan => ready(graph = graph, positions = track.positions, flowPositions = EditorLayout::flow (plan, track.positions), panX = 0.0, panY = 0.0, panelTop = 0, panning = PanIdle, pluginBindings = mapList (Plugins::projectBindings graph, \binding => Plugins::resolved (editor.catalog, binding)), gesture = [], selected = -1, source = -1, selectedCable = -1, dragging = -1, nextIdentity = satAdd (highest graph) 1, revision = satAdd editor.revision 1, patchTrack = index, page = PatchPage, message = "${track.name}'s patch.")
 
     (** The editor after a file it needed could not be read: the file and error are shown in an accessible dialog. *)
-    export unread (editor, path, why) = editor(outputEdit = OpenFailed(path = path, why = "Could not read the file: ${why}"), message = "Could not read ${path}: ${why}")
+    export unread (editor, path, why) = Troubles::failed (editor(outputEdit = OpenFailed(path = path, why = "Could not read the file: ${why}")), "Song", "Could not read ${path}: ${why}")
 
     (** Read and decode a song project; the session keeps its old song when this one is refused, and shows the
         refused file and validation error in an accessible dialog with Open Song… and Dismiss recovery actions. *)
     export loaded (editor, path) = match readFile path
         Error why => unread (editor, path, why)
         Success source => match daw::SongFiles::decode source
-            Error why => editor(outputEdit = OpenFailed(path = path, why = why), message = "${path}: ${why}")
-            Success song => Handover::queued (Markers::opened (editor(outputEdit = OutputClosed, song = song, past = [], future = [], gesture = [], laneZoom = 1.0, laneStart = 0.0, laneTop = 0, laneTraces = TimelineView::tracesIn (song, 1.0, 0.0, 0, (SongLayout::timeline editor).lanesSpan), overview = Header::overview song, songPath = path, track = 0, patchTrack = -1, rollBar = 0, page = TimelinePage)), "open", song)
-
-    stem path =
-        name = daw::PatchVoices::fileName path
-        replace name ".json" "" ?: name
+            Error why => Troubles::failed (editor(outputEdit = OpenFailed(path = path, why = why)), "Song", "${path}: ${why}")
+            Success song => Handover::queued (Markers::opened (editor(outputEdit = OutputClosed, song = song, past = [], future = [], gesture = [], laneZoom = 1.0, laneStart = 0.0, laneTop = 0, laneTraces = TimelineView::tracesIn (song, 1.0, 0.0, 0, (SongLayout::timeline editor).lanesSpan), laneCurves = TimelineView::curvesIn (song, 1.0, 0.0, 0, (SongLayout::timeline editor).lanesSpan), overview = Header::overview song, songPath = path, track = 0, patchTrack = -1, rollBar = 0, sectionSlot = -2, sectionHold = SectionFree, sectionAt = -1, proposal = NoProposal, matches = [], soloed = [], page = TimelinePage)), "open", song)
 
     (** The folder the open song's file is in. *)
     export home editor =
         parts = split editor.songPath "/" ?: [editor.songPath]
-        join (ui::Lists::slice (parts, 0, satSub (length parts) 1)) "/"
+        join (daw::ArrangeMath::allButLast parts) "/"
 
     // The song's own folder beside its file: an installed renderer sits in the read-only app, so nothing is written there.
     (** The song's own folder, beside its file. *)
-    export folder editor = "${home editor}/${stem editor.songPath}"
+    export folder editor = daw::SongFiles::besides editor.songPath
 
     // Implements [DAW-TRANSPORT-LIVE]. One folder beside the song holds the snapshot being played, the
     // device's last receipt and the renderer's refusal, if any.
@@ -91,7 +93,7 @@ module DawSession
     whole editor = "${folder editor}/song"
 
     (** The song as `place` plays it. *)
-    export snapshot place = "${place}/project.json"
+    export snapshot place = daw::SongFiles::named "${place}/project"
 
     receipt place = "${place}/played.json"
 
@@ -115,9 +117,7 @@ module DawSession
             false => false
             true => match readFileBytes (audio, 0, 12)
                 Error _ => false
-                Success bytes => match WaveImport::header (bytes, total)
-                    Error _ => false
-                    Success _ => true
+                Success bytes => TimelineView::succeeded (WaveImport::header (bytes, total))
 
     (** [DAW-TRANSPORT-RANGE] The beat Play starts on: the start marker's bar line. *)
     export rangeStart editor = TimelineGeometry::barStart (toFloat editor.playStart, measure editor.song)
@@ -130,7 +130,10 @@ module DawSession
 
     busy editor = editor.songTicket != "" || editor.songPath == "" || editor.renderer == ""
 
-    couldNot (editor, action, why) = Runtime::step (editor(message = "Could not ${action}: ${why}"))
+    // A refusal of the song's own: its reason is the message and goes on the error list.
+    songRefused (editor, why) = Runtime::step (Troubles::failed (editor, "Song", why))
+
+    couldNot (editor, action, why) = songRefused (editor, "Could not ${action}: ${why}")
 
     (** [DAW-TRANSPORT-LIVE] Play in real time from the start marker to the end marker, as the project stands
         now, edits included: the renderer's blocks go straight to the audio device and nothing is rendered first. *)
@@ -140,8 +143,8 @@ module DawSession
             true => Runtime::step (editor(message = "Launch Perception Studio with its audio worker to play the song."))
             false => match rangeEnd editor > rangeStart editor
                 false => Runtime::step (editor(message = "The start marker is at the song's end; move it back to play."))
-                true => match daw::SongFiles::snapshot editor.song
-                    Error why => Runtime::step (editor(message = why))
+                true => match daw::SongFiles::snapshot (daw::Solos::heard (editor.song, editor.soloed))
+                    Error why => songRefused (editor, why)
                     Success text => prepared (editor, text, live editor, receipt (live editor), streamed)
 
     // [DAW-TRANSPORT-REFUSAL] Each refusal names its own cause: already playing, no song open, or no renderer.
@@ -153,15 +156,21 @@ module DawSession
 
     refused editor = Runtime::step (editor(message = reason editor))
 
+    // [DAW-MIX-SOLO] A render is of the project, and Solo is not part of it.
+    unsoloed editor = ui::Pick::either (daw::Solos::any (editor.song, editor.soloed), " Solo is on, and the render has every track.", "")
+
     (** Render the whole song, as the project stands now, to `<song>/song/song.wav` beside the renderer; an
         unchanged project keeps the audio it already rendered. *)
     export renderSong editor = match busy editor
         true => refused editor
         false => match daw::SongFiles::snapshot editor.song
-            Error why => Runtime::step (editor(message = why))
+            Error why => songRefused (editor, why)
             Success text => match fresh (whole editor, mastered (whole editor), text)
                 true => Runtime::step (editor(message = "${mastered (whole editor)} is already this project."))
                 false => prepared (editor, text, whole editor, mastered (whole editor), rendering)
+
+    // macOS refuses an app the user has not let into Documents with the same error as any other failed write.
+    unwritable (editor, why) = couldNot (editor, "write beside this song. On a Mac, allow Perception Studio in System Settings › Privacy & Security › Files and Folders, then reopen it", why)
 
     // The old audio is emptied before the new snapshot is written, so it can never pass for this one.
     prepared (editor, text, place, audio, launch) =
@@ -169,9 +178,9 @@ module DawSession
         _made = makeDir (folder editor)
         _place = makeDir place
         match writeFile audio ""
-            Error why => couldNot (editor, "prepare ${audio}", why)
+            Error why => unwritable (editor, why)
             Success _ => match writeFile (snapshot place) text
-                Error why => Runtime::step (editor(message = "Could not write ${snapshot place}: ${why}"))
+                Error why => unwritable (editor, why)
                 Success _ => launch editor
 
     // Each ticket carries the folder it was launched for, so a completion acts on that launch alone.
@@ -188,12 +197,13 @@ module DawSession
 
     renderLog = "studio-song-report"
 
-    // `$0` is the audio worker, then the engine and its arguments. Acknowledge every packet and publish the display clock on the first, every fourth, and final receipt.
+    // [DAW-TRANSPORT-FOLLOW] Publish every device receipt before acknowledging it. The first packet has
+    // running=false and the second starts playback. Skipping four 8192-frame packets can stall the display for 683 ms.
     // Keep audio-device diagnostics off stderr so underrun logs never overflow the host's outputLimit and kill playback; surface the final error line only on device failure.
     // One initial credit lets the producer compute the next packet while the worker accepts the current one.
     // Further credits come only from device receipts, which remain the sole source of the playback clock.
     // Give only the live producer the macOS application scheduling policy while it feeds the device.
-    pipeline = "render() { if [ -x /usr/sbin/taskpolicy ]; then /usr/sbin/taskpolicy -a -l 0 -t 0 \"$@\"; else \"$@\"; fi; }; d=$(mktemp -d \"$3/device.XXXXXX\") || exit 1; mkfifo \"$d/next\" || { rmdir \"$d\"; exit 1; }; trap 'rm -f \"$d/next\" \"$d/render-status\" \"$d/device-status\" \"$d/device.err\"; rmdir \"$d\"' EXIT; { render \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"$3/controls\"; echo $? > \"$d/render-status\"; } < \"$d/next\" | { \"$0\" audio-device 2>\"$d/device.err\"; echo $? > \"$d/device-status\"; } | { trap '' PIPE; printf 'next\\n' || exit 1; clock_tick=0; last=; while read -r line; do if [ \"$clock_tick\" -eq 0 ]; then printf '%s\\n' \"$line\" > \"$3/played.json\"; fi; clock_tick=$(((clock_tick+1)%4)); last=$line; printf 'next\\n' 2>/dev/null || { exec >/dev/null; echo; }; done; [ -z \"$last\" ] || printf '%s\\n' \"$last\" > \"$3/played.json\"; } > \"$d/next\"; relay=$?; wait; rendered=1; [ -f \"$d/render-status\" ] && read -r rendered < \"$d/render-status\"; played=1; [ -f \"$d/device-status\" ] && read -r played < \"$d/device-status\"; [ \"$played\" -eq 0 ] || [ ! -s \"$d/device.err\" ] || tail -n 1 \"$d/device.err\" >&2; [ \"$relay\" -eq 0 ] && [ \"$rendered\" -eq 0 ] && [ \"$played\" -eq 0 ]"
+    pipeline = "render() { if [ -x /usr/sbin/taskpolicy ]; then /usr/sbin/taskpolicy -a -l 0 -t 0 \"$@\"; else \"$@\"; fi; }; d=$(mktemp -d \"$3/device.XXXXXX\") || exit 1; mkfifo \"$d/next\" || { rmdir \"$d\"; exit 1; }; trap 'rm -f \"$d/next\" \"$d/render-status\" \"$d/device-status\" \"$d/device.err\"; rmdir \"$d\"' EXIT; { render \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"$3/controls\"; echo $? > \"$d/render-status\"; } < \"$d/next\" | { \"$0\" audio-device 2>\"$d/device.err\"; echo $? > \"$d/device-status\"; } | { trap '' PIPE; printf 'next\\n' || exit 1; while read -r line; do printf '%s\\n' \"$line\" > \"$3/played.json\"; printf 'next\\n' 2>/dev/null || { exec >/dev/null; echo; }; done; } > \"$d/next\"; relay=$?; wait; rendered=1; [ -f \"$d/render-status\" ] && read -r rendered < \"$d/render-status\"; played=1; [ -f \"$d/device-status\" ] && read -r played < \"$d/device-status\"; if [ \"$rendered\" -ne 0 ] && [ -s \"$3/fault.txt\" ]; then head -c 2048 \"$3/fault.txt\" >&2; elif [ \"$played\" -ne 0 ] && [ -s \"$d/device.err\" ]; then tail -n 1 \"$d/device.err\" >&2; fi; [ \"$relay\" -eq 0 ] && [ \"$rendered\" -eq 0 ] && [ \"$played\" -eq 0 ]"
 
     (** Open a song project. With a renderer its notes start being made at once, so the first Play reads them
         instead of making them ([DAW-TRANSPORT-LIVE-SPEED]). A refused project changes nothing else. *)
@@ -218,12 +228,15 @@ module DawSession
 
     rendering editor =
         ticket = "${renderTicket}${whole editor}"
-        Runtime::asking (editor(songTicket = ticket, message = "Rendering all of ${editor.song.title}.${NoteDesk::unrecorded editor}"), [Requests::ask (ticket, ui::Run(executable = editor.renderer, arguments = [snapshot (whole editor), whole editor], timeout = 7200000, outputLimit = 65536, plist = false, runSlice = renderLog))])
+        Runtime::asking (editor(songTicket = ticket, message = "Rendering all of ${editor.song.title}.${unsoloed editor}${NoteDesk::unrecorded editor}"), [Requests::ask (ticket, ui::Run(executable = editor.renderer, arguments = [snapshot (whole editor), whole editor], timeout = 7200000, outputLimit = 65536, plist = false, runSlice = renderLog))])
+
+    (** Whether the song is playing live. *)
+    export playing editor = startsWith editor.songTicket liveTicket
 
     (** What is sounding: "Rendering…" (Render song), "Playing" (the song, live) or "Stopped". The header never says Stopped while anything plays. *)
     export phase editor = match startsWith editor.songTicket renderTicket
         true => "Rendering…"
-        false => match startsWith editor.songTicket liveTicket
+        false => match playing editor
             true => "Playing"
             false => "Stopped"
 
@@ -246,7 +259,7 @@ module DawSession
 
     (** [DAW-TRANSPORT-FOLLOW] [DAW-TRANSPORT-OVERLOAD] A display frame while the song plays: the playhead moves
         to the beat the device has sounded, the lanes keep it in view, and the meters show the renderer's levels. *)
-    export framed (editor, elapsed) = match startsWith editor.songTicket liveTicket
+    export framed (editor, elapsed) = match playing editor
         false => Runtime::step editor
         true => Runtime::step (NoteDesk::refreshed (NoteDesk::received (metered (heard (editor, elapsed, ui::Doc::parse (readFile (receipt (live editor)) ?: ""))))))
 
@@ -254,7 +267,7 @@ module DawSession
         the range from then on, or lets the pass in flight run past the end marker and ring out. *)
     export looped editor =
         next = editor(looping = editor.looping == false)
-        match startsWith editor.songTicket liveTicket
+        match playing editor
             false => Runtime::step (next(message = ui::Pick::either (next.looping, "Loop on: Play repeats from the start marker to the end marker.", "Loop off: Play runs once to the end marker.")))
             true => match daw::Loops::switched (controls editor, next.looping)
                 Error why => couldNot (editor, "change Loop", why)
@@ -273,21 +286,29 @@ module DawSession
         step = started (editor, bar)
         step(stepStore = TimelineView::following step.stepStore)
 
-    marked (editor, bar, start) = match editor.songTicket == ""
-        false =>
-            boundary = ui::Pick::either (start, "start", "end")
-            Runtime::step (editor(message = "Stop first to move the ${boundary} marker."))
+    // The range is cut when Play starts, so a song that is playing stops here and `resumed` plays the new one.
+    marked (editor, bar, start) =
+        halted = match playing editor
+            true => stop editor
+            false => Runtime::step editor
+        ready = halted.stepStore
+        next = match start
+            true => ready(playStart = bar, rollBar = bar)
+            false => ready(playEnd = bar)
+        halted(stepStore = next(message = "Play runs ${span next}."))
+
+    (** [DAW-TRANSPORT-RANGE] `step`, then Play over its range when a marker's move had stopped the song. *)
+    export resumed (sounded, step) = match sounded
+        false => step
         true =>
-            next = match start
-                true => editor(playStart = bar, rollBar = bar)
-                false => editor(playEnd = bar)
-            Runtime::step (next(message = "Play runs ${span next}."))
+            next = saving (step.stepStore, play)
+            next(requests = listConcat step.requests next.requests)
 
     exported (editor, place, outcome) = match completeWave (mastered place)
         true => Runtime::step (editor(songTicket = "", message = "Rendered ${mastered place}."))
         false => failed (editor, outcome)
 
-    failed (editor, outcome) = Runtime::step (editor(songTicket = "", message = "Rendering failed: ${reported outcome}"))
+    failed (editor, outcome) = Runtime::step (Troubles::failed (editor(songTicket = ""), "Render", "Rendering failed: ${reported outcome}"))
 
     reported outcome = match outcome
         Error why => why
@@ -304,7 +325,7 @@ module DawSession
     rested (editor, message) = settled (editor, message, [clock false])
 
     // A play that broke off never says it is over, so its note models are ended with it.
-    broken (editor, message) = settled (editor, message, listConcat [clock false] (NoteDesk::stops editor))
+    broken (editor, message) = settled (Troubles::failed (editor, "Playback", message), message, listConcat [clock false] (NoteDesk::stops editor))
 
     // The renderer says why it refused in `fault.txt`; an empty one is a song that played to its end.
     // The song's last blocks are metered too: the renderer writes its meters once more as it ends.
@@ -320,8 +341,11 @@ module DawSession
         true => Runtime::step editor
         false => settled (editor, "Stopped.", listConcat [Requests::ask ("daw-song:stop", ui::Cancel(cancelled = editor.songTicket)), clock false] (NoteDesk::stops editor))
 
-    (** Ask for a song project to open. *)
-    export choose editor = Runtime::asking (editor, [Requests::ask ("daw-open", ui::ChooseFile(types = ["json"], chosenLimit = 0, chosenSlice = ""))])
+    (** [DAW-PROJECT] On macOS the host passes filters to AppleScript as type identifiers.
+        A bare extension disables every project. Let SongFiles validate the selected file. *)
+    export choose editor =
+        types = ui::Pick::either (osName () == "macos", [], [daw::SongFiles::extension])
+        Runtime::asking (editor, [Requests::ask ("daw-open", ui::ChooseFile(types = types, chosenLimit = 0, chosenSlice = ""))])
 
     (** A render finishing starts playback; playback or a stop finishing frees the transport. *)
     export completed (editor, ticket, outcome) = match ticket == "daw-open"
@@ -329,7 +353,7 @@ module DawSession
             Success path => match path == ""
                 true => Runtime::step editor
                 false => opening (editor, path)
-            Error why => Runtime::step (editor(message = why))
+            Error why => songRefused (editor, why)
         false => transport (editor, ticket, outcome)
 
     transport (editor, ticket, outcome) = match ticket == editor.songTicket
@@ -348,27 +372,39 @@ module DawSession
         false => synth::Outcomes::carried (daw::Projects::saved (song, editor.songPath), \_ => Success(value = editor))
 
     written (editor, how, song) =
-        marked = Markers::onto (editor, song)
+        marked = Markers::onto (editor, daw::Clips::settled song)
         match stored (editor, how, marked)
             Error why => Error(message = "Could not save ${editor.songPath}: ${why}")
-            Success kept => Success(value = kept(song = marked, message = "Saved ${stem editor.songPath}.json."))
+            Success kept => Success(value = kept(song = marked, message = "Saved ${daw::PatchVoices::fileName editor.songPath}."))
 
     (** `song` written to the open project and entered in its history, or why it could not be saved. *)
     export committed (editor, song) = match written (editor, "", song)
         Error why => Error(message = why)
         Success next => Success(value = EditorHistory::project (editor, next))
 
+    (** [DAW-STORE-WATCH] `song` read from the project file, shown as one step of undo. The saver learns that Studio has it
+        and writes nothing back. *)
+    export found (editor, how, song) = EditorHistory::project (editor, Handover::queued (editor(song = song), how, song))
+
     (** Commit a mixer adjustment to the project after the fader is released. *)
     export adjusted (editor, index, gain, pan) = savedTrack (editor, index, daw::Projects::mixed (editor.song, index, gain, pan))
+
+    (** `held` with the song `result` gives, one revision later; a refused edit leaves it as it was. *)
+    export revised (held, result) = match result
+        Error _ => held
+        Success song => held(song = song, revision = satAdd held.revision 1)
+
+    (** `next` given the selected track; with none selected nothing happens. *)
+    export onTrack (editor, next) = match listGet editor.song.tracks editor.track
+        Error _ => Runtime::step editor
+        Success voice => next voice
 
     // [DAW-MIX-DRAG] Track and group faders share a single history snapshot throughout the drag.
     preview (editor, target, result) =
         held = match structuralEquals (editor.mixFader, target)
             true => editor
             false => editor(mixFader = target, gesture = [EditorHistory::snapshot editor])
-        match result
-            Error _ => held
-            Success song => held(song = song, revision = satAdd held.revision 1)
+        revised (held, result)
 
     (** A held track fader changes the mix on every move. *)
     export slid (editor, index, gain, pan) = preview (editor, TrackFader(index = index), daw::Projects::mixed (editor.song, index, gain, pan))
@@ -384,6 +420,9 @@ module DawSession
 
     (** Whether the active gesture is a mixer drag. *)
     export holding editor = editor.mixFader != FaderIdle && editor.page != PatchPage && length editor.gesture > 0
+
+    (** Whether no dialog, armed note or mixer drag has the Timeline's input. *)
+    export idle editor = editor.outputEdit == OutputClosed && editor.armedNote == -1 && !holding editor
 
     (** Commit the fader as one project edit on release, preserving the track selected for a group edit. *)
     export dropped editor = match listGet editor.gesture 0
@@ -415,16 +454,22 @@ module DawSession
     (** Write the selected note's new velocity into its track in the same song file. *)
     export velocity (editor, value) = committedEdit (editor, daw::Projects::velocity (editor.song, editor.track, editor.selectedNote, value), \next => ui::Runtime::step (next(message = "Saved note velocity ${TimelineView::percent value}.")))
 
+    (** The committed editor with its lanes, curves and overview drawn again, one revision later, saying `words`. *)
+    export redrawn (next, words) = next(message = words, laneTraces = TimelineView::tracesFor next, laneCurves = TimelineView::curvesFor next, overview = Header::overview next.song, revision = satAdd next.revision 1)
+
     (** Commit a released note drag. The arrangement trace and overview follow pitch and time edits. *)
     export dragged (editor, motion: RollMotion, note: daw::Note) = match motion.stem
         true => velocity (editor, note.velocity)
-        false => committedEdit (editor, daw::Projects::editedNote (editor.song, editor.track, editor.selectedNote, \_ => note), \next => ui::Runtime::step (next(laneTraces = TimelineView::tracesFor next, overview = Header::overview next.song, revision = satAdd next.revision 1)))
+        false => committedEdit (editor, daw::Projects::editedNote (editor.song, editor.track, editor.selectedNote, \_ => note), \next => ui::Runtime::step (redrawn (next, next.message)))
+
+    (** [DAW-CLIPS-PLACE] Save a new arrangement of the clips and draw it, or say why it was refused. *)
+    export arranged (editor, result, words) = committedEdit (editor, result, \next => ui::Runtime::step (redrawn (next(selectedNote = -1, sectionAt = -1, sectionCurve = -1), words)))
 
     // Commit `result`'s song to the project and go on with the committed editor, or stay put and say why not.
     committedEdit (editor, result, done) = match result
-        Error why => ui::Runtime::step (editor(message = why))
+        Error why => songRefused (editor, why)
         Success song => match committed (editor, song)
-            Error why => ui::Runtime::step (editor(message = why))
+            Error why => songRefused (editor, why)
             Success next => done next
 
     (** The project with the open patch as it stands, or why the patch is not whole yet. *)
@@ -433,15 +478,17 @@ module DawSession
         false => Success(value = editor.song)
 
     (** Publish accepted drags, typed edits and history changes through the same song-control Signal. *)
-    export liveEdit (before, after) = match startsWith after.songTicket liveTicket && before.songTicket == after.songTicket
+    export liveEdit (before, after) = match playing after && before.songTicket == after.songTicket
         false => after
-        true => match before.revision != after.revision || focus before != focus after
+        true => match before.revision != after.revision || focus before != focus after || resoloed (before, after)
             true => projectEdit (before, after)
             false => after
 
+    resoloed (before, after) = !(structuralEquals (before.soloed, after.soloed))
+
     projectEdit (before, after) = match before.patchTrack == after.patchTrack && (after.page == PatchPage || after.patchWindowSerial > 0) && after.patchTrack >= 0 && !structuralEquals (before.graph, after.graph)
         true => publish (before, after, daw::PatchRecords::live (after.song, after.patchTrack, after.graph))
-        false => match focus before == focus after && structuralEquals (daw::LiveControls::settings before.song, daw::LiveControls::settings after.song)
+        false => match focus before == focus after && !(resoloed (before, after)) && structuralEquals (daw::LiveControls::settings before.song, daw::LiveControls::settings after.song)
             true => after
             false => publish (before, after, Success(value = after.song))
 
@@ -452,19 +499,20 @@ module DawSession
     // [PROMPT-EDITS-LIVE] The player did not take the edit. A drag goes back; a prompt's edit is already saved, so it stays and the
     // next Play has it. Either way the talk with the agent and the microphone goes on: it is never part of what goes back.
     unheard (before, after, why) = match before.promptBox.promptMark == after.promptBox.promptMark
-        true => before(message = why, promptBox = after.promptBox, agentLink = after.agentLink, voiceEar = after.voiceEar)
-        false => after(message = "Saved. What is playing keeps its sound until the next Play. ${why}")
+        true => Troubles::failed (before(promptBox = after.promptBox, agentLink = after.agentLink, voiceEar = after.voiceEar), "Song", why)
+        false => Troubles::failed (after, "Playback", "Saved. What is playing keeps its sound until the next Play. ${why}")
 
     publishSong (before, after, song) =
+        heard = daw::Solos::heard (song, after.soloed)
         handle static Signal<daw::Arrangement>
-            read => song
+            read => heard
         match daw::LiveControls::publish (controls after, focus after)
             Error why => unheard (before, after, "Live controls: ${why}")
             Success _ => after
 
     // Undo from Patch may target a lane that was edited before it had ever been opened as a patch.
     historyView (editor, song) =
-        ready = editor(song = song, laneTraces = TimelineView::tracesIn (song, editor.laneZoom, editor.laneStart, editor.laneTop, (SongLayout::timeline editor).lanesSpan), overview = Header::overview song)
+        ready = editor(song = song, laneTraces = TimelineView::lanesWindow (editor, song, TimelineView::tracesIn), laneCurves = TimelineView::lanesWindow (editor, song, TimelineView::curvesIn), overview = Header::overview song)
         match ready.page == PatchPage && ready.patchTrack != ready.track
             false => Success(value = ready)
             true =>
@@ -477,21 +525,22 @@ module DawSession
     export restored (previous, candidate, how) = match candidate.songPath == "" || previous.revision == candidate.revision
         true => Runtime::step candidate
         false => match synth::Outcomes::carried (draft candidate, \song => synth::Outcomes::carried (historyView (candidate, song), \ready => written (ready, how, song)))
-            Error why => Runtime::step (previous(message = why))
+            Error why => songRefused (previous, why)
             Success saved => Runtime::step (saved(message = candidate.message))
 
     // [DAW-PROJECT-SAVE] Save says "Saved" once the file holds the song: it alone does not leave the writing to the background saver.
     onDisk editor = match Handover::offered editor
         false => Success(value = editor)
-        true => match daw::Projects::saved (editor.song, editor.songPath)
-            Error why => Error(message = "Could not save ${editor.songPath}: ${why}")
+        true => match daw::SongCopies::saved (editor.song, editor.songPath)
+            // [DAW-STORE-MERGE] The background saver has this edit too, and puts both changes in the file.
+            Error why => ui::Pick::either (why == daw::SongMerge::notice, Success(value = editor(message = "${why} Saving both…")), Error(message = "Could not save ${editor.songPath}: ${why}"))
             Success _ => Success(value = editor)
 
     (** Save the current patch, timeline and mixer to the open project without switching views. *)
     export save editor = match editor.songPath == ""
         true => ui::Runtime::step (editor(message = "Open a song project to save it."))
         false => match synth::Outcomes::carried (draft editor, \song => synth::Outcomes::carried (written (editor, "", song), onDisk))
-            Error why => ui::Runtime::step (editor(message = why))
+            Error why => songRefused (editor, why)
             Success saved => ui::Runtime::step saved
 
     (** Write a changed patch before switching away or starting transport. *)
@@ -501,7 +550,7 @@ module DawSession
             true => Success(value = editor)
             false => written (editor, "", song)
 
-    unsaved (editor, why) = ui::Runtime::step (editor(page = PatchPage, message = "${why} The patch stays open."))
+    unsaved (editor, why) = ui::Runtime::step (Troubles::failed (editor(page = PatchPage), "Patch", "${why} The patch stays open."))
 
     (** Run `next` on the editor with its patch saved, or stay put and say why it could not be saved. *)
     export saving (editor, next) = match synced editor
@@ -534,6 +583,7 @@ module DawSession
 
     pageAt (editor, x, y) = match editor.page
         MixPage => MixView::rowAt (editor, x, y)
+        HistoryPage => PastBoard::at (editor, x, y)
         _ =>
             m = SongLayout::timeline editor
             match x >= m.inspLeft && y < m.noteTop + 35.0

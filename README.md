@@ -5,7 +5,7 @@
 <p align="center">
   <a href="https://perceptionsynth.studio/"><b>Website</b></a> ·
   <a href="https://perceptionsynth.studio/learn/">Learn</a> ·
-  <a href="https://github.com/Nimblesite/perception/releases/latest">Latest release</a> ·
+  <a href="https://perceptionsynth.studio/download/"><b>Download for Mac, Windows and Linux</b></a> ·
   <a href="docs/specs/README.md">Specs</a> ·
   <a href="docs/plans/studio/studio.md">Plan</a> ·
   <a href="https://www.ospreylang.dev/">Osprey language</a>
@@ -28,7 +28,7 @@
   <tr>
     <td valign="top"><b>🔌 VST3, isolated</b><br>Your plug-ins run in a separate worker, so a crash never takes the song down.</td>
     <td valign="top"><b>📡 Open Sound Control</b><br>A bounds-checked OSC 1.0 codec. Every track and bus control is an address.</td>
-    <td valign="top"><b>🖥️ Native everywhere</b><br>The FerroUI GPU host on macOS, WinUI on Windows, and headless for tests.</td>
+    <td valign="top"><b>🖥️ Native everywhere</b><br>The FerroUI GPU host on macOS, Windows and Linux, and headless for tests.</td>
   </tr>
 </table>
 
@@ -45,6 +45,10 @@
 
 `@osprey/signal-flow`, `native`, `graphics`, `json` and `uitest` are standard packages from the Osprey registry, pinned by `scripts/packages/osprey.lock`. Perception moved out of [ospreylang](https://github.com/Nimblesite/osprey) in the [repository split](https://github.com/Nimblesite/osprey/blob/main/docs/plans/repo-split.md) and uses only released Osprey ([plan](docs/plans/repo-split/released-osprey.md)).
 
+## Install
+
+[Download the installer](https://perceptionsynth.studio/download/) for Mac, Windows or Linux. Every [release](docs/specs/ci/ci.md) is those three installers. You need nothing below unless you work on Perception itself.
+
 ## Build and test
 
 Work on it from any device: [the dev container](.devcontainer/README.md) is the Linux machine CI runs on, and [CLOUD-SETUP.md](CLOUD-SETUP.md) sets the repository up in Claude's cloud.
@@ -53,12 +57,12 @@ Everything builds from this checkout with released Osprey only: the compiler at 
 
 | Command | What it does |
 |---|---|
-| `make studio` | Installs Perception Studio.app in /Applications (macOS); `SONG=<project.json>` opens a project |
+| `make studio` | Installs Perception Studio.app in /Applications (macOS); `SONG=<project.pcp>` opens a project |
 | `make _daw-history-playback` | Plays a song alone, then while it is edited and logged to git, and fails on any missed block or changed sample |
 | `make test` | The canary: OSC, synth, Studio and Light Orchestra journeys, the ARC song renderer and, on macOS, the FerroUI smoke and golden replays |
 | `make lint` | Every check but the tests: warnings as errors, formatting, duplication |
 | `make ci` | Fetches the released compiler at `scripts/osprey-version`, lints, runs the canary, then builds the website |
-| `make website` | Builds the website into `src/studio/website/_site` |
+| `make website` | Builds the website and runs it at <http://localhost:8080> with live reload; `PORT=<n>` picks another port |
 | `make help` | Every target. Rarely used ones start with `_`, e.g. `make _synth-vst`, `make _synth-proofs`, `make _ir-lean-proofs` |
 
 GitHub CI (`.github/workflows/ci.yml`) runs three phases, once each:

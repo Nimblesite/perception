@@ -1,0 +1,205 @@
+// [DAW-CLIPS] Envelopes and notes belong to a clip: whatever happens to the clip happens to both.
+import uitest::Drive
+
+// Two notes, a level curve and a wobbling knob in one clip of four beats, standing at beat 4.
+clipSong () =
+    track = keysTrack ()
+    timeline [track(notes = [struck (60, 4.0, 1.0, 0.8), struck (64, 6.0, 1.5, 0.6)], envelopes = [curveOf (-1, [ramp (4.0, 0.2), knot (6.0, 0.9, daw::ShapeBend(bend = 0.5)), ramp (8.0, 0.1)]), curveOf (0, [knot (4.5, 0.9, wobble (daw::WobbleSine, 0.6, 1.0, 5.0, 0.25, false)), ramp (7.5, 0.7)])])]
+
+shortened song = eachPlacedAt (song(clips = mapList (song.clips, \c => c(clipBeats = 4.0, clipNotes = mapList (c.clipNotes, \(n: daw::Note) => n(start = n.start - 4.0)), clipEnvelopes = daw::Sections::after (c.clipEnvelopes, 4.0))), tracks = unlaidTracks song), 4.0)
+
+// The clip on its own at beat 4, as a file would hold it.
+clipped check = succeeds (daw::Clips::opened (shortened (daw::Clips::settled (clipSong ()))), check)
+
+notesOf song = trackAt2 (song, \voice => mapList (voice.notes, \(n: daw::Note) => n.start))
+
+// How many clips the song holds, and how many notes sound in it.
+clipsAndNotes song = [length song.clips, length (notesOf song)]
+
+trackAt2 (song, read) = match listGet song.tracks 0
+    Success voice => read voice
+    Error _ => []
+
+// Each envelope's value `by` beats on is what it was before.
+curvesFollow (before, after, by) = trackAt (before, 0, \old => trackAt (after, 0, \new =>
+    expect (length new.envelopes >= length old.envelopes, true)
+    steps (81, \i =>
+        beat = 4.0 + 3.99 * toFloat i / 80.0
+        forEachList ([-1, 0], \slot => expect ([toString i, "${abs (slotAt (new, slot, beat + by) - slotAt (old, slot, beat)) < 0.000001}"], [toString i, "true"])))))
+
+// The beat of the envelope's point `index`, 0.0 where there is none.
+pointBeat (c: daw::SectionEnvelope, index) = (listGet c.points index ?: ramp (0.0, 0.0)).beat
+
+firstBeat c = pointBeat (c, 0)
+
+lastBeat c = pointBeat (c, satSub (length c.points) 1)
+
+slotAt (voice, slot, beat) = match ui::Lists::find (voice.envelopes, \(c: daw::SectionEnvelope) => c.slot == slot && beat >= firstBeat c && beat < lastBeat c)
+    Success c => valueAt (c, beat)
+    Error _ => -1.0
+
+clipEnvelopesJourney () =
+    clipped (\song =>
+        expect (notesOf song, [4.0, 6.0])
+        // Moved, the notes and every envelope go together, forwards and back.
+        forEachList ([12.0, 1.0, 0.0, 6.5], \beat => succeeds (daw::Clips::moved (song, 0, 0, beat), \there =>
+            expect (notesOf there, [beat, beat + 2.0])
+            curvesFollow (song, there, beat - 4.0)))
+        // Split in the middle of a bend and a wobble, neither half changes a beat; the halves then move alone.
+        forEachList ([5.0, 5.75, 6.0, 7.25], \cut => succeeds (daw::Clips::split (song, 0, 0, cut), \parted =>
+            expect (clipsAndNotes parted, [2, 2])
+            curvesFollow (song, parted, 0.0)
+            succeeds (daw::Clips::moved (parted, 0, 1, cut + 16.0), \apart =>
+                expect (notesOf apart, mapList (notesOf song, \n => ui::Pick::either (n < cut, n, n + 16.0))))))
+        copiesJourney song)
+
+// A shared clip changes everywhere at once, a duplicate on its own.
+copiesJourney song =
+    succeeds (daw::Clips::copied (song, 0, 0, true), \shared =>
+        expect ([length shared.clips, daw::Clips::uses (shared, 1)], [1, 2])
+        expect (notesOf shared, [4.0, 6.0, 8.0, 10.0])
+        curvesFollow (song, shared, 4.0)
+        edited = daw::Clips::settled (halved shared)
+        trackAt (edited, 0, \voice => expect (mapList (voice.envelopes, \(c: daw::SectionEnvelope) => valueAt (c, firstBeat c)), [0.5, slotStart voice, 0.5, slotStart voice]))
+        expect (length edited.clips, 1))
+    succeeds (daw::Clips::copied (song, 0, 0, false), \twin =>
+        expect (length twin.clips, 2)
+        edited = daw::Clips::settled (halved twin)
+        trackAt (edited, 0, \voice => expect (mapList (filterList (voice.envelopes, \c => c.slot == -1), \(c: daw::SectionEnvelope) => valueAt (c, firstBeat c)), [0.5, 0.2])))
+    succeeds (daw::Clips::deleted (song, 0, 0), \gone => expect (clipsAndNotes gone, [0, 0]))
+    errs (daw::Clips::moved (song, 0, 3, 0.0))
+    succeeds (daw::Clips::copied (song, 0, 0, true), \pair => errs (daw::Clips::moved (pair, 0, 1, 5.0)))
+    clipFileStep song
+
+// The song's tracks as its file holds them.
+unlaidTracks song = mapList (song.tracks, \t => t(notes = [], envelopes = []))
+
+// The song with each of its tracks holding clip 1 at beat `at`.
+eachPlacedAt (song, at) = song(tracks = mapList (song.tracks, \t => t(placements = [daw::Placement(placedClip = 1, placedAt = at)])))
+
+// A clip of `beats` beats called `name`, holding no notes and no envelopes.
+emptyClip (identity, name, beats) = daw::MidiClip(clipId = identity, clipName = name, clipBeats = beats, clipNotes = [], clipEnvelopes = [])
+
+slotStart voice = match ui::Lists::find (voice.envelopes, \(c: daw::SectionEnvelope) => c.slot == 0)
+    Success c => valueAt (c, firstBeat c)
+    Error _ => -1.0
+
+// The first level envelope starts at a half, as an edit on the track's lane leaves it.
+halved song = song(tracks = mapList (song.tracks, \voice => voice(envelopes = synth::Sequences::mapIndexed (voice.envelopes, \(i, c: daw::SectionEnvelope) => ui::Pick::either (i == 0, c(points = synth::Sequences::mapIndexed (c.points, \(at, p: daw::SectionPoint) => ui::Pick::either (at == 0, p(amount = 0.5), p))), c)))))
+
+// Saved, the clip holds its notes and envelopes once, and opens as it was; a project from before clips gets one for each track.
+clipFileStep song =
+    succeeds (daw::Clips::copied (song, 0, 0, true), \pair => succeeds (daw::SongFiles::encode pair, \text =>
+        expect ([contains text "\"clipEnvelopes\"", contains text "\"envelopes\"", contains text "\"notes\""], [true, false, false])
+        succeeds (daw::SongFiles::decode text, \again => expect (again, pair))
+        errs (daw::SongFiles::decode (join (split text "\"placedClip\":1" ?: []) "\"placedClip\":7"))))
+    // Two clips with one identity, a clip placed nowhere, one with no length, and one before the song's start are refused.
+    extra = emptyClip (2, "Loose", 4.0)
+    forEachList ([extra, extra(clipId = 1)], \clip => errs (daw::Clips::opened (song(clips = listAppend song.clips clip, tracks = unlaidTracks song))))
+    errs (daw::Clips::opened (song(clips = mapList (song.clips, \c => c(clipBeats = 0.0)), tracks = unlaidTracks song)))
+    errs (daw::Clips::opened (eachPlacedAt (song(tracks = unlaidTracks song), -1.0)))
+    old = daw::Clips::settled (clipSong ())
+    expect (clipsAndNotes old, [1, 2])
+    expect (daw::Clips::settled old, old)
+    // A note that starts at no beat at all is kept for the reader to refuse, never dropped.
+    forEachList ([floatDiv (0.0, 0.0), floatDiv (1.0, 0.0)], \never =>
+        trackAt (timeline [keysPlaying [struck (60, never, 1.0, 0.8), struck (62, 1.0, 1.0, 0.8)]], 0, \voice => expect (length voice.notes, 2)))
+
+clipMoved (editor, x, y, down) = (synth::ClipLane::pointer (editor, x, y, down)).stepStore
+
+// The clip dragged to `x`, pressed or let go, which must then hold the notes starting at `want`.
+draggedTo (editor, x, y, down, want) =
+    moved = clipMoved (editor, x, y, down)
+    expect (notesOf moved.song, want)
+    moved
+
+// On the Timeline: drag the clip two beats on, and the saved project has its notes and envelopes there; Undo puts them back.
+clipDragJourney () =
+    clipped (\song =>
+        lane = laneOpened ("clip-drag", song, "Level")
+        driven = lane.lane
+        editor = Drive::holding driven
+        y = 236.0
+        x = \beat => synth::TimelineView::xAbove (editor, beat)
+        expect (length (synth::TimelineView::clipAccess editor), 1)
+        held = clipMoved (editor, x 5.0, y, true)
+        expect (synth::ClipLane::handles (held, 0.0, 0.0, false), true)
+        carried = draggedTo (held, x 7.1, y, true, [4.0, 6.0])
+        down = draggedTo (carried, x 7.1, y, false, [6.0, 8.0])
+        curvesFollow (song, down.song, 2.0)
+        // The project on disk has the clip where it was dropped, and Undo puts the clip back.
+        expect ((Drive::holding (editorLaunched ["--song", lane.path])).song, down.song)
+        expect (notesOf (undone down).song, [4.0, 6.0])
+        curvesFollow (song, (undone down).song, 0.0)
+        still = clipMoved (held, x 5.0, y, false)
+        expect (still.song, held.song))
+
+undone editor = (synth::DawSession::restored (editor, synth::EditorHistory::undo editor, "Undo")).stepStore
+
+// The clip commands run on the Timeline with a clip at the start marker, and one Undo takes each back.
+clipCommandsJourney () =
+    clipped (\song =>
+        opened = Drive::holding (laneOpened ("clip-commands", song, "Level")).lane
+        idle = opened(playStart = 0)
+        // The start marker on the second bar, in the window and in the song alike.
+        score = opened.song
+        inside = opened(playStart = 1, song = score(playhead = 4.0))
+        names = ["splitClip", "duplicateClip", "shareClip", "deleteClip"]
+        expect ([mapList (names, \n => canRun (idle, n)), mapList (names, \n => canRun (inside, n)), mapList (names, \n => canRun (inside(page = synth::MixPage), n))], [[false, false, false, false], [true, true, true, true], [false, false, false, false]])
+        run = \edit => (synth::ClipLane::edited (inside, edit)).stepStore
+        // The marker stands on the clip's first beat, so there is nothing to split off.
+        expect ((run synth::SplitClip).song, inside.song)
+        expect (mapList ([synth::DuplicateClip, synth::ShareClip, synth::DeleteClip], \edit => [length (run edit).song.clips, length (notesOf (run edit).song)]), [[2, 4], [1, 4], [0, 0]])
+        forEachList ([synth::DuplicateClip, synth::ShareClip, synth::DeleteClip], \edit => expect ((undone (run edit)).song, inside.song)))
+
+// A patch control called Level or Velocity says it is the patch's, so no two targets read alike and each edits its own.
+envelopeNamesJourney () =
+    lane = laneOpened ("target-names", twoBars (controlled [onGain (1, "Level", 0), onGain (2, "Velocity", 0), onGain (3, "Colour", 0)]), "Level · patch")
+    expect ((Drive::holding lane.lane).sectionSlot, 1)
+    drawnOn = swept (lane.lane, at (1.0, 0.3), at (3.0, 0.6))
+    level = aimedOn (drawnOn, "Level · patch", "Level")
+    sectionSlotIs (level, -1)
+    both = swept (level, at (4.0, 0.2), at (6.0, 0.7))
+    expect (mapList (envelopesOf both, \c => c.slot), [1, -1])
+    sectionSlotIs (aimedOn (both, "Level", "Velocity · patch"), 2)
+    sectionSlotIs (aimedOn (both, "Level", "Colour"), 3)
+
+// ---- the sound ----
+
+// A held note whose vowel, filter and pitch each follow their own curve in one clip of two beats at beat 2.
+sungSong () =
+    voice = formantVoice []
+    routing = daw::TrackPatches::routing voice.instrument
+    aim = \(slot, label, id, key, low, high) => aimedAt (slot, label, 0, [daw::ControlTarget(identity = id, key = key, low = low, high = high, curve = 1.0)])
+    nodes = [piece (1, "sine", [fixed ("frequency", 270.0)]), piece (2, "formant", [fixed ("vowelPos", 0.0), fixed ("shiftOctaves", 0.0), fixed ("resonance", 12.0), fixed ("mix", 1.0)]), piece (4, "lowpass", [fixed ("cutoff", 2000.0)]), piece (3, "output", [])]
+    sung = routing(nodes = nodes, cables = [cabled (1, 0, 2, 0), cabled (2, 0, 4, 0), cabled (4, 0, 3, 0)], controls = [aim (0, "Vowel", 2, "vowelPos", 0.0, 4.0), aim (1, "Filter", 4, "cutoff", 100.0, 8000.0), aim (2, "Pitch", 1, "frequency", 100.0, 900.0)])
+    curves = [curveOf (0, [knot (0.0, 0.0, daw::ShapeBend(bend = 0.6)), ramp (1.0, 0.9)]), curveOf (1, [knot (0.0, 0.9, wobble (daw::WobbleSine, 0.7, 2.0, 6.0, 0.0, true)), ramp (1.0, 0.8)]), curveOf (2, [ramp (0.0, 0.1), knot (0.4, 0.7, daw::ShapeHold), ramp (1.0, 0.3)])]
+    song = timeline [voice(instrument = daw::PatchInstrument(routing = sung), notes = [])]
+    eachPlacedAt (song(clips = [daw::MidiClip(clipId = 1, clipName = "Sung", clipBeats = 2.0, clipNotes = [struck (60, 0.0, 0.05, 1.0), struck (62, 0.1, 0.1, 0.7)], clipEnvelopes = curves)]), 2.0)
+
+// The samples a play from `beat` gives.
+heardFrom (song, beat, check) =
+    piece = daw::Projects::excerpt (song, beat, 2.0)
+    trackAt (piece, 0, \voice => succeeds (trackPart (piece, voice, 5200), check))
+
+// No sample is a millionth of full scale away.
+matches (one, other) = length one == length other && !ui::Lists::any (synth::Sequences::mapIndexed (one, \(i, x) => abs (x - (listGet other i ?: 9.0)) > 0.000001), \off => off)
+
+// Two plays that sound alike: no sample is a millionth of full scale away.
+soundsAlike (one, other) = expect (matches (one, other), true)
+
+// `song` with no envelope on any clip or track.
+uncurved song = song(clips = mapList (song.clips, \c => c(clipEnvelopes = [])), tracks = mapList (song.tracks, \t => t(envelopes = [])))
+
+// Moved, copied, saved, or started between its notes, the clip sounds as it did.
+clipSoundJourney () = succeeds (daw::Clips::opened (sungSong ()), \song => heardFrom (song, 2.0, \first => heardFrom (song, 2.1, \late =>
+    expect (loudest first > 0.001 && loudest late > 0.001, true)
+    bare = uncurved song
+    heardFrom (bare, 2.0, \plain => expect (matches (plain, first), false))
+    same = \(there, beat) =>
+        heardFrom (there, beat, \again => soundsAlike (again, first))
+        heardFrom (there, beat + 0.1, \again => soundsAlike (again, late))
+    succeeds (daw::Clips::moved (song, 0, 0, 10.0), \there => same (there, 10.0))
+    forEachList ([true, false], \shared => succeeds (daw::Clips::copied (song, 0, 0, shared), \pair =>
+        forEachList ([2.0, 4.0], \beat => same (pair, beat))
+        succeeds (reopened pair, \again => same (again, 4.0)))))))

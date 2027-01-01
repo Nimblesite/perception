@@ -1,7 +1,12 @@
+// osprey: types=hm
 // Implements [SYNTH-GRAPH]. Graph edits are pure; a rejected edit preserves the caller's graph.
 namespace synth
 
-(** Searching a list for one item. *)
+(** Searching a list for one item.
+
+    Proof: its own code has none yet. Formulas it calls have proofs: [advertisedSizesAccepted, negativeFrameRejected, validatedTransformSchedule](../../proofs/synth/ProductionTransform.lean.in).
+
+    Source: none recorded. *)
 module Seek
     (** The first item that `matches`, found without building a list of the matches: the renderer asks this for every node of every sample ([DAW-PERF-ROUND]).
     # Examples
@@ -18,7 +23,7 @@ module Seek
     // @bound index in 0..9223372036854775807
     from<T> : (List<T>, (T) -> bool, int) -> Result<T, Fault>
     from (items, matches, index) = match listGet items index
-        Error _ => Error(message = MissingResource(detail = "No item matches."))
+        Error _ => Outcomes::missing "No item matches."
         Success item => match matches item
             true => Success(value = item)
             false => from (items, matches, satAdd index 1)
@@ -44,7 +49,11 @@ module Seek
             true => counted (items, matches, satAdd index 1, satAdd total 1)
             false => counted (items, matches, satAdd index 1, total)
 
-(** Immutable graph editing and checked scheduling before rendering begins. *)
+(** Immutable graph editing and checked scheduling before rendering begins.
+
+    Proof: the compiled code, for every input, [EmittedChannelCount](../../proofs/ir/EmittedChannelCount.lean).
+
+    Source: none recorded. *)
 module Graphs
     (** A graph with no components or routes.
     # Examples
@@ -57,6 +66,22 @@ module Graphs
     *)
     export empty = Graph(modulations = [], nodes = [], cables = [])
 
+    // An Invalid passes through unchanged; a Valid payload continues into `step`.
+    kept (outcome, step) = match outcome
+        Invalid fault => Invalid(fault = fault)
+        Valid value => step value
+
+    (** The nodes of `graph` that end it.
+    # Examples
+    ```osprey
+    print "${length (Graphs::sinks Graphs::empty)}"
+    ```
+    ```output
+    0
+    ```
+    *)
+    export sinks graph = filterList (graph.nodes, \n => n.processor == Sink)
+
     (** The parameter of node `n` keyed `key`, or the out-of-range error when it has none.
     # Examples
     ```osprey
@@ -67,6 +92,19 @@ module Graphs
     ```
     *)
     export parameterNamed (n, key) = listGet (filterList (n.parameters, \p => p.key == key)) 0
+
+    (** The value of node `n`'s parameter `key`, or a missing resource described by `detail`.
+    # Examples
+    ```osprey
+    print "${Graphs::setting (Components::sine (1, 440.0), "frequency", "none")} ${Graphs::setting (Components::sine (1, 440.0), "gain", "none")}"
+    ```
+    ```output
+    Success(440.0) Error(MissingResource { detail: "none" })
+    ```
+    *)
+    export setting (n, key, detail) = match parameterNamed (n, key)
+        Error _ => Outcomes::missing detail
+        Success p => Success(value = p.initial)
 
     (** Index each destination's upstream node IDs once for graph traversal.
     # Examples
@@ -119,9 +157,20 @@ module Graphs
         Error _ => Invalid(fault = MissingNode)
 
     // Parameter and ParameterValue both have keys; the closure needs the intended record.
-    uniqueParameters (parameters : List<Parameter>) = all (parameters, \p => length (filterList (parameters, \other => other.key == p.key)) == 1)
+    uniqueParameters (parameters : List<Parameter>) = Ranges::every (parameters, \p => length (filterList (parameters, \other => other.key == p.key)) == 1)
 
     validParameter p = p.key != "" && p.minimum <= p.initial && p.initial <= p.maximum && abs p.minimum <= 1000000000000.0 && abs p.maximum <= 1000000000000.0
+
+    (** Whether `p` is parameter `key` and a control signal can drive it over its whole range.
+    # Examples
+    ```osprey
+    print "${Seek::count ((Components::gain (1, 1.0)).parameters, \p => Graphs::modulatable (p, "gain"))}"
+    ```
+    ```output
+    0
+    ```
+    *)
+    export modulatable (p, key) = p.key == key && p.automatable && p.unit == Normalised && p.minimum == 0.0 && p.maximum == 1.0
 
     (** The channel count the current graph engine can prepare for one port.
     # Examples
@@ -135,9 +184,6 @@ module Graphs
     export channelCount count = count >= 1 && count <= 64
 
     validPort p = p.name != "" && channelCount p.channels
-
-    all<T> : (List<T>, (T) -> bool) -> bool
-    all (items, predicate) = foldList (items, true, \(ok, item) => ok && predicate item)
 
     processorValid processor = match processor
         SamplePlayer resource => match SampleResources::prepare resource
@@ -157,7 +203,7 @@ module Graphs
         External identity latency => identity != "" && latency >= 0 && latency <= 1920000
         _ => true
 
-    validNode n = n.identity >= 0 && routed n && processorValid n.processor && all (n.inputs, validPort) && all (n.outputs, validPort)
+    validNode n = n.identity >= 0 && routed n && processorValid n.processor && Ranges::every (n.inputs, validPort) && Ranges::every (n.outputs, validPort)
 
     // [SYNTH-GRAPH-CHANNELS] Every map entry names an input channel or silence; anything else is invalid.
     routed n = match n.processor
@@ -170,13 +216,11 @@ module Graphs
         false => Invalid(fault = InvalidNode)
         true => match uniqueParameters n.parameters
             false => Invalid(fault = DuplicateParameter)
-            true => match all (n.parameters, validParameter)
+            true => match Ranges::every (n.parameters, validParameter)
                 false => Invalid(fault = InvalidParameter)
                 true => Valid(value = n)
 
-    inserted (graph : Graph, n) = match checkedNode n
-        Invalid fault => Invalid(fault = fault)
-        Valid _ => Valid(value = graph(nodes = listAppend graph.nodes n))
+    inserted (graph : Graph, n) = kept (checkedNode n, \_ => Valid(value = graph(nodes = listAppend graph.nodes n)))
 
     (** Add a component with a unique, stable identity.
     # Examples
@@ -197,19 +241,17 @@ module Graphs
 
     compatible (one, other) = one.rate == other.rate && one.channels == other.channels && one.unit == other.unit
 
-    joinedPorts (source, destination, cable) = match port (source.outputs, cable.outlet)
-        Invalid fault => Invalid(fault = fault)
-        Valid out => match port (destination.inputs, cable.inlet)
-            Invalid fault => Invalid(fault = fault)
-            Valid input => match compatible (out, input)
-                true => Valid(value = cable)
-                false => Invalid(fault = IncompatiblePorts)
+    joinedPorts (source, destination, cable) =
+        use out <- kept (port (source.outputs, cable.outlet))
+        use input <- kept (port (destination.inputs, cable.inlet))
+        match compatible (out, input)
+            true => Valid(value = cable)
+            false => Invalid(fault = IncompatiblePorts)
 
-    checkedCable (graph, cable) = match node (graph, cable.source)
-        Invalid fault => Invalid(fault = fault)
-        Valid source => match node (graph, cable.destination)
-            Invalid fault => Invalid(fault = fault)
-            Valid destination => joinedPorts (source, destination, cable)
+    checkedCable (graph, cable) =
+        use source <- kept (node (graph, cable.source))
+        use destination <- kept (node (graph, cable.destination))
+        joinedPorts (source, destination, cable)
 
     occupied (graph, cable) = length (filterList (graph.cables, \c => c.destination == cable.destination && c.inlet == cable.inlet)) != 0
 
@@ -223,32 +265,33 @@ module Graphs
     Valid { value: { nodes: [{ identity: 1, processor: Oscillator, inputs: [], outputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], parameters: [{ key: "frequency", label: "Frequency", unit: Hertz, minimum: 0.0, maximum: 19000.0, initial: 440.0, automatable: true }] }, { identity: 2, processor: Amplifier, inputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], outputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], parameters: [{ key: "gain", label: "Gain", unit: Amplitude, minimum: 0.0, maximum: 8.0, initial: 1.0, automatable: true }] }], cables: [{ source: 1, outlet: 0, destination: 2, inlet: 0 }], modulations: [] } } Invalid { fault: InvalidPort } Invalid { fault: MissingNode }
     ```
     *)
-    export connect (graph : Graph, cable) = match checkedCable (graph, cable)
-        Invalid fault => Invalid(fault = fault)
-        Valid _ => match occupied (graph, cable)
+    export connect (graph : Graph, cable) =
+        use _ <- kept (checkedCable (graph, cable))
+        match occupied (graph, cable)
             true => Invalid(fault = OccupiedInput)
             false => Valid(value = graph(cables = listAppend graph.cables cable))
 
-    // Explicit delay nodes publish old state first and consume incoming cables after the schedule.
-    delayed processor = match processor
+    isDelay processor = match processor
         Delay _ => true
         _ => false
 
-    indexNode (outcome, n) = match outcome
-        Invalid fault => Invalid(fault = fault)
-        Valid nodes => match mapContains nodes (toString n.identity)
-            true => Invalid(fault = DuplicateNode)
-            false => match checkedNode n
-                Invalid fault => Invalid(fault = fault)
-                Valid component => Valid(value = mapSet nodes (toString n.identity) (RankedNode(component = component, ordinal = mapLength nodes)))
+    // [SYNTH-RENDER-BLOCK] A cable into a delay that the delay itself feeds closes a loop: the delay publishes its old
+    // state first and consumes the cable after the schedule. Any other delay waits for its source like every component.
+    closing (inputs, cable, destination) = isDelay destination.component.processor && mapContains (visitInputs (inputs, [cable.source], Map())) (toString cable.destination)
 
-    linked (routes, cable, source, destination) =
+    indexNode (outcome, n) =
+        use nodes <- kept (outcome)
+        match mapContains nodes (toString n.identity)
+            true => Invalid(fault = DuplicateNode)
+            false => kept (checkedNode n, \component => Valid(value = mapSet nodes (toString n.identity) (RankedNode(component = component, ordinal = mapLength nodes))))
+
+    linked (inputs, routes, cable, source, destination) =
         key = "${cable.destination}/${cable.inlet}"
         match mapContains routes.occupiedInlets key
             true => Invalid(fault = OccupiedInput)
             false =>
                 next = routes(occupiedInlets = mapSet routes.occupiedInlets key true)
-                match delayed destination.component.processor
+                match closing (inputs, cable, destination)
                     true => Valid(value = next(delayedInputs = listPrepend next.delayedInputs cable))
                     false => Valid(value = depended (next, source, destination))
 
@@ -258,20 +301,21 @@ module Graphs
         count = mapGet routes.dependencies (toString destination.ordinal) ?: 0
         routes(destinations = mapSet routes.destinations (toString source.ordinal) (listPrepend downstream destination.ordinal), dependencies = mapSet routes.dependencies (toString destination.ordinal) (satAdd count 1))
 
-    indexLink (nodes, outcome, srcId, dstId, check, apply) = match outcome
-        Invalid fault => Invalid(fault = fault)
-        Valid routes => match mapGet nodes (toString srcId)
-            Error _ => Invalid(fault = MissingNode)
-            Success source => match mapGet nodes (toString dstId)
-                Error _ => Invalid(fault = MissingNode)
-                Success destination => match check (source.component, destination.component)
-                    Invalid fault => Invalid(fault = fault)
-                    Valid _ => apply (routes, source, destination)
+    // The node `id` was given by the index, or it is not in the graph.
+    ranked (nodes, id) = match mapGet nodes (toString id)
+        Error _ => Invalid(fault = MissingNode)
+        Success entry => Valid(value = entry)
+
+    indexLink (nodes, outcome, srcId, dstId, check, apply) =
+        use routes <- kept (outcome)
+        use source <- kept (ranked (nodes, srcId))
+        use destination <- kept (ranked (nodes, dstId))
+        kept (check (source.component, destination.component), \_ => apply (routes, source, destination))
 
     // [DAW-MODULATORS] A modulated component waits for its modulator, so a loop through modulation is a cycle.
     indexModulation (nodes, outcome, m) = indexLink (nodes, outcome, m.source, m.destination, \(s, d) => Modulations::checked (s, d, m), \(r, s, d) => Valid(value = depended (r, s, d)))
 
-    indexCable (nodes, outcome, cable) = indexLink (nodes, outcome, cable.source, cable.destination, \(s, d) => joinedPorts (s, d, cable), \(r, s, d) => linked (r, cable, s, d))
+    indexCable (nodes, inputs, outcome, cable) = indexLink (nodes, outcome, cable.source, cable.destination, \(s, d) => joinedPorts (s, d, cable), \(r, s, d) => linked (inputs, r, cable, s, d))
 
     // A leftist min-heap preserves the first ready node in declaration order, including after fan-in.
     depth heap = match heap
@@ -280,7 +324,7 @@ module Graphs
 
     branch (ordinal, left, right) = match depth left >= depth right
         true => ReadyNode(ordinal = ordinal, depth = satAdd 1 (depth right), left = left, right = right)
-        false => ReadyNode(ordinal = ordinal, depth = satAdd 1 (depth left), left = right, right = left)
+        false => branch (ordinal, right, left)
 
     meld (one, other) = match one
         NoReadyNode => other
@@ -311,19 +355,19 @@ module Graphs
                 schedule (graph, routes, next, listPrepend ordered n.identity)
 
     // @bound count in 0..9223372036854775807
-    readyRoots (routes, count) = foldList (toList (range (0, count)), NoReadyNode, \(heap, ordinal) =>
+    readyRoots (routes, count) = Sequences::foldIndices (count, NoReadyNode, \(heap, ordinal) =>
         match mapContains routes.dependencies (toString ordinal)
             true => heap
             false => enqueue (heap, ordinal))
 
-    indexed graph = match foldList (graph.nodes, Valid(value = Map()), indexNode)
-        Invalid fault => Invalid(fault = fault)
-        Valid nodes =>
-            emptyRoutes = RouteIndex(occupiedInlets = Map(), destinations = Map(), dependencies = Map(), delayedInputs = [])
-            cabled = foldList (graph.cables, Valid(value = emptyRoutes), \(outcome, cable) => indexCable (nodes, outcome, cable))
-            match Modulations::distinct graph.modulations
-                false => Invalid(fault = OccupiedInput)
-                true => foldList (graph.modulations, cabled, \(outcome, m) => indexModulation (nodes, outcome, m))
+    indexed graph =
+        use nodes <- kept (foldList (graph.nodes, Valid(value = Map()), indexNode))
+        emptyRoutes = RouteIndex(occupiedInlets = Map(), destinations = Map(), dependencies = Map(), delayedInputs = [])
+        inputs = inputSources (listConcat graph.cables (mapList (graph.modulations, \m => Cable(source = m.source, outlet = m.outlet, destination = m.destination, inlet = -1))))
+        cabled = foldList (graph.cables, Valid(value = emptyRoutes), \(outcome, cable) => indexCable (nodes, inputs, outcome, cable))
+        match Modulations::distinct graph.modulations
+            false => Invalid(fault = OccupiedInput)
+            true => foldList (graph.modulations, cabled, \(outcome, m) => indexModulation (nodes, outcome, m))
 
     (** Validate every component and endpoint in a bulk graph edit before publication.
     # Examples
@@ -334,9 +378,7 @@ module Graphs
     Invalid { fault: InvalidNode } Valid { value: { nodes: [{ identity: 2, processor: Amplifier, inputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], outputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], parameters: [{ key: "gain", label: "Gain", unit: Amplitude, minimum: 0.0, maximum: 8.0, initial: 1.0, automatable: true }] }], cables: [], modulations: [] } }
     ```
     *)
-    export checked graph = match indexed graph
-        Invalid fault => Invalid(fault = fault)
-        Valid _ => Valid(value = graph)
+    export checked graph = kept (indexed graph, \_ => Valid(value = graph))
 
     (** Revalidate stored records and schedule typed routes by their endpoints.
     # Examples
@@ -349,9 +391,7 @@ module Graphs
     Invalid { fault: Cycle } Valid { value: { graph: { nodes: [{ identity: 2, processor: Amplifier, inputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], outputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], parameters: [{ key: "gain", label: "Gain", unit: Amplitude, minimum: 0.0, maximum: 8.0, initial: 1.0, automatable: true }] }, { identity: 3, processor: Amplifier, inputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], outputs: [{ name: "audio", rate: Audio, channels: 1, unit: Amplitude }], parameters: [{ key: "gain", label: "Gain", unit: Amplitude, minimum: 0.0, maximum: 8.0, initial: 1.0, automatable: true }] }], cables: [{ source: 2, outlet: 0, destination: 3, inlet: 0 }], modulations: [] }, order: [2, 3], feedback: [] } }
     ```
     *)
-    export prepare graph = match indexed graph
-        Invalid fault => Invalid(fault = fault)
-        Valid routes => schedule (graph, routes, ReadyQueue(readyNodes = readyRoots (routes, length graph.nodes), remainingInputs = routes.dependencies), [])
+    export prepare graph = kept (indexed graph, \routes => schedule (graph, routes, ReadyQueue(readyNodes = readyRoots (routes, length graph.nodes), remainingInputs = routes.dependencies), []))
 
     (** [DAW-MODULATORS] Add a modulation: a control outlet moving an automatable parameter by `depth` times its value.
         A repeated outlet and parameter, a missing endpoint, a non-control outlet, an undeclared or non-automatable
@@ -374,9 +414,7 @@ module Graphs
         false => edited (graph(modulations = listAppend graph.modulations m))
 
     // [STUDIO-ROUTING-DELIVERY] Publish only a completely validated replacement.
-    edited graph = match prepare graph
-        Invalid fault => Invalid(fault = fault)
-        Valid prepared => Valid(value = prepared.graph)
+    edited graph = kept (prepare graph, \prepared => Valid(value = prepared.graph))
 
     (** Remove a component and all incident routes; unknown identities are errors.
     # Examples
@@ -388,9 +426,7 @@ module Graphs
     Invalid { fault: MissingNode } Invalid { fault: MissingNode }
     ```
     *)
-    export remove (graph, identity) = match node (graph, identity)
-        Invalid fault => Invalid(fault = fault)
-        Valid _ => edited (graph(nodes = filterList (graph.nodes, \n => n.identity != identity), cables = filterList (graph.cables, \c => c.source != identity && c.destination != identity)))
+    export remove (graph, identity) = kept (node (graph, identity), \_ => edited (graph(nodes = filterList (graph.nodes, \n => n.identity != identity), cables = filterList (graph.cables, \c => c.source != identity && c.destination != identity))))
 
     (** Remove an exact route, refusing stale cable selections.
     # Examples
@@ -419,6 +455,4 @@ module Graphs
     *)
     export rewire (graph, cable) =
         detached = graph(cables = filterList (graph.cables, \c => c.destination != cable.destination || c.inlet != cable.inlet))
-        match connect (detached, cable)
-            Invalid fault => Invalid(fault = fault)
-            Valid connected => edited connected
+        kept (connect (detached, cable), edited)

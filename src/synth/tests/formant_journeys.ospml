@@ -1,8 +1,13 @@
 // [SYNTH-DSP] FormantFilters E2E journey: A/E/I/O/U vowel indices & formant log-morphing, octave
 // shifting, acoustic vowel peak/valley discrimination on tones, dry parity, block splits and refusals.
+import synth::Components
 import synth::FormantFilters
 
 formantCfg (pos, shift, res, mix) = synth::FormantConfig(sampleRate = rate, vowelPos = pos, shiftOctaves = shift, resonance = res, mix = mix)
+
+formantGap (hi, lo, cfg, minDb) =
+    succeeds (FormantFilters::process (hi, cfg), \a =>
+        succeeds (FormantFilters::process (lo, cfg), \b => expectCh0DbGap (a.channels, b.channels, 1024, minDb)))
 
 formantVowelsAndPeaks () =
     expect (FormantFilters::vowelIndex synth::VowelA, 0.0)
@@ -11,9 +16,9 @@ formantVowelsAndPeaks () =
     expect (FormantFilters::vowelIndex synth::VowelO, 3.0)
     expect (FormantFilters::vowelIndex synth::VowelU, 4.0)
     // Octave shift +1 doubles all three formants; morph 0.5 sits strictly between A (730) and E (530).
-    succeeds (FormantFilters::formants (0.0, 1.0), \hi => near (listGet hi 0 ?: 0.0, 1460.0, 0.01))
+    succeeds (FormantFilters::formants (0.0, 1.0), \hi => near (sampleOf (hi, 0), 1460.0, 0.01))
     succeeds (FormantFilters::formants (0.5, 0.0), \mid =>
-        f1 = listGet mid 0 ?: 0.0
+        f1 = sampleOf (mid, 0)
         expect (f1 > 530.0 && f1 < 730.0, true))
     // Vowel I (F1=270, F2=2290) boosts 270 Hz strongly over 1090 Hz; Vowel A (F1=730, F2=1090) does the reverse!
     t270 = [sines (2048, 0.6, 270.0)]
@@ -21,15 +26,13 @@ formantVowelsAndPeaks () =
     iCfg = formantCfg (2.0, 0.0, 12.0, 1.0)
     aCfg = formantCfg (0.0, 0.0, 12.0, 1.0)
     succeeds (FormantFilters::process (t270, iCfg(mix = 0.0)), \dry => expect (dry.channels, t270))
-    succeeds (FormantFilters::process (t270, iCfg), \iLow =>
-        succeeds (FormantFilters::process (t1090, iCfg), \iMid => expectCh0DbGap (iLow.channels, iMid.channels, 1024, 15.0)))
-    succeeds (FormantFilters::process (t1090, aCfg), \aMid =>
-        succeeds (FormantFilters::process (t270, aCfg), \aLow => expectCh0DbGap (aMid.channels, aLow.channels, 1024, 10.0)))
+    formantGap (t270, t1090, iCfg, 15.0)
+    formantGap (t1090, t270, aCfg, 10.0)
 
 formantSplitsAndRefusals () =
     stereo = [sines (256, 0.6, 730.0), sines (256, 0.5, 1840.0)]
     cfg = formantCfg (1.25, 0.2, 10.0, 0.8)
-    expectStereoSplit (stereo, cuts256Pair, FormantFilters::initial 2, \(chunk, s) => FormantFilters::block (chunk, s, cfg))
+    expectStereoSplit (stereo, cuts256Pair, FormantFilters::initial 2, stepping (cfg, FormantFilters::block))
     why = "A formant filter needs rate 8 to 384 kHz, vowelPos 0 to 4, shiftOctaves -1 to 1, resonance 2 to 25 and mix 0 to 1."
     stWhy = "A formant filter block needs aligned finite channels and 3 parallel formant states matching channel count."
     forEachList ([cfg(sampleRate = 1000.0), cfg(vowelPos = -0.1), cfg(vowelPos = 4.5), cfg(shiftOctaves = 2.0), cfg(resonance = 1.0), cfg(mix = 1.5)], \bad =>
@@ -38,6 +41,30 @@ formantSplitsAndRefusals () =
     refusedWith (FormantFilters::block (stereo, [], cfg), stWhy)
     refusedWith (FormantFilters::process (nanMono (), cfg), finiteWhy)
 
+formantGraph (freq, vowelPos) =
+    flt = synth::Patches::adjusted (Components::formant (2, vowelPos), [synth::ParameterValue(node = 2, key = "resonance", value = 12.0)])
+    serialGraph [Components::sine (1, freq), flt, Components::output 3]
+
+formantGraphJourney () =
+    expectProcessorMeta (synth::Formant, "synth.formant", "Formant filter")
+    gI = formantGraph (270.0, 2.0)
+    gA = formantGraph (270.0, 0.0)
+    wholeI = renderFrames (gI, 2048)
+    splitI = renderGraphCuts (gI, [512, 1024, 512])
+    wholeA = renderGraphCuts (gA, [2048])
+    expect (splitI, wholeI)
+    expectCh0DbGap ([wholeI], [wholeA], 1024, 10.0)
+    // LFO modulation of vowelPos moves the filter away from static vowel A.
+    lfo = Components::lfo (4, 4.0)
+    mod = modulation (4, 2, "vowelPos", 2.0)
+    gMod = gA(nodes = listAppend gA.nodes lfo, modulations = [mod])
+    modded = renderFrames (gMod, 2048)
+    expect (!structuralEquals (modded, wholeA), true)
+    // Corrupted state layout is explicitly refused.
+    badNode = Components::formant (1, 0.0)
+    refusedWith (synth::EffectKernels::formantBlock (rate, soloSnap badNode, emptyDelayState badNode, [1.0, 0.0]), "Formant filter requires six biquad state values.")
+
 formantJourney () =
     formantVowelsAndPeaks ()
     formantSplitsAndRefusals ()
+    formantGraphJourney ()

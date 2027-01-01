@@ -1,4 +1,4 @@
-// [DAW-TRANSPORT-LIVE] daw <project.json> <folder> <from-beat> <beats> live|loop: Master as device blocks on standard output.
+// [DAW-TRANSPORT-LIVE] daw <project> <folder> <from-beat> <beats> live|loop: Master as device blocks on standard output.
 namespace daw
 
 (** Live play: the project's graph played block by block, each block of Master printed as soon as it is made,
@@ -76,17 +76,59 @@ module Streams
             song = ModelTakes::settled (stream.controlScore, moved)
             stream(controlScore = song, noteFolders = synth::Sequences::mapIndexed (stream.noteFolders, \(index, folder) => ui::Pick::either (Arrangements::sameVoice (listGet song.tracks index ?: silent, listGet stream.controlScore.tracks index ?: silent), folder, "")))
 
-    silent = Track(name = "", instrument = PluckInstrument(brightness = 0.0, decay = 0.0), gain = 0.0, pan = 0.0, bus = "", sends = [], positions = [], notes = [], players = [])
+    silent = Track(name = "", muted = false, instrument = PluckInstrument(brightness = 0.0, decay = 0.0), gain = 0.0, pan = 0.0, bus = "", sends = [], positions = [], notes = [], players = [], envelopes = [], placements = [], audioFile = "", audioOffset = 0)
 
-    stepped (prior, next, ready, frames, same) = match same && prior.controlVersion == next.controlVersion
-        true => Playback::stepUnchanged (ready, frames)
-        false => Playback::step (next.controlScore, ready, frames)
+    stepped (prior, next, ready, frames, same, focus) =
+        checkVoice = !(same && prior.controlVersion == next.controlVersion)
+        song = ui::Pick::either (checkVoice, next.controlScore, ready.score)
+        Playback::stepFocused (song, ready, frames, checkVoice, focus)
 
-    playBlock (prior, next, begun, frames, same) =
+    hotIndex (left, right, i, count, bestIdx, bestScore) = match i < count
+        false => bestIdx
+        true =>
+            l = listGet left i ?: 0.0
+            r = listGet right i ?: 0.0
+            nl = listGet left (satAdd i 1) ?: l
+            nr = listGet right (satAdd i 1) ?: r
+            score = synth::TableMath::larger (abs l, abs r) + 0.5 * synth::TableMath::larger (abs (nl - l), abs (nr - r))
+            next = ui::Pick::either (score > bestScore, { idx = i, sc = score }, { idx = bestIdx, sc = bestScore })
+            hotIndex (left, right, satAdd i 1, count, next.idx, next.sc)
+
+    // [DAW-DYNAMICS-LIMITER] [SYNTH-GPU-RULES] Live inter-sample true peak for Master: skip the 16× FIR pass
+    // whenever block sample peak is <= 0.5 (-6 dBFS); when hot, inspect a 256-sample window around the peak/slew
+    // hotspot on CPU (~32× cheaper than full-block FIR, zero cold GPU stall, zero stderr output).
+    masterTruePeak result =
+        samplePeak = (Meters::of (Meters::heard ([], result.played.levels), Meters::master)).level
+        peak = match samplePeak <= 0.5
+            true => samplePeak
+            false =>
+                n = length result.played.left
+                center = hotIndex (result.played.left, result.played.right, 0, n, 0, 0.0)
+                lo = max 0 (satSub center 128)
+                hi = min n (satAdd lo 256)
+                lWin = ui::Lists::slice (result.played.left, lo, hi)
+                rWin = ui::Lists::slice (result.played.right, lo, hi)
+                match synth::Limiters::peakDetailed ([lWin, rWin], false)
+                    Success r => synth::TableMath::larger (samplePeak, r.peak)
+                    Error _ => samplePeak
+        [Level(name = Meters::truePeakMaster, peak = peak)]
+
+    // [DAW-ANALYSIS-SPECTRUM] [DAW-ANALYSIS-TRACK] Publish Master true peak, Master and focused-track 10-band octave
+    // spectra and track waveform envelopes beside the level meters whenever a live control channel is attached.
+    spectrumLevels (path, rate, focus, result) = match path == ""
+        true => result.played.levels
+        false =>
+            master = TrackAnalysis::levelsFor (Meters::master, result.played.left, result.played.right, rate)
+            track = match focus >= 0 && length result.focusLeft > 0
+                true => TrackAnalysis::levelsFor (Meters::trackName focus, result.focusLeft, result.focusRight, rate)
+                false => []
+            listConcat (listConcat result.played.levels (masterTruePeak result)) (listConcat master track)
+
+    playBlock (prior, next, begun, frames, same, focus) =
         ready = match next.noteFolders
             [] => next.playing
             _ => seeded (next.noteFolders, next.playing, satAdd next.playing.cursor frames)
-        synth::Outcomes::carried (synth::Outcomes::carried (ModelTakes::turned (next.models, prior.controlScore, next.controlScore, begun, ready.cursor), \models => ModelTakes::block (models, ready, begun, frames)), \whole => stepped (prior, next, whole, frames, same))
+        synth::Outcomes::carried (synth::Outcomes::carried (ModelTakes::turned (next.models, prior.controlScore, next.controlScore, begun, ready.cursor), \models => ModelTakes::block (models, ready, begun, frames)), \whole => stepped (prior, next, whole, frames, same, focus))
 
     made (path, span, stream, frames) =
         _fate = crossed (path, span, stream, frames)
@@ -96,8 +138,10 @@ module Streams
             moves = PlanPlayer::moved (told, begun, frames)
             next = PlanPlayer::cues (path, steered (told, moves), begun, frames, span)
             dip = SongDips::wanted (path, next.dip)
-            synth::Outcomes::carried (playBlock (stream, next, begun, frames, length moves == 0), \played =>
-                synth::Outcomes::carried (sent (next.controlScore, played, next.dip, dip), \playing => acknowledged (path, metered (path, next(playing = playing, dip = dip), played.levels, frames, begun)))))
+            focus = TrackAnalysis::liveFocus path
+            synth::Outcomes::carried (playBlock (stream, next, begun, frames, length moves == 0, focus), \result =>
+                levels = spectrumLevels (path, toFloat next.controlScore.sampleRate, focus, result)
+                synth::Outcomes::carried (sent (next.controlScore, result.played, next.dip, dip), \playing => acknowledged (path, metered (path, next(playing = playing, dip = dip), levels, frames, begun)))))
 
     // A tiny final packet would make the device wait for its larger queued packets to return
     // before accepting the tail. Split the last two packets evenly to preserve queue headroom.
@@ -124,13 +168,13 @@ module Streams
         true => Success(value = stream)
         false =>
             _written = shown (path, stream.meters)
-            _over = PlanPlayer::ended (path, stream)
+            _over = PlanPlayer::ended path
             print "!drain"
             acknowledged (path, stream)
 
     // One pass: to the end marker while Loop is on, to the piece's end once it is off. A block split at the end
     // marker by a late switch is the one block more.
-    pass (path, span, whole, start) = foldList (toList (range (0, satAdd (intDiv (satAdd whole (satSub block 1)) block) 1)), start, \(outcome, _) =>
+    pass (path, span, whole, start) = synth::Sequences::foldIndices (satAdd (synth::Ranges::ceilDiv (whole, block)) 1, start, \(outcome, _) =>
         synth::Outcomes::carried (outcome, \stream => advanced (path, span, whole, stream)))
 
     kept (last, index, track) =
@@ -164,16 +208,16 @@ module Streams
             use last <- synth::Outcomes::carried (repeats (path, span, whole, passes, first))
             drained (path, last)
 
-    initial (arrangement, folder, withMakers, loop, longest) = synth::Outcomes::carried (Playback::start arrangement, \playing =>
+    initial (arrangement, request, withMakers, loop, longest) = synth::Outcomes::carried (Playback::start arrangement, \playing =>
         folders = match withMakers
-            true => NoteCache::found (arrangement, folder)
+            true => NoteCache::found (arrangement, request.folder)
             false => Success(value = [])
         synth::Outcomes::carried (folders, \dirs =>
             ready = match withMakers
                 true => NoteCache::opening (arrangement, playing, dirs)
                 false => playing
-            synth::Outcomes::carried (prepared (arrangement, folder, longest), \models =>
-                Success(value = LiveStream(playing = ready, controlVersion = 0, controlScore = arrangement, noteFolders = dirs, meters = [], metered = 0, looping = loop, pass = 0, dip = 1.0, readers = [], models = models)))))
+            synth::Outcomes::carried (prepared (arrangement, request.folder, longest), \models =>
+                Success(value = LiveStream(playing = ready, startBeat = request.from, controlVersion = 0, controlScore = arrangement, noteFolders = dirs, meters = [], metered = 0, looping = loop, pass = 0, dip = 1.0, readers = [], models = models)))))
 
     // [DAW-RENDER-CLOCK] The device's clock cannot wait, so a model too slow for it has its track made first, to the
     // last frame that can be played: past its last note while a loop or another track runs on.
@@ -196,4 +240,4 @@ module Streams
         true => synth::Outcomes::carried (Arrangements::frame (arrangement, request.beats), \span =>
             synth::Outcomes::carried (Arrangements::frames arrangement, \written =>
                 whole = ringing (arrangement, span, written)
-                accompanied (initial (arrangement, request.folder, withMakers, loop, max whole span), \stream => ran (path, span, whole, loop, Success(value = stream)))))
+                accompanied (initial (arrangement, request, withMakers, loop, max whole span), \stream => ran (path, span, whole, loop, Success(value = stream)))))

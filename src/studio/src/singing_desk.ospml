@@ -34,6 +34,11 @@ module SingingDesk
 
     folderOf editor = "${DawSession::folder editor}/vocals"
 
+    // The song's folder and the vocals folder inside it.
+    folders editor =
+        _home = makeDir (DawSession::folder editor)
+        makeDir (folderOf editor)
+
     // Every recording and vocal keeps its own file: an Undo brings back a song that still names the old one.
     free (stem, n) = match fileSize "${stem}-${n}.wav"
         Error _ => "${stem}-${n}.wav"
@@ -44,15 +49,14 @@ module SingingDesk
         false => ""
         true =>
             // Existing folders are fine; without them the listener says it cannot write.
-            _home = makeDir (DawSession::folder editor)
-            _made = makeDir (folderOf editor)
+            _folders = folders editor
             free ("${folderOf editor}/spoken", 1)
 
     spoken doc =
         words = Doc::items (Doc::field (doc, "words"))
         first = listGet words 0 ?: JsonNull
-        last = listGet words (satSub (length words) 1) ?: JsonNull
-        SungTake(takeFile = Doc::text (doc, "wav"), takeWords = Doc::text (doc, "text"), takeFrom = Doc::real (Doc::field (first, "start")), takeUntil = Doc::real (Doc::field (last, "end")))
+        last = synth::Sequences::final words ?: JsonNull
+        SungTake(takeFile = Doc::text (doc, "wav"), takeWords = Doc::text (doc, "text"), takeFrom = Doc::decimal (first, "start"), takeUntil = Doc::decimal (last, "end"))
 
     (** Keep what the listener just heard; nothing is kept when no take was asked for. *)
     export heard (editor, doc) = match Doc::text (doc, "wav")
@@ -66,7 +70,7 @@ module SingingDesk
 
     // Words spoken in one go are one stretch of one file; the last file is the one still wanted.
     stretch (takes: List<SungTake>, line) =
-        file = (listGet takes (satSub (length takes) 1) ?: SungTake(takeFile = "", takeWords = "", takeFrom = 0.0, takeUntil = 0.0)).takeFile
+        file = (synth::Sequences::final takes ?: SungTake(takeFile = "", takeWords = "", takeFrom = 0.0, takeUntil = 0.0)).takeFile
         same = filterList (takes, \take => take.takeFile == file)
         from = foldList (same, 1000000.0, \(least, take) => min least take.takeFrom)
         until = foldList (same, 0.0, \(most, take) => max most take.takeUntil)
@@ -96,23 +100,19 @@ module SingingDesk
 
     event fields = Doc::write (JsonObject fields)
 
-    asContext (n: daw::Note) = daw::ContextNote(pitch = n.pitch, velocity = n.velocity, start = n.start, length = n.length)
-
     // The adapter's whole order: the song around the line, its melody, the words and who sings.
     script (editor, line) =
         desk = editor.singing
         use notes <- Outcomes::carried (daw::Singing::melody (editor.song, line, desk.singMelody, DawSession::rangeStart editor))
         use context <- Outcomes::carried (daw::TrackContexts::of (editor.song, 0))
-        use told <- Outcomes::carried (daw::TrackContexts::event (context(notes = mapList (notes, asContext))))
+        use told <- Outcomes::carried (daw::TrackContexts::event (context(notes = mapList (notes, daw::TrackContexts::contextNote))))
         Success(value = "${told}\n${event [Doc::str ("event", "lyrics"), Doc::str ("text", line)]}\n${event ((voice (desk, line)).event)}\n${event [Doc::str ("event", "prompt"), Doc::str ("text", ""), Doc::num ("seed", 1)]}\n")
 
     ready (editor, line) = match busy editor
         true => Error(message = "A line is still being sung. Wait for it, or stop it first.")
         false => match editor.songPath == ""
             true => Error(message = "Open a song first; the vocal is sung in its key, tempo and meter.")
-            false => match trim line
-                "" => Error(message = "Say what to sing.")
-                words => Success(value = words)
+            false => daw::NoteEdits::asked (line, "Say what to sing.")
 
     (** Take a line to sing; the model is started by the next `launched`. *)
     export begun (editor, line) =
@@ -138,8 +138,7 @@ module SingingDesk
     rested editor = changed (editor, \desk => desk(singPhase = SingingIdle))
 
     started (editor, order) =
-        _home = makeDir (DawSession::folder editor)
-        _made = makeDir (folderOf editor)
+        _folders = folders editor
         out = free ("${folderOf editor}/sung", 1)
         file = "${folderOf editor}/order.jsonl"
         match writeFile file order
@@ -173,9 +172,9 @@ module SingingDesk
             false => Error(message = "The tempo changed while this line was being sung. Sing it again.")
             true => Success(value = desk.singFile)
 
-    placing (file, clip) = match Doc::text (clip, "event") == "clip" && Doc::real (Doc::field (clip, "seconds")) > 0.0
+    placing (file, clip) = match Doc::text (clip, "event") == "clip" && Doc::decimal (clip, "seconds") > 0.0
         false => Error(message = "The singing model did not say where its clip starts.")
-        true => Success(value = { file = file, beat = Doc::real (Doc::field (clip, "start")), seconds = Doc::real (Doc::field (clip, "seconds")) })
+        true => Success(value = { file = file, beat = Doc::decimal (clip, "start"), seconds = Doc::decimal (clip, "seconds") })
 
     (** The song edit a finished line asks for, or why it asks for none. *)
     export finished (editor, outcome) =

@@ -1,8 +1,13 @@
+// osprey: types=hm
 // [DAW-MODULATORS] The ADSR envelope module: notes on its inlet gate an `Envelopes` curve sampled on its control outlet.
 namespace synth
 
 (** A monophonic, last-note-priority ADSR whose control outlet is its level times its velocity weight. A new note
-    retriggers the attack from the level it is at (legato); only the held note's note-off releases it. *)
+    retriggers the attack from the level it is at (legato); only the held note's note-off releases it.
+
+    Proof: none yet.
+
+    Source: none recorded. *)
 module EnvelopeModules
     stage (key, label, value) = Parameter(key = key, label = label, unit = Seconds, minimum = 0.0, maximum = 10.0, initial = value, automatable = true)
 
@@ -20,7 +25,7 @@ module EnvelopeModules
     ```
     *)
     export component (identity, attack, decay, sustain, release) =
-        notes = Port(name = "notes", rate = Events, channels = 1, unit = Notes)
+        notes = Components::notesPort ()
         level = Port(name = "control", rate = Control, channels = 1, unit = Normalised)
         Node(identity = identity, processor = Adsr, inputs = [notes], outputs = [level], parameters = [stage ("attack", "Attack", attack), stage ("decay", "Decay", decay), share ("sustain", "Sustain", sustain), stage ("release", "Release", release), share ("velocity", "Velocity depth", 1.0), Parameter(key = "curve", label = "Curve", unit = Ratio, minimum = -1.0, maximum = 1.0, initial = 0.0, automatable = true)])
 
@@ -48,9 +53,7 @@ module EnvelopeModules
     *)
     export valid gate = gate.pitch >= 0 && gate.pitch <= 127 && gate.channel >= 0 && gate.channel <= 15 && gate.noteIdentity >= 0 && gate.noteIdentity <= 2147483647 && Ranges::within (gate.velocity, 0.0, 1.0) && Ranges::within (gate.envelope.level, 0.0, 1.0) && gate.envelope.releaseStep >= 0.0
 
-    setting (n, key) = match Graphs::parameterNamed (n, key)
-        Error _ => Error(message = MissingResource(detail = "The envelope is missing a required parameter."))
-        Success p => Success(value = p.initial)
+    setting (n, key) = Graphs::setting (n, key, "The envelope is missing a required parameter.")
 
     (** The curve's settings at `rate`, refused outside the envelope's ranges.
     # Examples
@@ -65,18 +68,16 @@ module EnvelopeModules
 
     settled (rate, values) = match values
         [attack, decay, sustain, release] => Envelopes::configure (EnvelopeConfig(sampleRate = rate, attack = attack, decay = decay, sustain = sustain, release = release))
-        _ => Error(message = MissingResource(detail = "The envelope is missing a required parameter."))
+        _ => Outcomes::missing "The envelope is missing a required parameter."
 
-    bounded value = Ranges::guard (Ranges::within (value, 0.0, 1.0), "Velocity depth must be between zero and one.", \() => Success(value = value))
-
-    depth n = Outcomes::carried (setting (n, "velocity"), bounded)
+    depth n = Outcomes::carried (setting (n, "velocity"), \value => Ranges::zeroToOne (value, "Velocity depth must be between zero and one."))
 
     // The curve raises the level to a power from 1/4 to 4; at 0 the level passes unchanged.
     steep bend = match Ranges::within (bend, -1.0, 1.0)
         true => Success(value = pow (4.0, bend))
-        false => Error(message = InvalidConfiguration(detail = "The envelope curve must be between -1 and 1."))
+        false => Outcomes::invalid "The envelope curve must be between -1 and 1."
 
-    shaping n = Outcomes::carried (depth n, \amount => Outcomes::carried (setting (n, "curve"), \bend => Outcomes::carried (steep bend, \power => Success(value = { amount = amount, power = power }))))
+    shaping n = Outcomes::carried (depth n, \amount => Outcomes::carried (setting (n, "curve"), \bend => Outcomes::mapped (steep bend, \power => { amount = amount, power = power })))
 
     owned (gate, note) = note.pitch == gate.pitch && note.channel == gate.channel && note.identity == gate.noteIdentity
 
@@ -88,15 +89,31 @@ module EnvelopeModules
 
     weight (amount, velocity) = 1.0 - amount + amount * velocity
 
-    sampled (config, shape, notes, held, index) =
-        gate = foldList (filterList (notes, \note => note.offset == index), held.heldKernel, \(g, note) => event (config, g, note))
-        next = gate(envelope = Envelopes::next (config, gate.envelope))
-        held(heldKernel = next, kernelSamples = listPrepend held.kernelSamples (pow (next.envelope.level, shape.power) * weight (shape.amount, next.velocity)))
+    heard (shape, gate) = pow (gate.envelope.level, shape.power) * weight (shape.amount, gate.velocity)
 
+    // An idle envelope, and one at its sustain level, stay as they are until a note.
+    resting (config, envelope) = envelope.stage == Idle || envelope.stage == Sustain && envelope.level == config.sustain
+
+    // [DAW-TRANSPORT-LIVE-SPEED] The samples from `i` to `stop`, where no note falls after the first.
+    // @bound i in 0..9223372036854775807
+    run (config, shape, gate, i, stop, acc) = match i < stop
+        false => ClipKernel(heldKernel = gate, kernelSamples = acc)
+        true => match resting (config, gate.envelope)
+            true => ClipKernel(heldKernel = gate, kernelSamples = Sequences::joined (acc, Sequences::copies (satSub stop i, heard (shape, gate))))
+            false =>
+                next = gate(envelope = Envelopes::next (config, gate.envelope))
+                run (config, shape, next, satAdd i 1, stop, listAppend acc (heard (shape, next)))
+
+    // Every note on frame `i` is taken before that frame sounds. A run always makes a sample, since `stop` is after `i`.
+    // @bound i in 0..9223372036854775807
     // @bound frames in 1..32768
-    curve (config, shape, notes, gate, frames) =
-        rendered = foldList (toList (range (0, frames)), ClipKernel(heldKernel = gate, kernelSamples = []), \(held, index) => sampled (config, shape, notes, held, index))
-        Success(value = rendered(kernelSamples = listReverse rendered.kernelSamples))
+    curve (config, shape, notes, gate, i, frames, acc) = match i < frames
+        false => ClipKernel(heldKernel = gate, kernelSamples = acc)
+        true =>
+            struck = Renderer::struck (notes, i, gate, \(g, note) => event (config, g, note))
+            stop = Renderer::nextNote (notes, i, frames)
+            ran = run (config, shape, struck, i, stop, [])
+            curve (config, shape, notes, ran.heldKernel, satAdd i (length ran.kernelSamples), frames, listConcat acc ran.kernelSamples)
 
     (** One block of the curve from the notes routed to inlet 0; the voice carries into the next block, so any partition plays the same curve.
     # Examples
@@ -110,11 +127,11 @@ module EnvelopeModules
     *)
     // @bound frames in 1..32768
     export block (graph, rate, clips, n, gate, frames) = match n.processor == Adsr && valid gate && frames >= 1 && frames <= 32768
-        false => Error(message = InvalidConfiguration(detail = "Invalid envelope state or frame capacity."))
+        false => Outcomes::invalid "Invalid envelope state or frame capacity."
         true =>
             use clip <- Outcomes::carried (ClipInputs::routed (graph, clips, n.identity, 0))
             use config <- Outcomes::carried (configured (n, rate))
             use shape <- Outcomes::carried (shaping n)
             match HostPackets::clipNotes (frames, clip.clipNotes)
-                false => Error(message = InvalidConfiguration(detail = "Invalid or unordered envelope note events."))
-                true => curve (config, shape, clip.clipNotes, gate, frames)
+                false => Outcomes::invalid "Invalid or unordered envelope note events."
+                true => Success(value = curve (config, shape, clip.clipNotes, gate, 0, frames, []))

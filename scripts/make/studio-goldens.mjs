@@ -1,10 +1,11 @@
 // [DAW-HOST-FERROUI] [STUDIO-GOLDENS] Capture and verify Perception Studio goldens across every page,
-// dialog, keymap, patch interaction and hand-written project in src/studio/tracks/*.json.
+// dialog, keymap, patch interaction and hand-written project in src/studio/tracks.
 // Compares every emitted file (.access.txt today, plus .png once Nimblesite/osprey-native#53 ships).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, cpSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
+import { projectExtension, projectFile } from './project-files.mjs';
 
 const args = process.argv.slice(2);
 const update = args.includes('--update');
@@ -16,7 +17,14 @@ const root = process.cwd();
 const machine = resolve(root, 'src/osprey/packages/signal_flow/signal_flow.machine.json');
 const goldensDir = resolve(root, 'src/studio/goldens/ferroui');
 const tracksDir = resolve(root, 'src/studio/tracks');
-const songs = readdirSync(tracksDir).filter((f) => f.endsWith('.json')).sort();
+// The songs as git has them, so a song being written in this checkout never reaches a golden.
+const git = (...words) => {
+  const ran = spawnSync('git', words, { cwd: tracksDir, encoding: 'utf8', maxBuffer: 1 << 28 });
+  assert.equal(ran.status, 0, ran.stderr);
+  return ran.stdout;
+};
+const songs = git('ls-files', '.').split('\n').filter((f) => f.endsWith(projectExtension) && !f.includes('/')).sort();
+const songText = (song) => git('show', `:./${song}`);
 
 // One fixed place, emptied first: the app shows file paths (songs, keymaps) and the goldens must not vary with them.
 const work = '/tmp/perception-studio-goldens';
@@ -66,7 +74,7 @@ function accessDiff(file) {
 
 function stagedSong(song) {
   const copy = join(songCopies, song);
-  copyFileSync(join(tracksDir, song), copy);
+  writeFileSync(copy, songText(song));
   return copy;
 }
 
@@ -97,22 +105,24 @@ try {
   // [STUDIO-INSTRUMENT-MODES] The starter patch played as an instrument: a knob turned, undone, and back to the patch (5 shots).
   runJourney(resolve(root, 'src/studio/goldens/journeys/instrument-mode.json'), shots);
   // [STUDIO-ROUTING-EDITOR] [DAW-ZOOM-PAN-CONTROLS] A module added, zoomed and fitted in a track's own patch window (5 shots).
-  runJourney(resolve(root, 'src/studio/goldens/journeys/patch-window.json'), shots, ['--song', stagedSong('codex-version.json')]);
+  runJourney(resolve(root, 'src/studio/goldens/journeys/patch-window.json'), shots, ['--song', stagedSong(projectFile('codex-version'))]);
   // 2. Full multi-page Studio journey on codex-version (Timeline, Patch, Mix, live edits, dialogs, keymaps).
-  runJourney(resolve(root, 'src/studio/goldens/journeys/studio-pages.json'), shots, ['--song', stagedSong('codex-version.json')]);
-  // 3. Every remaining hand-written song across Timeline, Track patch and Bus routing (+ Patch sends on silt-relay).
+  runJourney(resolve(root, 'src/studio/goldens/journeys/studio-pages.json'), shots, ['--song', stagedSong(projectFile('codex-version'))]);
+  // [DAW-ERRORS] A song file that is not there: the error button, and the list open on that error (2 shots).
+  runJourney(resolve(root, 'src/studio/goldens/journeys/errors.json'), shots, ['--song', join(songCopies, projectFile('gone'))]);
+  // 3. Every remaining hand-written song across Timeline, its first patch and Bus routing (+ Patch sends on silt-relay).
   for (const song of songs) {
-    if (song === 'codex-version.json') continue;
-    const slug = basename(song, '.json');
-    // Track patch opens the first track's patch in its own window; shoot that window (osprey-native#65).
-    const first = JSON.parse(readFileSync(join(tracksDir, song), 'utf8')).tracks[0].name;
+    if (song === projectFile('codex-version')) continue;
+    const slug = basename(song, projectExtension);
+    // View → Track Patch opens the first track's patch in its own window; shoot that window (osprey-native#65).
+    const first = JSON.parse(songText(song)).tracks[0].name;
     const steps = [
       { wait: 'Timeline' },
       { invoke: 'Timeline' },
       // Until the host reports the window's size the page is laid out 940 points tall, with room for a fifth track.
       { gone: 'Track 5' },
       { shot: `${slug}-timeline` },
-      { invoke: 'Track patch' },
+      { invoke: 'Track Patch' },
       { shot: [`${slug}-patch`, `Patch — ${first}`] },
       { invoke: 'Instrument mode' },
       { shot: [`${slug}-instrument`, `Patch — ${first}`] },

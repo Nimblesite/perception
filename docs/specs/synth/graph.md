@@ -14,7 +14,7 @@ Ports distinguish audio, control and timestamped events. Audio ports declare cha
 
 Graph preparation validates missing/duplicate identities, endpoint existence, port direction, rate/channel compatibility, resource budgets and cycles. Feedback requires an explicit delay with a documented minimum; algebraic loops are rejected unless a dedicated bounded solver component owns them. Preparation determines scheduling, buffer reuse and latency compensation before rendering. Rejected edits preserve the running graph. Graph replacement occurs at a documented boundary with an explicit state-transfer/crossfade policy.
 
-A track patch can hold any number of components and cables that fit in memory. Both the editor and project loader validate endpoint identities, port compatibility and exclusive inlet ownership. Among components ready to run, the scheduler chooses the earliest in project declaration order. A delay publishes its previous sample before consuming its input. The offline clip executor checks the sum of retained output channel widths multiplied by block length against its 16,777,216-sample budget before allocating audio buffers. The same patch can therefore admit a short block when a longer block exceeds available clip storage.
+A track patch can hold any number of components and cables that fit in memory. Both the editor and project loader validate endpoint identities, port compatibility and exclusive inlet ownership. Among components ready to run, the scheduler chooses the earliest in project declaration order. A delay that closes a feedback loop publishes its previous samples before consuming its input, and the graph renders in spans no longer than the shortest such delay. A delay outside a loop waits for its source like any other component, wherever the patch lists it, so it never cuts a block up (`delayOrderJourney`). The offline clip executor checks the sum of retained output channel widths multiplied by block length against its 16,777,216-sample budget before allocating audio buffers. The same patch can therefore admit a short block when a longer block exceeds available clip storage.
 
 ### Reference API [SYNTH-GRAPH-API]
 
@@ -44,6 +44,17 @@ A cable connects ports of identical layout only. Converting stereo to 5.1, downm
 All canonical public data models are declared in typeDiagram and generated into Osprey/host representations. Stored patches include schema and component versions; unsupported versions return an explicit error. No silently substituted component or zero-valued parameter hides a failed load.
 
 In Perception Studio’s Add component picker, choose **Channel split** for a separate mono port per lane, **Channel join** to assemble them, or **Channel route** to reorder lanes. The default route swaps left and right. `Components.routeChannels(id, width, map)` takes one input index per output lane, with −1 for silence. **Mixer** combines two inputs of equal width, with independent linear gains from 0 to 1. **Panner** spreads one mono input across the prepared output order at equal power. Position −1 selects the first lane, +1 the last, and intermediate positions blend adjacent lanes. `Components.mix` and `Components.panner` accept widths from 1 to 64.
+
+### Module switches [SYNTH-GRAPH-SWITCH]
+
+Any module can carry an `enabled` parameter, 1 or 0. `ModuleSwitches` decides what a module gives while it is off:
+
+- An effect hands its input through, so switching off a gain or a reverb leaves the dry sound. An LFO rests at 1. A panner hands it to every channel at full level.
+- A module that only makes or carries sound is silent: oscillators, grain clouds, envelopes, Audio Output, Stereo, Split, Join, Route and Downmix. A notes module plays no notes.
+- A delay that closes a feedback loop is silent, because its input depends on its own output.
+- A hosted plug-in is not asked for sound. Its input passes when it has as many channels as the output; otherwise it is silent.
+
+The switch takes effect at a block boundary without a fade, so it can click. The [switch journey](../../../src/synth/tests/switch_journey.ospml) turns each kind off and on while it plays.
 
 ### Reference graph replacement [SYNTH-GRAPH-REPLACE]
 
@@ -75,7 +86,7 @@ The envelope (`synth.envelope`, `EnvelopeModules::component`) has one notes inle
 
 The LFO (`synth.lfo`) has a rate of 0 to 20 Hz, a shape selector, a phase offset (0 to 1 cycle), a square width (0.01 to 0.99) and a depth (0 to 1). The shapes are 0 sine, 1 triangle, 2 ramp up, 3 ramp down, 4 square, 5 sample and hold and 6 smoothed random. The random shapes draw one seeded Park–Miller value per whole cycle: sample and hold keeps it for the cycle, and smoothed random glides linearly to the next cycle's value. The outlet is `1 - depth + depth × shape` at the running phase plus the offset. The kernel keeps its phase and its whole cycles run, so any block partition plays the same values. A shape selector that is not a whole number from 0 to 6, or a setting outside its range, is refused with its reason.
 
-LFO timing settings are host choices, never modulation targets: `sync` (0 hertz, 1 tempo-synced), `division` (0 to 17: whole, half, quarter, eighth, sixteenth and thirty-second notes, each straight, dotted and triplet), `tempo` (20 to 400 bpm), `fade` (0 to 10 s, automatable), `polarity` (0 unipolar, 1 bipolar), `origin` (0 to 86,400 s into the song) and `retrigger` (1 restarts the cycle on each note, 0 runs free from `origin`). A synced or free-running LFO reads whole cycles of its sample count as a ratio of whole numbers, so a cycle that ends on a frame ends exactly however long the song runs. Fade-in scales the depth from none to full; a bipolar outlet is `depth × (2 × shape − 1)`. Studio sets every LFO's `tempo` to the song's and its `origin` to the note's start in seconds, so a free-running LFO continues the song's cycle on any note.
+LFO timing settings are set by hand and never modulation targets; Studio's panel shows `sync`, `polarity` and `retrigger` as switches and `shape` and `division` as lists of names: `sync` (0 hertz, 1 tempo-synced), `division` (0 to 17: whole, half, quarter, eighth, sixteenth and thirty-second notes, each straight, dotted and triplet), `tempo` (20 to 400 bpm), `fade` (0 to 10 s, automatable), `polarity` (0 unipolar, 1 bipolar), `origin` (0 to 86,400 s into the song) and `retrigger` (1 restarts the cycle on each note, 0 runs free from `origin`). A synced or free-running LFO reads whole cycles of its sample count as a ratio of whole numbers, so a cycle that ends on a frame ends exactly however long the song runs. Fade-in scales the depth from none to full; a bipolar outlet is `depth × (2 × shape − 1)`. Studio sets every LFO's `tempo` to the song's and its `origin` to the note's start in seconds, so a free-running LFO continues the song's cycle on any note.
 
 ## Verification and delivery [SYNTH-VERIFY]
 

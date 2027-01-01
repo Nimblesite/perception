@@ -3,7 +3,11 @@
 namespace synth
 
 (** ITU-R BS.1770-4 K-weighted gated loudness (integrated and momentary LUFS), 16× oversampled true peak
-    in dBTP, and Butterworth low-pass stereo correlation for checking mono low end. *)
+    in dBTP, and Butterworth low-pass stereo correlation for checking mono low end.
+
+    Proof: its own code has none yet. Formulas it calls have proofs: [fitClipBounds](../../proofs/synth/ProductionControl.lean.in).
+
+    Source: [ITU-R BS.1770](https://www.itu.int/rec/R-REC-BS.1770/en). *)
 module Loudness
     pi = 3.141592653589793
 
@@ -40,7 +44,7 @@ module Loudness
     ```
     *)
     export kWeight rate = match Ranges::audioRate rate
-        false => Error(message = InvalidConfiguration(detail = why))
+        false => Outcomes::invalid why
         true => Success(value = [shelfSection rate, rlbSection rate])
 
     channelWeight index = match index >= 3
@@ -72,7 +76,7 @@ module Loudness
                 true => []
                 false => [blockEnergy (prefixes, 0, total)]
             false =>
-                count = satAdd (intDiv (satSub total size) hop) 1
+                count = Sequences::windowCount (total, size, hop)
                 mapList (toList (range (0, count)), \j => blockEnergy (prefixes, j * hop, size))
 
     meanOf values = match length values == 0
@@ -100,7 +104,7 @@ module Loudness
         Success(value = val)
 
     measureBlocks (channels, rate, next) = match Channels::aligned channels && Ranges::audioRate rate
-        false => Error(message = InvalidConfiguration(detail = why))
+        false => Outcomes::invalid why
         true => Channels::finite (channels, \() => measureWeighted (channels, rate, next))
 
     (** ITU-R BS.1770-4 gated integrated loudness in LUFS (400 ms blocks, 75% overlap, −70 LUFS absolute
@@ -135,19 +139,16 @@ module Loudness
     Success(0.0)
     ```
     *)
-    export truePeakDb channels = Outcomes::carried (Limiters::peak channels, \linear => Success(value = DynamicsMath::decibels linear))
+    export truePeakDb channels = Outcomes::mapped (Limiters::peak channels, \linear => DynamicsMath::decibels linear)
 
-    dotSums (left, right) = foldList (toList (range (0, length left)), { lr = 0.0, ll = 0.0, rr = 0.0 }, \(acc, i) =>
+    dotSums (left, right) = Sequences::foldIndices (length left, { lr = 0.0, ll = 0.0, rr = 0.0 }, \(acc, i) =>
         l = listGet left i ?: 0.0
         r = listGet right i ?: 0.0
         { lr = acc.lr + l * r, ll = acc.ll + l * l, rr = acc.rr + r * r })
 
     correlation (left, right) =
         sums = dotSums (left, right)
-        denom = sqrt (sums.ll * sums.rr)
-        match denom <= pow (10.0, -18.0)
-            true => 1.0
-            false => FitMath::clip (floatDiv (sums.lr, denom), -1.0, 1.0)
+        FitMath::clip (Ranges::shareOf (sums.lr, sqrt (sums.ll * sums.rr)), -1.0, 1.0)
 
     (** Stereo phase correlation (−1 out-of-phase to +1 mono) below `cutoff` Hz through a 24 dB/oct
         Butterworth low-pass filter; silent low end returns +1.0 [DAW-ANALYSIS-GATE].
@@ -160,7 +161,7 @@ module Loudness
     ```
     *)
     export lowEndCorrelation (left, right, rate, cutoff) = match length left == length right && Ranges::audioRate rate && Ranges::within (cutoff, 10.0, 0.49 * rate)
-        false => Error(message = InvalidConfiguration(detail = corrWhy))
+        false => Outcomes::invalid corrWhy
         true =>
             band = EqBand(shape = LowPass, frequency = cutoff, gain = 0.0, q = 0.7071067811865476, slope = 24)
-            Outcomes::carried (Equalisers::filtered ([left, right], rate, [band]), \low => Success(value = correlation (listGet low 0 ?: [], listGet low 1 ?: [])))
+            Outcomes::mapped (Equalisers::filtered ([left, right], rate, [band]), \low => correlation (listGet low 0 ?: [], listGet low 1 ?: []))

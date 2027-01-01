@@ -1,0 +1,181 @@
+// [DAW-STORE-GIT-BROWSE] The History page, driven in the real window over a song's real git history.
+import uitest::Drive
+
+pastOf driven = (Drive::holding driven).songPast
+
+chosenPast driven = synth::PastChoice::chosen (Drive::holding driven)
+
+pastTicketStarts (driven, prefix) = heldIs (driven, \held => startsWith held.songPast.pastTicket prefix, true)
+
+historyRead (driven, path) =
+    pastTicketStarts (driven, "studio-history:")
+    read = answeredBy (driven, daw::SongKeeper::story path)
+    heldIs (read, \held => held.songPast.pastTicket, "")
+    read
+
+// What the saver prints for the question Studio has asked, as the host hands it back.
+answeredBy (driven, outcome) = match outcome
+    Error why =>
+        expect (why, "the saver's answer")
+        driven
+    Success text => Drive::completed (driven, (pastOf driven).pastTicket, true, "{\"status\":0,\"stderr\":\"\",\"stdout\":${jsonEncode (JsonString text) ?: "\"\""}}")
+
+versionsAre (driven, count) = countOf ((pastOf driven).pastVersions, count)
+
+versionSlice (driven, at) = ui::Lists::slice ((pastOf driven).pastVersions, at, satAdd at 1)
+
+versionItems (driven, at, read) = ui::Lists::flatten (mapList (versionSlice (driven, at), read))
+
+lineOf (driven, at) = listGet (versionItems (driven, at, \v => v.versionLines)) 0 ?: ""
+
+touchesOf (driven, at) = versionItems (driven, at, \v => mapList (v.versionTouches, \t => "${t.touchedPart} ${t.touchedTimes}"))
+
+lineStarts (driven, at, prefix) = expect (startsWith (lineOf (driven, at)) prefix, true)
+
+chosenOffers (driven, at, offered) =
+    expect (chosenPast driven, at)
+    offersBack (driven, offered)
+
+readCount (driven, path, count) =
+    read = historyRead (driven, path)
+    versionsAre (read, count)
+    read
+
+openedPast (path, roomName) = deliveredHere (rendererAt (path, roomName))
+
+padId i = padStart (toString i) 40 "a" ?: ""
+
+// Whether the page offers the way back to the chosen version.
+offersBack (driven, offered) = expect (length (filterList (synth::HistoryView::access (Drive::holding driven), \a => a.accessLabel == "Go back to this version")), ui::Pick::either (offered, 1, 0))
+
+goBackTitle () = "Go Back to Version"
+
+keyTapped (driven, key) = Drive::key (Drive::key (driven, key, true), key, false)
+
+// Five versions: the first, one made by hand on every track, a prompt's, an undo and another program's.
+manyVersions path =
+    base = song ()
+    quiet = louder (base, 0.25)
+    slow = quiet(tempo = 71.0)
+    logged (path, [byHand base])
+    logged (path, [byHand quiet])
+    logged (path, [{ how = "", prompt = "slower, please\nmuch slower", score = slow }])
+    logged (path, [{ how = "Undo", prompt = "", score = quiet }])
+    found = foundAt (path, quiet, 99.0)
+    rewritten (path, found)
+    found
+
+readingJourney () =
+    path = historySong "past"
+    now = manyVersions path
+    names = mapList (now.tracks, \t => t.name)
+    opened = openedPast (path, "past")
+    // Nothing is read until the page is opened.
+    heldIs (opened, \held => [held.songPast.pastTicket, held.songPast.pastPath], ["", ""])
+    asked = studioTap (opened, "History")
+    pageIs (asked, synth::HistoryPage)
+    read = readCount (asked, path, 5)
+    expect (mapList ((pastOf read).pastVersions, \v => v.versionKind), [synth::HandVersion, synth::HandVersion, synth::PromptVersion, synth::StepVersion, synth::OutsideVersion])
+    expect ((pastOf read).pastParts, listPrepend names "Song")
+    expect (touchesOf (read, 1), mapList (names, \name => "${name} 1"))
+    expect (touchesOf (read, 4), ["Song 1"])
+    expect (mapList (versionSlice (read, 2), \v => v.versionPrompt), ["slower, please\nmuch slower"])
+    lineStarts (read, 3, "Undo: Tempo 71 to ")
+    // The mark that says who made it is not repeated in the words.
+    lineStarts (read, 4, "Tempo ")
+    // The newest is the song as it is, so there is nothing to go back to.
+    chosenOffers (read, 4, false)
+    walkedJourney (read, path, now)
+
+// Versions are walked by key and button and picked by a press, and stop at both ends.
+walkedJourney (read, path, now) =
+    left = keyTapped (keyTapped (read, "left"), "left")
+    chosenOffers (left, 2, true)
+    expect (chosenPast (keyTapped (keyTapped (left, "home"), "left")), 0)
+    expect (chosenPast (keyTapped (keyTapped (left, "end"), "right")), 4)
+    expect (chosenPast (studioTap (left, "Older")), 1)
+    expect (chosenPast (studioTap (left, "Newer")), 3)
+    first = keyTapped (read, "home")
+    label = listGet (mapList (filterList (synth::HistoryView::access (Drive::holding first), \a => startsWith a.accessLabel "Version 2, "), \a => a.accessLabel)) 0 ?: ""
+    second = studioTap (first, label)
+    expect (chosenPast second, 1)
+    // Looking changes nothing.
+    pastAndQueued (second, [length (Drive::holding read).past, 0])
+    sameSong (second, read)
+    backJourney (first, path, now)
+
+// Going back is one step of undo and a new version; every older version stays.
+backJourney (first, path, now) =
+    steps = length (Drive::holding first).past
+    asking = Drive::press (first, goBackTitle ())
+    id = (pastOf first).pastChosen
+    pastTicketStarts (asking, "studio-version:")
+    // Pressed again before the answer, it asks nothing more.
+    expect ((pastOf (Drive::press (asking, goBackTitle ()))).pastTicket, (pastOf asking).pastTicket)
+    back = answeredBy (asking, daw::SongKeeper::version (path, id))
+    alike ((Drive::holding back).song, song ())
+    pageIs (back, synth::HistoryPage)
+    oneMoreStep (back, steps)
+    mentions (back, "The song is as it was on ")
+    saved = deliveredHere back
+    holdsSong (path, song ())
+    again = readCount (saved, path, 6)
+    expect (chosenPast again, 5)
+    lineStarts (again, 5, "Went back: ")
+    undone = deliveredHere (Drive::press (again, "Undo"))
+    alike ((Drive::holding undone).song, now)
+    _checked = readCount (undone, path, 7)
+
+refusedVersion outcome = match outcome
+    Error _ => true
+    Success _ => false
+
+// A version that cannot be read, an answer that comes too late and a song never saved change nothing and say why.
+refusedJourney () =
+    path = historySong "past-refused"
+    _now = manyVersions path
+    opened = openedPast (path, "past-refused")
+    read = historyRead (studioTap (opened, "History"), path)
+    asking = Drive::press (keyTapped (read, "home"), goBackTitle ())
+    failed = Drive::completed (asking, (pastOf asking).pastTicket, true, "{\"status\":1,\"stderr\":\"disk is gone\"}")
+    sameSong (failed, read)
+    mentions (failed, "disk is gone")
+    versionsAre (failed, 5)
+    torn = answeredBy (asking, Success(value = "{\"tit"))
+    sameSong (torn, read)
+    heldIs (torn, \held => length held.past, length (Drive::holding read).past)
+    expect (refusedVersion (daw::SongKeeper::version (path, "0000000000000000000000000000000000000000")), true)
+    late = Drive::completed (read, "studio-version:999", true, "{\"status\":0,\"stdout\":\"\"}")
+    sameSong (late, read)
+    // Without a saver there is no history to read, and the page says so.
+    alone = studioTap (editorLaunched ["--song", path], "History")
+    heldIs (alone, \held => [held.songPast.pastTicket == "", held.songPast.pastNote != ""], [true, true])
+
+// A thousand versions of a song with sixty tracks still fit the smallest and the largest window.
+crowdedJourney () =
+    names = synth::Sequences::mapIndices (60, \i => "Track ${i}")
+    said = \i => "@${padId i}|Mon ${satAdd (intDiv i 40) 1} Dec|10:00\n    ${listGet names (i % 60) ?: ""}: muted\n    \n    Edits: ${i}-${i}"
+    versions = synth::SongPasts::read (join (synth::Sequences::mapIndices (1000, said)) "\n")
+    countOf (versions, 1000)
+    blank = synth::EditorState::initial ()
+    past = blank.songPast
+    forEachList ([{ w = 1024.0, h = 700.0 }, { w = 1440.0, h = 940.0 }, { w = 2560.0, h = 1440.0 }], \size =>
+        editor = blank(song = song (), page = synth::HistoryPage, songWidth = size.w, songHeight = size.h, songPast = past(pastVersions = versions, pastParts = synth::SongPasts::parts (versions, song ())))
+        crowdFits (editor, size))
+
+crowdFits (editor, size) = forEachList ([0, 499, 999], \at =>
+    chosen = synth::PastChoice::stepped (synth::PastChoice::stepped (editor, -1000), at)
+    areas = synth::HistoryView::access chosen
+    expect (synth::PastChoice::chosen chosen, at)
+    // The chosen version is always in view, and no control leaves the window.
+    countOf (filterList (areas, \a => a.accessSelected), 1)
+    countOf (filterList (areas, \a => a.accessLeft < 0.0 || a.accessLeft + a.accessWidth > size.w || a.accessTop + a.accessHeight > size.h), 0)
+    // Every press on the bars above lands on the version drawn there.
+    m = synth::PastChoice::metrics chosen
+    forEachList ([0, 1, 499, 998, 999], \bar =>
+        succeeds (synth::PastBoard::at (chosen, m.left + (toFloat bar + 0.5) * m.span / 1000.0, synth::PastBoard::barsTop + 20.0), \action => expect (action, synth::PickVersion(versionId = padId bar)))))
+
+songPastJourney () = hosted (\() =>
+    readingJourney ()
+    refusedJourney ()
+    crowdedJourney ())

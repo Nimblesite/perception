@@ -57,4 +57,4 @@ Osprey 0.49.0 (flat-list `fast_span` read/write cursors, O(1) `listDrop`, native
 - [x] Bump `scripts/osprey-version` (`v0.49.0`), `scripts/osprey-version.sha256` (`v0.49.0` + `v0.46.3`), `scripts/osprey-pkg-version` (`v0.13.1`), `src/proofs/synth/reflect/Cargo.toml` (`v0.49.0`), and `.github/workflows/ci.yml` `TAP_COMMIT` (`osprey-native` 0.14.1)
 - [x] Switch macOS `daw` renderer to ARC (`DAW_MEMORY := arc`), drop `OSPREY_GC_HEAP_MB=32`, and replace `xxd`/`ffmpeg` subprocesses in `Player` and `NoteCache` with native `writeFileBytes`, `makeDirExclusive`, `renamePath`, and `removeTree`
 - [x] Update IR-to-Lean `every_input` theorems for `v0.49.0` `LlvmSubset` `asSigned 64` semantics; verify `make _guarantees`, `make _ir-lean-proofs`, `make _synth-proofs`, and 93 FerroUI 0.14.1 goldens
-- [ ] Drop the `v0.46.3` FerroUI kit compatibility branch in `src/studio/ferroui.sh` and `src/studio/run.sh` once `osprey-native` ships a `v0.49.0` release kit
+- [x] Drop the `v0.46.3` FerroUI kit compatibility branch: `osprey-native` 0.15.0 serves Osprey 0.51.2, and `scripts/osprey-version` is now that one compiler for everything

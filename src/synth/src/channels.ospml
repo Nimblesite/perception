@@ -1,7 +1,12 @@
+// osprey: types=hm
 // [DAW-DYNAMICS] A multichannel buffer: one list of samples per channel, any count.
 namespace synth
 
-(** Shape checks for a buffer of channels that the linked dynamics share. *)
+(** Shape checks for a buffer of channels that the linked dynamics share.
+
+    Proof: its own code has none yet. Formulas it calls have proofs: [power, rebuilt, widthMovesSideOnly](../../proofs/synth/exact/StereoField.lean); [interpolationEndpoints, interpolationInterior, interpolationWeights](../../proofs/synth/ProductionFft.lean.in).
+
+    Source of those formulas: Blumlein, British patent 394325, 1933. *)
 module Channels
     (** Frames in the buffer: the first channel's length, zero with no channel.
     # Examples
@@ -72,6 +77,50 @@ module Channels
     *)
     export differenced (left, right) = mapList (Sequences::indices (length left), \i => (listGet left i ?: 0.0) - (listGet right i ?: 0.0))
 
+    (** Whether `channels` are one left and one right channel of the same length.
+    # Examples
+    ```osprey
+    print "${Channels::isStereo [[1.0], [2.0]]} ${Channels::isStereo [[1.0]]}"
+    ```
+    ```output
+    true false
+    ```
+    *)
+    export isStereo channels = length channels == 2 && aligned channels
+
+    (** The first two channels by side; an absent one is empty.
+    # Examples
+    ```osprey
+    print "${(Channels::pair [[1.0], [2.0]]).right}"
+    ```
+    ```output
+    [2.0]
+    ```
+    *)
+    export pair channels = { left = channel (channels, 0), right = channel (channels, 1) }
+
+    (** The loudest absolute sample of one frame, or of any list.
+    # Examples
+    ```osprey
+    print "${Channels::loudest [0.25, -0.5]}"
+    ```
+    ```output
+    0.5
+    ```
+    *)
+    export loudest samples = foldList (samples, 0.0, DynamicsMath::truePeak)
+
+    (** `apply` of every frame's index, over all the frames of `channels`.
+    # Examples
+    ```osprey
+    print "${Channels::eachFrame ([[1.0, 2.0], [3.0, 4.0]], \index => index)}"
+    ```
+    ```output
+    [0, 1]
+    ```
+    *)
+    export eachFrame (channels, apply) = mapList (toList (range (0, frames channels)), apply)
+
     (** Scale each sample of `samples` by the matching entry of `gains` (defaulting to unity).
     # Examples
     ```osprey
@@ -109,7 +158,7 @@ module Channels
     *)
     export finite (channels, next) = match sane channels
         true => next ()
-        false => Error(message = NumericalFailure(detail = "Every sample must be a finite number."))
+        false => Outcomes::unsound "Every sample must be a finite number."
 
     (** Sample at `index` across every channel of `channels` [DAW-DYNAMICS].
     # Examples
@@ -131,7 +180,7 @@ module Channels
     [[3.0, 1.0], [4.0, 2.0]]
     ```
     *)
-    export prependFrame (cols, frame) = mapList (toList (range (0, length cols)), \k => listPrepend (listGet cols k ?: []) (listGet frame k ?: 0.0))
+    export prependFrame (cols, frame) = Sequences::mapIndices (length cols, \k => listPrepend (listGet cols k ?: []) (listGet frame k ?: 0.0))
 
     (** Deterministic uniform `[0.0, 1.0)` hash keyed by `(seed, channel, frame, salt)` [SYNTH-DSP].
     # Examples
@@ -163,11 +212,11 @@ module Channels
     // @bound frame in 0..9223372036854775807
     export signedNoise (seed, ch, frame) = 2.0 * unitHash (seed, ch, frame, 12345) - 1.0
 
-    (** Stream a multichannel buffer frame-by-frame with `step (state, frame) -> { next, frame, gain }`,
+    (** Stream a multichannel buffer frame-by-frame with `step (state, frame) -> { next, gain }`,
         collecting output channels, per-frame gains and final state [DAW-DYNAMICS].
     # Examples
     ```osprey
-    print (try "${Outcomes::carried (Channels::streamGained ([[0.5, -0.5]], 0, \(s, f) => { next = s + 1, frame = f, gain = 1.0 }), \r => Success(value = r.gains))}" ?: "arithmetic fault")
+    print (try "${Outcomes::carried (Channels::streamGained ([[0.5, -0.5]], 0, \(s, _) => { next = s + 1, gain = 1.0 }), \r => Success(value = r.gains))}" ?: "arithmetic fault")
     ```
     ```output
     Success([1.0, 1.0])
@@ -175,9 +224,10 @@ module Channels
     *)
     export streamGained (channels, prior, step) =
         start = { held = prior, cols = mapList (channels, \_ => []), gains = [] }
-        done = foldList (toList (range (0, frames channels)), start, \(acc, i) =>
-            res = step (acc.held, frameAt (channels, i))
-            { held = res.next, cols = prependFrame (acc.cols, res.frame), gains = listPrepend acc.gains res.gain })
+        done = Sequences::foldIndices (frames channels, start, \(acc, i) =>
+            frame = frameAt (channels, i)
+            res = step (acc.held, frame)
+            { held = res.next, cols = prependFrame (acc.cols, mapList (frame, \x => x * res.gain)), gains = listPrepend acc.gains res.gain })
         Success(value = { channels = mapList (done.cols, listReverse), gains = listReverse done.gains, next = done.held })
 
     (** Validate config, channel layout and finiteness before running `next ()` [DAW-DYNAMICS].
@@ -190,9 +240,9 @@ module Channels
     ```
     *)
     export checkedBlock (cfgOk, cfgWhy, layoutOk, layoutWhy, channels, next) = match cfgOk
-        false => Error(message = InvalidConfiguration(detail = cfgWhy))
+        false => Outcomes::invalid cfgWhy
         true => match layoutOk
-            false => Error(message = IncompatibleLayout(detail = layoutWhy))
+            false => Outcomes::misfit layoutWhy
             true => finite (channels, next)
 
     (** Stream mono `samples` sample-by-sample with `step (state, sample) -> { next, sample }`,
@@ -222,7 +272,7 @@ module Channels
     *)
     // @bound count in 0..9223372036854775807
     export controlBlock (count, held, step) =
-        done = foldList (toList (range (0, count)), { held = held, control = [] }, step)
+        done = Sequences::foldIndices (count, { held = held, control = [] }, step)
         { control = listReverse done.control, next = done.held }
 
     (** Stream `count` indexed mono frames with `step (state, index) -> { next, sample }` [SYNTH-DSP].
@@ -235,7 +285,7 @@ module Channels
     ```
     *)
     // @bound count in 0..9223372036854775807
-    export streamIndexed (count, prior, step) = streamMono (toList (range (0, count)), prior, step)
+    export streamIndexed (count, prior, step) = streamMono (Sequences::indices count, prior, step)
 
     (** Build one stereo output frame with the same dry/wet interpolation on both channels.
     # Examples
@@ -260,9 +310,9 @@ module Channels
     ```
     *)
     export streamStereo (channels, prior, step) =
-        lIn = listGet channels 0 ?: []
-        rIn = listGet channels 1 ?: []
-        done = foldList (toList (range (0, length lIn)), { st = prior, outL = [], outR = [] }, \(acc, i) =>
+        lIn = channel (channels, 0)
+        rIn = channel (channels, 1)
+        done = Sequences::foldIndices (length lIn, { st = prior, outL = [], outR = [] }, \(acc, i) =>
             res = step (acc.st, listGet lIn i ?: 0.0, listGet rIn i ?: 0.0)
             { st = res.next, outL = listPrepend acc.outL res.left, outR = listPrepend acc.outR res.right })
         Success(value = { channels = [listReverse done.outL, listReverse done.outR], next = done.st })
@@ -280,16 +330,41 @@ module Channels
     // @bound count in 0..9223372036854775807
     export slice (samples, start, count) = mapList (toList (range (start, satAdd start count)), \i => listGet samples i ?: 0.0)
 
+    (** `samples` with the next `block` after them; the first block is passed on without a copy.
+    # Examples
+    ```osprey
+    print "${Channels::joined ([1.0], [2.0, 3.0])}"
+    ```
+    ```output
+    [1.0, 2.0, 3.0]
+    ```
+    *)
+    export joined (samples, block) = match length samples == 0
+        true => block
+        false => listConcat samples block
+
     (** Apply Mid/Side stereo `width` (`0` = mono, `1` = natural, `> 1` = wider) to `(rawL, rawR)` [SYNTH-DSP].
     # Examples
     ```osprey
-    print "${Channels::stereoWidth (1.0, 0.0, 0.0)}"
+    sides = Channels::stereoWidth (1.0, 0.0, 0.0)
+    print "${sides.left} ${sides.right}"
     ```
     ```output
-    { left: 0.5, right: 0.5 }
+    0.5 0.5
     ```
     *)
     export stereoWidth (rawL, rawR, width) =
-        mid = 0.5 * (rawL + rawR)
-        side = 0.5 * (rawL - rawR) * width
-        { left = mid + side, right = mid - side }
+        mid = StereoField::mid (rawL, rawR)
+        side = StereoField::side (rawL, rawR)
+        { left = StereoField::left (mid, side, width), right = StereoField::right (mid, side, width) }
+
+    (** Zero-filled sample `index` of channel `k` in `channels`.
+    # Examples
+    ```osprey
+    print "${Channels::sampleAt ([[1.0, 2.0], [3.0, 4.0]], 1, 0)} ${Channels::sampleAt ([[1.0]], 2, 0)}"
+    ```
+    ```output
+    3.0 0.0
+    ```
+    *)
+    export sampleAt (channels, k, index) = listGet (listGet channels k ?: []) index ?: 0.0

@@ -1,0 +1,97 @@
+import synth::Components
+import synth::GraphClips
+import synth::GraphSweeps
+
+// [DAW-MIDI-ENVELOPES] A sine through an LFO-swept filter, a reverb and a feedback echo, into a gain. The settings are
+// one envelope tick's values for the gain, the filter's cutoff and the reverb's mix.
+echoing (gain, cutoff, mix) =
+    wet = withSetting (Components::reverb (3, 1.2), "mix", mix)
+    built ([Components::sine (1, 220.0), Components::modulatedLowpass (2, cutoff, 0.7), wet, Components::lfo (4, 3.0), Components::mixer 5, Components::delay (6, 97), Components::gain (7, gain), Components::output 8],
+    [cable (1, 2), Components::route (4, 0, 2, 1), cable (2, 3), cable (3, 5), Components::route (6, 0, 5, 1), cable (5, 6), cable (5, 7), cable (7, 8)])
+
+// The whole graph rendered once per tick: the slow way, and what every shortcut must equal.
+stepwise (steps, held) = foldList (steps, { held = held, samples = [] }, \(run, step) =>
+    outcomeOr (GraphClips::nextPrepared (step.plan, run.held, step.frames), "a tick of the whole graph", run, \action => readyOr (action, run)))
+
+readyOr (action, run) = match action
+    synth::BlockWaiting _ _ => run
+    synth::BlockReady held clips => { held = held, samples = listConcat run.samples (clipFrom (clips, 8)).clipSamples }
+
+ticked settings = mapList (settings, \s => { plan = planFor (echoing (s.gain, s.cutoff, s.mix)), frames = s.frames })
+
+sweptAlike (settings, movers) = stepsAlike (ticked settings, movers)
+
+// A swept block's output sounds exactly like the stepwise `run`.
+soundsLike (action, run) = expect ((clipFrom (action.clips, 8)).clipSamples, run.samples)
+
+// Two blocks in a row, so the state one leaves is heard in the next.
+stepsAlike (steps, movers) =
+    frames = intSum (steps, \s => s.frames)
+    plan = (listGet steps 0 ?: { plan = planFor (echoing (1.0, 900.0, 0.3)), frames = 0 }).plan
+    found = GraphSweeps::moving (plan, steps)
+    expect (mapList (found, \n => n.identity), movers)
+    expect (GraphSweeps::separable (plan, found), true)
+    slow = stepwise (steps, GraphClips::origin 48000.0)
+    slower = stepwise (steps, slow.held)
+    detailOr (GraphSweeps::block (plan, steps, found, [], GraphClips::origin 48000.0, frames), "a swept block", \one =>
+        detailOr (GraphSweeps::block (plan, steps, found, [], one.held, frames), "a second swept block", \two =>
+            soundsLike (one, slow)
+            soundsLike (two, slower)
+            expect (two.held.graphPosition, satMul 2 frames)
+            expect (absSum slower.samples > 1.0, true)))
+
+// A note whose gate shuts after `gate` frames opens an envelope on a sine, through the same feedback echo.
+gated (gate, decay, sustain) = built ([Components::midiNote (1, 60.0, 0.8, gate), synth::EnvelopeModules::component (2, 0.001, decay, sustain, 0.004), Components::sine (3, 330.0), Components::modulatedGain (4, 1, 1.0), Components::mixer 5, Components::delay (6, 97), Components::output 8],
+[cable (1, 2), cable (3, 4), Components::route (2, 0, 4, 1), cable (4, 5), Components::route (6, 0, 5, 1), cable (5, 6), cable (5, 8)])
+
+// The note ends inside a tick, on a tick, in the second block and never; the decay or the sustain moves on every tick.
+gatedAlike gate =
+    stepsAlike (synth::Sequences::mapIndices (5, \i => { plan = planFor (gated (gate, 0.002 + 0.003 * toFloat i, 0.4)), frames = 64 }), [2])
+    stepsAlike (mapList ([24, 64, 64, 40], \frames => { plan = planFor (gated (gate, 0.003, 0.01 * toFloat frames)), frames = frames }), [2])
+
+// A reverb whose mix and decay move, with an LFO on the mix when `depth` is above zero.
+washed (mix, decay, depth) =
+    wet = withSetting (Components::reverb (3, decay), "mix", mix)
+    graph = built ([Components::sine (1, 220.0), Components::lfo (2, 3.0), wet, Components::output 8], [cable (1, 3), cable (3, 8)])
+    graph(modulations = filterList ([synth::Modulation(source = 2, outlet = 0, destination = 3, key = "mix", depth = depth)], \m => m.depth > 0.0))
+
+// Dry, wet and between; ticks cut by a packet's edge; the mix alone, the mix with the decay, and a mix an LFO moves too.
+washedAlike (depth, decays) = stepsAlike (synth::Sequences::mapIndexed ([{ mix = 0.0, frames = 24 }, { mix = 1.0, frames = 64 }, { mix = 0.37, frames = 64 }, { mix = 0.37, frames = 64 }, { mix = 0.81, frames = 40 }], \(i, s) => { plan = planFor (washed (s.mix, 1.2 + decays * toFloat i, depth)), frames = s.frames }), [3])
+
+// [DAW-TRANSPORT-LIVE-SPEED] Stepping only the modules an envelope turns plays exactly what stepping them all plays.
+sweepJourney () =
+    still = { gain = 0.8, cutoff = 900.0, mix = 0.3, frames = 64 }
+    sweptAlike ([still, still, still], [])
+    sweptAlike ([still, still(gain = 0.7), still(gain = 0.2), still(gain = 0.8)], [7])
+    sweptAlike ([still(frames = 32), still(cutoff = 1500.0), still(cutoff = 4000.0, mix = 0.9), still(mix = 0.0, frames = 32)], [2, 3])
+    sweptAlike (synth::Sequences::mapIndices (16, \i => still(gain = 0.05 * toFloat i, cutoff = 400.0 + 100.0 * toFloat i)), [2, 7])
+    forEachList ([30.0, 64.0, 100.0, 250.0, 4096.0], gatedAlike)
+    washedAlike (0.0, 0.0)
+    washedAlike (0.0, 0.2)
+    washedAlike (0.3, 0.0)
+    plan = planFor (echoing (1.0, 900.0, 0.3))
+    whole = [{ plan = plan, frames = 64 }]
+    forEachList ([0, 63, 65, 4096], \frames => renderRefused (GraphSweeps::block (plan, whole, GraphSweeps::moving (plan, whole), [], GraphClips::origin 48000.0, frames)))
+    expect (GraphSweeps::separable (plan, [Components::delay (6, 97)]), false)
+    expect (GraphSweeps::separable (plan, [Components::midiNote (9, 60.0, 0.8, 128.0)]), false)
+
+// Two echoes one after the other into a mixer with their dry source, with the graph's nodes listed in `listed` order.
+chained (samples, listed) =
+    nodes = [Components::sine (1, 220.0), Components::delay (2, samples), Components::gain (3, 0.7), Components::delay (4, 5), Components::mixer 5, Components::output 8]
+    built (mapList (listed, \at => listGet nodes at ?: Components::output 8), [cable (1, 2), cable (2, 3), cable (3, 4), cable (4, 5), Components::route (1, 0, 5, 1), cable (5, 8)])
+
+chainedSound (samples, listed) =
+    plan = planFor (chained (samples, listed))
+    // Every module follows what feeds it, and nothing is taken for a feedback loop, which would cut the block up.
+    expect (filterList (plan.order, \id => id != 8), [1, 2, 3, 4, 5])
+    expect (length plan.feedback, 0)
+    expect (synth::GraphLoops::hasLooped plan, false)
+    (stepwise ([{ plan = plan, frames = 2048 }, { plan = plan, frames = 700 }], GraphClips::origin 48000.0)).samples
+
+// [DAW-TRANSPORT-LIVE-SPEED] [SYNTH-RENDER-BLOCK] A delay listed before its source is no feedback loop: wherever the patch lists it, it plays in
+// one piece after its source, and the sound is the sine now plus the sine `samples` + 5 frames ago.
+delayOrderJourney () = forEachList ([1, 97, 3000], \samples =>
+    straight = chainedSound (samples, [0, 1, 2, 3, 4, 5])
+    expect (length straight, 2748)
+    expect (absSum straight > 1.0, true)
+    forEachList ([[1, 0, 2, 3, 4, 5], [3, 1, 0, 2, 4, 5], [5, 4, 3, 2, 1, 0]], \listed => expect (chainedSound (samples, listed), straight)))

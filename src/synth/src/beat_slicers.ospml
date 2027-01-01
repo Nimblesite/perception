@@ -1,8 +1,13 @@
+// osprey: types=hm
 // [DAW-ANALYSIS] Sample-accurate transient/onset detector, click-free zero-crossing audio slicer
 // and chromatic slice-to-MIDI pad mapper for beat chopping and transient analysis.
 namespace synth
 
-(** Percussive transient/onset detector, click-free slicer and slice-to-MIDI mapper [DAW-ANALYSIS]. *)
+(** Percussive transient/onset detector, click-free slicer and slice-to-MIDI mapper [DAW-ANALYSIS].
+
+    Proof: the compiled code, for every input, [EmittedBeatClampUpper](../../proofs/ir/EmittedBeatClampUpper.lean).
+
+    Source: none recorded. *)
 module BeatSlicers
     cfgWhy = "A beat slicer needs rate 8 to 384 kHz, sensitivity 0 to 1 and minGapMs 10 to 500."
 
@@ -18,10 +23,6 @@ module BeatSlicers
         true => listGet samples (satSub i 1) ?: 0.0
         false => 0.0
 
-    clampUpper (v, hi) = match v <= hi
-        true => v
-        false => hi
-
     // Weighted energy combines amplitude and first-difference so sharp transients pop above sustained bass.
     hopEnergy (samples, start, stop) =
         n = satSub stop start
@@ -34,10 +35,17 @@ module BeatSlicers
                     acc + 0.5 * x * x + 0.5 * d * d)
                 sqrt (floatDiv (sum, toFloat n))
 
+    // The end of the two-hop energy window starting at hop `h`: never past the samples.
+    clampUpper (v, hi) = match v <= hi
+        true => v
+        false => hi
+
+    hopEnd (samples, h) = clampUpper (satAdd (h * hop) (satAdd hop hop), length samples)
+
     computeFlux samples =
         n = length samples
-        hops = intDiv (satAdd n (satSub hop 1)) hop
-        energies = mapList (toList (range (0, hops)), \h => hopEnergy (samples, h * hop, clampUpper (satAdd (h * hop) (satAdd hop hop), n)))
+        hops = Ranges::ceilDiv (n, hop)
+        energies = mapList (toList (range (0, hops)), \h => hopEnergy (samples, h * hop, hopEnd (samples, h)))
         mapList (toList (range (0, hops)), \h => TableMath::larger (0.0, (listGet energies h ?: 0.0) - sampleBefore (energies, h)))
 
     // @bound radius in 1..9223372036854775807
@@ -50,7 +58,7 @@ module BeatSlicers
             false => 1
         floatDiv (foldList (toList (range (lo, hi)), 0.0, \(acc, i) => acc + (listGet xs i ?: 0.0)), toFloat denom)
 
-    isZeroCross (samples, i) = (listGet samples (satSub i 1) ?: 0.0) * (listGet samples i ?: 0.0) <= 0.0
+    isZeroCross (samples, i) = sampleBefore (samples, i) * (listGet samples i ?: 0.0) <= 0.0
 
     pickZero (samples, best, i) = match i > 0 && isZeroCross (samples, i)
         true => i
@@ -68,7 +76,7 @@ module BeatSlicers
 
     refineOnset (samples, hopIdx, snap, maxWalk) =
         lo = satSub (hopIdx * hop) hop
-        hi = clampUpper (satAdd (hopIdx * hop) (satAdd hop hop), length samples)
+        hi = hopEnd (samples, hopIdx)
         peak = foldList (toList (range (lo, hi)), 0.0, \(m, i) => TableMath::larger (m, abs (listGet samples i ?: 0.0)))
         first = foldList (toList (range (lo, hi)), -1, \(hit, i) => firstAbove (samples, peak * 0.2, hit, i))
         raw = match first >= 0
@@ -100,7 +108,7 @@ module BeatSlicers
         false =>
             minGap = floatToInt (floor (floatDiv (c.minGapMs * c.sampleRate, 1000.0))) ?: 1
             maxWalk = floatToInt (floor (floatDiv (2.0 * c.sampleRate, 1000.0))) ?: 16
-            done = foldList (toList (range (0, length flux)), { last = -1, out = [] }, \(acc, h) =>
+            done = Sequences::foldIndices (length flux, { last = -1, out = [] }, \(acc, h) =>
                 pickStep (acc, samples, flux, h, peakMax, minGap, c, maxWalk))
             Success(value = listReverse done.out)
 
@@ -116,7 +124,7 @@ module BeatSlicers
     ```
     *)
     export detect (samples, c: SliceConfig) = match validConfig c
-        false => Error(message = InvalidConfiguration(detail = cfgWhy))
+        false => Outcomes::invalid cfgWhy
         true => Channels::finite ([samples], \() =>
             flux = computeFlux samples
             peakMax = foldList (flux, 0.0, \(m, x) => TableMath::larger (m, x))
@@ -156,10 +164,10 @@ module BeatSlicers
     ```
     *)
     export slice (samples, markers, fadeMs, sampleRate) = match Ranges::audioRate sampleRate && Ranges::within (fadeMs, 0.0, 20.0) && markersValid (markers, length samples)
-        false => Error(message = InvalidConfiguration(detail = sliceWhy))
+        false => Outcomes::invalid sliceWhy
         true => Channels::finite ([samples], \() =>
             fadeFrames = floatToInt (floor (floatDiv (fadeMs * sampleRate, 1000.0))) ?: 0
-            regions = mapList (toList (range (0, length markers)), \k =>
+            regions = Sequences::mapIndices (length markers, \k =>
                 start = (listGet markers k ?: SliceMarker(frame = 0, strength = 0.0)).frame
                 stop = regionStop (markers, k, length samples)
                 seg = mapList (toList (range (start, stop)), \i => listGet samples i ?: 0.0)
@@ -178,9 +186,9 @@ module BeatSlicers
     *)
     // @bound baseNote in 0..127
     export sliceToMidi (markers, baseNote, velocityScale) = match baseNote >= 0 && baseNote <= 127 && Ranges::within (velocityScale, 0.1, 4.0)
-        false => Error(message = InvalidConfiguration(detail = midiWhy))
+        false => Outcomes::invalid midiWhy
         true =>
-            evs = mapList (toList (range (0, length markers)), \k =>
+            evs = Sequences::mapIndices (length markers, \k =>
                 m = listGet markers k ?: SliceMarker(frame = 0, strength = 0.5)
                 OscNoteOut(frame = m.frame, kind = OscNoteOn, pitch = clampUpper (satAdd baseNote k, 127), velocity = FitMath::clip (m.strength * velocityScale, 0.05, 1.0)))
             Success(value = evs)

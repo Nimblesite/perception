@@ -1,9 +1,14 @@
+// osprey: types=hm
 // [SYNTH-DSP] Classic 4–24 band channel vocoder: log-spaced analysis/synthesis bandpass filterbanks,
 // per-band peak envelope extraction, octave formant shifting, sibilance HPF pass-through and streaming state.
 namespace synth
 
 (** Multi-band channel vocoder imprinting a modulator's spectral envelope onto a carrier signal with
-    octave formant shifting, consonant sibilance pass-through and bit-identical streaming blocks [SYNTH-DSP]. *)
+    octave formant shifting, consonant sibilance pass-through and bit-identical streaming blocks [SYNTH-DSP].
+
+    Proof: its own code has none yet. Formulas it calls have proofs: [followedStays](../../proofs/synth/exact/Glides.lean); [eqAlphaAndAmplitude](../../proofs/synth/ProductionAudio.lean.in); [eqNotchSymmetric, eqSecondOrderZeros, fitClipBounds](../../proofs/synth/ProductionControl.lean.in); [dynamicsInstantCoefficient](../../proofs/synth/ProductionDynamics.lean.in); [interpolationEndpoints, interpolationInterior, interpolationWeights](../../proofs/synth/ProductionFft.lean.in).
+
+    Source of those formulas: [Giannoulis, Massberg and Reiss, JAES 60(6), 2012](https://aes.org/publications/elibrary-page/?id=16354). *)
 module Vocoders
     why = "A vocoder needs rate 8 to 384 kHz, 4 to 24 bands, 40 <= lowHz < highHz <= 0.45 of rate, Q 2 to 20, attack 1 to 100 ms, release 5 to 500 ms, formantShift -1 to 1, sibilanceMix 0 to 1 and mix 0 to 1."
 
@@ -39,7 +44,7 @@ module Vocoders
     export frequencies (bands, lowHz, highHz) = Ranges::guard (bands >= 4 && bands <= 24 && lowHz >= 40.0 && lowHz < highHz, why, \() =>
         ratio = floatDiv (highHz, lowHz)
         denom = toFloat (satSub bands 1)
-        Success(value = mapList (toList (range (0, bands)), \k => bandFreq (lowHz, ratio, denom, k))))
+        Success(value = Sequences::mapIndices (bands, \k => bandFreq (lowHz, ratio, denom, k))))
 
     (** Silent initial vocoder filterbank state for `bands` channels (4 to 24) [SYNTH-DSP].
     # Examples
@@ -52,11 +57,9 @@ module Vocoders
     *)
     // @bound bands in 4..24
     export initial bands = Ranges::guard (bands >= 4 && bands <= 24, why, \() =>
-        Success(value = VocoderState(bandStates = mapList (toList (range (0, bands)), \_ => zeroBand ()), sib1 = 0.0, sib2 = 0.0)))
+        Success(value = VocoderState(bandStates = Sequences::mapIndices (bands, \_ => zeroBand ()), sib1 = 0.0, sib2 = 0.0)))
 
-    bpFor (hz, q, rate) =
-        w = EqMath::omega (FitMath::clip (hz, 20.0, rate * 0.45), rate)
-        EqMath::bandPass (w, EqMath::alpha (w, q))
+    bpFor (hz, q, rate) = Equalisers::bandPass (FitMath::clip (hz, 20.0, rate * 0.45), q, rate)
 
     bankPairs (c: VocoderConfig) =
         shift = pow (2.0, c.formantShift)
@@ -66,26 +69,23 @@ module Vocoders
             f = bandFreq (c.lowHz, ratio, denom, k)
             { mBq = bpFor (f, c.q, c.sampleRate), cBq = bpFor (f * shift, c.q, c.sampleRate) })
 
-    stepBand (bs: VocoderBandState, pair, modX, carX, atkC, relC) =
+    stepBand (bs: VocoderBandState, pair, modX, carX, pace) =
         m = EqMath::step (pair.mBq, modX, bs.m1, bs.m2)
         rect = abs m.y * 1.5707963267948966
-        coeff = match rect > bs.env
-            true => atkC
-            false => relC
-        nEnv = coeff * bs.env + (1.0 - coeff) * rect
+        nEnv = Glides::followed (bs.env, rect, pace.attack, pace.release)
         c = EqMath::step (pair.cBq, carX, bs.c1, bs.c2)
         { next = VocoderBandState(m1 = m.first, m2 = m.second, c1 = c.first, c2 = c.second, env = nEnv), sig = c.y * nEnv }
 
-    stepAllBands (states, pairs, modX, carX, atkC, relC) =
-        done = foldList (toList (range (0, length states)), { nexts = [], sum = 0.0 }, \(acc, k) =>
+    stepAllBands (states, pairs, modX, carX, pace) =
+        done = Sequences::foldIndices (length states, { nexts = [], sum = 0.0 }, \(acc, k) =>
             bs = listGet states k ?: zeroBand ()
             pair = listGet pairs k ?: { mBq = EqMath::unity (), cBq = EqMath::unity () }
-            r = stepBand (bs, pair, modX, carX, atkC, relC)
+            r = stepBand (bs, pair, modX, carX, pace)
             { nexts = listPrepend acc.nexts r.next, sum = acc.sum + r.sig })
         { nexts = listReverse done.nexts, sum = done.sum }
 
-    stepFrame (st: VocoderState, modX, carX, pairs, sibBq, atkC, relC, c: VocoderConfig) =
-        bank = stepAllBands (st.bandStates, pairs, modX, carX, atkC, relC)
+    stepFrame (st: VocoderState, modX, carX, pairs, sibBq, pace, c: VocoderConfig) =
+        bank = stepAllBands (st.bandStates, pairs, modX, carX, pace)
         sib = EqMath::step (sibBq, modX, st.sib1, st.sib2)
         wet = bank.sum + c.sibilanceMix * sib.y
         { next = VocoderState(bandStates = bank.nexts, sib1 = sib.first, sib2 = sib.second), sample = Interpolation::linear (carX, wet, c.mix) }
@@ -94,9 +94,8 @@ module Vocoders
         pairs = bankPairs c
         sibW = EqMath::omega (FitMath::clip (6000.0, 200.0, c.sampleRate * 0.45), c.sampleRate)
         sibBq = EqMath::highPass (sibW, EqMath::alpha (sibW, 0.7071067811865476))
-        atkC = DynamicsMath::coefficient (c.attack, c.sampleRate)
-        relC = DynamicsMath::coefficient (c.release, c.sampleRate)
-        Channels::streamIndexed (length carrier, prior, \(st, i) => stepFrame (st, listGet modulator i ?: 0.0, listGet carrier i ?: 0.0, pairs, sibBq, atkC, relC, c))
+        pace = EnvelopeFollowers::paced c
+        Channels::streamIndexed (length carrier, prior, \(st, i) => stepFrame (st, listGet modulator i ?: 0.0, listGet carrier i ?: 0.0, pairs, sibBq, pace, c))
 
     (** Stream one mono carrier/modulator block through the channel vocoder, bit-identical across arbitrary
         block splits [SYNTH-DSP].

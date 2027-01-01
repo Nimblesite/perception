@@ -1,15 +1,20 @@
+// osprey: types=hm
 // [SYNTH-HOST-GRAPH] Reject unsupported buses before allocating or running any kernel.
 namespace synth
 
-(** Layout and resource limits for the offline multichannel graph executor. *)
+(** Layout and resource limits for the offline multichannel graph executor.
+
+    Proof: none yet.
+
+    Source: none recorded. *)
 module ClipLayouts
-    isAudio p = p.rate == Audio && p.unit == Amplitude
+    isAudio p = ClipInputs::hasContract (p, Audio, Amplitude)
 
-    isNotes p = p.rate == Events && p.unit == Notes && p.channels == 1
+    isNotes p = ClipInputs::hasContract (p, Events, Notes) && p.channels == 1
 
-    audio ports = Seek::count (ports, \p => isAudio p) == length ports
+    audio ports = Ranges::every (ports, \p => isAudio p)
 
-    notes ports = Seek::count (ports, \p => isNotes p) == length ports
+    notes ports = Ranges::every (ports, \p => isNotes p)
 
     // @bound inputs in 0..2
     // @bound outputs in 0..1
@@ -45,7 +50,7 @@ module ClipLayouts
     (** [SYNTH-GRAPH-CHANNELS] Route's map length fixes the output width; graph validation ranged its entries. *)
     routing n = oneToOne (n, \(_, output) => length (mapped n) == output.channels && length (mapped n) >= 1)
 
-    modulation (n, port) = control port && Seek::count (n.parameters, \p => p.key == port.name && p.automatable && p.unit == Normalised && p.minimum == 0.0 && p.maximum == 1.0) == 1 && Seek::count (n.inputs, \other => other.name == port.name) == 1
+    modulation (n, port) = control port && Seek::count (n.parameters, \p => Graphs::modulatable (p, port.name)) == 1 && Seek::count (n.inputs, \other => other.name == port.name) == 1
 
     external n = match ClipInputs::layout n
         Error _ => false
@@ -177,12 +182,10 @@ module ClipLayouts
     true false
     ```
     *)
-    export connected (graph, n) = all (toList (range (0, length n.inputs)), \index =>
+    export connected (graph, n) = Ranges::every (Sequences::indices (length n.inputs), \index =>
         match listGet n.inputs index
             Error _ => false
-            Success port => optional (n, port) || Seek::count (graph.cables, \c => c.destination == n.identity && c.inlet == index) == 1)
-
-    all (items, predicate) = foldList (items, true, \(ok, item) => ok && predicate item)
+            Success port => optional (n, port) || length (ClipInputs::arriving (graph, n.identity, index)) == 1)
 
     (** Sinks retain their input channel count in the completed output clip.
     # Examples
@@ -199,9 +202,7 @@ module ClipLayouts
         Split => Success(value = length n.outputs)
         _ => firstChannels n.outputs
 
-    firstChannels ports = match listGet ports 0
-        Error _ => Error(message = Outcomes::indexOutOfBounds)
-        Success port => Success(value = port.channels)
+    firstChannels ports = Outcomes::mapped (Outcomes::itemOr (ports, 0, Outcomes::indexOutOfBounds), \port => port.channels)
 
     delay n = match n.processor
         SamplePlayer resource => length resource.samples
@@ -233,7 +234,7 @@ module ClipLayouts
     noteClip (n, first, frames, clip) = match Kinds::noteSource n.processor
         true => match MidiClips::timeline (n, first, frames)
             Error _ => false
-            Success notes => structuralEquals (notes, clip.clipNotes)
+            Success notes => structuralEquals (notes, clip.clipNotes) || ModuleSwitches::switchedOff n && length clip.clipNotes == 0
         false => length clip.clipNotes == 0
 
     (** Revalidate public cached buffers before allowing them to feed another node.

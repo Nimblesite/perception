@@ -10,9 +10,7 @@ module BusMix
     highCorner = 4000.0
 
     (** The bus named `name`, refusing a name the song does not declare. *)
-    export named (arrangement, name) = match ui::Lists::find (arrangement.buses, \bus => bus.name == name)
-        Success bus => Success(value = bus)
-        Error _ => Error(message = "Bus ${name} is not in the song.")
+    export named (arrangement, name) = synth::Outcomes::orFault (ui::Lists::find (arrangement.buses, \bus => bus.name == name), "Bus ${name} is not in the song.")
 
     (** Whether some bus compressor is keyed by the track called `name`. *)
     export keys (arrangement, name) = length (filterList (arrangement.buses, \bus => bus.compressor.sidechain == name)) > 0
@@ -31,18 +29,19 @@ module BusMix
             eqGainLoop (lowPole, highPole, bass, mid, treble, side, gainSamples, satAdd i 1, count, nextLow, nextBand, synth::DynamicsMath::truePeak (peak, scaled), listAppend acc scaled)
         false => { held = BandState(low = low, band = band, level = 0.0), peak = peak, samples = acc }
 
+    // The gain reduction in dB one sample on from `level`, where the key reads `loud`.
+    reduced (c, attack, release, level, loud) = synth::DynamicsMath::smoothed (level, synth::DynamicsMath::reduction (synth::DynamicsMath::decibels loud, c.threshold, c.ratio, c.knee), attack, release)
+
     gainLoop (c, attack, release, key, i, count, level, acc) = match i < count
         true =>
-            target = synth::DynamicsMath::reduction (synth::DynamicsMath::decibels (listGet key i ?: 0.0), c.threshold, c.ratio, c.knee)
-            next = synth::DynamicsMath::smoothed (level, target, attack, release)
+            next = reduced (c, attack, release, level, listGet key i ?: 0.0)
             gainLoop (c, attack, release, key, satAdd i 1, count, next, listAppend acc (synth::DynamicsMath::linear next))
         false => { level = level, samples = acc }
 
     gainSelfLoop (c, attack, release, left, right, i, count, level, acc) = match i < count
         true =>
             loud = synth::DynamicsMath::truePeak (synth::DynamicsMath::truePeak (0.0, listGet left i ?: 0.0), listGet right i ?: 0.0)
-            target = synth::DynamicsMath::reduction (synth::DynamicsMath::decibels loud, c.threshold, c.ratio, c.knee)
-            next = synth::DynamicsMath::smoothed (level, target, attack, release)
+            next = reduced (c, attack, release, level, loud)
             gainSelfLoop (c, attack, release, left, right, satAdd i 1, count, next, listAppend acc (synth::DynamicsMath::linear next))
         false => { level = level, samples = acc }
 
@@ -62,7 +61,7 @@ module BusMix
             Error _ => Error(message = "Bus ${bus.name}: sidechain ${bus.compressor.sidechain} is not a track in the song.")
 
     // A bus's EQ and compressor state as the last block left it, or at rest before its first.
-    stateOf (states, name) = ui::Lists::find (states, \s => s.name == name) ?: BusState(name = name, leftBand = rest, rightBand = rest, level = 0.0)
+    stateOf (states, name) = ui::Lists::find (states, \s => s.name == name) ?: BusState(limiterGain = 1.0, bandRuns = [], name = name, leftBand = rest, rightBand = rest, level = 0.0)
 
     feedCable (buses, left, right, busGain, cable: ChannelCable) =
         scale = ArrangeMath::scaled (busGain, cable.level)
@@ -73,7 +72,28 @@ module BusMix
     destined (buses, cables, bus, left, right) =
         foldList (ChannelCables::outgoing (cables, true, bus.name), buses, \(acc, cable) => feedCable (acc, left, right, bus.gain, cable))
 
-    // EQ, then the compressor's gain on both sides, then into every outgoing cable at bus gain * cable level.
+    // [DAW-MASTER-LIMITER] No delay on the grid. One gain for both sides, carried across blocks.
+    limited (mix, drive, ceiling, release, gain, i, left, right) = match i < length mix.left
+        false => { left = left, right = right, gain = gain }
+        true =>
+            l = drive * (listGet mix.left i ?: 0.0)
+            r = drive * (listGet mix.right i ?: 0.0)
+            peak = synth::DynamicsMath::truePeak (abs l, r)
+            target = synth::DynamicsMath::required (peak, ceiling)
+            next = synth::DynamicsMath::smoothed (gain, target, 0.0, release)
+            a = synth::DynamicsMath::limitedSample (l, next, ceiling)
+            b = synth::DynamicsMath::limitedSample (r, next, ceiling)
+            limited (mix, drive, ceiling, release, next, satAdd i 1, listAppend left a, listAppend right b)
+
+    sent (rate, bus, prior, left, right) = match bus.limiterCeiling == 0.0
+        true => { left = left.samples, right = right.samples, gain = 1.0, peak = synth::TableMath::larger (left.peak, right.peak) * bus.gain, scale = bus.gain }
+        false =>
+            release = synth::DynamicsMath::coefficient (bus.compressor.release, rate)
+            pair = limited ({ left = left.samples, right = right.samples }, bus.gain, bus.limiterCeiling, release, prior, 0, [], [])
+            peak = foldList (pair.right, foldList (pair.left, 0.0, synth::DynamicsMath::truePeak), synth::DynamicsMath::truePeak)
+            { left = pair.left, right = pair.right, gain = pair.gain, peak = peak, scale = 1.0 }
+
+    // The three-band EQ, then the compressor's gain on both sides, then into every outgoing cable at bus gain * cable level.
     joined (rate, cables, mastering, bus, group, key) =
         held = stateOf (mastering.states, bus.name)
         count = length group.left
@@ -85,15 +105,18 @@ module BusMix
         treble = exp (bus.equaliser.high * 0.1151292546497023)
         left = eqGainLoop (lowPole, highPole, bass, mid, treble, group.left, gain.samples, 0, count, held.leftBand.low, held.leftBand.band, 0.0, [])
         right = eqGainLoop (lowPole, highPole, bass, mid, treble, group.right, gain.samples, 0, length group.right, held.rightBand.low, held.rightBand.band, 0.0, [])
-        next = BusState(name = bus.name, leftBand = left.held, rightBand = right.held, level = gain.level)
-        heard = [Level(name = Meters::busName bus.name, peak = synth::TableMath::larger (left.peak, right.peak) * bus.gain), Level(name = Meters::reductionName bus.name, peak = 1.0 - synth::DynamicsMath::linear next.level)]
-        Mastering(buses = destined (mastering.buses, cables, bus, left.samples, right.samples), states = listAppend (filterList (mastering.states, \s => s.name != bus.name)) next, levels = listConcat mastering.levels heard)
+        // [DAW-MIX-MUTE] A muted bus runs on unheard, so it comes back in place.
+        audio = sent (rate, bus(gain = ui::Pick::either (bus.muted, 0.0, bus.gain)), held.limiterGain, left, right)
+        next = BusState(limiterGain = audio.gain, bandRuns = group.bandRuns, name = bus.name, leftBand = left.held, rightBand = right.held, level = gain.level)
+        heard = [Level(name = Meters::busName bus.name, peak = audio.peak), Level(name = Meters::reductionName bus.name, peak = 1.0 - audio.gain * synth::DynamicsMath::linear next.level)]
+        Mastering(buses = destined (mastering.buses, cables, bus(gain = audio.scale), audio.left, audio.right), states = listAppend (filterList (mastering.states, \s => s.name != bus.name)) next, levels = listConcat mastering.levels heard)
 
     processed (rate, cables, mastering, bus) = match listGet (filterList (mastering.buses.groups, \g => g.name == bus.name)) 0
         Error _ => Success(value = mastering)
         Success group => match ArrangeMath::busValid (bus.gain, bus.equaliser.low, bus.equaliser.mid, bus.equaliser.high, bus.compressor.ratio, bus.compressor.knee, bus.compressor.attack, bus.compressor.release)
             false => Error(message = "Bus ${bus.name}: gain must be 0 to 4, EQ -24 to 24 dB, ratio 1 to 20, knee 0 to 24 dB, attack and release 0 to 2 s.")
-            true => synth::Outcomes::carried (detector (mastering.buses, bus), \key => Success(value = joined (rate, cables, mastering, bus, group, key)))
+            true => synth::Outcomes::carried (detector (mastering.buses, bus), \key =>
+                synth::Outcomes::carried (BusBands::run (rate, bus, group, (stateOf (mastering.states, bus.name)).bandRuns), \banded => Success(value = joined (rate, cables, mastering, bus, banded, key))))
 
     (** One block of every group, from its inputs through every outgoing cable: each group's EQ, compressor and gain
         run once in upstream-first order, continuing from `states`, and the result carries this block's states on. *)
@@ -129,6 +152,35 @@ module Meters
     (** Master's meter. *)
     export master = "master"
 
+    (** [DAW-DYNAMICS-LIMITER] Master's 16× oversampled inter-sample true peak (linear; > 1.0 = > 0 dBTP). *)
+    export truePeakMaster = "truepeak:master"
+
+    (** `value` in tenths, to the nearest: the digits `dbText` and its like print. *)
+    export inTenths value = floatToInt (floor (abs value * 10.0 + 0.5)) ?: 0
+
+    (** Format linear amplitude as signed tenths of a decibel (`0.0`, `+6.0`, `<minus>2.6`, `<minus>∞`). *)
+    export dbText (linear, minus) = match linear <= 0.0001
+        true => "${minus}∞"
+        false =>
+            db = synth::DynamicsMath::decibels linear
+            tenths = inTenths db
+            match tenths == 0
+                true => "0.0"
+                false => "${ui::Pick::either (db > 0.0, "+", minus)}${intDiv tenths 10}.${tenths % 10}"
+
+    (** [DAW-DYNAMICS-METER] Tenths of a dB a bus's compressor/limiter holds it down, and its formatted magnitude. *)
+    export reductionRead (meters: List<Meter>, name) =
+        depth = (of (meters, reductionName name)).level
+        tenths = floatToInt (floor (0.5 - 10.0 * synth::DynamicsMath::decibels (1.0 - depth))) ?: 0
+        { tenths = tenths, mag = "${intDiv tenths 10}.${tenths % 10} dB" }
+
+    (** [DAW-DYNAMICS-LIMITER] Master's live 16× true peak in dBTP and clip-lamp latch once reported in `meters`. *)
+    export truePeakRead (meters: List<Meter>) = match has (meters, truePeakMaster)
+        false => Error(message = "")
+        true =>
+            heard = of (meters, truePeakMaster)
+            Success(value = { words = "${dbText (heard.level, "−")} dBTP", red = heard.red })
+
     (** The levels file beside the live controls at `path`. *)
     export file path = "${path}.levels"
 
@@ -137,12 +189,15 @@ module Meters
 
     quiet name = Meter(name = name, level = 0.0, over = 0, red = false)
 
+    (** Whether `meters` has a meter called `name`. *)
+    export has (meters: List<Meter>, name) = ui::Lists::any (meters, \m => m.name == name)
+
     (** The meter called `name`, at rest until it has been heard. *)
     export of (meters, name) = ui::Lists::find (meters, \m => m.name == name) ?: quiet name
 
     counted (meter, level) = meter(level = synth::TableMath::larger (meter.level, level.peak), over = satAdd meter.over (ui::Pick::either (past level.peak, 1, 0)))
 
-    joined (meters, level) = match ui::Lists::any (meters, \m => m.name == level.name)
+    joined (meters, level) = match has (meters, level.name)
         false => listAppend meters (counted (quiet level.name, level))
         true => mapList (meters, \m => ui::Pick::either (m.name == level.name, counted (m, level), m))
 
@@ -178,10 +233,10 @@ module Meters
         and a red one stays red. No reading changes nothing. *)
     export seen (meters, readings) = match readings
         [] => meters
-        _ => listConcat (mapList (readings, \r => shown (meters, r))) (filterList (meters, \m => ui::Lists::any (readings, \r => r.name == m.name) == false))
+        _ => listConcat (mapList (readings, \r => shown (meters, r))) (filterList (meters, \m => has (readings, m.name) == false))
 
-    (** A click on the meter called `name` clears its red. *)
-    export cleared (meters, name) = mapList (meters, \m => ui::Pick::either (m.name == name, m(red = false), m))
+    (** A click on the meter called `name` clears its red; clearing Master clears its true-peak clip lamp too. *)
+    export cleared (meters, name) = mapList (meters, \m => ui::Pick::either (m.name == name || (name == master && m.name == truePeakMaster), m(red = false), m))
 
     (** A new play counts from nothing; a meter left red stays red. *)
     export rewound meters = mapList (meters, \m => m(level = 0.0, over = 0))

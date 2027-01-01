@@ -8,13 +8,8 @@ module Projects
         true => next
         false => listGet tracks at ?: next
 
-    (** The item at `index`, or `complaint` when the list holds nothing there. *)
-    export required (items, index, complaint) = match listGet items index
-        Error _ => Error(message = complaint)
-        Success item => Success(value = item)
-
     (** The track at `index` of a song or an arrangement. *)
-    trackAt (tracks, index) = required (tracks, index, "There is no track ${satAdd index 1}.")
+    trackAt (tracks, index) = synth::Outcomes::itemOr (tracks, index, "There is no track ${satAdd index 1}.")
 
     (** The items with the one at `index` replaced by `item`. *)
     swappedAll (items, index, item) = mapList (ArrangeMath::indices items, \at => swapped (items, index, item, at))
@@ -38,6 +33,12 @@ module Projects
     export busGain (song, name, gain) = synth::Outcomes::carried (limited (gain, 0.0, 4.0, "Group gain must be 0 to 4."), \_ =>
         synth::Outcomes::carried (BusMix::named (song, name), \_ => Success(value = song(buses = mapList (song.buses, \bus => ui::Pick::either (bus.name == name, bus(gain = gain), bus))))))
 
+    (** [DAW-MIX-MUTE] Mute track `index`, or let it sound again. *)
+    export muteTrack (song, index) = synth::Outcomes::carried (trackAt (song.tracks, index), \voice => replaced (song, index, voice(muted = !voice.muted)))
+
+    (** [DAW-MIX-MUTE] Mute the bus called `name`, or let it sound again. *)
+    export muteBus (song, name) = synth::Outcomes::carried (BusMix::named (song, name), \_ => Success(value = song(buses = mapList (song.buses, \bus => ui::Pick::either (bus.name == name, bus(muted = !bus.muted), bus)))))
+
     (** Assign the dry output to Master (empty name) or one of the open project's buses. *)
     export routed (song, index, bus) = synth::Outcomes::carried (trackAt (song.tracks, index), \track =>
         match bus == ""
@@ -47,20 +48,22 @@ module Projects
     (** A new stereo group starts at unity gain with a flat EQ, a unity-ratio compressor and one cable to Master. *)
     export grouped (song, index, proposed) =
         name = trim proposed
-        exists = ui::Lists::any (song.buses, \bus => toLowerCase bus.name == toLowerCase name)
-        match name == "" || toLowerCase name == "master" || exists
+        match name == "" || toLowerCase name == "master" || taken (song.buses, name)
             true => Error(message = "Choose a unique bus name other than Master.")
             false =>
-                bus = Bus(name = name, output = "", gain = 1.0, equaliser = Equaliser(low = 0.0, mid = 0.0, high = 0.0), compressor = Compressor(threshold = 0.0, ratio = 1.0, knee = 0.0, attack = 0.01, release = 0.1, sidechain = ""))
+                bus = Bus(muted = false, limiterCeiling = 0.0, name = name, output = "", gain = 1.0, equaliser = Equaliser(low = 0.0, mid = 0.0, high = 0.0), bands = [], compressor = Compressor(threshold = 0.0, ratio = 1.0, knee = 0.0, attack = 0.01, release = 0.1, sidechain = ""))
                 added = song(buses = listAppend song.buses bus)
                 synth::Outcomes::carried (ChannelCables::connect (added, true, name, "", ChannelCables::unity), \wired => routed (wired, index, name))
+
+    (** Whether one of `rows` is called `name`, in any letter case. *)
+    export taken (rows, name) = ui::Lists::any (rows, \row => toLowerCase row.name == toLowerCase name)
 
     (** Replace one note by its index, preserving its siblings and the project instrument. *)
     export withNote (voice, index, edited: Note) = voice(notes = swappedAll (voice.notes, index, edited))
 
     (** Apply an edit to exactly one piano-roll note. *)
-    export editedNote (song, track, index, change) = synth::Outcomes::carried (required (song.tracks, track, "Select a track first."), \voice =>
-        synth::Outcomes::carried (required (voice.notes, index, "Select a note first."), \original =>
+    export editedNote (song, track, index, change) = synth::Outcomes::carried (synth::Outcomes::itemOr (song.tracks, track, "Select a track first."), \voice =>
+        synth::Outcomes::carried (synth::Outcomes::itemOr (voice.notes, index, "Select a note first."), \original =>
             replaced (song, track, withNote (voice, index, change original))))
 
     (** Change velocity without altering the note's pitch, timing or duration. *)
@@ -78,8 +81,23 @@ module Projects
     // `start` names a field of two records, so the note's type is stated.
     within (from, beats, note: Note) = ArrangeMath::inWindow (note.start, from, beats)
 
-    cut (from, beats, voice) = voice(notes = mapList (filterList (voice.notes, \note => within (from, beats, note)), \note => note(start = ArrangeMath::shifted (note.start, from))))
+    // A note struck before `from` and still down there. A model or note module is given its notes whole, so it has none.
+    resumed (voice, from, note: Note) = note.start < from && note.start + note.length > from && length voice.players == 0 && !(prompted voice)
 
-    (** The `beats` from `from` as a piece of its own: notes starting inside the window, moved to its start.
+    prompted voice = match voice.instrument
+        PromptInstrument _ _ _ _ _ _ => true
+        _ => false
+
+    // [DAW-TRANSPORT-LIVE] The note as the piece plays it. One already down starts before the piece, as many beats of the
+    // tempo sounding there as it has sounded for, and ends where it did.
+    moved (song: Arrangement, from, note: Note) = match note.start < from
+        false => note(start = ArrangeMath::shifted (note.start, from))
+        true =>
+            age = TempoMap::lasting (song.tempo, song.tempos, note.start, from - note.start) * floatDiv (TempoMap::tempoAt (song.tempo, song.tempos, from), song.tempo)
+            note(start = 0.0 - age, length = note.start + note.length - from + age)
+
+    cut (song, from, beats, voice) = voice(placements = [], envelopes = Sections::after (voice.envelopes, from), audioOffset = ui::Pick::either (voice.audioFile == "", 0, satAdd voice.audioOffset (Arrangements::frame (song, from) ?: 0)), notes = mapList (filterList (voice.notes, \note => within (from, beats, note) || resumed (voice, from, note)), \note => moved (song, from, note)))
+
+    (** The `beats` from `from` as a piece of its own: notes starting inside the window or still down at its start, moved to it.
         Notes keep their full length, so a release rings past the window. It starts at the tempo sounding there. *)
-    export excerpt (arrangement: Arrangement, from, beats) = arrangement(tempo = TempoMap::tempoAt (arrangement.tempo, arrangement.tempos, from), tempos = TempoMap::after (arrangement.tempos, from), tracks = mapList (arrangement.tracks, \voice => cut (from, beats, voice)))
+    export excerpt (arrangement: Arrangement, from, beats) = arrangement(clips = [], tempo = TempoMap::tempoAt (arrangement.tempo, arrangement.tempos, from), tempos = TempoMap::after (arrangement.tempos, from), tracks = mapList (arrangement.tracks, \voice => cut (arrangement, from, beats, voice)))

@@ -44,9 +44,15 @@ theorem refused {condition : Prop} (goal : Decidable condition → Prop) (failed
 theorem apart (one other : Int) (differ : ¬one = other) : ¬LlvmSubset.Val.int one = .int other
   | same => differ (LlvmSubset.Val.int.inj same)
 
-/-- A comparison of the IR semantics whose answer depends on an unknown input. -/
+/-- An input itself, or an input read as a signed machine integer. -/
+def rawInput (e : Expr) : Bool :=
+  e.isFVar || (e.isAppOfArity ``LlvmSubset.asSigned 2 && e.appArg!.isFVar)
+
+/-- A comparison of the IR semantics whose answer depends on an unknown input. An equality counts only on the input
+    itself: the compiler also compares flags it has just made, and those follow from the answers already known. -/
 def undecided (e : Expr) : Bool :=
-  (e.isAppOfArity ``LlvmSubset.intLe 2 || e.isAppOfArity ``LlvmSubset.intLt 2) && e.hasFVar && !e.hasLooseBVars
+  !e.hasLooseBVars && e.hasFVar && (e.isAppOfArity ``LlvmSubset.intLe 2 || e.isAppOfArity ``LlvmSubset.intLt 2 ||
+    (e.isAppOfArity ``LlvmSubset.intEq 2 && (rawInput e.appArg! || rawInput e.appFn!.appArg!)))
 
 /-- `e` reduced to its head, stopping at an undecided comparison instead of running into it. -/
 partial def advanced (e : Expr) : MetaM Expr := do
@@ -93,9 +99,32 @@ def computed (e : Expr) : MetaM Expr :=
     let further ← whnf part
     return if further == part then .continue else .visit further)
 
+/-- The number a closed machine integer is. -/
+def number? (e : Expr) : MetaM (Option Int) := do
+  let e ← whnf e
+  unless e.isAppOfArity ``Int.ofNat 1 || e.isAppOfArity ``Int.negSucc 1 do return none
+  let some size := (← whnf e.appArg!).rawNatLit? | return none
+  return some (if e.isAppOf ``Int.ofNat then .ofNat size else .negSucc size)
+
+/-- Whether two sides of comparisons are the same number. A side with an unknown is never compared with one without,
+    which could only unfold both to the end and fail. -/
+def sameSide (one other : Expr) : MetaM Bool := do
+  if one.hasFVar != other.hasFVar then return false
+  unless one.hasFVar do
+    if let (some left, some right) := (← number? one, ← number? other) then return left == right
+  if one.isAppOfArity ``LlvmSubset.asSigned 2 && other.isAppOfArity ``LlvmSubset.asSigned 2 then
+    return (← isDefEq one.appFn!.appArg! other.appFn!.appArg!) && (← isDefEq one.appArg! other.appArg!)
+  isDefEq one other
+
+/-- Whether `asked` and `test` are one question. -/
+def sameQuestion (asked test : Expr) : MetaM Bool := do
+  unless undecided asked && undecided test do return ← isDefEq asked test
+  if asked.getAppFn != test.getAppFn then return false
+  return (← sameSide asked.appFn!.appArg! test.appFn!.appArg!) && (← sameSide asked.appArg! test.appArg!)
+
 /-- The fact about `test` among `facts`: the comparison, its answer and the proof. -/
 def recalled (facts : List (Expr × Bool × Expr)) (test : Expr) : MetaM (Option (Expr × Bool × Expr)) :=
-  withTransparency .all <| facts.findM? fun (asked, _, _) => isDefEq asked test
+  withTransparency .all <| facts.findM? fun (asked, _, _) => sameQuestion asked test
 
 /-- What the facts so far say of a condition: it holds or fails, with the proof, or a comparison must be split first. -/
 inductive Settled where
@@ -139,7 +168,9 @@ partial def settle (facts : List (Expr × Bool × Expr)) (condition : Expr) : Me
       | .known true proof => return .known true (← mkCongrArg (mkConst ``LlvmSubset.Val.int) proof)
       | .known false proof => return .known false (mkApp3 (mkConst ``apart) left.appArg! right.appArg! proof)
       | asked => return asked
-  if (← computed condition).hasFVar then
+  -- Computed first: the decision below is looked up without unfolding the runs still inside the condition.
+  let condition ← computed condition
+  if condition.hasFVar then
     let some (_, answer, fact) ← recalled facts condition | return .needs condition
     return .known answer fact
   let decision ← whnf (← synthInstance (← mkAppM ``Decidable #[condition]))

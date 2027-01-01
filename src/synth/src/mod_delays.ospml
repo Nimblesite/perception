@@ -2,7 +2,11 @@
 // built directly on DelayLines, Waves, NonlinearMath and Interpolation with bit-exact block splits.
 namespace synth
 
-(** Stereo quadrature BBD chorus/flanger and damped stereo ping-pong tape delay [SYNTH-DSP]. *)
+(** Stereo quadrature BBD chorus/flanger and damped stereo ping-pong tape delay [SYNTH-DSP].
+
+    Proof: its own code has none yet. Formulas it calls have proofs: [energyFed](../../proofs/synth/exact/Crossfeeds.lean); [rotationConjugate](../../proofs/synth/ProductionFft.lean.in); [delayFullTraversal, delayPropagation](../../proofs/synth/ProductionSpectral.lean.in).
+
+    Source of those formulas: [Smith, Householder Feedback Matrix](https://www.dsprelated.com/freebooks/pasp/Householder_Feedback_Matrix.html). *)
 module ModDelays
     msPerSec = 1000.0
 
@@ -28,13 +32,11 @@ module ModDelays
     Success(0.0)
     ```
     *)
-    export chorusInitial (c: ChorusConfig) = match chorusValid c
-        false => Error(message = InvalidConfiguration(detail = chorusWhy))
-        true =>
-            cap = msToCap (c.delayMs + c.depthMs, c.sampleRate)
-            Outcomes::carried (DelayLines::prepare cap, \left =>
-                Outcomes::carried (DelayLines::prepare cap, \right =>
-                    Success(value = ChorusState(leftLine = left, rightLine = right, phase = 0.0))))
+    export chorusInitial (c: ChorusConfig) = Ranges::guard (chorusValid c, chorusWhy, \() =>
+        cap = msToCap (c.delayMs + c.depthMs, c.sampleRate)
+        Outcomes::carried (DelayLines::prepare cap, \left =>
+            Outcomes::carried (DelayLines::prepare cap, \right =>
+                Success(value = ChorusState(leftLine = left, rightLine = right, phase = 0.0)))))
 
     readTap (line, samples) = match DelayLines::tap (line, TableMath::larger (1.0, samples))
         Error _ => 0.0
@@ -50,8 +52,6 @@ module ModDelays
         nextR = DelayLines::push (st.rightLine, inR + c.feedback * wet.right)
         Channels::mixedFrame (ChorusState(leftLine = nextL, rightLine = nextR, phase = Waves::wrap (st.phase + stepPhase)), inL, inR, wet.left, wet.right, c.mix)
 
-    isStereo channels = length channels == 2 && Channels::aligned channels
-
     (** Stream a stereo block `[left, right]` through quadrature BBD chorus/flanger state `prior`,
         bit-identical across arbitrary block splits [SYNTH-DSP].
     # Examples
@@ -63,7 +63,7 @@ module ModDelays
     Success([[0.5], [-0.25]])
     ```
     *)
-    export chorusBlock (channels, prior: ChorusState, c: ChorusConfig) = Channels::checkedBlock (chorusValid c, chorusWhy, isStereo channels, stereoWhy, channels, \() =>
+    export chorusBlock (channels, prior: ChorusState, c: ChorusConfig) = Channels::checkedBlock (chorusValid c, chorusWhy, Channels::isStereo channels, stereoWhy, channels, \() =>
         stepPhase = floatDiv (c.rateHz, c.sampleRate)
         Channels::streamStereo (channels, prior, \(st, l, r) => stepChorus (st, l, r, c, stepPhase)))
 
@@ -77,19 +77,18 @@ module ModDelays
     Success(0.0)
     ```
     *)
-    export pingPongInitial (c: PingPongConfig) = match pingPongValid c
-        false => Error(message = InvalidConfiguration(detail = pingPongWhy))
-        true =>
-            Outcomes::carried (DelayLines::prepare (msToCap (c.leftMs, c.sampleRate)), \left =>
-                Outcomes::carried (DelayLines::prepare (msToCap (c.rightMs, c.sampleRate)), \right =>
-                    Success(value = PingPongState(leftLine = left, rightLine = right, dampLeft = 0.0, dampRight = 0.0))))
+    export pingPongInitial (c: PingPongConfig) = Ranges::guard (pingPongValid c, pingPongWhy, \() =>
+        line = \ms => DelayLines::prepare (msToCap (ms, c.sampleRate))
+        Outcomes::carried (line c.leftMs, \left =>
+            Outcomes::carried (line c.rightMs, \right =>
+                Success(value = PingPongState(leftLine = left, rightLine = right, dampLeft = 0.0, dampRight = 0.0)))))
 
     stepPingPong (st: PingPongState, inL, inR, c, delL, delR, dampCoeff) =
         wet = stereoTap (st.leftLine, st.rightLine, delL, delR)
         dL = NonlinearMath::optionalDamp (wet.left, st.dampLeft, dampCoeff)
         dR = NonlinearMath::optionalDamp (wet.right, st.dampRight, dampCoeff)
-        fbL = c.feedback * ((1.0 - c.crossFeed) * dL + c.crossFeed * dR)
-        fbR = c.feedback * ((1.0 - c.crossFeed) * dR + c.crossFeed * dL)
+        fbL = Crossfeeds::fed (dL, dR, c.feedback, c.crossFeed)
+        fbR = Crossfeeds::fed (dR, dL, c.feedback, c.crossFeed)
         nextL = DelayLines::push (st.leftLine, inL + fbL)
         nextR = DelayLines::push (st.rightLine, inR + fbR)
         Channels::mixedFrame (PingPongState(leftLine = nextL, rightLine = nextR, dampLeft = dL, dampRight = dR), inL, inR, wet.left, wet.right, c.mix)
@@ -105,7 +104,7 @@ module ModDelays
     Success([[0.5], [-0.25]])
     ```
     *)
-    export pingPongBlock (channels, prior: PingPongState, c: PingPongConfig) = Channels::checkedBlock (pingPongValid c, pingPongWhy, isStereo channels, stereoWhy, channels, \() =>
+    export pingPongBlock (channels, prior: PingPongState, c: PingPongConfig) = Channels::checkedBlock (pingPongValid c, pingPongWhy, Channels::isStereo channels, stereoWhy, channels, \() =>
         delL = floatDiv (c.leftMs * c.sampleRate, msPerSec)
         delR = floatDiv (c.rightMs * c.sampleRate, msPerSec)
         dampCoeff = NonlinearMath::optionalDcCoeff (c.dampHz, c.sampleRate)

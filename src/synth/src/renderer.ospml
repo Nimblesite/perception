@@ -1,7 +1,12 @@
+// osprey: types=hm
 // [SYNTH-RENDER] [SYNTH-RENDER-BLOCK] The mono graph API over the one engine, BlockRenderer: validation, state, automation splits.
 namespace synth
 
-(** A prepared mono graph rendered by BlockRenderer with explicit state across arbitrary block partitions. *)
+(** A prepared mono graph rendered by BlockRenderer with explicit state across arbitrary block partitions.
+
+    Proof: the compiled code, for every input, [EmittedSooner](../../proofs/ir/EmittedSooner.lean).
+
+    Source: none recorded. *)
 module Renderer
     mono port = port.rate == Audio && port.channels == 1 && port.unit == Amplitude
 
@@ -25,15 +30,13 @@ module Renderer
 
     validNode n = validPorts n && layout n
 
-    outputs graph = filterList (graph.nodes, \n => n.processor == Sink)
-
     delaySize n = RenderInputs::storage n.processor
 
     midiCable (graph, c) = match Graphs::node (graph, c.destination)
         Valid n => n.processor == Oscillator
         Invalid _ => true
 
-    supported plan = SpectralKernels::affordable plan.graph && Seek::count (plan.graph.cables, \c => midiCable (plan.graph, c)) == 0 && Seek::count (plan.graph.nodes, \item => validNode item) == length plan.graph.nodes && length (outputs plan.graph) == 1 && Seek::count (plan.graph.nodes, \n => ClipLayouts::connected (plan.graph, n)) == length plan.graph.nodes && foldList (plan.graph.nodes, 0, \(total, n) => satAdd total (delaySize n)) <= 1920000
+    supported plan = SpectralKernels::affordable plan.graph && Seek::count (plan.graph.cables, \c => midiCable (plan.graph, c)) == 0 && Seek::count (plan.graph.nodes, \item => validNode item) == length plan.graph.nodes && length (Graphs::sinks plan.graph) == 1 && Seek::count (plan.graph.nodes, \n => ClipLayouts::connected (plan.graph, n)) == length plan.graph.nodes && foldList (plan.graph.nodes, 0, \(total, n) => satAdd total (delaySize n)) <= 1920000
 
     (** Validate a graph for the renderer, reporting `failure` when `Graphs.prepare` rejects it.
     # Examples
@@ -60,9 +63,7 @@ module Renderer
     *)
     export start graph =
         use plan <- validated (graph, InvalidConfiguration(detail = "The graph is invalid; inspect Graphs.prepare for the typed fault."))
-        match supported plan
-            false => Error(message = IncompatibleLayout(detail = "Reference rendering requires mono audio, one output and supported bounded processors."))
-            true => Success(value = RenderInputs::initial plan)
+        Ranges::guardLayout (supported plan, "Reference rendering requires mono audio, one output and supported bounded processors.", \() => Success(value = RenderInputs::initial plan))
 
     (** Publish rendered meters and position through the consumer's next Signal snapshot.
     # Examples
@@ -79,11 +80,13 @@ module Renderer
 
     invalidBlock = InvalidConfiguration(detail = "Invalid render rate, block size, position or layout.")
 
-    validBlock (rate, rendered, count) = rate >= 8000.0 && rate <= 384000.0 && count >= 0 && count <= 8192 && rendered.position >= 0 && rendered.position <= satSub 9223372036854775807 count
+    validBlock (rate, rendered, count) = Ranges::audioRate rate && count >= 0 && count <= 8192 && rendered.position >= 0 && rendered.position <= satSub 9223372036854775807 count
 
-    clipSamples (clips, id, count) = match Seek::first (clips, \c => c.clipNode == id)
-        Error _ => Error(message = Outcomes::indexOutOfBounds)
-        Success c => RenderInputs::checkedSamples (c.clipSamples, count)
+    clipFor (clips, id) = Seek::first (clips, \c => c.clipNode == id)
+
+    clipSamples (clips, id, count) =
+        use c <- Outcomes::carried (Outcomes::orFault (clipFor (clips, id), Outcomes::indexOutOfBounds))
+        RenderInputs::checkedSamples (c.clipSamples, count)
 
     // @bound idx in 0..9223372036854775807
     // @bound count in 0..8192
@@ -91,9 +94,14 @@ module Renderer
         Error _ => Success(value = acc)
         Success id => Outcomes::carried (clipSamples (clips, id, count), \xs => collectClips (clips, ids, satAdd idx 1, count, listAppend acc xs))
 
-    clipOf (clips, id) = match Seek::first (clips, \c => c.clipNode == id)
+    clipOf (clips, id) = match clipFor (clips, id)
         Success c => c.clipSamples
         Error _ => []
+
+    // `count` frames of `plan` from `held`: refused when the block is invalid, otherwise rendered and handed to `next`.
+    renderedBlock (plan, rate, snapshot, held: Rendered, count, next) = match validBlock (rate, held, count) && supported plan
+        false => Error(message = invalidBlock)
+        true => Outcomes::carried (GraphClips::renderSnapshot (plan, rate, snapshot, held.states, held.position, count), next)
 
     // @bound i in 0..9223372036854775807
     meterOf (id, xs, i, n, peak, energy) = match i >= n
@@ -123,11 +131,9 @@ module Renderer
     ```
     *)
     // @bound count in 0..8192
-    export taps (plan, rate, snapshot, audio, count, ids) = match validBlock (rate, audio, count) && supported plan
-        false => Error(message = invalidBlock)
-        true => Outcomes::carried (GraphClips::renderSnapshot (plan, rate, snapshot, audio.states, audio.position, count), \ran =>
-            Outcomes::carried (collectClips (ran.clips, ids, 0, count, []), \lanes =>
-                Success(value = Timeline(audio = audio(states = ran.states, position = satAdd audio.position count), observation = lanes))))
+    export taps (plan, rate, snapshot, audio, count, ids) = renderedBlock (plan, rate, snapshot, audio, count, \ran =>
+        Outcomes::carried (collectClips (ran.clips, ids, 0, count, []), \lanes =>
+            Success(value = Timeline(audio = audio(states = ran.states, position = satAdd audio.position count), observation = lanes))))
 
     (** Render a bounded block; returns only this block's samples and the next persistent state [SYNTH-RENDER-BLOCK].
     # Examples
@@ -139,33 +145,50 @@ module Renderer
     Error(InvalidConfiguration { detail: "Invalid render rate, block size, position or layout." })
     ```
     *)
-    export block (plan, rate, snapshot, rendered, count) = match validBlock (rate, rendered, count) && supported plan
-        false => Error(message = invalidBlock)
-        true => Outcomes::carried (GraphClips::renderSnapshot (plan, rate, snapshot, rendered.states, rendered.position, count), \ran =>
-            match listGet (outputs plan.graph) 0
-                Error _ => Error(message = Outcomes::indexOutOfBounds)
-                Success sink => Outcomes::carried (clipSamples (ran.clips, sink.identity, count), \samples =>
-                    Success(value = Rendered(states = ran.states, samples = samples, position = satAdd rendered.position count, meters = metersFor (plan.order, ran.clips, count)))))
+    export block (plan, rate, snapshot, rendered, count) = renderedBlock (plan, rate, snapshot, rendered, count, \ran =>
+        use sink <- Outcomes::carried (Outcomes::itemOr (Graphs::sinks plan.graph, 0, Outcomes::indexOutOfBounds))
+        use samples <- Outcomes::carried (clipSamples (ran.clips, sink.identity, count))
+        Success(value = Rendered(states = ran.states, samples = samples, position = satAdd rendered.position count, meters = metersFor (plan.order, ran.clips, count))))
 
     ordered (events, previous, stop) = match events
         [] => true
         [event, ...tail] => event.samplePosition >= previous && event.samplePosition < stop && ordered (tail, event.samplePosition, stop)
 
-    edit (graph, outcome, command) = match outcome
-        Error why => Error(message = why)
-        Success snapshot => match Parameters::apply (graph, snapshot, command)
-            Invalid _ => Error(message = InvalidConfiguration(detail = "Automation parameter, revision or sample position was rejected."))
-            Valid next => Success(value = next)
+    edit (graph, snapshot, command) = match Parameters::apply (graph, snapshot, command)
+        Invalid _ => Outcomes::invalid "Automation parameter, revision or sample position was rejected."
+        Valid next => Success(value = next)
 
     // The snapshot at `timeline`'s frame after every event due on it, in order.
     edited (plan, events, timeline) =
         current = timeline.observation
         now = current(samplePosition = timeline.audio.position)
         due = filterList (events, \event => event.samplePosition == timeline.audio.position)
-        foldList (due, Success(value = now), \(outcome, command) => edit (plan.graph, outcome, command))
+        Outcomes::folded (due, now, \(snapshot, command) => edit (plan.graph, snapshot, command))
 
     // The first event frame after `position`, or `stop`.
     nextEdit (events, position, stop) = foldList (events, stop, \(soonest, event) => sooner (soonest, event.samplePosition, position))
+
+    (** `held` after `event` takes each of the `notes` on frame `at`, in order.
+    # Examples
+    ```osprey
+    print "${Renderer::struck ([HostNote(kind = 1, offset = 3, pitch = 60, channel = 0, identity = 1, velocity = 0.5)], 3, 0, \(held, note) => satAdd held note.pitch)}"
+    ```
+    ```output
+    60
+    ```
+    *)
+    export struck (notes: List<HostNote>, at, held, event) = foldList (filterList (notes, \note => note.offset == at), held, event)
+
+    (** The frame of the first of the `notes` after frame `at`, or `frames` when none is left.
+    # Examples
+    ```osprey
+    print "${Renderer::nextNote ([HostNote(kind = 1, offset = 3, pitch = 60, channel = 0, identity = 1, velocity = 0.5)], 0, 8)}"
+    ```
+    ```output
+    3
+    ```
+    *)
+    export nextNote (notes: List<HostNote>, at, frames) = foldList (notes, frames, \(soonest, note) => sooner (soonest, note.offset, at))
 
     (** The sooner of `soonest` and `frame`, counting only frames after `position` (proved on the compiled code: IR to Lean).
     # Examples
@@ -179,7 +202,6 @@ module Renderer
     export sooner (soonest, frame, position) = match frame > position && frame < soonest
         true => frame
         false => soonest
-
     // One node's meter folded into the meters so far: the larger peak, the summed energy and count.
     mergedMeter (meters, next) = match Seek::first (meters, \old => old.identity == next.identity)
         Error _ => listAppend meters next
@@ -199,7 +221,7 @@ module Renderer
                 audio = part(samples = listConcat timeline.audio.samples part.samples, meters = foldList (part.meters, timeline.audio.meters, mergedMeter))
                 automatedBlocks (plan, rate, events, Timeline(audio = audio, observation = snapshot), stop)))
 
-    publish outcome = Outcomes::carried (outcome, \timeline => Success(value = timeline(observation = observed (timeline.observation, timeline.audio))))
+    publish outcome = Outcomes::mapped (outcome, \timeline => timeline(observation = observed (timeline.observation, timeline.audio)))
 
     (** Apply ordered absolute-frame parameter events before their exact sample, preserving same-frame order.
     # Examples
@@ -214,13 +236,15 @@ module Renderer
     ```
     *)
     // @bound count in 0..8192
-    export automated (plan, rate, snapshot, rendered, count, events) = match validBlock (rate, rendered, count) && supported plan && length events <= 1024 && ordered (events, rendered.position, satAdd rendered.position count)
-        false => Error(message = InvalidConfiguration(detail = "Invalid automation block, ordering or event capacity."))
-        true =>
-            initial = Timeline(audio = rendered(samples = [], meters = []), observation = snapshot)
-            publish (automatedBlocks (plan, rate, events, initial, satAdd rendered.position count))
+    export automated (plan, rate, snapshot, rendered, count, events) = Ranges::guard (validBlock (rate, rendered, count) && supported plan && length events <= 1024 && ordered (events, rendered.position, satAdd rendered.position count), "Invalid automation block, ordering or event capacity.", \() =>
+        initial = Timeline(audio = rendered(samples = [], meters = []), observation = snapshot)
+        publish (automatedBlocks (plan, rate, events, initial, satAdd rendered.position count)))
 
-(** A capture that grows block by block: one tapped node's samples so far, and the audio state after them. *)
+(** A capture that grows block by block: one tapped node's samples so far, and the audio state after them.
+
+    Proof: none yet.
+
+    Source: none recorded. *)
 module Timelines
     (** `held` followed by the one lane `next` tapped, carried at `next`'s audio state.
     # Examples
@@ -232,6 +256,6 @@ module Timelines
     Success({ audio: { states: [], samples: [], position: 2, meters: [] }, observation: [0.5, 0.25] })
     ```
     *)
-    export extended (held, next) = match listGet next.observation 0
-        Error _ => Error(message = Outcomes::indexOutOfBounds)
-        Success lane => Success(value = Timeline(audio = next.audio, observation = listConcat held.observation lane))
+    export extended (held, next) =
+        use lane <- Outcomes::carried (Outcomes::itemOr (next.observation, 0, Outcomes::indexOutOfBounds))
+        Success(value = Timeline(audio = next.audio, observation = listConcat held.observation lane))

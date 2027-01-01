@@ -1,7 +1,12 @@
+// osprey: types=hm
 // [SYNTH-ADVANCED-TABLES] Bounded additive partial banks with independent ratios, gains, decays and phases.
 namespace synth
 
-(** Up to 64 sine partials. Every partial keeps its own phase, so count and layout edits never reset it. *)
+(** Up to 64 sine partials. Every partial keeps its own phase, so count and layout edits never reset it.
+
+    Proof: its own code has none yet. Formulas it calls have proofs: [tableCountGainFade, tableNyquistFadeGuard, tableParityAndPeakSafe, tableStiffRatioAndTilt](../../proofs/synth/ProductionDynamics.lean.in).
+
+    Source: [Puckette, Periodic Signals](https://msp.ucsd.edu/techniques/latest/book-html/node14.html). *)
 module PartialBanks
     (** The fixed number of partial phases a bank carries.
     # Examples
@@ -42,7 +47,7 @@ module PartialBanks
     layout config = match config.layout
         HarmonicLayout => true
         StiffLayout inharmonicity stretch => inharmonicity >= 0.0 && inharmonicity <= 0.1 && stretch >= 0.5 && stretch <= 2.0
-        RatioLayout ratios => length ratios >= 1 && length ratios <= capacity && Seek::count (ratios, \item => validRatio item) == length ratios
+        RatioLayout ratios => length ratios >= 1 && length ratios <= capacity && Ranges::every (ratios, validRatio)
 
     (** Fundamental 0 to 0.45 of the rate, count 0–64 (fractional counts fade the last partial in).
     # Examples
@@ -54,7 +59,7 @@ module PartialBanks
     Success({ sampleRate: 48000.0, frequency: 220.0, count: 4.0, tilt: 1.0, parity: 0.0, decay: 1.0, damping: 0.0, amplitude: 0.5, layout: HarmonicLayout }) Error(InvalidConfiguration { detail: "Invalid partial-bank rate, frequency, count, shaping, decay, amplitude or layout." })
     ```
     *)
-    export configure config = Outcomes::requiring (config.sampleRate >= 8000.0 && config.sampleRate <= 384000.0 && config.frequency >= 0.0 && config.frequency < config.sampleRate * 0.45 && config.count >= 0.0 && config.count <= toFloat capacity && config.tilt >= 0.0 && config.tilt <= 4.0 && config.parity >= -1.0 && config.parity <= 1.0 && config.decay >= 0.01 && config.decay <= 600.0 && config.damping >= 0.0 && config.damping <= 10.0 && config.amplitude >= 0.0 && config.amplitude <= 1.0 && layout config, \() => config, InvalidConfiguration(detail = "Invalid partial-bank rate, frequency, count, shaping, decay, amplitude or layout."))
+    export configure config = Ranges::checked (Ranges::audioRate config.sampleRate && config.frequency >= 0.0 && config.frequency < config.sampleRate * 0.45 && config.count >= 0.0 && config.count <= toFloat capacity && config.tilt >= 0.0 && config.tilt <= 4.0 && config.parity >= -1.0 && config.parity <= 1.0 && config.decay >= 0.01 && config.decay <= 600.0 && config.damping >= 0.0 && config.damping <= 10.0 && config.amplitude >= 0.0 && config.amplitude <= 1.0 && layout config, "Invalid partial-bank rate, frequency, count, shaping, decay, amplitude or layout.", \() => config)
 
     stiffRatio (index, stiffness, stretch) = TableMath::stiffRatio (toFloat (satAdd index 1), stiffness, stretch)
 
@@ -84,7 +89,7 @@ module PartialBanks
     64
     ```
     *)
-    export stiffCoefficients (config, stiffness, stretch) = mapList (toList (range (0, capacity)), \index => coefficient (config, index, stiffness, stretch))
+    export stiffCoefficients (config, stiffness, stretch) = Sequences::mapIndices (capacity, \index => coefficient (config, index, stiffness, stretch))
 
     // @bound index in 0..9223372036854775807
     decayed (config, age, index, spectral) = spectral * TableMath::partialDecay (age, config.decay, config.damping, toFloat (satAdd index 1), config.sampleRate)
@@ -116,7 +121,7 @@ module PartialBanks
     ```
     *)
     export next (config, held) = match length held.phases == capacity
-        false => Error(message = IncompatibleLayout(detail = "Partial state does not have one phase per partial."))
+        false => Outcomes::misfit "Partial state does not have one phase per partial."
         true => finished (config, held.age, stepped (config, held.age, held.phases, 0, 0.0, 0.0, []))
 
     activeCount count = min capacity (floatToInt (ceil count) ?: capacity)
@@ -140,7 +145,10 @@ module PartialBanks
         0 => next (config, held)
         n => match n == capacity && length held.phases == capacity
             true => fixed (config, held.age, held.phases, prepared)
-            false => Error(message = IncompatibleLayout(detail = "Partial phases and prepared coefficients must cover the bank."))
+            false => Outcomes::misfit "Partial phases and prepared coefficients must cover the bank."
+
+    // Phase `index`, wrapped, after `distance` cycles more.
+    moved (phases, index, distance) = Waves::wrap ((listGet phases index ?: 0.0) + distance)
 
     // @bound index in 0..9223372036854775807
     sumAt (config, age, phases, prepared, stepFloat, index, limit, sample, gain) = match index >= limit
@@ -148,36 +156,28 @@ module PartialBanks
         false => match listGet prepared index
             Error _ => TableMath::normalised (sample, gain, config.amplitude)
             Success partial =>
-                phase = Waves::wrap ((listGet phases index ?: 0.0) + stepFloat * partial.increment)
+                phase = moved (phases, index, stepFloat * partial.increment)
                 level = decayed (config, age, index, partial.weight)
                 sumAt (config, age, phases, prepared, stepFloat, satAdd index 1, limit, sample + level * TableMath::sinePhase phase, gain + TableMath::magnitude level)
 
     advanceBy (phases, prepared, stepFloat, index) = match listGet prepared index
         Error _ => listGet phases index ?: 0.0
-        Success partial => Waves::wrap ((listGet phases index ?: 0.0) + stepFloat * partial.increment)
+        Success partial => moved (phases, index, stepFloat * partial.increment)
 
     // [DAW-TRANSPORT-LIVE-SPEED] Pack only nonzero-weight partials into flat float lists once per block:
     // eliminates record derefs, skips silent partials above Nyquist, and computes flat damping once per sample.
-    nonzeroWeight (prepared, index) = match listGet prepared index
-        Error _ => false
-        Success partial => partial.weight != 0.0
-
-    incAt (prepared, index) = match listGet prepared index
-        Error _ => 0.0
-        Success partial => partial.increment
-
-    weightAt (prepared, index) = match listGet prepared index
-        Error _ => 0.0
-        Success partial => partial.weight
-
     packPartials (phases, prepared, damping, limit) =
-        kept = filterList (toList (range (0, limit)), \index => nonzeroWeight (prepared, index))
-        { phases = mapList (kept, \i => listGet phases i ?: 0.0), incs = mapList (kept, \i => incAt (prepared, i)), weights = mapList (kept, \i => weightAt (prepared, i)), damps = mapList (kept, \i => 1.0 + damping * (toFloat (satAdd i 1) - 1.0)), active = length kept }
+        // The partials below `limit` that sound, each with its index in the bank.
+        sounding = filterList (Sequences::mapIndexed (Sequences::take (prepared, limit), \(index, partial) => { index = index, partial = partial }), \entry => entry.partial.weight != 0.0)
+        { phases = mapList (sounding, \entry => listGet phases entry.index ?: 0.0), incs = mapList (sounding, \entry => entry.partial.increment), weights = mapList (sounding, \entry => entry.partial.weight), damps = mapList (sounding, \entry => 1.0 + damping * (toFloat (satAdd entry.index 1) - 1.0)), active = length sounding }
+
+    // The wrapped phase partial `index` reaches after `stepFloat` samples at its packed increment.
+    steppedPhase (ps, incs, index, stepFloat) = moved (ps, index, stepFloat * (listGet incs index ?: 0.0))
 
     // @bound index in 0..9223372036854775807
     sumFlat (ps, incs, ws, stepFloat, baseDecay, amp, index, active, sample, gain) = match index < active
         true =>
-            phase = Waves::wrap ((listGet ps index ?: 0.0) + stepFloat * (listGet incs index ?: 0.0))
+            phase = steppedPhase (ps, incs, index, stepFloat)
             level = (listGet ws index ?: 0.0) * baseDecay
             sumFlat (ps, incs, ws, stepFloat, baseDecay, amp, satAdd index 1, active, sample + level * TableMath::sinePhase phase, gain + TableMath::magnitude level)
         false => TableMath::normalised (sample, gain, amp)
@@ -185,7 +185,7 @@ module PartialBanks
     // @bound index in 0..9223372036854775807
     sumDamped (ps, incs, ws, damps, stepFloat, neg3Age, denom, amp, index, active, sample, gain) = match index < active
         true =>
-            phase = Waves::wrap ((listGet ps index ?: 0.0) + stepFloat * (listGet incs index ?: 0.0))
+            phase = steppedPhase (ps, incs, index, stepFloat)
             level = (listGet ws index ?: 0.0) * pow (10.0, floatDiv (neg3Age * (listGet damps index ?: 1.0), denom))
             sumDamped (ps, incs, ws, damps, stepFloat, neg3Age, denom, amp, satAdd index 1, active, sample + level * TableMath::sinePhase phase, gain + TableMath::magnitude level)
         false => TableMath::normalised (sample, gain, amp)
@@ -228,7 +228,7 @@ module PartialBanks
     *)
     // @bound count in 0..9223372036854775807
     export block (config, prepared, held, count) = match length prepared == capacity && length held.phases == capacity
-        false => Error(message = IncompatibleLayout(detail = "Partial phases and prepared coefficients must cover the bank."))
+        false => Outcomes::misfit "Partial phases and prepared coefficients must cover the bank."
         true =>
             packed = packPartials (held.phases, prepared, config.damping, activeCount config.count)
             samples = blockSamples (config, held, packed, count)

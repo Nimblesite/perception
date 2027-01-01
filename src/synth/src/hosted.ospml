@@ -1,16 +1,18 @@
 // [SYNTH-HOST-DESCRIPTOR] UI-free external components retain the worker's actual port types.
 namespace synth
 
-(** Turn validated worker metadata into ordinary independently routable graph nodes. *)
-module Hosted
-    audio channels = Port(name = "audio", rate = Audio, channels = channels, unit = Amplitude)
+(** Turn validated worker metadata into ordinary independently routable graph nodes.
 
+    Proof: the compiled code, for every input, [EmittedHostedLater](../../proofs/ir/EmittedHostedLater.lean).
+
+    Source: none recorded. *)
+module Hosted
     parameter control = Parameter(key = "vst:${control.identity}", label = control.name, unit = Normalised, minimum = 0.0, maximum = 1.0, initial = control.initial, automatable = control.automatable)
 
     inputs descriptor =
         audioPorts = match descriptor.inputChannels == 0
             true => []
-            false => [audio descriptor.inputChannels]
+            false => [Components::audioPort ("audio", descriptor.inputChannels)]
         match descriptor.notes
             false => audioPorts
             true => listAppend audioPorts (Port(name = "MIDI", rate = Events, channels = 1, unit = Notes))
@@ -33,7 +35,7 @@ module Hosted
         false => Invalid(fault = InvalidNode)
         true => match Seek::count (descriptor.controls, \c => c.identity < 0 || c.identity > 4294967295 || c.name == "") > 0
             true => Invalid(fault = InvalidParameter)
-            false => checked (Node(identity = identity, processor = External(latency = descriptor.latency, identifier = descriptor.identifier), inputs = inputs descriptor, outputs = [audio descriptor.outputChannels], parameters = mapList (descriptor.controls, parameter)))
+            false => checked (Node(identity = identity, processor = External(latency = descriptor.latency, identifier = descriptor.identifier), inputs = inputs descriptor, outputs = [Components::audioPort ("audio", descriptor.outputChannels)], parameters = mapList (descriptor.controls, parameter)))
 
     (** Reported processing latency in frames, independent of deliberately authored delay effects.
     # Examples
@@ -54,13 +56,25 @@ module Hosted
         true => entry.arrival
         false => seen
 
+    (** Whether inlet `at` of `n` passes `check`; false when `n` has no such inlet.
+    # Examples
+    ```osprey
+    node = Components::gain (1, 1.0)
+    print "${Hosted::inputIs (node, 0, \port => port.rate == Audio)} ${Hosted::inputIs (node, 1, \port => port.rate == Audio)}"
+    ```
+    ```output
+    true false
+    ```
+    *)
+    export inputIs (n, at, check) = match listGet n.inputs at
+        Error _ => false
+        Success port => check port
+
     incoming (graph, n) = filterList (graph.cables, \c => audioCable (n, c))
 
     audioCable (n, c) = match c.destination == n.identity
         false => false
-        true => match listGet n.inputs c.inlet
-            Error _ => false
-            Success port => port.rate == Audio
+        true => inputIs (n, c.inlet, \port => port.rate == Audio)
 
     later (a, b) = match a > b
         true => a
@@ -92,7 +106,7 @@ module Hosted
         total = satAdd target (latency n)
         match total <= 1920000
             false => Error(message = "Cumulative plug-in latency exceeds the delay budget.")
-            true => Outcomes::carried (foldList (wires, Success(value = draft), \(carry, c) => Outcomes::carried (carry, \held => alignedWire (held, target, n, c))), \done => Success(value = done(arrivals = listAppend done.arrivals (PathLatency(latencyNode = n.identity, arrival = total)))))
+            true => Outcomes::mapped (foldList (wires, Success(value = draft), \(carry, c) => Outcomes::carried (carry, \held => alignedWire (held, target, n, c))), \done => done(arrivals = listAppend done.arrivals (PathLatency(latencyNode = n.identity, arrival = total))))
 
     visit (graph, carry, identity) = match Graphs::node (graph, identity)
         Invalid _ => Error(message = "The latency schedule contains a missing node.")
@@ -112,9 +126,9 @@ module Hosted
         true => Success(value = graph)
         false => match GraphClips::ordered graph
             Invalid _ => Error(message = "Plug-in latency compensation needs an acyclic audio graph.")
-            Valid plan => match GraphClips::hasLooped plan
+            Valid plan => match GraphLoops::hasLooped plan
                 true => Error(message = "Plug-in latency compensation needs an acyclic audio graph.")
                 false =>
                     highest = foldList (graph.nodes, 0, \(top, n) => later (top, n.identity))
                     initial = Alignment(alignedGraph = graph, arrivals = [], lastDelay = highest, reservedSamples = 0)
-                    Outcomes::carried (foldList (plan.order, Success(value = initial), \(carry, id) => visit (graph, carry, id)), \done => Success(value = done.alignedGraph))
+                    Outcomes::mapped (foldList (plan.order, Success(value = initial), \(carry, id) => visit (graph, carry, id)), \done => done.alignedGraph)

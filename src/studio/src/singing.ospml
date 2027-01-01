@@ -40,9 +40,13 @@ module Singing
 
     earlier (a: Note, b: Note) = ui::Pick::either (a.start < b.start, -1, ui::Pick::either (a.start > b.start, 1, satSub b.pitch a.pitch))
 
-    joining (line, n: Note) = match listGet line (satSub (length line) 1)
+    // `line` with `n` after it, unless `skipped` holds for the note that ends `line`; an empty line takes `n` alone.
+    extended : (List<Note>, Note, (Note) -> bool) -> List<Note>
+    extended (line, n, skipped) = match synth::Sequences::final line
         Error _ => [n]
-        Success before => ui::Pick::either (n.start - before.start < 0.05, line, listAppend line n)
+        Success before => ui::Pick::either (skipped before, line, listAppend line n)
+
+    joining (line, n: Note) = extended (line, n, \before => n.start - before.start < 0.05)
 
     // Of notes struck together the highest is the tune.
     tune notes = foldList (listSortBy (notes, earlier), [], joining)
@@ -50,9 +54,7 @@ module Singing
     // A phrase ends where the tune rests for a bar of four.
     rest = 4.0
 
-    together (line, n: Note) = match listGet line (satSub (length line) 1)
-        Error _ => [n]
-        Success before => ui::Pick::either (n.start - before.start - before.length > rest, line, listAppend line n)
+    together (line, n: Note) = extended (line, n, \before => n.start - before.start - before.length > rest)
 
     // A gap closes the phrase for good: a later note may not join over it.
     unbroken (line, notes) = foldList (notes, line, together)
@@ -67,7 +69,7 @@ module Singing
 
     tempoAt (context: TrackContext, beat) = foldList (context.timing, context.tempo, \(tempo, span: TimingSpan) => ui::Pick::either (span.beat <= beat, span.tempo, tempo))
 
-    lengthsIn (word, step) = mapList (toList (range (0, inWord word)), \i => ui::Pick::either (satAdd i 1 == inWord word && length word > 3, step * 2.0, step))
+    lengthsIn (word, step) = synth::Sequences::mapIndices (inWord word, \i => ui::Pick::either (satAdd i 1 == inWord word && length word > 3, step * 2.0, step))
 
     // How long each syllable lasts: words are spoken in eighths, a word of any weight leans on its end, and the line rests on its last.
     lengths (line, step) =
@@ -88,12 +90,10 @@ module Singing
 
     reach () = toList (range (55, 77))
 
-    closer (wanted, best, pitch) = ui::Pick::either (abs (toFloat pitch - wanted) < abs (toFloat best - wanted), pitch, best)
-
     // Of the pitches allowed, the one nearest the shape of the line.
     nearest (classes, wanted) =
         allowed = filterList (reach (), \pitch => ui::Lists::any (classes, \c => c == pitch % 12))
-        foldList (allowed, listGet allowed 0 ?: 60, \(best, pitch) => closer (wanted, best, pitch))
+        foldList (allowed, listGet allowed 0 ?: 60, \(best, pitch) => synth::PitchTrackers::pickCloser (wanted, best, pitch))
 
     // The line rises to its middle and falls home, stepping back a little on every other syllable.
     shape (i, count) = 62.0 + 7.0 * sin (3.141592653589793 * floatDiv (toFloat i, toFloat (max 1 (satSub count 1)))) - ui::Pick::either (i % 2 == 1, 1.8, 0.0)
@@ -115,9 +115,7 @@ module Singing
     seconds = 18.0
 
     lasting (song: Arrangement, notes) =
-        opens = foldList (notes, 1000000000.0, \(least, n: Note) => min least n.start)
-        closes = foldList (notes, 0.0, \(most, n: Note) => max most (n.start + n.length))
-        held = TempoMap::seconds (song, opens, closes)
+        held = TempoMap::seconds (song, AiTakes::first notes, AiTakes::last notes)
         match held > seconds
             true => Error(message = "That melody holds the line for ${floatToInt held ?: 0} seconds, and one line can last ${floatToInt seconds ?: 0}. Choose another melody or move the start marker.")
             false => Success(value = notes)
@@ -127,7 +125,7 @@ module Singing
 
     source (song: Arrangement, line, melody, from) = match melody
         "" => Outcomes::carried (TrackContexts::of (song, 0), \context => Success(value = madeUp (context, line, from)))
-        name => Outcomes::carried (ProjectEdits::track (song, name), \index => Outcomes::carried (Projects::required (song.tracks, index, "There is no such track."), \track => phrase (track, from, syllables line)))
+        name => Outcomes::carried (ProjectEdits::track (song, name), \index => Outcomes::carried (Outcomes::itemOr (song.tracks, index, "There is no such track."), \track => phrase (track, from, syllables line)))
 
     sung (item: PatchNode) = item.component == "sample" && contains item.asset "/vocals/"
 
@@ -163,19 +161,19 @@ module Singing
     clip (beat, beats) = [Note(pitch = 60, start = beat, length = beats, velocity = 1.0)]
 
     reissued (track: Track, asset, beat, beats) = match track.instrument
-        PatchInstrument routing => track(instrument = PatchInstrument(routing = routing(nodes = mapList (routing.nodes, \item => ui::Pick::either (sung item, item(asset = asset), item)))), notes = clip (beat, beats))
+        PatchInstrument routing => track(instrument = AiTakes::retaken (routing, \n => sung n, asset), notes = clip (beat, beats))
         _ => track
 
     // "Vocal", then "Vocal 2", "Vocal 3".
     named (song: Arrangement, n) =
         name = ui::Pick::either (n == 1, "Vocal", "Vocal ${n}")
-        match ui::Lists::any (song.tracks, \track => toLowerCase track.name == toLowerCase name)
+        match Projects::taken (song.tracks, name)
             true => named (song, satAdd n 1)
             false => name
 
     added (song: Arrangement, asset, beat, beats) =
         name = named (song, 1)
-        track = Track(name = name, instrument = patch asset, gain = 0.9, pan = 0.0, bus = ChannelCables::master, sends = [], positions = [], notes = clip (beat, beats), players = [])
+        track = Track(name = name, muted = false, instrument = patch asset, gain = 0.9, pan = 0.0, bus = ChannelCables::master, sends = [], positions = [], notes = clip (beat, beats), players = [], envelopes = [], placements = [], audioFile = "", audioOffset = 0)
         ChannelCables::connect (song(tracks = listAppend song.tracks track), false, name, ChannelCables::master, ChannelCables::unity)
 
     longest = 960000.0
@@ -186,4 +184,4 @@ module Singing
         false => match ui::Lists::position (song.tracks, \track => vocalNode track && startsAt (track, beat))
             index => match index >= 0
                 false => added (song, asset, beat, beats)
-                true => Outcomes::carried (Projects::required (song.tracks, index, "There is no such track."), \track => Projects::replaced (song, index, reissued (track, asset, beat, beats)))
+                true => Outcomes::carried (Outcomes::itemOr (song.tracks, index, "There is no such track."), \track => Projects::replaced (song, index, reissued (track, asset, beat, beats)))

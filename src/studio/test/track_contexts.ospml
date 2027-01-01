@@ -4,6 +4,11 @@ contextOf (song, index) = daw::TrackContexts::of (song, index)
 
 chordNames context = mapList (context.chords, \c => "${c.root} ${c.quality}")
 
+// The context names its key `key`, and its tempo and meter `pace`.
+keyAndMeter (context, key, pace) =
+    expect ("${context.key.tonic} ${context.key.mode}", key)
+    expect ("${context.tempo} ${context.meterTop}/${context.meterBottom}", pace)
+
 // Every key's scale and cadence, moved up the keyboard, is named by its own tonic and mode.
 scaleNotes (tonic, steps) = synth::Sequences::mapIndexed (steps, \(index, step) => daw::Note(pitch = 48 + tonic + step, start = toFloat index, length = 1.0, velocity = 0.8))
 
@@ -27,15 +32,13 @@ etude (path, checked) = succeeds (readFile (signalflow::App::fromRepository path
 
 // The shipped etudes, in two keys and two meters: each context names its own, and carries its own track's notes.
 rustChoirJourney () = etude (choir (), \song => succeeds (contextOf (song, 0), \context =>
-    expect ("${context.key.tonic} ${context.key.mode}", "2 minor")
-    expect ("${context.tempo} ${context.meterTop}/${context.meterBottom}", "96.0 4/4")
+    keyAndMeter (context, "2 minor", "96.0 4/4")
     alike (chordNames context, ["2 minor", "7 minor", "5 major", "2 minor", "10 major", "7 minor", "9 major", "2 minor"])
     expect (length context.notes, 23)
     reads (listGet context.notes 0, \first => expect ("${first.pitch} ${first.start} ${first.length} ${first.velocity}", "62 0.0 1.0 0.8"))))
 
-sevenRivetsJourney () = etude ("src/studio/tracks/seven-rivets.json", \song => succeeds (contextOf (song, 0), \context =>
-    expect ("${context.key.tonic} ${context.key.mode}", "7 major")
-    expect ("${context.tempo} ${context.meterTop}/${context.meterBottom}", "132.0 7/8")
+sevenRivetsJourney () = etude (daw::SongFiles::named "src/studio/tracks/seven-rivets", \song => succeeds (contextOf (song, 0), \context =>
+    keyAndMeter (context, "7 major", "132.0 7/8")
     expect (length context.chords, 8)
     expect (length context.notes, 24)
     succeeds (contextOf (song, 1), \bass =>
@@ -58,7 +61,10 @@ aiInstrument (maker, prompt, drums, settings, moves) = daw::PromptInstrument(mak
 // Magenta RealTime 2 as its manifest starts it, with the first dial at `temperature`.
 magenta (prompt, drums, temperature) = aiInstrument ("magenta_rt2", prompt, drums, [dialled ("temperature", temperature), dialled ("top_k", 40.0), dialled ("words", 3.0), dialled ("notes", 7.0), dialled ("hits", 4.0), dialled ("harmony", 0.0), dialled ("gain", 2.5)], [])
 
-choir () = "src/studio/tracks/rust-choir.json"
+// The tone model with its level dial at `level`, its dials moving as `moves`.
+toneInstrument (prompt, level, moves) = aiInstrument ("tone", prompt, false, [dialled ("level", level)], moves)
+
+choir () = daw::SongFiles::named "src/studio/tracks/rust-choir"
 
 // [SYNTH-ADVANCED-NEURAL-INSTRUMENT] Words give a track an AI instrument on its own notes; new words keep its settings.
 soundedJourney () = etude (choir (), \song =>
@@ -69,9 +75,9 @@ soundedJourney () = etude (choir (), \song =>
                 expect (length lead.notes, 23))
             reads (listGet both.tracks 2, \kick => alike (kick.instrument, magenta ("a dying robot", true, 0.6)))
             savesBack (Success(value = both))))
-    kept = synth::Outcomes::carried (daw::Projects::required (song.tracks, 1, "No bass."), \bass => daw::Projects::replaced (song, 1, bass(instrument = aiInstrument ("tone", "a", false, [dialled ("level", 0.5)], []))))
+    kept = synth::Outcomes::carried (synth::Outcomes::itemOr (song.tracks, 1, "No bass."), \bass => daw::Projects::replaced (song, 1, bass(instrument = toneInstrument ("a", 0.5, []))))
     succeeds (synth::Outcomes::carried (kept, \held => daw::ProjectEdits::sounded (held, "Pluck bass", "glass")), \changed =>
-        reads (listGet changed.tracks 1, \bass => alike (bass.instrument, aiInstrument ("tone", "glass", false, [dialled ("level", 0.5)], []))))
+        reads (listGet changed.tracks 1, \bass => alike (bass.instrument, toneInstrument ("glass", 0.5, []))))
     failsWith (daw::ProjectEdits::sounded (song, "Kick", "  "), "Say how the instrument should sound.")
     failsWith (daw::ProjectEdits::sounded (song, "Nobody", "x"), "There is no track called \"Nobody\"."))
 
@@ -79,24 +85,27 @@ leadDial (key, value) = daw::SetParameter(editTrack = "Prompt lead", editModule 
 
 leadOf (song, check) = reads (listGet song.tracks 0, \voice => check voice.instrument)
 
+// The first track of `song` plays `want`.
+leadIs (song, want) = leadOf (song, \instrument => alike (instrument, want))
+
 leadTurned (song, key, value, check) = succeeds (daw::ProjectEdits::apply (song, leadDial (key, value)), \next => check next)
 
 // Another model: Magenta's own dials at their own starts, on the same words. Its prompt guidance has no twin in the tone.
 magentaChosen song = leadTurned (song, "model", 0.0, \chosen =>
-    leadOf (chosen, \instrument => alike (instrument, magenta ("a sine", false, 0.6)))
+    leadIs (chosen, magenta ("a sine", false, 0.6))
     leadTurned (chosen, "temperature", 1.6, \warm =>
-        leadOf (warm, \instrument => alike (instrument, magenta ("a sine", false, 1.6)))
+        leadIs (warm, magenta ("a sine", false, 1.6))
         savesBack (Success(value = warm))
-        leadTurned (warm, "model", 2.0, \back => leadOf (back, \instrument => alike (instrument, aiInstrument ("tone", "a sine", false, [dialled ("level", 0.2)], [])))))
+        leadTurned (warm, "model", 2.0, \back => leadIs (back, toneInstrument ("a sine", 0.2, []))))
     failsWith (daw::ProjectEdits::apply (chosen, leadDial ("temperature", 5.0)), "Temperature goes from 0.1 to 2.0.")
     failsWith (daw::ProjectEdits::apply (chosen, daw::AddModule(editTrack = "Prompt lead", editComponent = "reverb", editAfter = 1)), "An AI instrument's patch holds its model and the output. Put effects on the bus it plays into."))
 
 // [SYNTH-ADVANCED-NEURAL-SETTINGS] The model is the patch's first dial and its settings are the rest: turned within the
 // model's own ranges, saved with the project, and exchanged for another model's when the model is changed.
-settingsJourney () = etude ("src/studio/test/render-clock.json", \song =>
+settingsJourney () = etude (daw::SongFiles::named "src/studio/test/render-clock", \song =>
     louder = [daw::ModelMove(beat = 2.0, key = "level", value = 0.05)]
-    leadOf (song, \instrument => alike (instrument, aiInstrument ("tone", "a sine", false, [dialled ("level", 0.2)], louder)))
-    leadTurned (song, "level", 0.6, \next => leadOf (next, \instrument => alike (instrument, aiInstrument ("tone", "a sine", false, [dialled ("level", 0.6)], louder))))
+    leadIs (song, toneInstrument ("a sine", 0.2, louder))
+    leadTurned (song, "level", 0.6, \next => leadIs (next, toneInstrument ("a sine", 0.6, louder)))
     magentaChosen song)
 
 modelNode (maker, check) = succeeds (daw::SoundModels::node (1, maker), check)

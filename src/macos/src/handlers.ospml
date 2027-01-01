@@ -1,0 +1,135 @@
+// [MACOS-HANDLER] Completion handlers and delegates: macOS calls back on a thread of its own, and Osprey waits for it.
+namespace macos
+
+extern ffi_closure_alloc (size : int, code : Ptr) -> Ptr ![]
+extern ffi_prep_closure_loc (closure : Ptr, shape : Ptr, calls : (Ptr, Ptr, Ptr, Ptr) -> int, user : Ptr, code : Ptr) -> int32 ![]
+extern dispatch_semaphore_create (count : int) -> Ptr ![]
+extern dispatch_semaphore_signal (called : Ptr) -> int ![]
+extern dispatch_semaphore_wait (called : Ptr, until : int) -> int ![]
+extern dispatch_time (from : int, nanoseconds : int) -> int ![]
+extern objc_retain (held : Ptr) -> Ptr ![]
+extern objc_allocateClassPair (parent : Ptr, name : string, extra : int) -> Ptr ![]
+extern objc_registerClassPair (kind : Ptr) ![]
+extern class_addMethod (kind : Ptr, name : Ptr, code : Ptr, types : string) -> bool ![]
+extern osprey_ffi_borrow_ptr (cells : Ptr, count : int, index : int) -> Result<Ptr, string> ![]
+extern osprey_ffi_new_news (count : int, initial : News) -> Ptr ![]
+extern osprey_ffi_read_news (cells : Ptr, index : int) -> Result<News, string> ![]
+extern osprey_ffi_write_news (cells : Ptr, index : int, value : News) -> bool ![]
+extern osprey_ffi_new_block (count : int, initial : Block) -> Ptr ![]
+extern osprey_ffi_new_layout (count : int, initial : BlockLayout) -> Ptr ![]
+
+(** What one call from macOS brings: the objects after its first `lead` arguments, the semaphore it signals, and when it came (`monotonicMillis`). *)
+type News =
+    called : Ptr
+    lead : int
+    count : int
+    first : Ptr
+    second : Ptr
+    at : int
+
+(** One call macOS will make back: the C function it calls, and where its news lands. *)
+type Awaited =
+    code : Ptr
+    news : Ptr
+    called : Ptr
+
+(** A message a delegate hears, such as `recordingOutputDidFinishRecording:`, and what waits for it. *)
+type Method =
+    message : string
+    awaiting : Awaited
+
+// Apple's block and block descriptor, as published in clang's Block-ABI-Apple.
+type Block =
+    kind : Ptr
+    flags : int32
+    reserved : int32
+    code : Ptr
+    layout : Ptr
+
+type BlockLayout =
+    reserved : int
+    size : int
+
+(** Completion handlers and delegates, each waited for with a time limit. *)
+module Handlers
+    argument (arguments, at) = match osprey_ffi_borrow_ptr (arguments, satAdd at 1, at)
+        Error _ => osprey_ffi_null ()
+        Success place => objc_retain (osprey_ffi_borrow_ptr (place, 1, 0) ?: osprey_ffi_null ())
+
+    brought (arguments, news, at) = match at < news.count
+        false => osprey_ffi_null ()
+        true => argument (arguments, satAdd news.lead at)
+
+    // Runs on macOS's own thread. The objects are kept before the signal, so the waiting thread sees them.
+    arrived (_shape, _answer, arguments, place) = match osprey_ffi_read_news (place, 0)
+        Error _ => 0
+        Success news =>
+            _kept = osprey_ffi_write_news (place, 0, news(first = brought (arguments, news, 0), second = brought (arguments, news, 1), at = monotonicMillis ()))
+            dispatch_semaphore_signal news.called
+
+    linked (closure, shape, entry, news, called) = match toInt (ffi_prep_closure_loc (closure, shape, arrived, news, entry))
+        0 => Success(value = Awaited(code = entry, news = news, called = called))
+        _ => Error(message = "libffi refused the handler")
+
+    (** A C function that waits to be called with `lead` arguments of no interest, then `count` objects, at most two.
+        It is kept for good, because macOS may call it at any time.
+    # Examples
+    ```osprey
+    print "${C::carried (Handlers::awaited (0, 0), \awaiting => C::carried (C::run (awaiting.code, []), \_ => C::carried (Handlers::wait (awaiting, 1000), \news => Success(value = news.count))))}"
+    ```
+    ```output
+    Success(0)
+    ```
+    *)
+    export awaited (lead, count) =
+        use shape <- C::carried (C::prepared ("void", mapList (toList (range (0, satAdd lead count)), \_ => "pointer")))
+        code = osprey_ffi_new_ptr (1, osprey_ffi_null ())
+        closure = ffi_closure_alloc (128, code)
+        use entry <- C::carried (osprey_ffi_read_ptr (code, 0))
+        called = dispatch_semaphore_create 0
+        news = osprey_ffi_new_news (1, News(called = called, lead = lead, count = count, first = osprey_ffi_null (), second = osprey_ffi_null (), at = 0))
+        linked (closure, shape, entry, news, called)
+
+    (** The block to pass as a completion handler.
+    # Examples
+    ```osprey
+    print "${C::carried (Handlers::awaited (1, 0), \awaiting => C::carried (Handlers::block awaiting, \_ => Success(value = "ready")))}"
+    ```
+    ```output
+    Success(ready)
+    ```
+    *)
+    export block awaiting =
+        use kind <- C::carried (C::symbol ("/usr/lib/libSystem.B.dylib", "_NSConcreteGlobalBlock"))
+        layout = osprey_ffi_new_layout (1, BlockLayout(reserved = 0, size = 32))
+        Success(value = osprey_ffi_new_block (1, Block(kind = kind, flags = 268435456, reserved = 0, code = awaiting.code, layout = layout)))
+
+    (** Waits up to `milliseconds` for the call and gives what it brought.
+    # Examples
+    ```osprey
+    print "${C::carried (Handlers::awaited (0, 0), \awaiting => C::carried (Handlers::wait (awaiting, 1), \_ => Success(value = "called")))}"
+    ```
+    ```output
+    Error(macOS did not answer in time)
+    ```
+    *)
+    export wait (awaiting, milliseconds) = match dispatch_semaphore_wait (awaiting.called, dispatch_time (0, satMul milliseconds 1000000))
+        0 => osprey_ffi_read_news (awaiting.news, 0)
+        _ => Error(message = "macOS did not answer in time")
+
+    (** An object that hears the named messages: each method gets the C function of its `Awaited`. A class name is used once in a program.
+    # Examples
+    ```osprey
+    print "${C::carried (Handlers::awaited (2, 1), \heard => C::carried (Handlers::listener ("ListenerExample", [Method(message = "arrived:", awaiting = heard)]), \listener => C::carried (ObjectiveC::text "bass", \word => C::carried (ObjectiveC::tell (listener, "arrived:", [Pointer(address = word)]), \_ => C::carried (Handlers::wait (heard, 1000), \news => ObjectiveC::words news.first)))))}"
+    ```
+    ```output
+    Success(bass)
+    ```
+    *)
+    export listener (name, methods) =
+        use parent <- C::carried (ObjectiveC::class ("Foundation", "NSObject"))
+        kind = objc_allocateClassPair (parent, name, 0)
+        use _fresh <- C::carried (C::present (kind, "The class ${name} is already made"))
+        _heard = mapList (methods, \method => class_addMethod (kind, sel_registerName method.message, method.awaiting.code, "v@:@@"))
+        _ready = objc_registerClassPair kind
+        ObjectiveC::object (kind, "new", [])

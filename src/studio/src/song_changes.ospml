@@ -4,7 +4,8 @@ namespace daw
 (** Words for what changed, from the songs alone: whatever made an edit (a dial, an undo, a prompt, another program),
     its commit reads the same way. Two different songs always have at least one sentence. *)
 module SongChanges
-    pitched pitch = "${listGet (synth::TempoKey::pitchNames) (pitch % 12) ?: "?"}${satSub (intDiv pitch 12) 1}"
+    (** A MIDI pitch's name, middle C (60) as C4. *)
+    export noteName pitch = "${listGet (synth::TempoKey::pitchNames) (pitch % 12) ?: "?"}${satSub (intDiv pitch 12) 1}"
 
     // Two decimals at most, and none when they are zero.
     rounded (value, scale) =
@@ -76,16 +77,18 @@ module SongChanges
         true => "1 note"
         false => "${count} notes"
 
+    remaining (items, head, tail) = satSub (satSub (length items) head) tail
+
     oneNote (name, old: Note, new: Note) =
-        which = "${name}: ${pitched old.pitch} at ${beat old.start}"
-        all [noted (old.pitch == new.pitch, "${which} to ${pitched new.pitch}"), noted (old.start == new.start, "${which} moved to ${beat new.start}"), moved ("${which} length", old.length, new.length, exact), moved ("${which} velocity", old.velocity, new.velocity, percent)]
+        which = "${name}: ${noteName old.pitch} at ${beat old.start}"
+        all [noted (old.pitch == new.pitch, "${which} to ${noteName new.pitch}"), noted (old.start == new.start, "${which} moved to ${beat new.start}"), moved ("${which} length", old.length, new.length, exact), moved ("${which} velocity", old.velocity, new.velocity, percent)]
 
     notes (name, before: List<Note>, after: List<Note>) =
         most = min (length before) (length after)
         head = shared (before, after, { old = 0, new = 0 }, 1, 0, most)
         tail = shared (before, after, { old = satSub (length before) 1, new = satSub (length after) 1 }, -1, 0, satSub most head)
-        gone = satSub (satSub (length before) head) tail
-        come = satSub (satSub (length after) head) tail
+        gone = remaining (before, head, tail)
+        come = remaining (after, head, tail)
         match gone == 0 && come == 0
             true => []
             false => match gone == 1 && come == 1
@@ -137,7 +140,7 @@ module SongChanges
 
     dial (graph, identity, key) = match synth::Graphs::node (graph, identity)
         synth::Invalid _ => Error(message = "no module")
-        synth::Valid n => ui::Lists::find (n.parameters, \p => p.key == key)
+        synth::Valid n => synth::ParameterModes::keyed (n.parameters, key)
 
     united (unit, before, after) = match unit
         synth::Hertz => pairOf (before, after, hertz)
@@ -162,9 +165,6 @@ module SongChanges
 
     newDials (who, before, after) = mapList (added (before, after, \s => s.key), \s => "${who} ${s.key} set to ${tidy s.value}")
 
-    // `said`, or `otherwise` when no sentence names the change.
-    orElse (said, otherwise) = ui::Pick::either (length said == 0, [otherwise], said)
-
     settings (name, old, new, before: PatchNode, after: PatchNode) =
         who = "${name}: ${title (new, after)}"
         changed = matched (before.settings, after.settings, \s => s.key, \(was, now) =>
@@ -187,14 +187,18 @@ module SongChanges
 
     drive (route: PatchModulation) = joined (route, route.key)
 
+    byIdentity (n: PatchNode) = n.identity
+
+    keptRoutes (routes, kept, describe) = mapList (filterList (routes, \r => kept r.source && kept r.destination), describe)
+
     routing (name, old, new, before: Routing, after: Routing) =
-        come = added (before.nodes, after.nodes, \n => n.identity)
-        gone = added (after.nodes, before.nodes, \n => n.identity)
+        come = added (before.nodes, after.nodes, byIdentity)
+        gone = added (after.nodes, before.nodes, byIdentity)
         // A cable that came or went with its module is part of that change.
         kept = \identity => !ui::Lists::any (listConcat come gone, \n => n.identity == identity)
-        plugs = \(cables, graph, patch, verb, joint) => mapList (filterList (cables, \c => kept c.source && kept c.destination), \c => "${name}: ${verb} ${titled (graph, patch, c.source)} ${joint} ${titled (graph, patch, c.destination)}")
-        drives = \(routes, verb) => mapList (filterList (routes, \m => kept m.source && kept m.destination), \m => "${name}: ${titled (new, after, m.source)} ${verb} ${titled (new, after, m.destination)} ${m.key}")
-        all [mapList (come, \n => "${name}: added ${title (new, n)}"), mapList (gone, \n => "${name}: removed ${title (old, n)}"), matched (before.nodes, after.nodes, \n => n.identity, \(was, now) => settings (name, old, new, was, now)), plugs (added (before.cables, after.cables, wire), new, after, "cabled", "into"), plugs (added (after.cables, before.cables, wire), old, before, "unplugged", "from"), drives (added (before.modulations, after.modulations, drive), "now moves"), drives (added (after.modulations, before.modulations, drive), "no longer moves"), matched (before.modulations, after.modulations, drive, \(was, now) => moved ("${name}: ${titled (new, after, now.source)} on ${titled (new, after, now.destination)} ${now.key}, depth", was.depth, now.depth, exact)), moved ("${name}: patch attack", before.attack, after.attack, seconds), moved ("${name}: patch release", before.release, after.release, seconds), noted (structuralEquals (before.controls, after.controls), "${name}: changed the instrument's controls")]
+        plugs = \(cables, graph, patch, verb, joint) => keptRoutes (cables, kept, \c => "${name}: ${verb} ${titled (graph, patch, c.source)} ${joint} ${titled (graph, patch, c.destination)}")
+        drives = \(routes, verb) => keptRoutes (routes, kept, \m => "${name}: ${titled (new, after, m.source)} ${verb} ${titled (new, after, m.destination)} ${m.key}")
+        all [mapList (come, \n => "${name}: added ${title (new, n)}"), mapList (gone, \n => "${name}: removed ${title (old, n)}"), matched (before.nodes, after.nodes, byIdentity, \(was, now) => settings (name, old, new, was, now)), plugs (added (before.cables, after.cables, wire), new, after, "cabled", "into"), plugs (added (after.cables, before.cables, wire), old, before, "unplugged", "from"), drives (added (before.modulations, after.modulations, drive), "now moves"), drives (added (after.modulations, before.modulations, drive), "no longer moves"), matched (before.modulations, after.modulations, drive, \(was, now) => moved ("${name}: ${titled (new, after, now.source)} on ${titled (new, after, now.destination)} ${now.key}, depth", was.depth, now.depth, exact)), moved ("${name}: patch attack", before.attack, after.attack, seconds), moved ("${name}: patch release", before.release, after.release, seconds), noted (structuralEquals (before.controls, after.controls), "${name}: changed the instrument's controls")]
 
     (** `words` on one line. *)
     export flat words = join (lines (trim words)) " "
@@ -207,7 +211,7 @@ module SongChanges
         _ => ""
 
     patched (name, before: Track, after: Track) =
-        orElse (routing (name, drawn before, drawn after, TrackPatches::routing before.instrument, TrackPatches::routing after.instrument), "${name}: changed the instrument")
+        ArrangeMath::orOne (routing (name, drawn before, drawn after, TrackPatches::routing before.instrument, TrackPatches::routing after.instrument), "${name}: changed the instrument")
 
     // The model's own dials, and the changes to them written along the song.
     turnable instrument = match instrument
@@ -219,7 +223,7 @@ module SongChanges
         now = turnable after.instrument
         dials = matched (was.settings, now.settings, \s => s.key, \(old, new) => moved ("${name}: AI instrument ${new.key}", old.value, new.value, exact))
         fresh = newDials ("${name}: AI instrument", was.settings, now.settings)
-        orElse (all [dials, fresh, noted (structuralEquals (was.moves, now.moves), "${name}: changed how the AI instrument's dials move")], "${name}: changed the AI instrument")
+        ArrangeMath::orOne (all [dials, fresh, noted (structuralEquals (was.moves, now.moves), "${name}: changed how the AI instrument's dials move")], "${name}: changed the AI instrument")
 
     instrument (name, before: Track, after: Track) = match structuralEquals (before.instrument, after.instrument)
         true => []
@@ -238,7 +242,7 @@ module SongChanges
 
     players (name, before: List<NotePlayer>, after: List<NotePlayer>) =
         both = min (length before) (length after)
-        kept = mapList (toList (range (0, both)), \at =>
+        kept = synth::Sequences::mapIndices (both, \at =>
             match listGet before at
                 Error _ => []
                 Success was => player (name, was, listGet after at ?: was))
@@ -246,9 +250,11 @@ module SongChanges
         gone = mapList (listDrop before both, \was => "${name}: removed AI notes from ${was.model}")
         all [all kept, come, gone]
 
+    silenced (name, before, after) = noted (before == after, "${name}: ${ui::Pick::either (after, "muted", "unmuted")}")
+
     track (before: Track, after: Track) =
         name = after.name
-        all [moved ("${name}: gain", before.gain, after.gain, level), moved ("${name}: pan", before.pan, after.pan, placed), instrument (name, before, after), notes (name, before.notes, after.notes), players (name, before.players, after.players), noted (structuralEquals (before.sends, after.sends), "${name}: changed its sends"), noted (structuralEquals (before.positions, after.positions), "${name}: moved modules on the canvas")]
+        all [silenced (name, before.muted, after.muted), moved ("${name}: gain", before.gain, after.gain, level), moved ("${name}: pan", before.pan, after.pan, placed), instrument (name, before, after), notes (name, before.notes, after.notes), players (name, before.players, after.players), noted (structuralEquals (before.sends, after.sends), "${name}: changed its sends"), noted (structuralEquals (before.positions, after.positions), "${name}: moved modules on the canvas")]
 
     bus (before: Bus, after: Bus) =
         name = "${after.name} bus:"
@@ -256,7 +262,7 @@ module SongChanges
         was = before.equaliser
         squeeze = after.compressor
         prior = before.compressor
-        all [moved ("${name} gain", before.gain, after.gain, level), moved ("${name} low EQ", was.low, eq.low, decibels), moved ("${name} mid EQ", was.mid, eq.mid, decibels), moved ("${name} high EQ", was.high, eq.high, decibels), moved ("${name} compressor threshold", prior.threshold, squeeze.threshold, decibels), moved ("${name} compressor ratio", prior.ratio, squeeze.ratio, exact), moved ("${name} compressor knee", prior.knee, squeeze.knee, decibels), moved ("${name} compressor attack", prior.attack, squeeze.attack, seconds), moved ("${name} compressor release", prior.release, squeeze.release, seconds), told ("${name} sidechain", ui::Pick::either (prior.sidechain == "", "none", prior.sidechain), ui::Pick::either (squeeze.sidechain == "", "none", squeeze.sidechain))]
+        all [silenced ("${after.name} bus", before.muted, after.muted), moved ("${name} gain", before.gain, after.gain, level), moved ("${name} low EQ", was.low, eq.low, decibels), moved ("${name} mid EQ", was.mid, eq.mid, decibels), moved ("${name} high EQ", was.high, eq.high, decibels), noted (structuralEquals (before.bands, after.bands), "${name} EQ bands changed"), moved ("${name} compressor threshold", prior.threshold, squeeze.threshold, decibels), moved ("${name} compressor ratio", prior.ratio, squeeze.ratio, exact), moved ("${name} compressor knee", prior.knee, squeeze.knee, decibels), moved ("${name} compressor attack", prior.attack, squeeze.attack, seconds), moved ("${name} compressor release", prior.release, squeeze.release, seconds), told ("${name} sidechain", ui::Pick::either (prior.sidechain == "", "none", prior.sidechain), ui::Pick::either (squeeze.sidechain == "", "none", squeeze.sidechain))]
 
     // Every named part: renamed, added, removed or put in another order, then what changed inside it.
     parts (what, before, after, key, named, say) =

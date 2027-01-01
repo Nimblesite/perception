@@ -1,0 +1,486 @@
+// [DAW-MIDI-ENVELOPES] A section follows written time, independently of retriggers and polyphony.
+namespace daw
+
+import synth::Outcomes
+
+(** [DAW-MIDI-ENVELOPES-CURVES] [DAW-MIDI-ENVELOPES-WOBBLE] How an envelope runs from one point to the next. A segment
+    leaves its first point's amount and heads for the next one's; its shape is kept by the first point. *)
+module Segments
+    (** The share of the way across a bend has gone at `u` of its segment. Its middle is at (1 + bend) / 2, so a handle
+        there stays on the curve. *)
+    export bent (u, bend) = floatDiv (u * (1.0 + bend), 1.0 + bend * (2.0 * u - 1.0))
+
+    (** The bend whose middle is `share` of the way across. *)
+    export through share = synth::FitMath::clip (2.0 * share - 1.0, -0.98, 0.98)
+
+    eased u = u * u * (3.0 - 2.0 * u)
+
+    // The part of an S from `from` to `until`, as its own way across.
+    easedPart (u, from, until) = floatDiv (eased (from + (until - from) * u) - eased from, eased until - eased from)
+
+    (** The cycles a wobble has turned `beats` into its `span`. Its rate glides evenly, so the count never jumps. *)
+    export turned (beats, span, fromRate, toRate) = beats * (fromRate + (toRate - fromRate) * floatDiv (beats, 2.0 * span))
+
+    // How far a wave has dipped from its line, 0 to 1, at `within` its cycle.
+    dipped (wave, within) = match wave
+        WobbleSine => 0.5 - 0.5 * synth::Waves::sine (within + 0.25)
+        WobbleTriangle => 1.0 - abs (2.0 * within - 1.0)
+        WobbleFall => within
+        WobbleRise => 1.0 - within
+
+    spanOf (a: SectionPoint, b: SectionPoint) = b.beat - a.beat
+
+    (** How far `beat` is along the segment from `a` to `b`: 0 at `a`, 1 at `b`. *)
+    export across (a: SectionPoint, b: SectionPoint, beat) = floatDiv (beat - a.beat, spanOf (a, b))
+
+    line (a: SectionPoint, b: SectionPoint, share) = a.amount + (b.amount - a.amount) * share
+
+    (** Where a segment's curve lies `u` of the way across; for a wobble, the line its waves hang from. *)
+    export top (a: SectionPoint, b: SectionPoint, u) = match a.shape
+        ShapeBend bend => line (a, b, bent (u, bend))
+        ShapeEase easeFrom easeUntil => line (a, b, easedPart (u, easeFrom, easeUntil))
+        ShapeHold => a.amount
+        _ => line (a, b, u)
+
+    // The cycle a wobble starts in: where the one before it ended, or its own stored phase.
+    opened (phase, carries, reached) = ui::Pick::either (carries, reached, phase)
+
+    (** The amount `beats` after `a` on the way to `b`, where a wobble directly before ended at `reached` of a cycle. *)
+    export amount (a: SectionPoint, b: SectionPoint, beats, reached) =
+        u = floatDiv (beats, spanOf (a, b))
+        match a.shape
+            ShapeWobble wave depth fromRate toRate phase carries =>
+                cycles = opened (phase, carries, reached) + turned (beats, spanOf (a, b), fromRate, toRate)
+                synth::FitMath::clip (top (a, b, u) - depth * dipped (wave, synth::Waves::wrap cycles), 0.0, 1.0)
+            _ => top (a, b, u)
+
+    (** The part of a cycle a segment ends at, for the wobble after it to carry on from; 0 unless it is a wobble. *)
+    export leaving (a: SectionPoint, b: SectionPoint, reached) = match a.shape
+        ShapeWobble _ _ fromRate toRate phase carries => synth::Waves::wrap (opened (phase, carries, reached) + turned (spanOf (a, b), spanOf (a, b), fromRate, toRate))
+        _ => 0.0
+
+    rated rate = rate >= 0.125 && rate <= 16.0
+
+    (** Whether a shape read from a file can be played. *)
+    export playable shape = match shape
+        ShapeBend bend => abs bend <= 0.98
+        ShapeEase easeFrom easeUntil => easeFrom >= 0.0 && easeUntil <= 1.0 && easeUntil - easeFrom >= 0.000001
+        ShapeWobble _ depth fromRate toRate phase _ => phase >= 0.0 && phase < 1.0 && depth >= 0.0 && depth <= 1.0 && rated fromRate && rated toRate
+        _ => true
+
+    // The part of a bend from `low` to `high` across it.
+    rebent (bend, low, high) = through (floatDiv (bent ((low + high) / 2.0, bend) - bent (low, bend), bent (high, bend) - bent (low, bend)))
+
+    (** The two shapes a segment leaves when a point is put on it `u` of the way across. The curve stays as it was. *)
+    export split (shape, u) = match shape
+        ShapeBend bend => { left = ShapeBend(bend = rebent (bend, 0.0, u)), right = ShapeBend(bend = rebent (bend, u, 1.0)) }
+        ShapeEase easeFrom easeUntil =>
+            middle = easeFrom + (easeUntil - easeFrom) * u
+            { left = ShapeEase(easeFrom = easeFrom, easeUntil = middle), right = ShapeEase(easeFrom = middle, easeUntil = easeUntil) }
+        ShapeWobble wave depth fromRate toRate phase carries =>
+            here = fromRate + (toRate - fromRate) * u
+            { left = ShapeWobble(wave = wave, depth = depth, fromRate = fromRate, toRate = here, phase = phase, carries = carries), right = ShapeWobble(wave = wave, depth = depth, fromRate = here, toRate = toRate, phase = 0.0, carries = true) }
+        _ => { left = shape, right = shape }
+
+    // The part of a cycle the envelope's wobbles have reached by its last point.
+    reachedBy (points: List<SectionPoint>) = foldList (toList (range (1, length points)), 0.0, \(reached, i) => leaving (pointAt (points, satSub i 1), pointAt (points, i), reached))
+
+    pointAt (points: List<SectionPoint>, i) = listGet points i ?: SectionPoint(beat = 0.0, amount = 0.0, shape = ShapeLine)
+
+    (** `each` over every segment of `points`: its first point's index, then the two points. *)
+    export pairs (points: List<SectionPoint>, each) = synth::Sequences::mapIndices (satSub (length points) 1, \at =>
+        each (at, pointAt (points, at), pointAt (points, satAdd at 1)))
+
+    // The envelope's points with one on `cut`, which changes no beat of it.
+    pointed (points: List<SectionPoint>, cut) =
+        early = filterList (points, \(p: SectionPoint) => p.beat < cut)
+        late = filterList (points, \(p: SectionPoint) => p.beat > cut)
+        match length (filterList (points, \(p: SectionPoint) => p.beat == cut)) > 0 || length early == 0 || length late == 0
+            true => points
+            false =>
+                a = pointAt (early, satSub (length early) 1)
+                b = pointAt (late, 0)
+                u = across (a, b, cut)
+                parts = split (a.shape, u)
+                ui::Lists::flatten [ArrangeMath::allButLast early, [a(shape = parts.left), SectionPoint(beat = cut, amount = top (a, b, u), shape = parts.right)], late]
+
+    (** The envelope up to `cut`. *)
+    export before (curve: SectionEnvelope, cut) = curve(points = filterList (pointed (curve.points, cut), \(p: SectionPoint) => p.beat <= cut))
+
+    // A wobble that carried on from before the cut starts from the part of a cycle it had reached.
+    resumed (shape, reached) = match shape
+        ShapeWobble wave depth fromRate toRate _ true => ShapeWobble(wave = wave, depth = depth, fromRate = fromRate, toRate = toRate, phase = reached, carries = false)
+        _ => shape
+
+    (** The envelope from `cut` on, sounding as it did in the whole. *)
+    export from (curve: SectionEnvelope, cut) =
+        reached = reachedBy ((before (curve, cut)).points)
+        kept = filterList (pointed (curve.points, cut), \(p: SectionPoint) => p.beat >= cut)
+        curve(points = synth::Sequences::mapIndexed (kept, \(i, p: SectionPoint) => ui::Pick::either (i == 0, p(shape = resumed (p.shape, reached)), p)))
+
+(** Store only the breakpoints, in beats. A section owns its first beat through (but excluding)
+    its last, so two adjacent sections have an unambiguous handoff. *)
+module Sections
+    blank = SectionPoint(beat = 0.0, amount = 0.0, shape = ShapeLine)
+
+    first (curve: SectionEnvelope) = (listGet curve.points 0 ?: blank).beat
+
+    last (curve: SectionEnvelope) = (synth::Sequences::final curve.points ?: blank).beat
+
+    // [DAW-MIDI-ENVELOPES-CONTROL] A name says which control; a number does only for an envelope without one.
+    together (a: SectionEnvelope, b: SectionEnvelope) = match a.control == "" || b.control == ""
+        true => a.slot == b.slot
+        false => a.control == b.control
+
+    (** Two sections on one parameter may meet but never overlap. *)
+    export overlaps (a, b) = together (a, b) && first a < last b && first b < last a
+
+    ordered (points, prior) = match points
+        [] => true
+        [p, ...rest] => p.beat > prior && p.amount >= 0.0 && p.amount <= 1.0 && Segments::playable p.shape && ordered (rest, p.beat)
+
+    (** Check every section before a project or edit can reach playback. *)
+    export checked curves = foldList (curves, Success(value = []), \(result, curve) =>
+        Outcomes::carried (result, \prior =>
+            match curve.slot >= -1 && length curve.points >= 2 && ordered (curve.points, -1.0) && first curve >= 0.0
+                false => Error(message = "An envelope needs a target and at least two increasing beats, with amounts from 0 to 1 and shapes that can be played.")
+                true => match ui::Lists::any (prior, \other => overlaps (curve, other))
+                    true => Error(message = "Envelopes on the same control cannot overlap.")
+                    false => Success(value = listAppend prior curve)))
+
+    // A wobble directly before `a` ended at `reached` of a cycle.
+    between (points, beat, a: SectionPoint, reached) = match points
+        [] => a.amount
+        [b, ...rest] => match beat < b.beat
+            true => Segments::amount (a, b, beat - a.beat, reached)
+            false => between (rest, beat, b, Segments::leaving (a, b, reached))
+
+    (** A curve's amount at a written beat inside it. *)
+    export value (curve, beat) = match curve.points
+        [a, ...rest] => between (rest, beat, a, 0.0)
+        [] => 0.0
+
+    (** The region touching the beat, including the right handle for editing. *)
+    export containsBeat (curve, beat) = beat >= first curve && beat <= last curve
+
+    // [DAW-MIDI-ENVELOPES-BYPASS] A curve switched off leaves its control to the knob.
+    active (curve, beat) = !curve.off && beat >= first curve && beat < last curve
+
+    (** An envelope multiplies the track level. Outside all regions the fader stands alone. *)
+    export level (curves, beat) = standing (curves, -1, beat) ?: 1.0
+
+    (** The amount a control's envelope plays at `beat`, or an error where none does. *)
+    export standing (curves, slot, beat) = Outcomes::carried (ui::Lists::find (curves, \c => c.slot == slot && active (c, beat)), \c => Success(value = value (c, beat)))
+
+    (** [DAW-MIDI-ENVELOPES-SEEK] The curves as a play from `start` meets them: every point kept, those before the
+        start at negative beats, so no curve changes. *)
+    export after (curves, start: float) = mapList (filterList (curves, \c => last c > start), \c => c(points = mapList (c.points, \p => p(beat = p.beat - start))))
+
+    (** Keep the written position for each voice of a patch with moving controls. *)
+    export automated voice = ui::Lists::any (voice.envelopes, \c => c.slot >= 0 && !c.off)
+
+    (** Lock every voice of a chord to the same song clock. *)
+    export clock (song: Arrangement, voice, routing, cue) =
+        curves = filterList (voice.envelopes, \c => c.slot >= 0 && !c.off)
+        SectionClock(tempo = song.tempo, tempos = song.tempos, onset = TempoMap::clockBeat (song, cue.note.start), curves = curves, controls = routing.controls)
+
+    turn (graph, controls, curve, beat) = match ui::Lists::find (controls, \c => c.slot == curve.slot && (curve.control == "" || c.macro.name == curve.control))
+        // [DAW-MIDI-ENVELOPES-CONTROL] A control the patch no longer has plays nothing; the song plays on.
+        Error _ => Success(value = graph)
+        Success control => synth::Instruments::moved (graph, control, value (curve, beat))
+
+    (** The patch with the controls `stored` with it turned as its envelopes play them at `beat`: what is heard, and what
+        the knobs show ([DAW-MIDI-ENVELOPES-LIVE]). *)
+    export steered (curves, stored, graph, beat) = match filterList (curves, \curve => curve.slot >= 0 && active (curve, beat))
+        [] => Success(value = graph)
+        moving =>
+            controls = synth::Instruments::controls (stored, graph)
+            foldList (moving, Success(value = graph), \(held, c) => Outcomes::carried (held, \g => turn (g, controls, c, beat)))
+
+    (** Apply moving controls to the original graph without touching the voice's oscillator or filter state. *)
+    export adjusted (patch, age, rate) =
+        clock = patch.clock
+        beat = TempoMap::written (clock.tempo, clock.tempos, clock.onset + floatDiv (toFloat age * clock.tempo, rate * 60.0))
+        Outcomes::carried (steered (clock.curves, clock.controls, patch.plan.graph, beat), \updated => Success(value = patch(plan = patch.plan(graph = updated))))
+
+    atFrame (song: Arrangement, frame) = TempoMap::songBeat (song, floatDiv (toFloat frame * song.tempo, 60.0 * toFloat song.sampleRate))
+
+    // Wider than any curve moves in one sample, so only a jump passes it.
+    leapt (gains, i) = abs ((listGet gains i ?: 1.0) - (listGet gains (satSub i 1) ?: 1.0)) > 0.01
+
+    mean (gains, i, count) = floatDiv (foldList (toList (range (satSub (satAdd i 1) count, satAdd i 1)), 0.0, \(sum, k) => sum + (listGet gains k ?: 1.0)), toFloat count)
+
+    // [DAW-MIDI-ENVELOPES-SMOOTH] A jump becomes an even ramp over the `count` samples from it. Each sample is worked out
+    // from the song's own frames, so the block size never changes it.
+    ramped (gains, count) = (foldList (toList (range (count, length gains)), { since = lastLeap (gains, count), out = [] }, \(held, i) =>
+        since = ui::Pick::either (leapt (gains, i), i, held.since)
+        gain = ui::Pick::either (satSub i since < satSub count 1, mean (gains, i, count), listGet gains i ?: 1.0)
+        { since = since, out = listAppend held.out gain })).out
+
+    // The last jump before index `count`, or one too long ago to matter.
+    lastLeap (gains, count) = foldList (toList (range (1, count)), satSub 0 count, \(last, i) => ui::Pick::either (leapt (gains, i), i, last))
+
+    (** Apply level sample by sample to both outputs and all sends, including cached notes. *)
+    export shaped (song, voice, from, until, lanes) = match filterList (voice.envelopes, \curve => curve.slot == -1 && !curve.off)
+        [] => lanes
+        curves =>
+            count = max 1 (intDiv song.sampleRate 1000)
+            gains = ramped (toList (map (range (satSub from count, until), \frame => level (curves, atFrame (song, max 0 frame)))), count)
+            mapList (lanes, \lane => synth::Sequences::mapIndexed (lane, \(i, sample) => sample * (listGet gains i ?: 1.0)))
+
+(** [DAW-CLIPS-STORE] A clip owns its notes and envelopes, timed from its own start, and a track says where clips stand.
+    A track's `notes` and `envelopes` are its clips laid out in beats of the song: worked out here, never saved. *)
+module Clips
+    noteBy (note: Note, by) = note(start = note.start + by)
+
+    (** `curve` with every point shifted by `by` beats. *)
+    export shifted (curve: SectionEnvelope, by) = curve(points = mapList (curve.points, \(p: SectionPoint) => p(beat = p.beat + by)))
+
+    opens (curve: SectionEnvelope) = match listGet curve.points 0
+        Success p => p.beat
+        Error _ => 0.0
+
+    closes (curve: SectionEnvelope) = foldList (curve.points, 0.0, \(last, p: SectionPoint) => max last p.beat)
+
+    (** The stored clip a placement plays. *)
+    export stored (song: Arrangement, placement: Placement) = ui::Lists::find (song.clips, \(c: MidiClip) => c.clipId == placement.placedClip)
+
+    (** Whether the store keeps a clip with identity `id`. *)
+    export keeps (song: Arrangement, id) = ui::Lists::any (song.clips, \(c: MidiClip) => c.clipId == id)
+
+    (** The beat a placement ends on. *)
+    export ending (song: Arrangement, placement: Placement) = match stored (song, placement)
+        Success c => placement.placedAt + c.clipBeats
+        Error _ => placement.placedAt
+
+    placed (song: Arrangement, p: Placement, read) = match stored (song, p)
+        Success c => read c
+        Error _ => []
+
+    // ---- the control an envelope names [DAW-MIDI-ENVELOPES-CONTROL] ----
+
+    // The controls of a track's patch: those it stores, or the ones its modules suggest.
+    knobs (track: Track) = match (TrackPatches::routing track.instrument).controls
+        [] => match TrackPatches::patch track
+            Success graph => mapList (synth::Instruments::suggested graph, \c => { slot = c.slot, label = c.macro.name })
+            Error _ => []
+        kept => mapList (kept, \c => { slot = c.slot, label = c.label })
+
+    played (song: Arrangement, track: Track) = filterList (ui::Lists::flatten (mapList (track.placements, \(p: Placement) => placed (song, p, \(c: MidiClip) => c.clipEnvelopes))), \(e: SectionEnvelope) => e.slot >= 0)
+
+    // Every control the track's envelopes may name. One the patch lacks gets a number past any a control can have.
+    known (song: Arrangement, track: Track) = match played (song, track)
+        [] => []
+        curves => foldList (curves, knobs track, \(all, e: SectionEnvelope) => ui::Pick::either (e.control == "" || ui::Lists::any (all, \k => k.label == e.control), all, listAppend all { slot = satAdd 256 (length all), label = e.control }))
+
+    // The envelope with its control's number on this track.
+    aimed (all, e: SectionEnvelope) = match ui::Lists::find (all, \k => e.control != "" && k.label == e.control)
+        Success k => e(slot = k.slot)
+        Error _ => e
+
+    called (all, e: SectionEnvelope) = match ui::Lists::find (all, \k => e.slot >= 0 && e.control == "" && k.slot == e.slot)
+        Success k => e(control = k.label)
+        Error _ => e
+
+    // An envelope known only by a number, new or from an older file, takes the name of the control it turns.
+    named (song: Arrangement) = foldList (song.tracks, song, \(held: Arrangement, t: Track) =>
+        match ui::Lists::any (played (held, t), \(e: SectionEnvelope) => e.control == "")
+            false => held
+            true =>
+                all = knobs t
+                held(clips = mapList (held.clips, \(c: MidiClip) => ui::Pick::either (ui::Lists::any (t.placements, \(p: Placement) => p.placedClip == c.clipId), c(clipEnvelopes = mapList (c.clipEnvelopes, \(e: SectionEnvelope) => called (all, e))), c))))
+
+    // ---- clips laid out in the song ----
+
+    notesAt (song: Arrangement, p: Placement) = placed (song, p, \(c: MidiClip) => mapList (c.clipNotes, \(n: Note) => noteBy (n, p.placedAt)))
+
+    curvesAt (song: Arrangement, all, p: Placement) = placed (song, p, \(c: MidiClip) => mapList (c.clipEnvelopes, \(e: SectionEnvelope) => shifted (aimed (all, e), p.placedAt)))
+
+    laidTrack (song: Arrangement, track: Track) =
+        all = known (song, track)
+        track(notes = ui::Lists::flatten (mapList (track.placements, \(p: Placement) => notesAt (song, p))), envelopes = ui::Lists::flatten (mapList (track.placements, \(p: Placement) => curvesAt (song, all, p))))
+
+    // Every track's clips laid out in the song.
+    laid (song: Arrangement) = song(tracks = mapList (song.tracks, \(t: Track) => laidTrack (song, t)))
+
+    (** The placement of `track` around `beat`. *)
+    export around (song: Arrangement, track: Track, beat) = ui::Lists::position (track.placements, \(p: Placement) => p.placedAt <= beat && beat < ending (song, p))
+
+    // ---- an edit goes into the clip it was made in ----
+
+    (** [DAW-CLIPS-EDIT] The song with each edit to a track's notes or envelopes written into the clip under it, and so
+        heard at every placement of that clip. Notes and envelopes under no clip get one of their own. *)
+    export settled (song: Arrangement) = laid (named (used (foldList (song.tracks, song(tracks = []), \(held: Arrangement, t: Track) => taken (song, held, t)))))
+
+    used (song: Arrangement) = song(clips = filterList (song.clips, \(c: MidiClip) => uses (song, c.clipId) > 0))
+
+    (** How many placements play the clip. *)
+    export uses (song: Arrangement, id) = foldList (song.tracks, 0, \(count, t: Track) => satAdd count (length (filterList (t.placements, \(p: Placement) => p.placedClip == id))))
+
+    taken (before: Arrangement, held: Arrangement, track: Track) =
+        prior = laidTrack (before, track)
+        match structuralEquals (prior.notes, track.notes) && structuralEquals (prior.envelopes, track.envelopes)
+            true => held(tracks = listAppend held.tracks track)
+            false =>
+                written = foldList (track.placements, held, \(all: Arrangement, p: Placement) => rewritten (before, all, track, p))
+                filled (written, track, filterList (track.notes, \(n: Note) => around (before, track, n.start) < 0), filterList (track.envelopes, \(e: SectionEnvelope) => around (before, track, opens e) < 0))
+
+    rewritten (before: Arrangement, held: Arrangement, track: Track, p: Placement) =
+        until = ending (before, p)
+        notes = filterList (track.notes, \(n: Note) => n.start >= p.placedAt && n.start < until)
+        curves = filterList (track.envelopes, \(e: SectionEnvelope) => opens e >= p.placedAt && opens e < until)
+        match structuralEquals (notes, notesAt (before, p)) && structuralEquals (curves, curvesAt (before, known (before, track), p))
+            true => held
+            false => held(clips = mapList (held.clips, \(c: MidiClip) => ui::Pick::either (c.clipId == p.placedClip, c(clipNotes = mapList (notes, \(n: Note) => noteBy (n, 0.0 - p.placedAt)), clipEnvelopes = mapList (curves, \(e: SectionEnvelope) => shifted (e, 0.0 - p.placedAt))), c)))
+
+    (** An identity no stored clip has. *)
+    export nextId (song: Arrangement) = satAdd (foldList (song.clips, 0, \(most, c: MidiClip) => max most c.clipId)) 1
+
+    (** The empty gap around `beat` between neighbouring placements on `track`. *)
+    export gapBounds (song: Arrangement, placements: List<Placement>, beat: float) = { low = foldList (placements, 0.0, \(most, p: Placement) => ui::Pick::either (ending (song, p) <= beat, max most (ending (song, p)), most)), high = foldList (placements, 1000000000.0, \(least, p: Placement) => ui::Pick::either (p.placedAt > beat, min least p.placedAt, least)) }
+
+    // One new clip for each gap between clips that has something in it, filling whole bars after the last clip.
+    filled (song: Arrangement, track: Track, notes: List<Note>, curves: List<SectionEnvelope>) = match length notes == 0 && length curves == 0
+        true => song(tracks = listAppend song.tracks track)
+        false =>
+            first = foldList (curves, foldList (notes, 1000000000.0, \(low, n: Note) => min low n.start), \(low, e: SectionEnvelope) => min low (opens e))
+            gap = gapBounds (song, track.placements, first)
+            low = gap.low
+            high = gap.high
+            // With no clip after it the gap takes everything, a start that is no number too, so the reader can refuse it.
+            open = high >= 1000000000.0
+            later = \beat => !open && beat >= high
+            mine = filterList (notes, \(n: Note) => !later n.start)
+            bends = filterList (curves, \(e: SectionEnvelope) => !later (opens e))
+            last = foldList (bends, foldList (mine, low, \(most, n: Note) => max most (n.start + n.length)), \(most, e: SectionEnvelope) => max most (closes e))
+            clip = MidiClip(clipId = nextId song, clipName = track.name, clipBeats = min (high - low) (bars (song, last - low)), clipNotes = mapList (mine, \(n: Note) => noteBy (n, 0.0 - low)), clipEnvelopes = mapList (bends, \(e: SectionEnvelope) => shifted (e, 0.0 - low)))
+            wider = song(clips = listAppend song.clips clip)
+            placedTrack = track(placements = inOrder (listAppend track.placements (Placement(placedClip = clip.clipId, placedAt = low))))
+            filled (wider, placedTrack, filterList (notes, \(n: Note) => later n.start), filterList (curves, \(e: SectionEnvelope) => later (opens e)))
+
+    inOrder (placements: List<Placement>) = listSortBy (placements, \(a, b) => ArrangeMath::order (a.placedAt, b.placedAt))
+
+    // `beats` rounded up to whole bars, one at least.
+    bars (song: Arrangement, beats) =
+        bar = max 0.25 (floatDiv (4.0 * toFloat song.meterTop, toFloat (max 1 song.meterBottom)))
+        bar * max 1.0 (ceil (floatDiv (beats, bar)))
+
+    // ---- arranging clips ----
+
+    placing (song: Arrangement, index, change) = Outcomes::carried (Outcomes::itemOr (song.tracks, index, "Select a track first."), \(t: Track) =>
+        next = song(tracks = synth::Sequences::mapIndexed (song.tracks, \(i, o: Track) => ui::Pick::either (i == index, t(placements = inOrder (change t)), o)))
+        Outcomes::carried (checked next, \(ok: Arrangement) => Success(value = laid (used ok))))
+
+    (** [DAW-CLIPS-PLACE] Placement `at` of track `index` starts on `beat`; its notes and envelopes go with it. *)
+    export moved (song: Arrangement, index, at, beat) = held (song, index, at, \(_, _) => placing (song, index, \(t: Track) => synth::Sequences::mapIndexed (t.placements, \(i, p: Placement) => ui::Pick::either (i == at, p(placedAt = max 0.0 beat), p))))
+
+    (** Placement `at` of track `index` is taken out; the clip goes with its last placement. *)
+    export deleted (song: Arrangement, index, at) = held (song, index, at, \(_, _) => placing (song, index, \(t: Track) => listConcat (ui::Lists::slice (t.placements, 0, at)) (ui::Lists::slice (t.placements, satAdd at 1, length t.placements))))
+
+    held (song: Arrangement, index, at, change) = Outcomes::carried (Outcomes::itemOr (song.tracks, index, "Select a track first."), \(t: Track) =>
+        Outcomes::carried (Outcomes::itemOr (t.placements, at, "Select a clip first."), \(p: Placement) =>
+            Outcomes::carried (stored (song, p), \(c: MidiClip) => change (p, c))))
+
+    (** [DAW-CLIPS-COPY] Where `length` beats fit on track `index`: from `beat`, or in the first gap after it. *)
+    export landing (song: Arrangement, index, beat: float, length: float) = match listGet song.tracks index
+        Error _ => beat
+        Success t => foldList (t.placements, beat, \(from, p: Placement) => ui::Pick::either (p.placedAt < from + length && ending (song, p) > from, ending (song, p), from))
+
+    (** [DAW-CLIPS-SHARED] [DAW-CLIPS-DUPLICATE] `clip` put down on track `index` at its `landing` from `beat`: another
+        instance of the stored clip when `shared`, else a new clip holding the same notes and envelopes. *)
+    export pasted (song: Arrangement, index, clip: MidiClip, beat, shared) =
+        id = ui::Pick::either (shared, clip.clipId, nextId song)
+        wider = song(clips = ui::Pick::either (shared, song.clips, listAppend song.clips (clip(clipId = id))))
+        placing (wider, index, \(t: Track) => listAppend t.placements (Placement(placedClip = id, placedAt = landing (song, index, beat, clip.clipBeats))))
+
+    (** A copy of placement `at` after it, sharing its clip or with one of its own. *)
+    export copied (song: Arrangement, index, at, shared) = held (song, index, at, \(p: Placement, c: MidiClip) => pasted (song, index, c, p.placedAt + c.clipBeats, shared))
+
+    (** [DAW-CLIPS-UNIQUE] Placement `at` stops sharing its clip: it gets one of its own that sounds the same. *)
+    export unique (song: Arrangement, index, at) = held (song, index, at, \(p: Placement, c: MidiClip) => parted (song, index, at, p, c))
+
+    parted (song: Arrangement, index, at, p: Placement, c: MidiClip) = match uses (song, c.clipId) > 1
+        false => Error(message = "This clip is not shared, so it is already unique.")
+        true => placing (song(clips = listAppend song.clips (c(clipId = nextId song))), index, \(t: Track) => synth::Sequences::mapIndexed (t.placements, \(i, o: Placement) => ui::Pick::either (i == at, p(placedClip = nextId song), o)))
+
+    (** Placement `at` of track `index` becomes two clips of its own that meet on `beat` and sound as the one did. *)
+    export split (song: Arrangement, index, at, beat) = held (song, index, at, \(p: Placement, c: MidiClip) =>
+        cut = beat - p.placedAt
+        match cut > 0.0 && cut < c.clipBeats
+            false => Error(message = "Put the start marker inside the clip to split it.")
+            true =>
+                id = nextId song
+                parts = mapList (c.clipEnvelopes, \(e: SectionEnvelope) => { left = Segments::before (e, cut), right = Segments::from (e, cut) })
+                left = c(clipId = id, clipBeats = cut, clipNotes = filterList (c.clipNotes, \(n: Note) => n.start < cut), clipEnvelopes = whole (mapList (parts, \x => x.left)))
+                right = c(clipId = satAdd id 1, clipBeats = c.clipBeats - cut, clipNotes = mapList (filterList (c.clipNotes, \(n: Note) => n.start >= cut), \(n: Note) => noteBy (n, 0.0 - cut)), clipEnvelopes = mapList (whole (mapList (parts, \x => x.right)), \(e: SectionEnvelope) => shifted (e, 0.0 - cut)))
+                wider = song(clips = listConcat song.clips [left, right])
+                placing (wider, index, \(t: Track) => ui::Lists::flatten (synth::Sequences::mapIndexed (t.placements, \(i, o: Placement) => ui::Pick::either (i == at, [Placement(placedClip = id, placedAt = p.placedAt), Placement(placedClip = satAdd id 1, placedAt = beat)], [o])))))
+
+    whole (curves: List<SectionEnvelope>) = filterList (curves, \(e: SectionEnvelope) => length e.points > 1)
+
+    // ---- what a project may hold ----
+
+    crossing (song: Arrangement, t: Track) = ui::Lists::any (synth::Sequences::mapIndexed (t.placements, \(i, a: Placement) => ui::Lists::any (synth::Sequences::mapIndexed (t.placements, \(j, b: Placement) => i != j && a.placedAt < ending (song, b) && b.placedAt < ending (song, a)), \hit => hit)), \hit => hit)
+
+    unknown (song: Arrangement, t: Track) = ui::Lists::any (t.placements, \(p: Placement) => p.placedAt < 0.0 || !keeps (song, p.placedClip))
+
+    // The song once no track fails `test`, else the first that does, by name and with `why`.
+    passed (song: Arrangement, test, why) = match ui::Lists::find (song.tracks, test)
+        Success t => Error(message = "${t.name}: ${why}")
+        Error _ => Success(value = song)
+
+    (** [DAW-CLIPS-CHECKED] The song, or why its clips cannot be played. *)
+    export checked (song: Arrangement) = match ui::Lists::any (song.clips, \(c: MidiClip) => length (filterList (song.clips, \(o: MidiClip) => o.clipId == c.clipId)) > 1 || c.clipBeats <= 0.0)
+        true => Error(message = "Every clip needs its own identity and a length.")
+        false => Outcomes::carried (passed (song, \(t: Track) => unknown (song, t), "a placement needs a stored clip and a beat in the song."), \_ =>
+            passed (song, \(t: Track) => crossing (song, t), "clips on one track cannot overlap."))
+
+    (** A project as read from its file: its clips laid out, or an older one's notes and envelopes put into clips. *)
+    export opened (song: Arrangement) = match ui::Lists::any (song.tracks, \(t: Track) => length t.placements > 0 && (length t.notes > 0 || length t.envelopes > 0))
+        true => Error(message = "A track with clips keeps its notes and envelopes in them.")
+        false => match ui::Lists::any (song.clips, \(c: MidiClip) => uses (song, c.clipId) == 0)
+            true => Error(message = "Every stored clip needs a placement.")
+            false => Outcomes::carried (checked song, \(ok: Arrangement) => Success(value = settled (ok(tracks = mapList (ok.tracks, \(t: Track) => ui::Pick::either (length t.placements > 0, laidTrack (ok, t), t))))))
+
+(** [DAW-REFERENCE] Read stereo PCM16 in device-sized windows, including on a mid-song seek. *)
+module Backing
+    word (bytes, at) = satAdd (listGet bytes at ?: 0) (satMul 256 (listGet bytes (satAdd at 1) ?: 0))
+
+    field (bytes, at) = satAdd (word (bytes, at)) (satMul 65536 (word (bytes, satAdd at 2)))
+
+    header (bytes, rate) = length bytes == 44 && field (bytes, 0) == 1179011410 && field (bytes, 8) == 1163280727 && field (bytes, 12) == 544501094 && field (bytes, 16) == 16 && word (bytes, 20) == 1 && word (bytes, 22) == 2 && field (bytes, 24) == rate && word (bytes, 32) == 4 && word (bytes, 34) == 16 && field (bytes, 36) == 1635017060
+
+    (** Validate the asset and its format before streaming. *)
+    export checked (song, voice) = match voice.audioFile == ""
+        true => Success(value = voice)
+        false => Outcomes::carried (readFileBytes (PatchVoices::located voice.audioFile, 0, 44), \bytes =>
+            match header (bytes, song.sampleRate) && voice.audioOffset >= 0 && length voice.notes == 0 && length voice.sends == 0
+                false => Error(message = "A reference track needs a stereo PCM16 WAV at the project rate, no notes or sends and a nonnegative offset.")
+                true => Success(value = voice))
+
+    side (bytes, index, at, stop, acc) = match at < stop
+        false => acc
+        true =>
+            position = satAdd (satMul 4 at) index
+            sample = synth::WaveMath::pcm (toFloat (word (bytes, position)), 16.0)
+            side (bytes, index, satAdd at 1, stop, listAppend acc sample)
+
+    (** The file's left and right from frame `start`, `count` frames long: silence once it has run out. *)
+    export heard (path, start, count) =
+        at = satAdd 44 (satMul 4 start)
+        file = PatchVoices::located path
+        Outcomes::carried (fileSize file, \size =>
+            match at >= size
+                true => Success(value = [synth::Sequences::zeros count, synth::Sequences::zeros count])
+                false => Outcomes::carried (readFileBytes (file, at, min (satSub size at) (satMul count 4)), \bytes =>
+                    Success(value = [side (bytes, 0, 0, count, []), side (bytes, 2, 0, count, [])])))
+
+    (** Whether the recording plays through the track's own patch. A track without one plays it dry. *)
+    export patched voice = match voice.instrument
+        PatchInstrument _ => voice.audioFile != ""
+        _ => false
+
+    (** The track's fader, routing, metering and envelopes stay its own, whether the file is dry or patched. *)
+    export read (voice, from, until, lanes) = match voice.audioFile == "" || patched voice
+        true => Success(value = lanes)
+        false => heard (voice.audioFile, satAdd voice.audioOffset from, satSub until from)

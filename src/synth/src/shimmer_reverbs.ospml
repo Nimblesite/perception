@@ -3,7 +3,11 @@
 namespace synth
 
 (** Stereo shimmer reverb pairing a 4-line Householder FDN tank with a click-free dual-tap Hann
-    pitch shifter inside the feedback loop, mathematically guaranteed stable across all settings [SYNTH-DSP]. *)
+    pitch shifter inside the feedback loop, mathematically guaranteed stable across all settings [SYNTH-DSP].
+
+    Proof: its own code has none yet. Formulas it calls have proofs: [towardStays](../../proofs/synth/exact/Glides.lean); [physicalDecayAndOmega](../../proofs/synth/ProductionAudio.lean.in); [fitClipBounds](../../proofs/synth/ProductionControl.lean.in); [interpolationEndpoints, interpolationInterior, interpolationWeights, rotationConjugate](../../proofs/synth/ProductionFft.lean.in); [delayFullTraversal, delayPropagation](../../proofs/synth/ProductionSpectral.lean.in).
+
+    Source: [Smith, Householder Feedback Matrix](https://www.dsprelated.com/freebooks/pasp/Householder_Feedback_Matrix.html). *)
 module ShimmerReverbs
     tau = 6.283185307179586
 
@@ -46,22 +50,20 @@ module ShimmerReverbs
             Outcomes::carried (DelayLines::prepare (satAdd shifterWindow 4), \sLine =>
                 Success(value = ShimmerState(lines = lines, damped = [0.0, 0.0, 0.0, 0.0], shifterLine = sLine, shifterPhase = 0.0)))))
 
-    wrapUnit x = x - floor x
-
     hannAt p = 0.5 - 0.5 * cos (tau * p)
 
     stepShifter (line, phase, x, phaseStep) =
         span = toFloat (satSub shifterWindow 2)
         pA = phase
-        pB = wrapUnit (phase + 0.5)
+        pB = Waves::wrap (phase + 0.5)
         a = DelayLines::tap (line, 1.0 + pA * span) ?: 0.0
         b = DelayLines::tap (line, 1.0 + pB * span) ?: 0.0
         sig = a * hannAt pA + b * hannAt pB
-        { line = DelayLines::push (line, PhysicalMath::flushed x), phase = wrapUnit (phase + phaseStep), sig = sig }
+        { line = DelayLines::push (line, PhysicalMath::flushed x), phase = Waves::wrap (phase + phaseStep), sig = sig }
 
     emptyLine () = DelayLine(samples = [0.0, 0.0])
 
-    tapAll (lines, delays) = mapList (toList (range (0, 4)), \k =>
+    tapAll (lines, delays) = Sequences::mapIndices (4, \k =>
         DelayLines::tap (listGet lines k ?: emptyLine (), listGet delays k ?: 4.0) ?: 0.0)
 
     stepFrame (st: ShimmerState, inL, inR, delays, gains, phaseStep, c: ShimmerConfig) =
@@ -72,11 +74,11 @@ module ShimmerReverbs
         v3 = listGet vs 3 ?: 0.0
         wid = Channels::stereoWidth (0.5 * (v0 + v2 - v1 - v3), 0.5 * (v0 - v2 + v1 - v3), c.width)
         sh = stepShifter (st.shifterLine, st.shifterPhase, 0.25 * (v0 + v1 + v2 + v3), phaseStep)
-        damped = Sequences::combined (vs, st.damped, \(v, prev) => NonlinearMath::damp (v, prev, c.damping))
+        damped = Sequences::combined (vs, st.damped, \(v, prev) => Glides::toward (prev, v, c.damping))
         fb = Sequences::combined (damped, gains, \(d, g) => Interpolation::linear (d, sh.sig, c.shimmer) * g)
         mixed = FeedbackMatrices::householder fb
         inj = [0.5 * inL, 0.5 * inR, 0.5 * inL, -0.5 * inR]
-        nextLines = mapList (toList (range (0, 4)), \k =>
+        nextLines = Sequences::mapIndices (4, \k =>
             line = listGet st.lines k ?: emptyLine ()
             DelayLines::push (line, PhysicalMath::flushed ((listGet inj k ?: 0.0) + (listGet mixed k ?: 0.0))))
         Channels::mixedFrame (ShimmerState(lines = nextLines, damped = damped, shifterLine = sh.line, shifterPhase = sh.phase), inL, inR, wid.left, wid.right, c.mix)
@@ -84,7 +86,7 @@ module ShimmerReverbs
     runBlock (channels, prior, c) =
         delays = mapList (baseLengths, \b => lineDelay (c, b))
         gains = mapList (delays, \d => PhysicalMath::decayGain (c.decay, d, c.sampleRate))
-        ratio = pow (2.0, floatDiv (c.shiftSemitones, 12.0))
+        ratio = SpectralMath::semitoneRatio (c.shiftSemitones, 0.0)
         phaseStep = floatDiv (1.0 - ratio, toFloat shifterWindow)
         Channels::streamStereo (channels, prior, \(st, l, r) => stepFrame (st, l, r, delays, gains, phaseStep, c))
 
@@ -101,4 +103,4 @@ module ShimmerReverbs
     ```
     *)
     export block (channels, prior: ShimmerState, c: ShimmerConfig) =
-        Channels::checkedBlock (validConfig c, why, Channels::aligned channels && length channels == 2 && length prior.lines == 4 && length prior.damped == 4, stateWhy, channels, \() => runBlock (channels, prior, c))
+        Channels::checkedBlock (validConfig c, why, Channels::isStereo channels && length prior.lines == 4 && length prior.damped == 4, stateWhy, channels, \() => runBlock (channels, prior, c))
