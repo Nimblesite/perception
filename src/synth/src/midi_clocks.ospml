@@ -36,6 +36,9 @@ module MidiClocks
 
     followWhy = "MIDI clock follower needs rate 8 to 384 kHz, tempo 20 to 400 BPM and non-negative monotonic frames."
 
+    // A System Realtime message is its status byte alone.
+    realtime byte = Success(value = [byte])
+
     (** Encode a `MidiClockMessage` into exact MIDI 1.0 bytes (0xF8/0xFA/0xFB/0xFC or 3-byte 0xF2 SPP) [DAW-TRANSPORT-MIDI-CLOCK].
     # Examples
     ```osprey
@@ -46,11 +49,11 @@ module MidiClocks
     ```
     *)
     export encode message = match message
-        MidiTimingClock => Success(value = [clockByte])
-        MidiStart => Success(value = [startByte])
-        MidiContinue => Success(value = [continueByte])
-        MidiStop => Success(value = [stopByte])
-        MidiSongPosition s => Ranges::guard (s >= 0 && s <= maxSpp, sppWhy, \() => Success(value = [sppByte, s % 128, intDiv s 128]))
+        MidiTimingClock => realtime clockByte
+        MidiStart => realtime startByte
+        MidiContinue => realtime continueByte
+        MidiStop => realtime stopByte
+        MidiSongPosition s => Ranges::checked (s >= 0 && s <= maxSpp, sppWhy, \() => [sppByte, s % 128, intDiv s 128])
 
     (** Decode MIDI 1.0 System Realtime / Song Position Pointer bytes back into a `MidiClockMessage` [DAW-TRANSPORT-MIDI-CLOCK].
     # Examples
@@ -67,9 +70,9 @@ module MidiClocks
             250 => Success(value = MidiStart)
             251 => Success(value = MidiContinue)
             252 => Success(value = MidiStop)
-            _ => Error(message = InvalidConfiguration(detail = decodeWhy))
-        [242, lsb, msb] => Ranges::guard (lsb >= 0 && lsb <= 127 && msb >= 0 && msb <= 127, decodeWhy, \() => Success(value = MidiSongPosition(sixteenths = satAdd lsb (satMul msb 128))))
-        _ => Error(message = InvalidConfiguration(detail = decodeWhy))
+            _ => Outcomes::invalid decodeWhy
+        [242, lsb, msb] => Ranges::checked (lsb >= 0 && lsb <= 127 && msb >= 0 && msb <= 127, decodeWhy, \() => MidiSongPosition(sixteenths = satAdd lsb (satMul msb 128)))
+        _ => Outcomes::invalid decodeWhy
 
     (** Idle MIDI clock generator state [DAW-TRANSPORT-MIDI-CLOCK].
     # Examples
@@ -82,7 +85,7 @@ module MidiClocks
     *)
     export initialGen = MidiClockGen(running = false, totalFrames = 0, emittedClocks = 0)
 
-    atFrame (frame, msg, next) = Ranges::guard (frame >= 0, genWhy, \() => Success(value = { events = [MidiClockEvent(frame = frame, message = msg)], next = next }))
+    atFrame (frame, msg, next) = Ranges::checked (frame >= 0, genWhy, \() => { events = [MidiClockEvent(frame = frame, message = msg)], next = next })
 
     (** Start clock generation from beat 0, emitting `MidiStart` at `frame` [DAW-TRANSPORT-MIDI-CLOCK].
     # Examples
@@ -143,7 +146,7 @@ module MidiClocks
     *)
     // @bound frames in 0..9223372036854775807
     export generateBlock (prior: MidiClockGen, bpm, rate, frames) = match Ranges::within (bpm, minBpm, maxBpm) && Ranges::audioRate rate && frames >= 0 && prior.totalFrames >= 0 && prior.emittedClocks >= 0
-        false => Error(message = InvalidConfiguration(detail = genWhy))
+        false => Outcomes::invalid genWhy
         true => match prior.running && frames > 0
             false => Success(value = { events = [], next = prior })
             true =>
@@ -160,7 +163,7 @@ module MidiClocks
     Success(120.0)
     ```
     *)
-    export initialFollower defaultBpm = Ranges::guard (Ranges::within (defaultBpm, minBpm, maxBpm), followWhy, \() => Success(value = MidiClockFollower(running = false, lastClockFrame = -1, clockCount = 0, bpm = defaultBpm, positionSixteenths = 0)))
+    export initialFollower defaultBpm = Ranges::checked (Ranges::within (defaultBpm, minBpm, maxBpm), followWhy, \() => MidiClockFollower(running = false, lastClockFrame = -1, clockCount = 0, bpm = defaultBpm, positionSixteenths = 0))
 
     stepFollow (st: MidiClockFollower, ev: MidiClockEvent, rate) = match ev.message
         MidiStart => st(running = true, lastClockFrame = -1, clockCount = 0, positionSixteenths = 0)
@@ -191,4 +194,4 @@ module MidiClocks
     Success(120.0)
     ```
     *)
-    export followEvents (prior: MidiClockFollower, events, rate) = Ranges::guard (Ranges::audioRate rate && Ranges::within (prior.bpm, minBpm, maxBpm) && foldList (events, true, \(ok, ev) => ok && ev.frame >= 0), followWhy, \() => Success(value = foldList (events, prior, \(st, ev) => stepFollow (st, ev, rate))))
+    export followEvents (prior: MidiClockFollower, events, rate) = Ranges::checked (Ranges::audioRate rate && Ranges::within (prior.bpm, minBpm, maxBpm) && foldList (events, true, \(ok, ev) => ok && ev.frame >= 0), followWhy, \() => foldList (events, prior, \(st, ev) => stepFollow (st, ev, rate)))

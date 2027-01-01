@@ -10,22 +10,22 @@ namespace synth
     Source: none recorded. *)
 module Fitting
     descriptor (graph, parameter) = match Graphs::node (graph, parameter.node)
-        Invalid _ => Error(message = MissingResource(detail = "A fitted parameter names an absent node."))
+        Invalid _ => Outcomes::missing "A fitted parameter names an absent node."
         Valid n => match listGet (filterList (n.parameters, \p => p.key == parameter.key && p.automatable)) 0
-            Error _ => Error(message = InvalidConfiguration(detail = "A fitted parameter is not an automatable parameter of its node."))
+            Error _ => Outcomes::invalid "A fitted parameter is not an automatable parameter of its node."
             Success found => match parameter.minimum < parameter.maximum && parameter.minimum >= found.minimum && parameter.maximum <= found.maximum
-                false => Error(message = InvalidConfiguration(detail = "A fitted range must be non-empty and inside the parameter's declared range."))
+                false => Outcomes::invalid "A fitted range must be non-empty and inside the parameter's declared range."
                 true => Success(value = found.initial)
 
     // The parameter's current value, normalised into its fitted range.
-    normal (graph, parameter) = Outcomes::carried (descriptor (graph, parameter), \initial => Success(value = FitMath::normalised (FitMath::clip (initial, parameter.minimum, parameter.maximum), parameter.minimum, parameter.maximum)))
+    normal (graph, parameter) = Outcomes::mapped (descriptor (graph, parameter), \initial => FitMath::normalised (FitMath::clip (initial, parameter.minimum, parameter.maximum), parameter.minimum, parameter.maximum))
 
     // Replace one node parameter's initial value; renders read initial values as their snapshot.
     retuned (p, parameter, value) = match p.key == parameter.key
         true => p(initial = FitMath::denormalised (value, parameter.minimum, parameter.maximum))
         false => p
 
-    invalidValues () = Error(message = InvalidConfiguration(detail = "Fitted values must match the parameters one-to-one and lie in [0, 1]."))
+    invalidValues () = Outcomes::invalid "Fitted values must match the parameters one-to-one and lie in [0, 1]."
 
     (** Recheck each target against the current patch before adopting its normalised value.
     # Examples
@@ -63,7 +63,7 @@ module Fitting
     Error(InvalidConfiguration { detail: "FFT size must be a power of two from 64 to 4096." })
     ```
     *)
-    export spectrum samples = Outcomes::carried (Ffts::forward (windowed samples), \bins => Success(value = Spectra::powers bins))
+    export spectrum samples = Outcomes::mapped (Ffts::forward (windowed samples), \bins => Spectra::powers bins)
 
     rendered (graph, frames) =
         use plan <- Renderer::validated (graph, InvalidConfiguration(detail = "A candidate graph is invalid."))
@@ -82,13 +82,12 @@ module Fitting
     Error(InvalidConfiguration { detail: "Fitted values must match the parameters one-to-one and lie in [0, 1]." })
     ```
     *)
-    export evaluate (graph, config, target, values) = match applied (graph, config.parameters, values)
-        Error why => Error(message = why)
-        Success candidate => match rendered (candidate, satMul (satSub (length target) 1) 2)
-            Error why => Error(message = why)
-            Success powers => match length powers == length target
-                false => Error(message = IncompatibleLayout(detail = "Candidate and target spectra differ in size."))
-                true => Success(value = FitCandidate(values = values, loss = loss (powers, target)))
+    export evaluate (graph, config, target, values) =
+        use candidate <- Outcomes::carried (applied (graph, config.parameters, values))
+        use powers <- Outcomes::carried (rendered (candidate, satMul (satSub (length target) 1) 2))
+        match length powers == length target
+            false => Outcomes::misfit "Candidate and target spectra differ in size."
+            true => Success(value = FitCandidate(values = values, loss = loss (powers, target)))
 
     valid (config, target) = Ranges::lengthWithin (config.parameters, 1, 16) && Ranges::validSeed config.seed && Ranges::within (config.evaluations, 1, 10000) && config.tolerance > 0.0 && config.tolerance < 1.0 && Ffts::valid (length target)
 
@@ -105,12 +104,11 @@ module Fitting
     ```
     *)
     export start (graph, config, target) = match valid (config, target)
-        false => Error(message = InvalidConfiguration(detail = "A fit needs 1-16 parameters, a seed, 1-10000 evaluations, a tolerance in (0, 1) and a 64-4096 sample target."))
-        true => match spectrum target
-            Error why => Error(message = why)
-            Success powers => match Outcomes::every (config.parameters, \parameter => normal (graph, parameter))
-                Error why => Error(message = why)
-                Success values => Outcomes::carried (evaluate (graph, config, powers, values), \first => Success(value = FitSearch(best = first, step = 0.25, seed = toFloat config.seed, evaluations = 1, history = [first.loss])))
+        false => Outcomes::invalid "A fit needs 1-16 parameters, a seed, 1-10000 evaluations, a tolerance in (0, 1) and a 64-4096 sample target."
+        true =>
+            use powers <- Outcomes::carried (spectrum target)
+            use values <- Outcomes::carried (Outcomes::every (config.parameters, \parameter => normal (graph, parameter)))
+            Outcomes::mapped (evaluate (graph, config, powers, values), \first => FitSearch(best = first, step = 0.25, seed = toFloat config.seed, evaluations = 1, history = [first.loss]))
 
     // The draw carries proposed values in `best.values` and the advancing seed; its loss is not yet known.
     drawn (values, seed) = FitSearch(best = FitCandidate(values = values, loss = 0.0), step = 0.0, seed = seed, evaluations = 0, history = [])
@@ -167,11 +165,10 @@ module Fitting
     Error(InvalidConfiguration { detail: "FFT size must be a power of two from 64 to 4096." })
     ```
     *)
-    export advance (graph, config, target, search) = match spectrum target
-        Error why => Error(message = why)
-        Success powers =>
-            draw = proposed (config, search)
-            Outcomes::carried (evaluate (graph, config, powers, draw.best.values), \candidate => Success(value = chosen (config, search, draw, candidate)))
+    export advance (graph, config, target, search) =
+        use powers <- Outcomes::carried (spectrum target)
+        draw = proposed (config, search)
+        Outcomes::mapped (evaluate (graph, config, powers, draw.best.values), \candidate => chosen (config, search, draw, candidate))
 
     running (graph, config, target, outcome) = match outcome
         Error why => Error(message = why)

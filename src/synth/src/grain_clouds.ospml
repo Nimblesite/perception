@@ -18,17 +18,16 @@ module GrainClouds
     ```
     *)
     // @bound variationSeed in 1..2147483646
-    export prepare (source, capacity, timing, seed, variationSeed) = match Grains::prepare (source, capacity)
-        Error why => Error(message = why)
-        Success pool => match GrainScheduler::prepare (pool.position, timing, seed)
-            Error why => Error(message = why)
-            Success clock => Outcomes::carried (GrainDistributions::seeded variationSeed, \seeds => Success(value = GrainCloudState(sourceSamples = source, pool = pool, clock = clock, seeds = seeds)))
+    export prepare (source, capacity, timing, seed, variationSeed) =
+        use pool <- Outcomes::carried (Grains::prepare (source, capacity))
+        use clock <- Outcomes::carried (GrainScheduler::prepare (pool.position, timing, seed))
+        Outcomes::mapped (GrainDistributions::seeded variationSeed, \seeds => GrainCloudState(sourceSamples = source, pool = pool, clock = clock, seeds = seeds))
 
     schedule (held, frames) = match held.pool.position == held.clock.position
-        false => Error(message = InvalidConfiguration(detail = "The grain player and scheduler clocks have diverged."))
+        false => Outcomes::invalid "The grain player and scheduler clocks have diverged."
         true => GrainScheduler::block (held.clock, frames)
 
-    rendered (held, clock, events, frames) = Outcomes::carried (Grains::scheduled (held.pool, frames, events), \audio => Success(value = GrainCloudBlock(left = audio.left, right = audio.right, next = held(pool = audio.next, clock = clock))))
+    rendered (held, clock, events, frames) = Outcomes::mapped (Grains::scheduled (held.pool, frames, events), \audio => GrainCloudBlock(left = audio.left, right = audio.right, next = held(pool = audio.next, clock = clock)))
 
     (** Controls apply to new grains only. Both clocks advance together, or neither returned state is published.
     # Examples
@@ -55,15 +54,12 @@ module GrainClouds
     ```
     *)
     // @bound frames in 1..2048
-    export variedBlock (held, ranges, frames) = match schedule (held, frames)
-        Error why => Error(message = why)
-        Success scheduled => match GrainDistributions::events (scheduled.positions, ranges, length held.pool.source, held.seeds)
-            Error why => Error(message = why)
-            Success varied => match rendered (held, scheduled.next, varied.events, frames)
-                Error why => Error(message = why)
-                Success audio =>
-                    next = audio.next
-                    Success(value = audio(next = next(seeds = varied.next)))
+    export variedBlock (held, ranges, frames) =
+        use scheduled <- Outcomes::carried (schedule (held, frames))
+        use varied <- Outcomes::carried (GrainDistributions::events (scheduled.positions, ranges, length held.pool.source, held.seeds))
+        use audio <- Outcomes::carried (rendered (held, scheduled.next, varied.events, frames))
+        next = audio.next
+        Success(value = audio(next = next(seeds = varied.next)))
 
     (** Read this snapshot after a successful block and publish it outside the audio callback.
     # Examples
@@ -116,7 +112,7 @@ module GrainCapture
     Success({ capacity: 4, sampleRate: 48000, written: 0, samples: [], frozen: false }) Error(InvalidConfiguration { detail: "Capture requires 2–1048576 mono frames at 8–192 kHz." })
     ```
     *)
-    export prepare (capacity, sampleRate) = Ranges::guard (config (capacity, sampleRate), "Capture requires 2–1048576 mono frames at 8–192 kHz.", \() => Success(value = GrainCaptureState(capacity = capacity, sampleRate = sampleRate, written = 0, samples = [], frozen = false)))
+    export prepare (capacity, sampleRate) = Ranges::checked (config (capacity, sampleRate), "Capture requires 2–1048576 mono frames at 8–192 kHz.", \() => GrainCaptureState(capacity = capacity, sampleRate = sampleRate, written = 0, samples = [], frozen = false))
 
     retained (held, block) = match length block >= held.capacity
         true => Sequences::drop (block, satSub (length block) held.capacity)
@@ -135,9 +131,9 @@ module GrainCapture
     ```
     *)
     export write (held, block) = match valid held && length block >= 1 && length block <= 2048 && held.written <= satSub 9223372036854775807 (length block)
-        false => Error(message = InvalidConfiguration(detail = "Invalid capture state, block size or sample clock."))
+        false => Outcomes::invalid "Invalid capture state, block size or sample clock."
         true => match held.frozen
-            true => Error(message = InvalidConfiguration(detail = "Resume capture before writing."))
+            true => Outcomes::invalid "Resume capture before writing."
             false => Outcomes::requiring (Ranges::normalised block, \() => held(samples = retained (held, block), written = satAdd held.written (length block)), NumericalFailure(detail = "Capture samples must be finite and within [-1, 1]."))
 
     (** Seal the current samples at their source clock. Readers retain this immutable snapshot.
@@ -149,7 +145,7 @@ module GrainCapture
     Success({ capacity: 4, sampleRate: 48000, written: 2, samples: [0.5, 0.25], frozen: true }) Error(InvalidConfiguration { detail: "Freeze requires at least two captured frames." })
     ```
     *)
-    export freeze held = Ranges::guard (valid held && length held.samples >= 2, "Freeze requires at least two captured frames.", \() => Success(value = held(frozen = true)))
+    export freeze held = Ranges::checked (valid held && length held.samples >= 2, "Freeze requires at least two captured frames.", \() => held(frozen = true))
 
     (** Continue writing from the same position without altering earlier snapshots.
     # Examples
@@ -160,7 +156,7 @@ module GrainCapture
     Success({ capacity: 4, sampleRate: 48000, written: 2, samples: [0.5, 0.25], frozen: false }) Error(InvalidConfiguration { detail: "Invalid capture state." })
     ```
     *)
-    export thaw held = Ranges::guard (valid held, "Invalid capture state.", \() => Success(value = held(frozen = false)))
+    export thaw held = Ranges::checked (valid held, "Invalid capture state.", \() => held(frozen = false))
 
     (** Convert frozen samples into the same tuned mono resource used by file import.
     # Examples
@@ -172,5 +168,5 @@ module GrainCapture
     ```
     *)
     export resource (held, name, rootNote) = match valid held && held.frozen
-        false => Error(message = MissingResource(detail = "Freeze a valid capture before preparing a sample resource."))
+        false => Outcomes::missing "Freeze a valid capture before preparing a sample resource."
         true => SampleResources::fromWave (name, rootNote, WaveSamples(sampleRate = held.sampleRate, channels = 1, frames = length held.samples, samples = held.samples))

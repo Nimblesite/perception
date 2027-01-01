@@ -55,17 +55,17 @@ module HostModulation
         Error _ => []
         Success inlet => filterList (graph.cables, \c => c.destination == n.identity && c.inlet == inlet)
 
-    value (clips, cable, offset) = match ClipInputs::completed (clips, cable.source)
-        Error why => Error(message = why)
-        Success clip => match clip.clipChannels == 1
-            false => Error(message = IncompatibleLayout(detail = "A parameter modulator must have one control channel."))
+    value (clips, cable, offset) =
+        use clip <- Outcomes::carried (ClipInputs::completed (clips, cable.source))
+        match clip.clipChannels == 1
+            false => Outcomes::misfit "A parameter modulator must have one control channel."
             true => Outcomes::itemOr (clip.clipSamples, offset, Outcomes::indexOutOfBounds)
 
     point (values, p, offset, number) = match startsWith p.key "vst:" && Ranges::within (number, 0.0, 1.0) && length values < 1024
-        false => Error(message = InvalidConfiguration(detail = "Invalid or excessive VST parameter automation."))
-        true => match parseInt (drop p.key 4)
-            Error _ => Error(message = InvalidConfiguration(detail = "A VST parameter key must end in a whole-number identity."))
-            Success identity => Ranges::guard (identity >= 0 && identity <= 4294967295, "VST parameter identity is outside its native range.", \() => Success(value = listAppend values (HostParameter(identity = identity, offset = offset, value = number))))
+        false => Outcomes::invalid "Invalid or excessive VST parameter automation."
+        true =>
+            use identity <- Outcomes::carried (Outcomes::orFault (parseInt (drop p.key 4), InvalidConfiguration(detail = "A VST parameter key must end in a whole-number identity.")))
+            Ranges::checked (identity >= 0 && identity <= 4294967295, "VST parameter identity is outside its native range.", \() => listAppend values (HostParameter(identity = identity, offset = offset, value = number)))
 
     // @bound first in 0..9223372036854775807
     sampled (graph, clips, n, first, offset, values, p) = match binding (graph, n, p.key)
@@ -73,7 +73,7 @@ module HostModulation
             true => point (values, p, offset, p.initial)
             false => Success(value = values)
         [cable] => Outcomes::carried (value (clips, cable, offset), \number => point (values, p, offset, number))
-        _ => Error(message = IncompatibleLayout(detail = "A parameter has more than one modulation source."))
+        _ => Outcomes::misfit "A parameter has more than one modulation source."
 
     // @bound first in 0..9223372036854775807
     frame (graph, clips, n, first, held, offset) = Outcomes::folded (filterList (n.parameters, \p => p.automatable), held, \(values, p) => sampled (graph, clips, n, first, offset, values, p))
@@ -96,7 +96,7 @@ module HostModulation
     *)
     // @bound first in 0..9223372036854775807
     export window (graph, clips, n, first, frames) = match first >= 0 && frames > 0 && frames <= 32768 && first <= satSub 9223372036854775807 frames
-        false => Error(message = InvalidConfiguration(detail = "Invalid automation clip length or timeline."))
+        false => Outcomes::invalid "Invalid automation clip length or timeline."
         true =>
             offsets = mapList (toList (range (0, intDiv (satAdd frames 127) 128)), \index => satAdd (aligned first) (satMul index 128))
             Outcomes::folded (filterList (offsets, \offset => offset < frames), [], \(held, offset) => frame (graph, clips, n, first, held, offset))
@@ -169,4 +169,4 @@ module HostModulation
         false => Outcomes::carried (Outcomes::folded (parameters, [], \(points, p) => edit (prior, points, p)), \changed =>
             match satAdd (length changed) (length automation) <= 1024
                 true => Success(value = listConcat changed automation)
-                false => Error(message = InvalidConfiguration(detail = "VST edits exceed the block automation budget.")))
+                false => Outcomes::invalid "VST edits exceed the block automation budget.")

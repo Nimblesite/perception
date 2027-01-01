@@ -34,7 +34,16 @@ module Spectra
     *)
     export gpuMinFrames = 64
 
-    frame (samples, size, start) = mapList (toList (range (0, size)), \i => SpectralMath::windowedSample (listGet samples (satAdd start i) ?: 0.0, toFloat i, toFloat size))
+    (** The `size` samples from `start`, under a Hann window.
+    # Examples
+    ```osprey
+    print "${Spectra::frame ([1.0, 1.0, 1.0], 2, 1)}"
+    ```
+    ```output
+    [0.0, 1.0]
+    ```
+    *)
+    export frame (samples, size, start) = mapList (toList (range (0, size)), \i => SpectralMath::windowedSample (listGet samples (satAdd start i) ?: 0.0, toFloat i, toFloat size))
 
     // One band's summed bin power in one frame.
     banded (powers, rate, size, centre) = foldList (Sequences::indices (length powers), 0.0, \(sum, k) => included (sum, listGet powers k ?: 0.0, SpectralMath::inOctave (SpectralMath::binFrequency (toFloat k, toFloat size, rate), centre)))
@@ -61,7 +70,7 @@ module Spectra
         total = Sequences::sum powers
         SpectrumBand(centre = centre, level = SpectralMath::bandLevel (total, toFloat (length powers), toFloat size), peak = SpectralMath::bandLevel (foldList (powers, 0.0, \(high, value) => max high value), 1.0, toFloat size))
 
-    cpuBands (samples, rate, size, hop) = Outcomes::carried (collected (samples, rate, size, hop), \frames => Success(value = Sequences::mapIndexed (centres, \(band, centre) => summary (frames, size, band, centre))))
+    cpuBands (samples, rate, size, hop) = Outcomes::mapped (collected (samples, rate, size, hop), \frames => Sequences::mapIndexed (centres, \(band, centre) => summary (frames, size, band, centre)))
 
     log2Size size = match size
         64 => 6
@@ -117,14 +126,11 @@ module Spectra
         use pwr <- GpuLaunch::chainArith (gpuZipWith (re, im, GpuLaunch::power32))
         use bMask <- Outcomes::carried (toGpu (packBandMask (rate, size, bins)))
         use bandBuf <- Outcomes::carried (gpuMatMul (pwr, bMask, frames, bins, 10))
-        use flat <- Outcomes::carried (fromGpu bandBuf)
-        Success(value = Sequences::mapIndexed (centres, \(band, centre) => summarizeFlat (flat, frames, size, band, centre)))
+        Outcomes::mapped (fromGpu bandBuf, \flat => Sequences::mapIndexed (centres, \(band, centre) => summarizeFlat (flat, frames, size, band, centre)))
 
     valid (rate, size, hop) = Ffts::valid size && hop >= 1 && Ranges::audioRate rate
 
-    wrapGpu (samples, rate, size, hop, frames) = match gpuCollect (samples, rate, size, hop, frames)
-        Error why => Error(message = why)
-        Success bands => Success(value = Success(value = bands))
+    wrapGpu (samples, rate, size, hop, frames) = Outcomes::mapped (gpuCollect (samples, rate, size, hop, frames), \bands => Success(value = bands))
 
     (** Octave-band spectrum returning the bands alongside whether the GPU path ran and any fallback message [SYNTH-GPU].
     # Examples
@@ -138,7 +144,7 @@ module Spectra
     export bandsDetailed (samples, rate, size, hop, useGpu) = Ranges::guard (valid (rate, size, hop), "A spectrum needs a power-of-two frame of 64 to 4096, a hop of at least 1 and a rate of 8 to 384 kHz.", \() =>
         frames = length (starts (length samples, size, hop))
         ran = GpuLaunch::run ("Spectra::bands", useGpu && frames >= gpuMinFrames, \() => wrapGpu (samples, rate, size, hop, frames), \() => cpuBands (samples, rate, size, hop))
-        Outcomes::carried (ran.value, \bands => Success(value = { bands = bands, usedGpu = ran.usedGpu, fallback = ran.fallback })))
+        Outcomes::mapped (ran.value, \bands => { bands = bands, usedGpu = ran.usedGpu, fallback = ran.fallback }))
 
     (** The octave-band spectrum of `samples` at `rate`, from `size`-point frames (64–4096, a power of two)
         every `hop` samples. Automatically dispatches to GPU when `OSPREY_GPU` enables a device and at least
@@ -151,7 +157,7 @@ module Spectra
     Error(InvalidConfiguration { detail: "A spectrum needs a power-of-two frame of 64 to 4096, a hop of at least 1 and a rate of 8 to 384 kHz." })
     ```
     *)
-    export bands (samples, rate, size, hop) = Outcomes::carried (bandsDetailed (samples, rate, size, hop, GpuLaunch::deviceRequested ()), \r => Success(value = r.bands))
+    export bands (samples, rate, size, hop) = Outcomes::mapped (bandsDetailed (samples, rate, size, hop, GpuLaunch::deviceRequested ()), \r => r.bands)
 
     (** The power of each of the `bins` of a transform.
     # Examples

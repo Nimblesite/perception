@@ -69,7 +69,7 @@ module Limiters
 
     gpuPeak (channels, count) = withGpuPeaks (channels, count, \buf => GpuLaunch::chainArith (gpuFold (buf, toFloat32 0.0, GpuLaunch::max32), \pk => Success(value = toFloat pk)))
 
-    gpuNeeds (channels, ceiling, count) = withGpuPeaks (channels, count, \buf => Outcomes::carried (fromGpu buf, \peaks => Success(value = mapList (peaks, \pk => DynamicsMath::required (toFloat pk, ceiling)))))
+    gpuNeeds (channels, ceiling, count) = withGpuPeaks (channels, count, \buf => Outcomes::mapped (fromGpu buf, \peaks => mapList (peaks, \pk => DynamicsMath::required (toFloat pk, ceiling))))
 
     // Exact L1 upper bound of the 16×24 Hann-sinc prototype (max row sum = 2.2993 < 2.31):
     // if max(|side[index-11 .. index+12]|) * 2.31 <= floor, no oversampled phase can beat `floor`.
@@ -103,7 +103,7 @@ module Limiters
     ```
     *)
     export peakDetailed (channels, useGpu) = match Channels::aligned channels
-        false => Error(message = InvalidConfiguration(detail = "True peak requires at least one channel, every channel the same length."))
+        false => Outcomes::invalid "True peak requires at least one channel, every channel the same length."
         true => Channels::finite (channels, \() =>
             count = Channels::frames channels
             ran = GpuLaunch::run ("Limiters::peak", useGpu && count >= gpuMinFrames, \() => gpuPeak (channels, count), \() => cpuPeak channels)
@@ -119,7 +119,7 @@ module Limiters
     Success(0.5)
     ```
     *)
-    export peak channels = Outcomes::carried (peakDetailed (channels, GpuLaunch::deviceRequested ()), \r => Success(value = r.peak))
+    export peak channels = Outcomes::mapped (peakDetailed (channels, GpuLaunch::deviceRequested ()), \r => r.peak)
 
     cpuNeeds (channels, ceiling) =
         rows = prototype ()
@@ -200,7 +200,7 @@ module Limiters
     *)
     export gainsDetailed (channels, rate, ceiling, milliseconds, release, useGpu) = match valid (channels, rate, ceiling, milliseconds, release)
         true => Channels::finite (channels, \() => Outcomes::whole ((DynamicsMath::lookahead (milliseconds, rate)), \block => Success(value = shaped (channels, ceiling, block, DynamicsMath::coefficient (release, rate), DynamicsMath::coefficient (release * 10.0, rate), useGpu))))
-        false => Error(message = InvalidConfiguration(detail = "A limiter needs at least one channel, every channel the same length, a rate of 8 to 384 kHz, a ceiling above 0 up to 1, a lookahead of 0.1 to 20 ms and a release of 1 ms to 2 s."))
+        false => Outcomes::invalid "A limiter needs at least one channel, every channel the same length, a rate of 8 to 384 kHz, a ceiling above 0 up to 1, a lookahead of 0.1 to 20 ms and a release of 1 ms to 2 s."
 
     (** One linked gain per frame for `channels` (one list of samples per channel, any count) at `rate`: `ceiling`
         0–1 linear, lookahead 0.1–20 ms, release 1 ms–2 s. Dispatches 16× true-peak detection to GPU when
@@ -213,7 +213,7 @@ module Limiters
     Success([0.5]) Error(InvalidConfiguration { detail: "A limiter needs at least one channel, every channel the same length, a rate of 8 to 384 kHz, a ceiling above 0 up to 1, a lookahead of 0.1 to 20 ms and a release of 1 ms to 2 s." })
     ```
     *)
-    export gains (channels, rate, ceiling, milliseconds, release) = Outcomes::carried (gainsDetailed (channels, rate, ceiling, milliseconds, release, GpuLaunch::deviceRequested ()), \r => Success(value = r.gains))
+    export gains (channels, rate, ceiling, milliseconds, release) = Outcomes::mapped (gainsDetailed (channels, rate, ceiling, milliseconds, release, GpuLaunch::deviceRequested ()), \r => r.gains)
 
     (** One side through the gains, clamped to `ceiling`; refused unless there is one gain per sample and the ceiling
         is above 0 up to 1.
@@ -226,7 +226,7 @@ module Limiters
     ```
     *)
     export applied (side, gains, ceiling) = match length side == length gains && ceiling > 0.0 && ceiling <= 1.0
-        false => Error(message = IncompatibleLayout(detail = "A limiter applies one gain per sample under a ceiling above 0 up to 1."))
+        false => Outcomes::misfit "A limiter applies one gain per sample under a ceiling above 0 up to 1."
         true => Success(value = Sequences::mapIndices (length side, \index => limitedAt (side, gains, ceiling, index)))
 
     limitedAt (side, gains, ceiling, index) = DynamicsMath::limitedSample (listGet side index ?: 0.0, listGet gains index ?: 1.0, ceiling)
@@ -310,7 +310,7 @@ module Limiters
     ```
     *)
     export streamLatency (rate, milliseconds) = match validRateLookahead (rate, milliseconds)
-        false => Error(message = InvalidConfiguration(detail = latencyWhy))
+        false => Outcomes::invalid latencyWhy
         true => Outcomes::whole (DynamicsMath::lookahead (milliseconds, rate), \block => Success(value = half + block - 1))
 
     makeStream (channelCount, rate, ceiling, block, release) = { rows = prototype (), block = block, releaseCoeff = DynamicsMath::coefficient (release, rate), slowCoeff = DynamicsMath::coefficient (release * 10.0, rate), channels = channelCount, ceiling = ceiling, firBufs = mapList (toList (range (0, channelCount)), \_ => Sequences::zeros taps), delayBufs = mapList (toList (range (0, channelCount)), \_ => Sequences::zeros (satSub block 1)), holdBuf = ones block, avgBuf = ones block, avg = 1.0, fast = 1.0, slow = 1.0 }
@@ -326,7 +326,7 @@ module Limiters
     *)
     // @bound channelCount in 1..64
     export streamOpenSamples (channelCount, rate, ceiling, block, release) = match channelCount >= 1 && block >= 1 && block <= 1024 && Ranges::audioRate rate && ceiling > 0.0 && ceiling <= 1.0 && Ranges::within (release, 0.001, 2.0)
-        false => Error(message = InvalidConfiguration(detail = streamWhy))
+        false => Outcomes::invalid streamWhy
         true => Success(value = makeStream (channelCount, rate, ceiling, block, release))
 
     (** Silent initial state for a causal streaming 16× true-peak lookahead brick-wall limiter [DAW-DYNAMICS] [SYNTH-DYNAMICS-LIMITER].
@@ -340,7 +340,7 @@ module Limiters
     *)
     // @bound channelCount in 1..64
     export streamInitial (channelCount, rate, ceiling, milliseconds, release) = match channelCount >= 1 && validParams (rate, ceiling, milliseconds, release)
-        false => Error(message = InvalidConfiguration(detail = streamWhy))
+        false => Outcomes::invalid streamWhy
         true => Outcomes::whole (DynamicsMath::lookahead (milliseconds, rate), \block => Success(value = makeStream (channelCount, rate, ceiling, block, release)))
 
     (** Stream one multichannel block through a causal 16× true-peak lookahead limiter, returning `{ channels, gains, next }`
@@ -355,5 +355,5 @@ module Limiters
     ```
     *)
     export streamBlock (channels, prior) = match validStreamBlock (channels, prior)
-        false => Error(message = IncompatibleLayout(detail = streamBlockWhy))
+        false => Outcomes::misfit streamBlockWhy
         true => Channels::finite (channels, \() => runStreamBlock (channels, prior))
