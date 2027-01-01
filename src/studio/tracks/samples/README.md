@@ -34,3 +34,4 @@ These were committed without a note of where they came from. Whoever made or fou
 - `ai-sam.wav`, `ai-whisper.wav`
 - `bc-glitch.wav`, `bc-swell.wav`, `bc-tail.wav`, `elise-motif.wav`
 - `ai/`: 11 files. Ten carry a signed C2PA note saying Claude provided the file; `ai/glass-d4.wav` has none
+- `../takes/`: 6 recordings of a model playing a track's notes, made by [prompt-take.sh](../../../../scripts/make/prompt-take.sh) and named after the prompt. Which model played each one wasn't noted
