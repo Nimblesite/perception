@@ -46,7 +46,9 @@ Every open issue has one row, under its GitHub label (`showstopper`, `critical`,
 
 ### Showstoppers [PLAN-INDEX-SHOWSTOPPER]
 
-None open.
+| Issue | Why it is here | Plan |
+|---|---|---|
+| [#87](https://github.com/Nimblesite/perception/issues/87) The Routing page is unusable on a big song | Reported twice, and still broken in 0.10.0. Cards cover each other and the knobs do nothing, so a real song can't be routed. Needs a new design, agreed first. Ends #62 too | [routing](studio/studio.md#patch-windows-and-routing-interactions-daw-pages-patch-window) |
 
 ### Critical [PLAN-INDEX-CRITICAL]
 
@@ -54,11 +56,8 @@ None open.
 |---|---|---|
 | [#98](https://github.com/Nimblesite/perception/issues/98) Renaming or removing a track outside Studio stops playback | New in 0.10.0. Ships alone as the next patch release | [project file](studio/studio.md#project-file-daw-project) |
 | [#97](https://github.com/Nimblesite/perception/issues/97) Playback jitters and drags at heavy passages | 0.10.0 renders the passage at 2.8 times real time. Left: stopped plays leave `device.*` folders, and a full play on a real device | [real-time play](studio/studio.md#real-time-play-daw-transport-live) |
-| [#72](https://github.com/Nimblesite/perception/issues/72) Moving a control sends envelopes and the reference track back to their start | Any fader move while playing from mid-song breaks the song. A fix is ticked in the plan: check the reference track part | [envelopes](studio/studio.md#midi-clip-envelopes-daw-midi-envelopes) |
-| [#71](https://github.com/Nimblesite/perception/issues/71) Play from exactly on an envelope point starts with NaN | An invalid number goes to the sound engine. A fix is ticked in the plan | [envelopes](studio/studio.md#midi-clip-envelopes-daw-midi-envelopes) |
 | [#88](https://github.com/Nimblesite/perception/issues/88) Space doesn't start and stop the song | The most used key in a DAW does nothing | [commands](studio/studio.md#human-centred-ui-daw-human) |
 | [#89](https://github.com/Nimblesite/perception/issues/89) Every action needs a shortcut, every element a context menu | The user's top ask. The menu is the fallback and shows the keys | [commands](studio/studio.md#human-centred-ui-daw-human) |
-| [#87](https://github.com/Nimblesite/perception/issues/87) The Routing page is unusable on a big song | Cards cover each other and the knobs do nothing. Needs a new design, agreed first. Ends #62 too | [routing](studio/studio.md#patch-windows-and-routing-interactions-daw-pages-patch-window) |
 | [#19](https://github.com/Nimblesite/perception/issues/19) The audio worker reports more sound played than time passed | After a stall the playhead runs ahead | [real-time play](studio/studio.md#real-time-play-daw-transport-live) |
 
 ### High [PLAN-INDEX-HIGH]
@@ -99,7 +98,6 @@ None open.
 | [#63](https://github.com/Nimblesite/perception/issues/63) The prompt box ignores the design system | To do | [prompting](studio/studio.md#prompting-prompt-box) |
 | [#14](https://github.com/Nimblesite/perception/issues/14) Scrolling the song overview doesn't move the play marker | Dragging works; scrolling awaits [osprey-native#40](https://github.com/Nimblesite/osprey-native/issues/40) | [window layout](studio/studio.md#window-layout-daw-layout-fill) |
 | [#45](https://github.com/Nimblesite/perception/issues/45) A release's source archive has placeholder files | One GitHub setting. Matters less now releases are installers | [released Osprey](repo-split/released-osprey.md) |
-| [#61](https://github.com/Nimblesite/perception/issues/61) The overview and markers can't be dragged while playing | Fixed in `cffe7691`; check it on the release | [real-time play](studio/studio.md#real-time-play-daw-transport-live) |
 | [#28](https://github.com/Nimblesite/perception/issues/28) Song patches have no instrument controls | Songs fixed in 0.9.0; test completed in PR #60 | [instrument face](studio/studio.md#instrument-face-studio-instrument-face) |
 | [#29](https://github.com/Nimblesite/perception/issues/29) The instrument panel fills gaps with "Unassigned" | Check on the release | [instrument face](studio/studio.md#instrument-face-studio-instrument-face) |
 | [#30](https://github.com/Nimblesite/perception/issues/30) The instrument panel says STUDIO | Check on the release | [instrument face](studio/studio.md#instrument-face-studio-instrument-face) |
