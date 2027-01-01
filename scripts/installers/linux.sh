@@ -29,11 +29,12 @@ osprey-native hosts add ferroui
 kit="$OSPREY_NATIVE_HOME/ferroui/$(osprey-native --version | tr -d '\r' | awk '{print $2}')"
 grep -q "\"osprey\": \"$kit_osprey\"" "$kit/kit.json" || { echo "the FerroUI kit is not for osprey $kit_osprey: $(cat "$kit/kit.json")" >&2; exit 1; }
 
-"$compiler" src/studio/.osprey/build --compile --quiet --no-warnings --target=linux-x64 -o "$work/libOspreyApp.a"
+"$compiler" src/studio/.osprey/build --compile --quiet --no-warnings --target=linux-x64 -o "$work/libOspreyApp.a" & p_app=$!
+"$compiler" build src/studio/render --memory=arc --quiet -o "$root/bin/daw" & p_daw=$!
+wait "$p_app" && wait "$p_daw"
 cc -shared -fPIC -o "$root/lib/libOspreyApp.so" \
     -Wl,--whole-archive "$work/libOspreyApp.a" -Wl,--no-whole-archive \
     "$kit/app_shim.c" -lpthread -ldl -lm
-"$compiler" build src/studio/render --memory=arc --quiet -o "$root/bin/daw"
 
 install -m 0755 "$kit/bin/ferroui-osprey-native" "$root/bin/ferroui-osprey-native"
 install -m 0644 "$kit/lib/libferroui_capi.so" "$root/lib/libferroui_capi.so"

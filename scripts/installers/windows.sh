@@ -23,8 +23,9 @@ export OSPREY_BIN OSPREY_NATIVE_HOME
 osprey-native hosts add ferroui
 kit=$HOME/.osprey/hosts/ferroui/$(osprey-native --version | tr -d '\r' | awk '{print $2}')
 grep -q "\"osprey\": \"$kit_osprey\"" "$kit/kit.json" || { echo "the FerroUI kit is not for osprey $kit_osprey: $(cat "$kit/kit.json")" >&2; exit 1; }
-"$compiler" build src/studio/.osprey/build --target=windows-x64 --no-warnings -o "$(cygpath -m "$PWD/$app/app.dll")"
-"$(bash scripts/osprey-compiler.sh)" build src/studio/render --memory=arc --quiet -o "$(cygpath -m "$PWD/$app/daw.exe")"
+"$compiler" build src/studio/.osprey/build --target=windows-x64 --no-warnings -o "$(cygpath -m "$PWD/$app/app.dll")" & p_app=$!
+"$compiler" build src/studio/render --memory=arc --quiet -o "$(cygpath -m "$PWD/$app/daw.exe")" & p_daw=$!
+wait "$p_app" && wait "$p_daw"
 cp "$kit/bin/ferroui_capi.dll" "$app/"
 cp "$kit/bin/ferroui-osprey-native.exe" "$app/Perception Studio.exe"
 # The MinGW libraries the two programs load; Windows has the rest.

@@ -15,25 +15,21 @@ DAW_MAKE = $(MAKE) -f scripts/make/perception.mk BIN="$(BIN)"
 ##         [REPO-SPLIT-CANARY]: the OSC package's doctests and journeys, the synth package journeys, Perception Studio's host-free journeys, Light Orchestra's journeys, the offline song renderer
 ##         compiled under ARC, and on macOS the daw replaying smoke.jsonl in osprey-native's released FerroUI host [DAW-HOST-FERROUI].
 ##         PERCEPTION_COVERAGE=<file> writes the journeys' line coverage there for scripts/coverage.mjs.
-# CI draws the goldens in its live playback job, which has Studio built already [STUDIO-GOLDENS]: CANARY_GOLDENS= leaves them to it.
+# CI draws the goldens and runs the macOS smoke in its live playback job, on the exact installed .dmg build [STUDIO-GOLDENS]:
+# CANARY_GOLDENS= and CANARY_SMOKE= leave them to it while keeping standalone `make test` complete.
 PERCEPTION_COVERAGE ?=
 CANARY_GOLDENS ?= $(filter Darwin,$(UNAME_S))
+CANARY_SMOKE ?= $(filter Darwin,$(UNAME_S))
 canary:
 	$(if $(PERCEPTION_COVERAGE),mkdir -p $(dir $(PERCEPTION_COVERAGE)))
 	mkdir -p target/daw
-	$(DAW_MAKE) -j3 _canary-studio _canary-synth _daw-renderer
-	$(if $(filter Windows_NT,$(OS)),,node scripts/make/daw-loop-switch.mjs target/daw/daw src/studio/tracks/elise-motif.$(PROJECT_EXTENSION) 0 2)
-	$(if $(filter Windows_NT,$(OS)),,node scripts/make/daw-history-playback.mjs target/daw/daw src/studio/tracks/elise-motif.$(PROJECT_EXTENSION) 4 untimed)
-	$(if $(filter Windows_NT,$(OS)),,bash scripts/make/render-clock.sh target/daw/daw)
-	$(if $(filter Windows_NT,$(OS)),,node scripts/make/live-models.mjs target/daw/daw)
-	$(if $(filter Windows_NT,$(OS)),,node scripts/make/debounce.mjs target/daw/daw src/studio/tracks/rust-choir.$(PROJECT_EXTENSION))
-	$(if $(filter Windows_NT,$(OS)),,python3 src/toolchain/models/midi/test_notes.py)
-	$(if $(filter Windows_NT,$(OS)),,python3 scripts/make/child-talks.py)
-	$(if $(filter Darwin,$(UNAME_S)),OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --smoke)
+	$(DAW_MAKE) -j3 _canary-studio _canary-synth _canary-daw
+	$(if $(CANARY_SMOKE),OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --smoke)
 	$(if $(CANARY_GOLDENS),$(MAKE) -f $(firstword $(MAKEFILE_LIST)) studio-goldens)
 
 # The canary's independent parts, built and tested side by side: one after another they fill a Mac runner's half hour.
-.PHONY: _canary-studio _canary-synth
+# `_canary-daw` starts as soon as `_daw-renderer` finishes, overlapping with `_canary-studio` instead of waiting for it.
+.PHONY: _canary-studio _canary-synth _canary-daw
 _canary-studio:
 	$(BIN) test src/studio/test$(if $(PERCEPTION_COVERAGE), --coverage-json $(PERCEPTION_COVERAGE))
 
@@ -44,6 +40,17 @@ _canary-synth:
 	$(BIN) test src/osprey/examples/pocket_orchestra/test
 	$(BIN) test src/studio/record/test
 	$(if $(filter Darwin,$(UNAME_S)),$(BIN) src/macos --doctests)
+
+_canary-daw: _daw-renderer
+	$(if $(filter Windows_NT,$(OS)),,set -e; \
+	  node scripts/make/daw-loop-switch.mjs target/daw/daw src/studio/tracks/elise-motif.$(PROJECT_EXTENSION) 0 2 & p1=$$!; \
+	  bash scripts/make/render-clock.sh target/daw/daw & p2=$$!; \
+	  node scripts/make/debounce.mjs target/daw/daw src/studio/tracks/rust-choir.$(PROJECT_EXTENSION) & p3=$$!; \
+	  python3 src/toolchain/models/midi/test_notes.py & p4=$$!; \
+	  python3 scripts/make/child-talks.py & p5=$$!; \
+	  wait $$p1 && wait $$p2 && wait $$p3 && wait $$p4 && wait $$p5; \
+	  node scripts/make/daw-history-playback.mjs target/daw/daw src/studio/tracks/elise-motif.$(PROJECT_EXTENSION) 4 untimed; \
+	  node scripts/make/live-models.mjs target/daw/daw)
 
 ## studio-record: [STUDIO-RECORD] Film the Studio on screen while it plays its marked section. OUT=<file.mp4> picks the file.
 .PHONY: studio-record
@@ -62,7 +69,7 @@ studio-goldens:
 HUNT_DRIVERS := src/synth/hunt/wave:24 src/synth/hunt/worker:16 src/studio/hunt/project:3 src/studio/hunt/plugin:8 src/osc/hunt/packet:16 src/studio/hunt/osc:12
 # Heaviest first, so the longest checks start at once and the slowest bounds the step, not the last one queued.
 LINT_JOBS ?= $(if $(GITHUB_ACTIONS),$(shell getconf _NPROCESSORS_ONLN),1)
-LINT_PROJECTS := src/studio/test src/studio/agent src/studio/.osprey/build $(foreach driver,$(HUNT_DRIVERS),$(firstword $(subst :, ,$(driver)))) src/studio/render src/synth/tests src/synth src/osc/tests src/osc src/macos src/studio/record src/studio/record/test src/osprey/examples/pocket_orchestra/test src/osprey/examples/pocket_orchestra/kernel scripts/proof/spectral src/proofs/ir/drive src/proofs/guarantees src/macos src/studio/record
+LINT_PROJECTS := src/studio/test src/studio/agent src/studio/.osprey/build $(foreach driver,$(HUNT_DRIVERS),$(firstword $(subst :, ,$(driver)))) src/studio/render src/synth/tests src/synth src/osc/tests src/osc src/macos src/studio/record src/studio/record/test src/osprey/examples/pocket_orchestra/test src/osprey/examples/pocket_orchestra/kernel scripts/proof/spectral src/proofs/ir/drive src/proofs/guarantees
 perception-lint: _studio-app
 	bash scripts/proof/guarantees.sh --lay
 	printf '%s\n' $(LINT_PROJECTS) | xargs -P $(LINT_JOBS) -I{} nice $(BIN) --check --warnings-as-errors {}
@@ -76,7 +83,8 @@ STUDIO_SOURCES = $(wildcard src/studio/*.ospml) $(filter %/,$(wildcard src/studi
 OSPREY_PKG = $(shell bash scripts/osprey-pkg.sh)
 .PHONY: _studio-app
 _studio-app:
-	cd src/studio && export PATH="$(dir $(abspath $(BIN))):$$PATH" && $(OSPREY_PKG) fetch && nice $(OSPREY_PKG) build
+	@# osprey-pkg build has no --no-compile mode yet (osprey-packages#279): osprey-once.sh writes .osprey/build/osprey.toml without compiling an unused binary.
+	cd src/studio && export OSPREY_REAL="$(abspath $(BIN))" PATH="$(dir $(abspath $(BIN))):$$PATH" && $(OSPREY_PKG) fetch && nice $(OSPREY_PKG) build --compiler "$(CURDIR)/scripts/osprey-once.sh"
 	@# The editor reads only osprey.lock, and refuses a package with two fetched releases that nothing there pins.
 	cp src/studio/osprey.local.lock src/studio/osprey.lock
 
@@ -256,13 +264,11 @@ daw-master-test: studio-bundle
 ## daw-playback-rate: [DAW-TRANSPORT-LIVE-SPEED] [DAW-PERF-RENDER] Stream the first DAW_RATE_BARS bars (0 = whole
 ##                    song) of every project live and render to WAV: sound on both Master channels, zero late
 ##                    packets, bit-exact live-vs-WAV parity, and offline WAV export faster than real time.
-DAW_RATE_RENDERER ?= target/daw-profile/rate-renderer
+DAW_RATE_RENDERER ?= target/daw/daw
 DAW_RATE_SONGS ?= $(sort $(wildcard src/studio/tracks/*.$(PROJECT_EXTENSION)) $(wildcard src/studio/tracks/chatmusician/*.$(PROJECT_EXTENSION)))
 DAW_RATE_BARS ?= 8
 .PHONY: daw-playback-rate
-daw-playback-rate:
-	mkdir -p target/daw-profile
-	nice -n 10 $(BIN) build src/studio/render --memory=$(DAW_MEMORY) -o "$(DAW_RATE_RENDERER)"
+daw-playback-rate: $(if $(filter target/daw/daw,$(DAW_RATE_RENDERER)),_daw-renderer)
 	node scripts/make/daw-playback-rate.mjs "$(DAW_RATE_RENDERER)" "$(DAW_RATE_BARS)" $(DAW_RATE_SONGS)
 
 ## daw-history-playback: [DAW-STORE-GIT-PLAYBACK] Play DAW_HISTORY_SECONDS of DAW_HISTORY_SONG in real time, alone and while

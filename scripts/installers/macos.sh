@@ -3,11 +3,13 @@
 # /Applications, then proves the app copied out of that image. With Nimblesite's "Developer ID Application" certificate in the
 # keychain the app is signed with it, and with the notary's login there too it is notarized [RELEASE-SIGNING]; without them it
 # gets only a local signature, and this says so.
-# Usage: scripts/installers/macos.sh <version>   prints the disk image's path
+# Usage: scripts/installers/macos.sh <version> [installed-dir]   prints the disk image's path
+#   installed-dir   when set, keeps the verified Perception Studio.app copied out of the .dmg there so CI tests that exact build
 #   NOTARY_PROFILE  the keychain profile `xcrun notarytool store-credentials` saved (perception-notary)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 version=$1
+installed_out=${2:-}
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "'$version' is not a version such as 1.2.3" >&2; exit 1; }
 built="src/studio/build/Perception Studio.app"
 [[ -d $built ]] || { echo "$built is missing: make _studio-bundle" >&2; exit 1; }
@@ -48,4 +50,9 @@ hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mounted" "$image"
 ditto "$mounted/Perception Studio.app" "$work/Perception Studio.app"
 codesign --verify --deep --strict "$work/Perception Studio.app"
 bash src/studio/bundle-check.sh "$work/Perception Studio.app"
+if [[ -n $installed_out ]]; then
+    rm -rf "$installed_out"
+    mkdir -p "$installed_out"
+    ditto "$work/Perception Studio.app" "$installed_out/Perception Studio.app"
+fi
 echo "$image" >&3

@@ -163,7 +163,7 @@ function replay(name, actions, appArgs = ['--empty']) {
         '--self-test', journey, run, ...(mode === 'headless' ? ['--headless'] : []), '--defer-processes', '--live-processes',
         '--machine', resolve('src/osprey/packages/signal_flow/signal_flow.machine.json'), ...appArgs, '--vst-worker', worker,
     ], { stdio: 'inherit', timeout: 120000, env: { ...process.env, HOME: profile, CAPTURE: run,
-        VST_WORKER: join(root, 'target/vst-worker/osprey-vst-worker') } });
+        VST_WORKER: process.env.VST_WORKER ?? join(root, 'target/vst-worker/osprey-vst-worker') } });
 }
 
 const lines = file => readFileSync(file, 'utf8').trim().split('\n');
@@ -172,7 +172,7 @@ if (scenario === 'song') {
     const project = JSON.parse(readFileSync(process.env.PLAYBACK_SONG ?? projectFile('src/studio/tracks/codex-version')));
     const beats = 9 * (project.meterTop ?? 4) * 4 / (project.meterBottom ?? 4);
     writeFileSync(song, JSON.stringify({ ...project, playhead: 0, endBeat: beats, loops: false }));
-    replay('song', steps, ['--song', song, '--renderer', resolve('target/daw/daw')]);
+    replay('song', steps, ['--song', song, '--renderer', resolve(process.env.DAW_RENDERER ?? 'target/daw/daw')]);
     const sessions = lines(join(run, 'audio-device.order'));
     assert.equal(sessions.length, 1);
     const [device] = sessions;
