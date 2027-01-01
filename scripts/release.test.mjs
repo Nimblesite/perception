@@ -136,3 +136,11 @@ test('without its Apple secrets a release says what it leaves out; with only som
     }
   }
 })
+
+test('a trial push of the installers, which has no inputs, builds all three', () => {
+  const installers = readFileSync('.github/workflows/installers.yml', 'utf8')
+  const chosen = installers.split('\n').filter((line) => /^ {4}if: .*inputs\.include_/.test(line))
+  assert.equal(chosen.length, 4)
+  // GitHub reads an absent input as equal to false, so `!= false` would skip the job.
+  for (const line of chosen) assert.match(line, /^ {4}if: \$\{\{ inputs\.version == '' \|\| [^!]*\}\}$/)
+})
