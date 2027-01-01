@@ -108,3 +108,31 @@ test('a release is the Mac, Windows and Linux installers, never a subset and nev
   }
   assert.match(workflow, /gh release create "\$TAG" installers\/\* /)
 })
+
+// [RELEASE-SIGNING] [RELEASE-TESTFLIGHT]
+const withoutApple = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(APPLE|APP_STORE)_/.test(name)))
+const ran = (file, args, env) => spawnSync('bash', [file, ...args], { encoding: 'utf8', env: { ...withoutApple, ...env } })
+
+test("Nimblesite's Apple secrets reach a release and never a pull request", () => {
+  const ci = readFileSync('.github/workflows/ci.yml', 'utf8')
+  assert.doesNotMatch(ci, /secrets: inherit|secrets\.(APPLE|APP_STORE)/)
+  assert.match(workflow, /uses: \.\/\.github\/workflows\/installers\.yml\n(?: {4}.*\n)*? {4}secrets: inherit/)
+  assert.match(workflow, /\n {2}testflight:\n(?: {4}.*\n)*? {4}needs: release\n/)
+})
+
+test('without its Apple secrets a release says what it leaves out; with only some of them it fails', () => {
+  const all = { APPLE_SIGNING_CERTIFICATES_P12: 'x', APPLE_SIGNING_CERTIFICATES_PASSWORD: 'x', APP_STORE_CONNECT_PRIVATE_KEY: 'x', APP_STORE_CONNECT_KEY_ID: 'K1', APP_STORE_CONNECT_ISSUER_ID: 'i' }
+  for (const [file, args, names, said] of [
+    ['scripts/installers/keychain.sh', ['set-up'], Object.keys(all), 'NOT signed'],
+    ['scripts/installers/testflight.sh', ['no.dmg'], Object.keys(all).slice(2), 'NOT sent to TestFlight'],
+  ]) {
+    const none = ran(file, args, {})
+    assert.equal(none.status, 0, none.stderr)
+    assert.match(none.stdout, new RegExp(`::warning::.*${said}`))
+    for (const name of names) {
+      const some = ran(file, args, Object.fromEntries(names.filter((n) => n !== name).map((n) => [n, all[n]])))
+      assert.notEqual(some.status, 0, `${file} without ${name}`)
+      assert.match(some.stderr, new RegExp(name))
+    }
+  }
+})

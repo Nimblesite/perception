@@ -5,7 +5,7 @@
 # gets only a local signature, and this says so.
 # Usage: scripts/installers/macos.sh <version> [installed-dir]   prints the disk image's path
 #   installed-dir   when set, keeps the verified Perception Studio.app copied out of the .dmg there so CI tests that exact build
-#   NOTARY_PROFILE  the keychain profile `xcrun notarytool store-credentials` saved (perception-notary)
+#   NOTARY_KEYCHAIN  the keychain holding the perception-notary login that `xcrun notarytool store-credentials` saved (the login keychain)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 version=$1
@@ -30,15 +30,15 @@ identity=$(bash scripts/installers/sign.sh "$app" "Developer ID Application: .*(
 ln -s /Applications "$out/disk/Applications"
 hdiutil create -quiet -volname "Perception Studio $version" -srcfolder "$out/disk" -fs HFS+ -format UDZO "$image"
 rm -rf "$out/disk"
-profile=${NOTARY_PROFILE:-perception-notary}
+notary=(--keychain-profile perception-notary ${NOTARY_KEYCHAIN:+--keychain "$NOTARY_KEYCHAIN"})
 if [[ -z $identity ]]; then
     echo "macos.sh: NOT signed by Nimblesite: this keychain has no Developer ID Application certificate"
-elif ! xcrun notarytool history --keychain-profile "$profile" > /dev/null 2>&1; then
+elif ! xcrun notarytool history "${notary[@]}" > /dev/null 2>&1; then
     codesign --sign "$identity" --timestamp "$image"
-    echo "macos.sh: signed, NOT notarized: no notary login named $profile"
+    echo "macos.sh: signed, NOT notarized: no notary login named perception-notary"
 else
     codesign --sign "$identity" --timestamp "$image"
-    xcrun notarytool submit "$image" --keychain-profile "$profile" --wait --timeout 30m
+    xcrun notarytool submit "$image" "${notary[@]}" --wait --timeout 30m
     xcrun stapler staple "$image"
     spctl --assess --type open --context context:primary-signature "$image"
 fi

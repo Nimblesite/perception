@@ -64,7 +64,23 @@ Installers are signed with Nimblesite's developer certificates and notarized whe
 
 - **Mac.** The app and the disk image are signed with Nimblesite Pty Ltd's *Developer ID Application* certificate (team `M8F8L5N745`), then notarized by Apple and stapled. `macos.sh` does this whenever the keychain holds the certificate and a notary login. App Store and development certificates do not work outside the App Store. Only the Apple account's Account Holder can create a Developer ID certificate.
 - **Windows.** Signed with a Nimblesite code-signing certificate once there is one.
+- **In a release** the Mac job gets both from the repository's secrets: `keychain.sh` puts them in a keychain of its own and removes it after. With none of the secrets the image is unsigned and the run warns; with only some of them it fails. Pull requests never get them.
 - **Until then** the installers are published unsigned, and the release notes and the download page say how to open them.
+
+| Secret | What it is |
+|---|---|
+| `APPLE_SIGNING_CERTIFICATES_P12` | The *Developer ID Application* certificate and its private key, exported as a `.p12` and base64-encoded |
+| `APPLE_SIGNING_CERTIFICATES_PASSWORD` | The password of that `.p12` |
+| `APP_STORE_CONNECT_PRIVATE_KEY` | The text of a team key's `.p8` file, with the Admin role. The notary and TestFlight both use it |
+| `APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID` | That key's two identifiers |
+
+### TestFlight [RELEASE-TESTFLIGHT]
+
+After the release is published, `testflight.sh` sends the app inside the released Mac disk image to TestFlight, as `com.nimblesite.PerceptionStudio`. It signs a copy with the App Sandbox (`store.entitlements.plist`, and `store-tool.entitlements.plist` for the programs Studio starts), and `xcodebuild` signs that for the App Store and uploads it. It needs the App Store Connect key above and an app record in App Store Connect, which only a person can create. Without the key it warns and sends nothing.
+
+The App Store refuses an app whose main program is a script, so the Mac app's main program is its native host.
+
+The sandbox takes some things away. macOS's own `git` refuses to run in it, so a song's history waits unsaved. Songs picked outside the app's own folder, other makers' VST3 plug-ins and the Python-based AI models are not yet proven there.
 
 ### Starting one [RELEASE-DISPATCH]
 

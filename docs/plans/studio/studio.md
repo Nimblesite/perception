@@ -488,6 +488,11 @@ A release is these, never source code ([spec](../../specs/ci/ci.md)).
 - [x] Windows installer: installs, opens, renders and uninstalls on a clean PATH in CI [DAW-WINDOWS-INSTALL].
 - [ ] Linux installer: a `.deb` package, installed, opened headless, rendered and uninstalled on a clean PATH in CI [DAW-LINUX-INSTALL].
 - [ ] Mac installer signed with Nimblesite's Developer ID certificate and notarized; needs the Account Holder to create the certificate [RELEASE-SIGNING].
+- [x] A release signs and notarizes the Mac installer as soon as the repository holds the Apple secrets; the app opens and plays under the hardened runtime notarization needs [RELEASE-SIGNING].
+- [x] A release sends the Mac app to TestFlight as soon as the repository holds the App Store Connect key [RELEASE-TESTFLIGHT].
+- [ ] The Mac app's main program is its native host, not a shell script [RELEASE-TESTFLIGHT].
+- [ ] First build accepted by TestFlight; needs the app record and the key [RELEASE-TESTFLIGHT].
+- [ ] In the sandbox: song history without macOS's `git`, songs picked anywhere, other makers' VST3 plug-ins, the AI models [RELEASE-TESTFLIGHT].
 - [ ] Windows installer signed; needs a code-signing certificate [RELEASE-SIGNING].
 - [ ] VST3 plug-ins, AI instruments, singing and voice prompts on Windows [DAW-WINDOWS-INSTALL].
 
