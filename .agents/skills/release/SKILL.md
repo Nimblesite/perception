@@ -11,73 +11,50 @@ ci-prep → submit-pr → watch CI, fix root causes → squash merge on green
                     → clean?      → tag → verify-release
 ```
 
-🛑 **Don't stop until the release is live and verified.** Red CI, a failed review or a broken publish is the next fix, not a stopping point.
+🛑 **Don't stop until the release is live and verified.** Red CI, a failed review or a broken publish is the next fix.
 
-🛑 **ILLEGAL release:** one that ships a known regression, or one whose `/release-review` against the previous tag was skipped, partial, or run on any commit other than the one tagged.
+## 🧢 One captain
 
-🛑 **NO RELEASE WITHOUT OFFICIAL SIGN-OFFS ([RELEASE-SIGN-OFF]).** No merge and no tag until **every agent currently working on this repository on TMC** has officially signed off. **Always at least 2 sign-offs:** with fewer than 2 agents, at least one pi (`zai/glm-5.4`) must review and sign off as well.
-- A sign-off is `SIGN-OFF release <name> PASS @ <SHA>` on TMC, after that agent's own review of the diff, including any UI it changes. The captain relays a pi's verdict word for word.
-- **All agents are the gate.** Whoever signs off is officially RESPONSIBLE, together with the author and the captain, for every regression and every weakened verification in that SHA: deleted, skipped or loosened tests, dropped assertions, lowered thresholds, lost proofs. So check for both before signing; the sign-off says you did.
-- One that gets out: every signer helps find it, pin it with a test and fix it before any other work, and the release report names who signed.
-- It counts only for that SHA: a new commit needs every sign-off again. `FAIL`, silence, an ACK or green CI is not a sign-off.
-- Every review finding ends in a fix SHA or a stated reason, never ignored. The captain lists the sign-offs in the release report.
-- A silent agent is pinged after 15 minutes; after 15 more it is marked `absent` and a pi reviews and signs off in its place.
+- **Captain = holder of the TMC lock `branch:<name>`.** Lock free → take it and tell every agent. Held → you are not the captain.
+- **Only the captain pushes, merges and tags.** Everyone else commits locally and sends the captain the SHA. The captain reviews, batches and pushes once per CI run, and holds the lock until the release is verified.
+- **The user says "push" to any agent** → commit, send the captain the SHA, and the captain pushes at once.
+- **Clean tree before every push and freeze:** `git status --short` is empty. Each agent commits its own files; the captain commits leftovers. ❌ secrets, private tracks, uncredited audio.
 
-🚨 **RELEASE = INSTALLERS ([RELEASE-INSTALLERS]): one for Mac, one for Windows and one for Linux, plus the website.** ❌ Never upload source code to a release, in any form, for any reason. ❌ Never publish with any installer missing. Sign and notarize with Nimblesite's certificates wherever possible ([RELEASE-SIGNING]); while an installer is unsigned, the notes say how to open it.
+## ✍️ Sign-offs [RELEASE-SIGN-OFF]
 
-### 1. `/ci-prep`
+No merge and no tag until every agent working on this repository on TMC has signed that exact SHA. At least 2; short of that, a pi reviews and signs too.
 
-Skip only if the diff is docs-only or `make ci` passed on this exact HEAD; say why in the PR body.
+- After your own review of the diff, including its UI, send `SIGN-OFF release <name> PASS @ <SHA>`. A new commit needs every sign-off again. `FAIL`, silence, an ACK or green CI is not a sign-off.
+- Signers, author and captain are RESPONSIBLE for every regression and weakened check in that SHA: deleted, skipped or loosened tests, dropped assertions, lowered thresholds, lost proofs. One gets out → find it, pin it with a test and fix it before any other work.
+- Every finding ends in a fix SHA or a stated reason.
+- Silent for 15 minutes → ping. 15 more → mark `absent`; a pi signs in its place, its verdict relayed word for word.
 
-### 2. `/submit-pr`
+## 📦 Installers [RELEASE-INSTALLERS]
 
-Update the body if the PR exists. ❌ closing keywords (`fixes #n`): issues close in step 7 only.
+One each for Mac, Windows and Linux, plus the website. ❌ source code in a release. ❌ any installer missing. Sign and notarize wherever possible ([RELEASE-SIGNING]); for an unsigned one, the notes say how to open it.
 
-### 3. Watch CI, fix root causes
+## Steps
 
-- **You are release captain.** On Too Many Cooks, `lock` `branch:<name>` and message every active agent: "Release in progress on <branch>. I hold the push lock. No pushes without my go." Each must acknowledge. If one pushes or stays silent, revert its push and tell the user.
-- **Enlist them:** one failing job or fix per agent, file-locked, reported on TMC. They commit locally and send you the SHA; you review, batch and push, once per CI run.
-- Watch with `gh pr checks <pr> --watch`. On failure: `gh run view <id> --log-failed`, then fix the **root cause** via `fix-bug`. ❌ reruns, skipped or weakened tests, raised thresholds, lint `allow`s, `continue-on-error`.
-- 🛑 **Never ignore a flake.** It's a bug: remove the nondeterminism before merging. ❌ "unrelated flake".
-- 🛑 **CI has three phases:** (1) checks (format, analysis, lint, build, cached) → (2) tests with coverage, in parallel on that build → (3) coverage checks. If a phase is mixed or missing, fix the workflow first.
-- When green, release the lock and tell agents pushes are open.
+1. **`/ci-prep`.** Skip only if the diff is docs-only or `make ci` passed on this exact HEAD; say why in the PR body.
+2. **`/submit-pr`.** PR exists → update its body. ❌ closing keywords (`fixes #n`): issues close in step 7 only.
+3. **Watch CI:** `gh pr checks <pr> --watch`; on failure `gh run view <id> --log-failed`, then fix the **root cause** via `fix-bug`, one failure per agent, files locked.
+   - ❌ reruns, skipped or weakened tests, loosened thresholds, lint `allow`s, `continue-on-error`. A flake is a bug: fix it before merging.
+   - CI has three phases: checks (cached build) → tests with coverage, in parallel → coverage gate. Mixed or missing → fix the workflow first.
+4. **Squash merge** on green with every sign-off: `gh pr merge <pr> --squash --delete-branch`, then `git checkout main && git pull`. ❌ red, pending or skipped checks; ❌ admin overrides.
+5. **`/release-review`** of all of `main` HEAD against the last tag. Regression → branch off `main`, fix it with a pinning test, back to step 1. ❌ tagging a known regression, or any commit but the one reviewed.
+6. **Tag**, once `make _issue-graph` passes [PLAN-INDEX-GRAPH] and every sign-off is on this HEAD:
+   - Newest tag: `git ls-remote --tags --sort=-v:refname origin 'v*' | head -1`. Minor for features, patch for fixes only.
+   - `git tag vX.Y.Z && git push origin vX.Y.Z` starts `release.yml`: it builds and proves the installers, publishes exactly those three files and releases the website.
+   - Can't push tags → same workflow by hand, while `main` is still the signed commit [RELEASE-DISPATCH]: `gh api -X POST repos/Nimblesite/perception/actions/workflows/release.yml/dispatches -f ref=main -f 'inputs[tag]=vX.Y.Z'`
+   - Notes: `gh release edit vX.Y.Z --notes-file <notes.md>` (Added / Changed / Fixed, spec IDs cited).
+7. **`/verify-release`.** Then report: PR, merge commit, review verdict, sign-offs (name, SHA), tag, release URL, issues verified.
 
-### 4. Squash merge on green
+## 🤖 Pi: use, never trust
 
-Only with every sign-off on the PR's last commit ([RELEASE-SIGN-OFF]): `gh pr merge <pr> --squash --delete-branch`, then `git checkout main && git pull`. ❌ merging red, pending or skipped checks; ❌ admin overrides.
+- `zai/glm-5.4` or `kimi-coding/k3.1-pro` only. First `pi auth check --model <id>`; on a 429, switch models.
+- One file-scoped task each, under `timeout`; read its log. ❌ commits, pushes, stash/reset/checkout, gate edits, suppressions, weakened tests.
+- It registers on TMC as `PerceptionPi<N>` and locks before editing. Silent, or editing unlocked files → kill it, revert its work, relaunch narrower.
+- Review its whole diff and fix every defect yourself: lint clean, nothing dropped, no suppressions or swallowed errors, no unasked behaviour change, nothing outside its area.
+- Afterwards remove its TMC registration and log model, date and result in `~/Documents/Code/PiNotes`.
 
-### 5. `/release-review`
-
-A full review of `main` HEAD against the last tag. Each confirmed regression is a release defect.
-
-### 6. Loop or tag
-
-- **Before tagging, `make _issue-graph` passes [PLAN-INDEX-GRAPH]:** every open issue has its label and its row in the [plan index](../../../docs/plans/README.md). The release's website run then publishes the graph at <https://perceptionsynth.studio/learn/issues/>.
-
-- **Regressions:** branch off `main`, fix each by root cause with a pinning test, and go back to step 1.
-- **Clean on the exact HEAD, with every sign-off ([RELEASE-SIGN-OFF]) on it:** bump from the newest tag, `git ls-remote --tags --sort=-v:refname origin 'v*' | head -1` (minor for features, patch for fixes only), `git tag vX.Y.Z && git push origin vX.Y.Z`. That starts `release.yml`, which builds and proves the Mac, Windows and Linux installers, publishes exactly those three files and releases the website; then put the notes on it with `gh release edit vX.Y.Z --notes-file <notes.md>` (Added / Changed / Fixed, spec IDs cited). Where tags can't be pushed, such as a cloud session, start the same workflow by hand, and it makes the tag after its checks ([RELEASE-DISPATCH]): `gh api -X POST repos/Nimblesite/perception/actions/workflows/release.yml/dispatches -f ref=main -f 'inputs[tag]=vX.Y.Z'`, while `main` is still the signed-off commit.
-
-### 7. `verify-release`
-
-## Pi agents: use, never trust
-
-Offload bounded legwork. **You own every line.**
-
-- **Models:** `zai/glm-5.4` and `kimi-coding/k3.1-pro` only. Run `pi auth check --model <id>` first; on a 429, switch models.
-- **Leash:** one file-scoped task per pi, run under `timeout`, and read its log. ❌ commits, pushes, stash/reset/checkout, threshold or gate edits, suppressions, deleting or weakening tests.
-- **TMC:** it registers as `PerceptionPi<N>` (repo, harness, number), locks before editing and posts its status. A silent pi, or one editing unlocked files: kill it, revert its work, relaunch narrower.
-- **Review the whole diff:**
-  - clippy/tsc/eslint clean;
-  - no dropped cases or assertions;
-  - no new `#[allow]`, `.skip`, `#[ignore]`, `eslint-disable` or swallowed errors;
-  - behaviour unchanged unless it's a fix;
-  - nothing outside its area.
-
-  Fix every defect yourself. ❌ committing unreviewed pi output.
-- After exit, remove its TMC registration and log the model, date and result in `~/Documents/Code/PiNotes`.
-
-## Rules
-
-- One branch, one worktree. Commit and push every step; only the captain pushes.
-- Never kill a VS Code process.
-- Report: PR, merge commit, review verdict, sign-offs (name, SHA), tag, release URL, issues verified.
+One branch, one worktree. Never kill a VS Code process.
