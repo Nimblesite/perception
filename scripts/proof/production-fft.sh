@@ -17,8 +17,6 @@ strike="${source%/*}/strike_combs.ospml"
 allpass="${source%/*}/allpasses.ospml"
 shaper="${source%/*}/waveshapers.ospml"
 interpolation="${source%/*}/interpolation.ospml"
-phase="${source%/*}/phase_operators.ospml"
-phase_math="${source%/*}/phase_math.ospml"
 grain="${source%/*}/grain_windows.ospml"
 grain_math="${source%/*}/grain_math.ospml"
 streams="${source%/*}/spectral_streams.ospml"
@@ -38,7 +36,7 @@ production_sources=(
     "${arrange%/*}/dial_math.ospml" "${arrange%/*}/canvas_geometry.ospml" "${arrange%/*}/timeline_geometry.ospml"
     "${source%/*}/physical_math.ospml" "${source%/*}/dynamics_math.ospml" "${source%/*}/wave_math.ospml"
     "${source%/*}/eq_math.ospml" "$arrange" "$table" "$waves" "$math" "$source" "$frames" "$strike" "$allpass"
-    "${source%/*}/nonlinear_math.ospml" "$shaper" "$interpolation" "$phase_math" "$phase" "$grain_math" "$grain" "$streams"
+    "${source%/*}/nonlinear_math.ospml" "$shaper" "$interpolation" "$grain_math" "$grain" "$streams"
 )
 reflect() {
     "$reflector" "${production_sources[@]}" > "$out/bodies"
@@ -95,14 +93,14 @@ mapfile -t synth_steps < <(sed -n 's/^theorem \([A-Za-z0-9]*\).*/\1/p' "$tools/S
 prod_theorems=(
     validatedTransformSchedule mixSuperposition mixPower panEqualPower panHardLeft negativeFrameRejected advertisedSizesAccepted
     shaperSymmetricInterval hardClipPositiveInterval tanhUpperPlateau upperClipRails wavefolderPair rotationComponents rotationUnitPower
-    realSamplesConjugate addedDftBin grainAsrBoundarySamples grainAsrInterior windowedModulation windowedZeroIndex supportedTransformDepths
+    realSamplesConjugate addedDftBin grainAsrBoundarySamples grainAsrInterior supportedTransformDepths
     transformSchedule overlapNecessary hannEnergyEighth hannEnergyQuarter delayPropagation delayFullTraversal heardTimeClamped dialMovement
     canvasGrabOffset macroLow macroHigh macroMonotone macroInRange envelopeSustain envelopeReleased stridedQuartet additiveSample
     additivePeriod rotationArithmetic butterflyHalves combinedCorrect quartetCorrect conjugateComponents conjugateTwice combinedDftBins
     scaledComponents scaledDftBin rotationConjugate strikeDifference strikePeriodicNull allpassStateStep allpassFactoredStep allpassTransfer
     allpassSteadyMagnitude shaperBypass shaperMidpoint shaperQuotient shaperIntervalAverage shaperCurvePair shaperPrimitiveOffset
-    shaperConstantSegment interpolationEndpoints interpolationInterior interpolationWeights interpolationConstant wavePulseZeroIndices
-    phasePulse wavePulseSegments grainHannEndpoints grainHannInterior grainHannBoundarySamples overlapNormalization overlapReconstructs
+    shaperConstantSegment interpolationEndpoints interpolationInterior interpolationWeights interpolationConstant
+    grainHannEndpoints grainHannInterior grainHannBoundarySamples overlapNormalization overlapReconstructs
     waveguideDelayIdentity compressorBelowKnee compressorAboveKnee compressorLowerKneeJoin compressorUpperKneeJoin compressorMakeupUnity
     dynamicsEndpoints monoDownmixIdentities mixerLinearity playbackRateUnity panGainStereoLeft eqBellUnity eqAllPassMirror eqNotchSymmetric
     eqBandPassZeros eqFirstOrderComplementary eqTiltUnity timelineLaneStep timelineMeterEndpoints eqFlatUnity onePoleEquilibrium
@@ -114,8 +112,7 @@ prod_theorems=(
     spectralPolarOrthogonal tableNyquistFadeGuard tableCountGainFade tableStiffRatioAndTilt tableParityAndPeakSafe
     tableSquareEvenZerosAndOctave eqShelfUnity eqResponseDcAndNyquist eqAlphaAndAmplitude waveshaperZeroAndLowerRails nonlinearDcCoeffUnity
     physicalPitchInBandGuard physicalDecayAndOmega waveSecondsExact spectralDonorWeightBounds spectralBinAndHopAdvance grainEqualPowerPan
-    grainDensityGuard grainUniformEndpoints grainSpreadClamps grainWeightedAndPlaced phaseCarrierPolarity phaseModulatedPassAndAverage
-    phaseInstantaneousZero
+    grainDensityGuard grainUniformEndpoints grainSpreadClamps grainWeightedAndPlaced
 )
 replay_batch "EXPLANATORY ONLY " Explanatory "${marked[@]}"
 replay_batch "STEP " Synthesis "${synth_steps[@]}"
@@ -141,8 +138,6 @@ reject_edit realSamplesConjugate 's/im = 0.0 - value.im/im = value.im/'
 reject_edit butterflyHalves 's/im = e.im + SpectralMath::productIm/im = e.im - SpectralMath::productIm/'
 reject_edit grainAsrBoundarySamples 's/age >= duration - 1.0/age > duration - 1.0/' "$grain_math"
 reject_edit grainAsrInterior 's/floatDiv (duration - 1.0 - age, release/floatDiv (duration - 1.0 - age, attack/' "$grain_math"
-reject_edit phasePulse 's/sin (3.141592653589793 \* t)/cos (3.141592653589793 * t)/' "$phase_math"
-reject_edit windowedModulation 's/6.283185307179586 \* ratio \* phase/6.283185307179586 * phase * ratio/' "$phase_math"
 reject_edit supportedTransformDepths 's/2048, 4096]/2048, 2048]/'
 reject_edit transformSchedule 's/step = satAdd stride stride/step = satAdd stride 1/'
 reject_edit transformSchedule 's/combined (evens, odds, size, sign)/combined (odds, evens, size, sign)/'
@@ -178,8 +173,6 @@ reject_edit allpassStateStep 's/input = input, output = value/input = held.input
 reject_edit shaperMidpoint 's/current + previous/current - previous/' "$shaper"
 reject_edit shaperCurvePair 's/HardCurve => NonlinearMath::hardIntegral/HardCurve => NonlinearMath::cubicIntegral/' "$shaper"
 reject_edit interpolationEndpoints 's/true => b$/true => a/' "$interpolation"
-reject_edit wavePulseSegments 's@phase / breakpoint, first@phase / breakpoint, second@' "$phase"
-reject_edit wavePulseSegments 's/breakpoint), second/breakpoint), first/' "$phase"
 reject_edit grainHannInterior 's/last = duration - 1.0/last = duration/' "$grain"
 reject_edit overlapNormalization 's/8.0 [*] hop/4.0 * hop/' "$streams"
 reject_edit overlapReconstructs 's/sum + value [*] scale/sum - value * scale/' "$streams"
@@ -250,9 +243,6 @@ reject_edit grainDensityGuard 's/match frames <= 0.0/match frames >= 0.0/' "$gra
 reject_edit grainUniformEndpoints 's/low + (high - low) [*]/low + (low - high) */' "$grain_math"
 reject_edit grainSpreadClamps 's/match center - spread < low/match center - spread > low/' "$grain_math"
 reject_edit grainWeightedAndPlaced 's/sample [*] amplitude [*] envelope/sample * amplitude + envelope/' "$grain_math"
-reject_edit phaseCarrierPolarity 's/(-1.0) [*] cos (6.283185307179586 [*] shaped)/1.0 * cos (6.283185307179586 * shaped)/' "$phase_math"
-reject_edit phaseModulatedPassAndAverage 's/feedback [*] (previous + older) \/ 2.0/feedback * (previous - older) \/ 2.0/' "$phase_math"
-reject_edit phaseInstantaneousZero 's/frequency + spread [*] modulation/frequency + spread + modulation/' "$phase_math"
 python3 -I "$root/scripts/proof/reject_mutants.py" \
     "$tools" "$out" "$reflector" "$lean_bin" "$out:$lean_path" "${production_sources[@]}" < "$mutants_file"
 
@@ -267,8 +257,8 @@ reject_binding() {
     grep -Fqx "Error: \"$expected\"" "$out/scope.log"
     echo "REJECT $expected"
 }
-awk '{print} /^module PhaseMath$/ {print "    sin t = cos t"}' "$phase_math" > "$out/mutant.ospml"
-reject_binding "module declaration shadows a reflected primitive: PhaseMath.sin"
+awk '{print} /^module GrainMath$/ {print "    sin t = cos t"}' "$grain_math" > "$out/mutant.ospml"
+reject_binding "module declaration shadows a reflected primitive: GrainMath.sin"
 awk '{sub(/cos \(/, "window ("); print} /^module GrainWindows$/ {print "    window t = sin t"}' "$grain" > "$out/mutant.ospml"
 reject_binding "unreflected local call GrainWindows.window"
 

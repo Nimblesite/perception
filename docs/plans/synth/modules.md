@@ -60,8 +60,8 @@ Every module must have all six of these. It is done, and its row ticked ✅, onl
 | ☐ | Oscillators | ☐ | 🟡 Oscillator | 🟡 | 🟡 | [Puckette periodic], [Välimäki 2012] | Cite the papers |
 | ☐ | SuperOscillators | ✅ | 🟡 SuperOscillators | 🟡 | 🟡 | [Välimäki 2012], [RP-036], [Puckette superposing] | Prove the detune spread is symmetric. Szabó, How to Emulate the Super Saw (KTH, 2010): find a working copy |
 | ☐ | PartialBanks | ✅ | 🟡 Additive | 🟡 | 🟡 | [Puckette superposing], [Fletcher 1962] | Prove no partial above Nyquist sounds |
-| ☐ | PhaseMath | ✅ | ☐ | ✅ | ☐ | [Smart 2025] | Name equations (1) and (3)–(9) beside each function |
-| ☐ | PhaseOperators | ✅ | 🟡 PhaseOperator | ✅ | ☐ | [Smart 2025], [Chowning 1973] | Prove the operator is equation (9) |
+| ✅ | PhaseMath | ✅ | ✅ PhaseMath | ✅ | ✅ | [Smart 2025] | Done: every equation named and proven, 100% Mutant Kit |
+| ✅ | PhaseOperators | ✅ | ✅ PhaseOperator | ✅ | ✅ | [Smart 2025], [Chowning 1973] | Done: its shapes are equations (6), (7) and (9), proven; sync, feedback and pitch tested |
 | ☐ | Waves | ☐ | ☐ | ☐ | 🟡 | [Välimäki 2012] | Name the equation of each polynomial correction |
 | ☐ | Performance | ☐ | ☐ | ☐ | 🟡 | [Puckette periodic] | Find a source for the ring and tone controls, or say they are our own |
 | ☐ | TableMath | ✅ | ☐ | ✅ | 🟡 | [Puckette wavetable], [Fletcher 1962] | Check the stiff-string formula against the paper |

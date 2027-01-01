@@ -133,24 +133,6 @@ const SIGNATURES: &[(&str, &[Signature])] = &[
         ],
     ),
     (
-        "PhaseMath",
-        &[
-            ("carrier", &["α"], "α"),
-            ("window", &["α"], "α"),
-            ("windowedPhase", &["α", "α", "α"], "α"),
-            ("modulated", &["α", "α", "α", "α", "α", "α"], "α"),
-            ("instantaneous", &["α", "α", "α"], "α"),
-        ],
-    ),
-    (
-        "PhaseOperators",
-        &[
-            ("basePhase", &["α", "α"], "α"),
-            ("pulse", &["α", "Pulse α"], "α"),
-            ("shaped", &["PhaseShape α", "α"], "α"),
-        ],
-    ),
-    (
         "GrainMath",
         &[
             ("leftGain", &["α"], "α"),

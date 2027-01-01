@@ -59,30 +59,15 @@ fn pattern(p: &Pattern, module: &str) -> Result<String, String> {
             name,
             fields,
             sub_patterns,
-        } if fields.is_empty()
-            && matches!(
-                name.as_str(),
-                "HannWindow"
-                    | "AsrWindow"
-                    | "PlainPhase"
-                    | "WindowedPhase"
-                    | "DistortedPhase"
-                    | "WavePulsePhase"
-            ) =>
-        {
+        } if fields.is_empty() && matches!(name.as_str(), "HannWindow" | "AsrWindow") => {
             let args = sub_patterns
                 .iter()
                 .map(|p| match p {
                     Pattern::Binding(n) => binder(n, module),
-                    _ => Err("expected phase field binder".into()),
+                    _ => Err("expected envelope field binder".into()),
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            let ty = if matches!(name.as_str(), "HannWindow" | "AsrWindow") {
-                "Envelope"
-            } else {
-                "PhaseShape"
-            };
-            Ok(format!("{ty}.{name} {}", args.join(" ")))
+            Ok(format!("Envelope.{name} {}", args.join(" ")))
         }
         Pattern::Constructor {
             name,
@@ -131,8 +116,6 @@ fn callee(e: &Expr, module: &str) -> Result<String, String> {
                 "Ranges::audioRate" => Ok("Ranges.audioRate ops".into()),
                 "FitMath::clip" => Ok("FitMath.clip ops".into()),
                 "GrainMath::asr" => Ok("GrainMath.asr ops".into()),
-                "PhaseMath::window" => Ok("PhaseMath.window ops".into()),
-                "PhaseMath::windowedPhase" => Ok("PhaseMath.windowedPhase ops".into()),
                 "DelayLines::push" => Ok("DelayLines.push ops".into()),
                 "DelayLines::tap" => Ok("ops.tap".into()),
                 "TableMath::harmonic" => Ok("TableMath.harmonic ops".into()),
