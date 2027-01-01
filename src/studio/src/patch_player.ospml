@@ -1,0 +1,95 @@
+// [STUDIO-VST-SOUND] One patch played live, as a plug-in plays it: keys in, two sides out, any block size.
+namespace daw
+
+import synth::Outcomes
+
+(** One patch under a player's hands. It is a song of one track with no notes: a key pressed starts a note with no
+    end, letting it go gives the note its gate, and `Playback` makes every block, so the patch sounds exactly as
+    Studio renders it. A key, block size, sample rate or patch it can't play is refused and the player before it
+    stands. *)
+module PatchPlayer
+    ok value = Success(value = value)
+
+    (** The most frames in one block. *)
+    export largest = 65536
+
+    // [SYNTH-ARRANGEMENT] The longest a written note can last, its release included.
+    longest = 960000.0
+
+    rateOf (song: Arrangement) = toFloat song.sampleRate
+
+    beatsOf (song: Arrangement, frames) = floatDiv (frames * song.tempo, 60.0 * rateOf song)
+
+    // A key pressed at frame `at`. Nobody knows how long it will be held, so it is written as long as a note can be.
+    pressed (song, voice, routing, at, pitch, velocity) =
+        length = beatsOf (song, longest - ArrangeMath::secondFrames (routing.release, rateOf song))
+        Arrangements::cue (song, voice, Note(pitch = pitch, start = beatsOf (song, toFloat at), length = length, velocity = velocity))
+
+    // The sound let go `gate` frames after it began; a sound with no gate is still held.
+    gatedAt (song, sound, gate) = match sound.driver
+        PerformingNote patch =>
+            total = gate + ArrangeMath::secondFrames (patch.release, rateOf song)
+            span = ui::Pick::either (gate == ReferenceVoice::endless.gate, ReferenceVoice::endless, NoteSpan(gate = gate, total = max 1 (floatToInt total ?: 1)))
+            sound(driver = PerformingNote(patch = patch(span = span)))
+        _ => sound
+
+    gateOf sound = match sound.driver
+        PerformingNote patch => patch.span.gate
+        _ => 0.0
+
+    struck (song, voice, play, at, pitch, velocity) = match voice.instrument
+        PatchInstrument routing => Outcomes::carried (pressed (song, voice, routing, at, pitch, velocity), \cue =>
+            Outcomes::carried (Arrangements::started (song, voice, [], cue, play.sounding, play.shapes), \sound =>
+                ok (play(sounding = listAppend play.sounding (gatedAt (song, sound, ReferenceVoice::endless.gate))))))
+        _ => Error(message = "Only a patch plays as a plug-in.")
+
+    // Letting a key go ends the note it has held longest. A key that is not down has nothing to end.
+    released (song, play, at, pitch) =
+        first = ui::Lists::position (play.sounding, \sound => sound.cue.note.pitch == pitch && gateOf sound == ReferenceVoice::endless.gate)
+        play(sounding = synth::Sequences::mapIndexed (play.sounding, \(i, sound) => ui::Pick::either (i == first, gatedAt (song, sound, toFloat (max 0 (satSub at sound.cue.due))), sound)))
+
+    keyed (song, voice, play, from, frames, key) = match key.keyAt >= 0 && key.keyAt < frames && key.keyPitch >= 0 && key.keyPitch <= 127 && ArrangeMath::audible key.keyVelocity
+        false => Error(message = "A key needs a frame inside its block, pitch 0 to 127 and velocity 0 to 1.")
+        true => match key.keyVelocity == 0.0
+            true => ok (released (song, play, satAdd from key.keyAt, key.keyPitch))
+            false => struck (song, voice, play, satAdd from key.keyAt, key.keyPitch, key.keyVelocity)
+
+    // The player's one track and what sounds on it.
+    only (player: Playing, step) = Outcomes::carried (Outcomes::itemOr (player.score.tracks, 0, "The player has no patch."), \voice =>
+        Outcomes::carried (Outcomes::itemOr (player.tracks, 0, "The player has no patch."), \play => step (voice, play)))
+
+    // Middle C: a patch that can't play it is refused before anyone plays.
+    probe = Note(pitch = 60, start = 0.0, length = 1.0, velocity = 1.0)
+
+    alone (routing, rate, tempo) =
+        voice = Track(name = "Patch", muted = false, instrument = PatchInstrument(routing = routing), gain = 1.0, pan = 0.0, bus = ChannelCables::master, sends = [], positions = [], notes = [probe], players = [], envelopes = [], placements = [], audioFile = "", audioOffset = 0)
+        wire = ChannelCable(fromBus = false, source = voice.name, destination = ChannelCables::master, level = ChannelCables::unity)
+        Arrangement(title = voice.name, tempo = tempo, tempos = [], meterTop = 4, meterBottom = 4, sampleRate = rate, playhead = 0.0, endBeat = 0.0, loops = false, buses = [], clips = [], tracks = [voice], cables = [wire])
+
+    (** The patch ready to play at `rate` frames a second and `tempo` beats a minute, silent until a key is pressed. *)
+    export opened (routing, rate, tempo) =
+        song = alone (routing, rate, tempo)
+        match Arrangements::timed song
+            false => Error(message = "A patch plays at 8000 to 192000 frames a second and 20 to 400 beats a minute.")
+            true =>
+                use player <- Outcomes::carried (Playback::start song)
+                use voice, play <- only player
+                use _ <- Outcomes::carried (struck (song, voice, play, 0, probe.pitch, probe.velocity))
+                ok (player(tracks = [play(pending = [])]))
+
+    (** The next `frames` frames with `keys` played in them, in order: both sides, and the player after them. *)
+    export advanced (player, keys, frames) = match frames >= 1 && frames <= largest
+        false => Error(message = "A block has 1 to ${largest} frames.")
+        true => only (player, \(voice, play) =>
+            Outcomes::carried (foldList (keys, ok play, \(outcome, key) => Outcomes::carried (outcome, \held => keyed (player.score, voice, held, player.cursor, frames, key))), \next =>
+                Playback::stepUnchanged (player(tracks = [next]), frames)))
+
+    (** The same player with its patch changed: what sounds goes on at its own age, and a held key is still held. *)
+    export turned (player, routing) =
+        use voice, play <- only player
+        next = voice(instrument = PatchInstrument(routing = routing))
+        song = player.score(tracks = [next])
+        gates = mapList (play.sounding, gateOf)
+        use fresh <- Outcomes::carried (Arrangements::refreshed (song, next, voice, play, player.cursor))
+        sounds = synth::Sequences::mapIndexed (fresh.sounding, \(i, sound) => gatedAt (song, sound, listGet gates i ?: 0.0))
+        ok (player(score = song, tracks = [fresh(sounding = sounds)]))

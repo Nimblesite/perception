@@ -1,6 +1,6 @@
 # Perception Modular: one patch as a VST3 plug-in [STUDIO-VST]
 
-Status: specified, not built. The [delivery plan](../../plans/studio/studio.md#perception-modular-as-a-vst3-plug-in-studio-vst) tracks the work.
+Status: the sound engine plays notes (`src/studio/src/patch_player.ospml`); no plug-in is built yet. The [delivery plan](../../plans/studio/studio.md#perception-modular-as-a-vst3-plug-in-studio-vst) tracks the work.
 
 **Perception Modular** plays one Studio patch inside another DAW. It is a **self-contained VST3** and nothing else ([DAW-TERMS-PLUGIN](studio.md#-critical-a-track-is-not-a-channel-daw-terms-)): the same patch, the same modules and the same sound as in [Perception Studio](studio.md), with the host DAW doing the recording, arranging and mixing. [VST3 hosting](../synth/vst-hosting.md) is the opposite direction, other plug-ins inside Studio.
 
@@ -28,7 +28,7 @@ There are no tracks, timeline, mixer, buses, song file or Master. VST3's own doc
 ## Behaviour
 
 - **Self-contained ([STUDIO-VST-SELF]).** The plug-in carries everything the patch needs, samples and controls included. It needs no project, no other file and no installed Studio. If the patch itself uses another VST3, that plug-in must be installed too, and one that is missing is named in the window.
-- **Same sound ([STUDIO-VST-SOUND]).** A patch, the same notes and the same control moves give the samples Studio renders for that patch, at any host block size from 1 frame to the host's declared maximum.
+- **Same sound ([STUDIO-VST-SOUND]).** A patch, the same notes and the same control moves give the samples Studio renders for that patch, at any host block size from 1 frame to the host's declared maximum: to the last bit in Studio's own blocks, and within rounding, a trillionth of full scale, in any other.
 - **Window ([STUDIO-VST-WINDOW]).** The window is the Patch page with its Patch and Instrument toggle ([STUDIO-INSTRUMENT-MODES]) at one fixed scale ([DAW-LAYOUT-FIXED-SCALE]). It opens in Instrument mode.
 - **Automation ([STUDIO-VST-AUTOMATION]).** The patch's stored controls ([STUDIO-INSTRUMENT-CONTROLS]), however many there are, are the plug-in's parameters, 0 to 1, with their names, values and step counts. Their parameter IDs are the panel slots, so a host's automation survives a change of patch. A turn on screen is reported to the host as a begin, perform and end edit; the host's automation, MIDI and OSC all go through the same checked edit as that turn.
 - **State ([STUDIO-VST-STATE]).** The host's project stores the whole patch as a patch document ([SYNTH-GRAPH]), samples included. A state that does not parse is refused and leaves the current patch playing.
