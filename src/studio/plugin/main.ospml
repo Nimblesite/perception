@@ -14,7 +14,10 @@ type Made =
     component : Ptr
     processor : Ptr
     controller : Ptr
+    contextFace : Ptr
     rate : int
+    tempo : float
+    plugins : List<daw::ModularPatch>
     players : List<daw::Playing>
 
 (** Everything the plug-in keeps between the host's calls. *)
@@ -69,9 +72,27 @@ classIdentity = [1565140660, 1162192029, -62832717, 95959058]
 
 ownerOf this = (osprey_ffi_borrow_face (this, 1, 0) ?: Face(methods = osprey_ffi_null (), owner = 0)).owner
 
-owned (this, step) = match ui::Lists::find (rack.made, \m => m.made == ownerOf this)
+findMade this = ui::Lists::find (rack.made, \m => m.made == ownerOf this)
+
+owned (this, step) = match findMade this
     Error _ => no
     Success one => step one
+
+withOwned (refusal, this, step) = hosted (refusal, \_ => owned (this, step))
+
+onOwned (this, step) = withOwned (no, this, step)
+
+withRead (this, outcome, step) =
+    use one <- onOwned this
+    match outcome
+        Error _ => badArgument ()
+        Success value => step (one, value)
+
+withPlugin (one, step) = match one.plugins
+    [current] => step current
+    _ => no
+
+withHosted (this, step) = onOwned (this, \one => withPlugin (one, \current => step (one, current)))
 
 kept next =
     perform Keep.racked (rack(made = mapList (rack.made, \m => ui::Pick::either (m.made == next.made, next, m))))
@@ -79,14 +100,16 @@ kept next =
 
 face (slot, owner) = osprey_ffi_new_face (1, Face(methods = listGet rack.tables slot ?: osprey_ffi_null (), owner = owner))
 
-// The interfaces by their published identities: FUnknown, IPluginBase and IComponent; IAudioProcessor; IEditController.
+// The interfaces by their published identities: FUnknown, IPluginBase and IComponent; IAudioProcessor; IEditController; IProcessContextRequirements.
 faceFor (one, asked) = match ui::Lists::any ([[0, 0, 192, 1174405120], [-611481566, -1371181547, 1219713155, 621156616], [838808040, 21222898, -289698158, 41445669]], \known => structuralEquals (known, asked))
     true => one.component
     false => match structuralEquals (asked, [-1723923390, 1011210935, -1645778523, 1036234394])
         true => one.processor
         false => match structuralEquals (asked, [-474228772, -1924906377, -861244248, -1636459369])
             true => one.controller
-            false => osprey_ffi_null ()
+            false => match structuralEquals (asked, [54748458, 1028552431, -2080459371, -789180813])
+                true => one.contextFace
+                false => osprey_ffi_null ()
 
 handed (one, wanted, out) =
     found = faceFor (one, Memory::identity wanted)
@@ -95,19 +118,16 @@ handed (one, wanted, out) =
         true => noInterface ()
         false => kept (one(holders = satAdd one.holders 1))
 
-vstQuery (this, wanted, out) =
-    use _ <- hosted (noInterface ())
-    use one <- owned this
-    handed (one, wanted, out)
+vstQuery (this, wanted, out) = withOwned (noInterface (), this, \one => handed (one, wanted, out))
 
-vstAddRef this =
-    use _ <- hosted ok
-    use one <- owned this
+heldRef one =
     _kept = kept (one(holders = satAdd one.holders 1))
     satAdd one.holders 1
 
+vstAddRef this = withOwned (ok, this, heldRef)
+
 dropped one =
-    _freed = mapList ([one.component, one.processor, one.controller], osprey_ffi_free)
+    _freed = mapList ([one.component, one.processor, one.controller, one.contextFace], osprey_ffi_free)
     perform Keep.racked (rack(made = filterList (rack.made, \m => m.made != one.made)))
     0
 
@@ -117,18 +137,12 @@ letGo one = match one.holders <= 1
         _kept = kept (one(holders = satSub one.holders 1))
         satSub one.holders 1
 
-vstRelease this =
-    use _ <- hosted ok
-    use one <- owned this
-    letGo one
+vstRelease this = withOwned (ok, this, letGo)
 
 vstInitialize : (Ptr, Ptr) -> int
 vstInitialize (_this, _context) = ok
 
-vstTerminate this =
-    use _ <- hosted no
-    use one <- owned this
-    kept (one(players = []))
+vstTerminate this = onOwned (this, \one => kept (one(players = [])))
 
 // ── Its ports: MIDI in, stereo out [STUDIO-VST-PORTS] ──
 
@@ -146,11 +160,13 @@ ported (media, way) = ui::Pick::either (media == audio, way == outward, way != o
 vstBusCount : (Ptr, int32, int32) -> int
 vstBusCount (_this, media, way) = ui::Pick::either (ported (toInt media, toInt way), 1, 0)
 
+busPort (media, way, index) = ported (toInt media, toInt way) && toInt index == 0
+
 vstBusInfo : (Ptr, int32, int32, int32, Ptr) -> int
 vstBusInfo (_this, media, way, index, out) =
     use _ <- hosted no
     sound = toInt media == audio
-    match ported (toInt media, toInt way) && toInt index == 0
+    match busPort (media, way, index)
         false => badArgument ()
         true => Memory::words (out, listConcat (listConcat [toInt media, toInt way, ui::Pick::either (sound, 2, 16)] (Memory::wide (ui::Pick::either (sound, "Audio Output", "MIDI In")))) [0, 1])
 
@@ -158,30 +174,47 @@ vstRouting : (Ptr, Ptr, Ptr) -> int
 vstRouting (_this, _from, _to) = notMade ()
 
 vstActivateBus : (Ptr, int32, int32, int32, int32) -> int
-vstActivateBus (_this, media, way, index, _on) = ui::Pick::either (ported (toInt media, toInt way) && toInt index == 0, ok, badArgument ())
+vstActivateBus (_this, media, way, index, _on) = ui::Pick::either (busPort (media, way, index), ok, badArgument ())
 
 // ── Playing [STUDIO-VST-SOUND] ──
 
-ready one = match rack.patch
-    [routing] => match daw::PatchPlayer::opened (routing, one.rate, 120.0)
+// [STUDIO-VST-STATE] Open `PatchPlayer` from this instrument's current `ModularPatch` at its rate and host tempo.
+ready one =
+    use current <- withPlugin one
+    match daw::PatchPlayer::opened (current.pluginRouting, one.rate, one.tempo)
         Success player => kept (one(players = [player]))
         Error _ => no
-    _ => no
 
 // Active again starts silent, as a host expects after a stop.
 vstSetActive : (Ptr, int32) -> int
 vstSetActive (this, on) =
-    use _ <- hosted no
-    use one <- owned this
+    use one <- onOwned this
     match (toInt on) % 256 != 0
         true => ready one
         false => kept (one(players = []))
 
-vstSetState : (Ptr, Ptr) -> int
-vstSetState (_this, _stream) = notMade ()
+repatched (one, nextPlugin) = match one.players
+    [player] => match daw::PatchPlayer::turned (player, nextPlugin.pluginRouting)
+        Success nextPlayer => kept (one(plugins = [nextPlugin], players = [nextPlayer]))
+        Error _ => no
+    _ => kept (one(plugins = [nextPlugin]))
 
-vstGetState : (Ptr, Ptr) -> int
-vstGetState (_this, _stream) = notMade ()
+// [STUDIO-VST-STATE] Refuse any damaged state and leave the playing patch untouched.
+vstSetState (this, stream) =
+    use one, current <- withHosted this
+    match HostEvents::readStream (rack.shapes, stream)
+        Error _ => no
+        Success text =>
+            restored = daw::ModularPlugin::restore (current, text)
+            match restored.restoredError == ""
+                false => no
+                true => repatched (one, restored.restoredPlugin)
+
+vstGetState (this, stream) =
+    use _one, current <- withHosted this
+    match daw::ModularPlugin::saveState current
+        Error _ => no
+        Success text => ui::Pick::either (HostEvents::writeStream (rack.shapes, stream, text), ok, no)
 
 // Stereo is speakers left and right, VST3's 3.
 stereo = 3
@@ -205,19 +238,20 @@ vstNone _this = 0
 
 rated (one, wanted) = match floatToInt wanted.rate
     Error _ => badArgument ()
-    Success rate => match toInt wanted.sampleSize == 0 && toInt wanted.most <= daw::PatchPlayer::largest
+    Success rate => match rate >= 8000 && rate <= 192000 && toInt wanted.sampleSize == 0 && toInt wanted.most <= daw::PatchPlayer::largest
         false => no
         true => kept (one(rate = rate))
 
-vstSetUp (this, setup) =
-    use _ <- hosted no
-    use one <- owned this
-    match osprey_ffi_borrow_setup (setup, 1, 0)
-        Error _ => badArgument ()
-        Success wanted => rated (one, wanted)
+// `IProcessContextRequirements::getProcessContextRequirements`: request `kNeedTempo` (1 << 6).
+vstContextNeeds : Ptr -> int
+vstContextNeeds _this = 64
+
+vstSetUp (this, setup) = withRead (this, osprey_ffi_borrow_setup (setup, 1, 0), rated)
 
 vstSetProcessing : (Ptr, int32) -> int
 vstSetProcessing (_this, _on) = ok
+
+writeSide (sides, index, items) = Memory::samples (osprey_ffi_borrow_ptr (sides, 2, index) ?: osprey_ffi_null (), items)
 
 // Both sides into the host's own two channels; `left` and `right` stand in for whatever the host asked for.
 written (work, left, right) = match osprey_ffi_borrow_port (work.played, 1, 0)
@@ -225,8 +259,8 @@ written (work, left, right) = match osprey_ffi_borrow_port (work.played, 1, 0)
     Success port => match toInt port.channels == 2 && !(Memory::absent port.sides)
         false => badArgument ()
         true =>
-            _left = Memory::samples (osprey_ffi_borrow_ptr (port.sides, 2, 0) ?: osprey_ffi_null (), left)
-            _right = Memory::samples (osprey_ffi_borrow_ptr (port.sides, 2, 1) ?: osprey_ffi_null (), right)
+            _left = writeSide (port.sides, 0, left)
+            _right = writeSide (port.sides, 1, right)
             ok
 
 silent work =
@@ -234,51 +268,96 @@ silent work =
     _written = written (work, quiet, quiet)
     no
 
+turnedOne (one, turn) = match one.plugins
+    [current] => match daw::ModularPlugin::automate (current, turn.turnSlot, turn.turnValue)
+        Error _ => one
+        Success nextPlugin => match one.players
+            [player] => match daw::PatchPlayer::turned (player, nextPlugin.pluginRouting)
+                Success nextPlayer => one(plugins = [nextPlugin], players = [nextPlayer])
+                Error _ => one
+            _ => one(plugins = [nextPlugin])
+    _ => one
+
+timed (one, work) =
+    nextTempo = HostEvents::tempo (work.context, one.tempo)
+    applied = foldList (HostEvents::turns (rack.shapes, work.turns), one(tempo = nextTempo), turnedOne)
+    match applied.players
+        [player] => applied(players = [player(score = player.score(tempo = nextTempo))])
+        _ => applied
+
 // A block the patch refuses is silence, and the player before it stands [STUDIO-VST-SAFETY].
-played (one, work) = match one.players
-    [player] => match daw::PatchPlayer::advanced (player, HostEvents::keys (rack.shapes, work.events, toInt work.frames), toInt work.frames)
-        Error _ => silent work
-        Success next =>
-            _kept = kept (one(players = [next.playing]))
-            written (work, next.left, next.right)
-    _ => silent work
+played (one, work) =
+    live = timed (one, work)
+    match live.players
+        [player] => match daw::PatchPlayer::advanced (player, HostEvents::keys (rack.shapes, work.events, toInt work.frames), toInt work.frames)
+            Error _ => silent work
+            Success next =>
+                _kept = kept (live(players = [next.playing]))
+                written (work, next.left, next.right)
+        _ => silent work
 
 worked (one, work) = match toInt work.frames <= 0 || toInt work.outputs == 0
-    true => ok
+    true =>
+        _kept = kept (timed (one, work))
+        ok
     false => match toInt work.sampleSize == 0 && toInt work.frames <= daw::PatchPlayer::largest
         false => badArgument ()
         true => played (one, work)
 
-vstProcess : (Ptr, Ptr) -> int
-vstProcess (this, block) =
-    use _ <- hosted no
-    use one <- owned this
-    match osprey_ffi_borrow_work (block, 1, 0)
-        Error _ => badArgument ()
-        Success work => worked (one, work)
+vstProcess (this, block) = withRead (this, osprey_ffi_borrow_work (block, 1, 0), worked)
 
-// ── Its controls: none yet [STUDIO-VST-AUTOMATION] ──
+// ── Its controls [STUDIO-VST-AUTOMATION] ──
 
 vstGiven : (Ptr, Ptr) -> int
 vstGiven (_this, _stream) = ok
 
+paramsOf one = match one.plugins
+    [current] => daw::ModularPlugin::parameters current
+    _ => []
+
+vstParameterCount this = withOwned (0, this, \one => length (paramsOf one))
+
+paramWords param = ui::Lists::flatten [[param.paramSlot], Memory::wide param.paramName, Memory::wide param.paramName, Memory::wide "", [param.paramSteps], Memory::doubleWords param.paramValue, [0, 1]]
+
 vstParameterInfo : (Ptr, int32, Ptr) -> int
-vstParameterInfo (_this, _index, _out) = badArgument ()
+vstParameterInfo (this, index, out) =
+    use one <- onOwned this
+    match listGet (paramsOf one) (toInt index)
+        Error _ => badArgument ()
+        Success param => Memory::words (out, paramWords param)
+
+hasParam (one, parameter) = match one.plugins
+    [current] => daw::ModularPlugin::parameter (current, toInt parameter)
+    _ => Error(message = "")
 
 vstParameterText : (Ptr, int32, float, Ptr) -> int
-vstParameterText (_this, _parameter, _value, _out) = badArgument ()
+vstParameterText (this, parameter, value, out) =
+    use one <- onOwned this
+    match hasParam (one, parameter)
+        Error _ => badArgument ()
+        Success _ => Memory::words (out, Memory::wide "${value}")
 
 vstParameterRead : (Ptr, int32, Ptr, Ptr) -> int
-vstParameterRead (_this, _parameter, _text, _out) = badArgument ()
+vstParameterRead (_this, _parameter, _text, _out) = notMade ()
 
 vstSameValue : (Ptr, int32, float) -> float
 vstSameValue (_this, _parameter, value) = value
 
 vstValue : (Ptr, int32) -> float
-vstValue (_this, _parameter) = 0.0
+vstValue (this, parameter) =
+    use _ <- hosted 0.0
+    match findMade this
+        Error _ => 0.0
+        Success one => match hasParam (one, parameter)
+            Error _ => 0.0
+            Success param => param.paramValue
 
 vstSetValue : (Ptr, int32, float) -> int
-vstSetValue (_this, _parameter, _value) = badArgument ()
+vstSetValue (this, parameter, value) =
+    use one, current <- withHosted this
+    match daw::ModularPlugin::automate (current, toInt parameter, value)
+        Error _ => badArgument ()
+        Success nextPlugin => repatched (one, nextPlugin)
 
 vstView : (Ptr, Ptr) -> Ptr
 vstView (_this, _name) = osprey_ffi_null ()
@@ -316,9 +395,15 @@ vstClassInfo (_this, index, out) = classTold (index, out, [])
 vstClassInfo2 : (Ptr, int32, Ptr) -> int
 vstClassInfo2 (_this, index, out) = classTold (index, out, ui::Lists::flatten [[0], Memory::narrow ("Instrument|Synth", 128), Memory::narrow (vendor, 64), Memory::narrow ("0.0.0", 64), Memory::narrow ("VST 3.7.9", 64)])
 
+initialPlugin () = match rack.patch
+    [routing] => match daw::ModularPlugin::fromRouting (routing, [])
+        Success loaded => [loaded]
+        Error _ => []
+    _ => []
+
 made (wanted, out) =
     number = rack.next
-    one = Made(made = number, holders = 0, component = face (1, number), processor = face (2, number), controller = face (3, number), rate = 48000, players = [])
+    one = Made(made = number, holders = 0, component = face (1, number), processor = face (2, number), controller = face (3, number), contextFace = face (4, number), rate = 48000, tempo = 120.0, plugins = initialPlugin (), players = [])
     perform Keep.racked (rack(made = listAppend rack.made one, next = satAdd number 1))
     answer = handed (one, wanted, out)
     match answer == ok
@@ -343,7 +428,8 @@ methodTables = [
 ["vstFactoryQuery", "vstFactoryHeld", "vstFactoryHeld", "vstFactoryInfo", "vstClassCount", "vstClassInfo", "vstCreate", "vstClassInfo2"],
 ["vstQuery", "vstAddRef", "vstRelease", "vstInitialize", "vstTerminate", "vstControllerClass", "vstIoMode", "vstBusCount", "vstBusInfo", "vstRouting", "vstActivateBus", "vstSetActive", "vstSetState", "vstGetState"],
 ["vstQuery", "vstAddRef", "vstRelease", "vstSetArrangements", "vstGetArrangement", "vstCanProcess", "vstNone", "vstSetUp", "vstSetProcessing", "vstProcess", "vstNone"],
-["vstQuery", "vstAddRef", "vstRelease", "vstInitialize", "vstTerminate", "vstGiven", "vstSetState", "vstGetState", "vstNone", "vstParameterInfo", "vstParameterText", "vstParameterRead", "vstSameValue", "vstSameValue", "vstValue", "vstSetValue", "vstGiven", "vstView"]]
+["vstQuery", "vstAddRef", "vstRelease", "vstInitialize", "vstTerminate", "vstGiven", "vstGiven", "vstGiven", "vstParameterCount", "vstParameterInfo", "vstParameterText", "vstParameterRead", "vstSameValue", "vstSameValue", "vstValue", "vstSetValue", "vstGiven", "vstView"],
+["vstQuery", "vstAddRef", "vstRelease", "vstContextNeeds"]]
 
 // The patch beside the library: Contents/Resources/patch.pcp, its first track [STUDIO-VST-SELF].
 patched voice = match voice.instrument

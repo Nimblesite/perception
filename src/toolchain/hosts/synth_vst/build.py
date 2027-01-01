@@ -29,7 +29,17 @@ def sdk():
         run("git", "init", "--quiet", str(SDK))
         # Its submodules' addresses are relative to this one.
         run("git", "-C", str(SDK), "remote", "add", "origin", SOURCE)
-        run("git", "-C", str(SDK), "fetch", "--quiet", "--depth", "1", "origin", REVISION)
+        run(
+            "git",
+            "-C",
+            str(SDK),
+            "fetch",
+            "--quiet",
+            "--depth",
+            "1",
+            "origin",
+            REVISION,
+        )
         run("git", "-C", str(SDK), "checkout", "--quiet", "--detach", REVISION)
     actual = subprocess.check_output(
         ["git", "-C", str(SDK), "rev-parse", "HEAD"], text=True, timeout=10

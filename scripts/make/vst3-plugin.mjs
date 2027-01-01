@@ -18,24 +18,31 @@ const total = 24_000;
 const keys = notes.flatMap(([pitch, from, frames, velocity]) => [[from, 1, pitch, velocity], [from + frames, 2, pitch, 0]])
   .sort((a, b) => a[0] - b[0] || b[1] - a[1]);
 
-// One block as the worker's stream takes it: frames, keys, no controls, then each key.
-function block(from, frames) {
+// One block as the worker's stream takes it: frames, keys, optional controls, then each key and control.
+function block(from, frames, controls = []) {
   const mine = keys.filter(([at]) => at >= from && at < from + frames);
-  const bytes = Buffer.alloc(12 + mine.length * 24);
-  [frames, mine.length, 0].forEach((word, i) => bytes.writeUInt32LE(word, i * 4));
+  const turns = controls.filter(([at]) => at >= from && at < from + frames);
+  const bytes = Buffer.alloc(12 + mine.length * 24 + turns.length * 16);
+  [frames, mine.length, turns.length].forEach((word, i) => bytes.writeUInt32LE(word, i * 4));
   mine.forEach(([at, kind, pitch, velocity], i) => {
     const start = 12 + i * 24;
     [kind, at - from, pitch, 0, i].forEach((word, j) => bytes.writeUInt32LE(word, start + j * 4));
     bytes.writeFloatLE(velocity, start + 20);
   });
+  turns.forEach(([at, slot, value], i) => {
+    const start = 12 + mine.length * 24 + i * 16;
+    bytes.writeUInt32LE(slot, start);
+    bytes.writeUInt32LE(at - from, start + 4);
+    bytes.writeDoubleLE(value, start + 8);
+  });
   return bytes;
 }
 
 // Both sides, interleaved, as the plug-in plays them in blocks of the `sizes`, over and over.
-function played(id, sizes) {
+function played(id, sizes, controls = []) {
   const blocks = [];
   for (let from = 0, i = 0; from < total; from += sizes[i++ % sizes.length]) blocks.push([from, Math.min(sizes[i % sizes.length], total - from)]);
-  const { status, stdout, stderr } = run(worker, ['stream', plugin, id], Buffer.concat(blocks.map(([from, frames]) => block(from, frames))));
+  const { status, stdout, stderr } = run(worker, ['stream', plugin, id], Buffer.concat(blocks.map(([from, frames]) => block(from, frames, controls))));
   assert.equal(status, 0, String(stderr));
   assert.deepEqual([0, 4, 8, 12].map((at) => stdout.readUInt32LE(at)), [0x3156534f, 0, 2, 1], 'no audio in, stereo out, MIDI in');
   const heard = new Float32Array(total * 2);
@@ -78,6 +85,27 @@ try {
     const off = studio.reduce((most, x, i) => Math.max(most, Math.abs(x - live[i])), 0);
     console.log(JSON.stringify({ event: 'vst3.sound', blocks: sizes, samples: studio.length, off }));
     assert.ok(studio.length > total && off < 1e-6, `blocks of ${sizes}: ${off} from Studio's samples`);
+  }
+  if (!worker.endsWith('.py')) {
+    const described = run(worker, ['describe', plugin, id]);
+    assert.equal(described.status, 0, String(described.stderr));
+    const meta = JSON.parse(described.stdout);
+    assert.equal(meta.inputs, 0);
+    assert.equal(meta.outputs, 2);
+    assert.equal(meta.notes, true);
+    assert.ok(meta.parameters.length >= 6, `expected Comet choir parameters, got ${meta.parameters.length}`);
+    assert.deepEqual(meta.parameters.slice(0, 3).map((p) => [p.id, p.name, p.automatable]), [
+      [0, 'Brightness', true],
+      [1, 'Morph', true],
+      [2, 'Detune', true],
+    ]);
+    const stated = run(worker, ['verify-state', plugin, id]);
+    assert.equal(stated.status, 0, String(stated.stderr));
+    assert.match(String(stated.stdout), /vst\.state-restored/);
+    const bright = played(id, [256], [[0, 0, 0.95]]);
+    const shift = studio.reduce((most, x, i) => Math.max(most, Math.abs(x - bright[i])), 0);
+    console.log(JSON.stringify({ event: 'vst3.automation', slot: 0, value: 0.95, shift }));
+    assert.ok(shift > 0.01, `automating Brightness must change the rendered audio (max diff ${shift})`);
   }
 } finally {
   rmSync(work, { recursive: true, force: true });
