@@ -46,30 +46,32 @@ A fast change-detection job (`scripts/ci-changes.mjs`, fail-safe to all suites o
 
 **A release is Perception Studio's installers: one for Mac, one for Windows and one for Linux.** It is what a musician downloads, installs and opens. It is never source code: no source archive is uploaded to a release, and a release with any installer missing is not published.
 
-**It also includes the VST3 installers:** Perception Modular, the VST3 version of Perception that other DAWs load ([STUDIO-VST](../studio/vst3-instrument.md)). v0.10.0 alone ships without them, because Perception Modular isn't built yet. Every later release must include them, and the workflow's check for exactly three files grows with them.
+**It also includes the VST3 installers:** Perception Modular, the VST3 version of Perception that other DAWs load ([STUDIO-VST](../studio/vst3-instrument.md)). v0.10.0 alone shipped without them. Every later release includes them, and the workflow publishes exactly these five files.
 
 | Installer | What it does | Built and proven by |
 |---|---|---|
 | `Perception-Studio-macos-arm64.dmg` | A disk image: drag Perception Studio to Applications. Apple silicon, macOS 12 or later [DAW-MACOS-INSTALL] | `scripts/installers/macos.sh` copies the app out of the image and runs `src/studio/bundle-check.sh` on it |
 | `Perception-Studio-windows-x64-setup.exe` | A setup program for the person who runs it, with a Start menu entry and an uninstaller. 64-bit Windows [DAW-WINDOWS-INSTALL] | `scripts/installers/windows.sh`, then `windows-check.ps1` installs it, opens it, renders a song and uninstalls it |
 | `Perception-Studio-linux-x64.deb` | A Debian/Ubuntu package with a desktop entry, application icon and `perception-studio` command. 64-bit x86_64 Linux [DAW-LINUX-INSTALL] | `scripts/installers/linux.sh`, then `linux-check.sh` installs it, opens it headless, renders a song and uninstalls it |
+| `Perception-Modular-macos-arm64.pkg` | Puts the VST3 in `/Library/Audio/Plug-Ins/VST3`, where every DAW looks. Apple silicon [STUDIO-VST] | `scripts/installers/vst3-macos.sh` takes the plug-in out of the package, and in CI installs it, and each time plays it in a VST3 host against Studio's own samples |
+| `Perception-Modular-windows-x64-setup.exe` | Puts the VST3 in `%CommonProgramFiles%\VST3`, with an uninstaller. 64-bit Windows, administrator password needed [STUDIO-VST] | `scripts/installers/vst3-windows.sh`, then `vst3-windows-check.ps1` installs it, loads it and uninstalls it |
 
-`.github/workflows/installers.yml` builds all three, for every pull request in CI and again for a release. The names carry no version, so the website's links to the latest release never change; the installers themselves say their version. GitHub adds its own "Source code" links to the page of every release of a repository and offers no way to remove them. They are not part of the release, and nothing we publish links to them.
+`.github/workflows/installers.yml` builds them for every pull request in CI and again for a release; the VST3 worker's job in CI builds the Mac VST3 installer. The names carry no version, so the website's links to the latest release never change; the installers themselves say their version. GitHub adds its own "Source code" links to the page of every release of a repository and offers no way to remove them. They are not part of the release, and nothing we publish links to them.
 
-**The website is released with it.** The release's last step publishes [perceptionsynth.studio](https://perceptionsynth.studio/) from `main` (`pages.yml`), whose [download page](https://perceptionsynth.studio/download/) gives all three installers.
+**The website is released with it.** The release's last step publishes [perceptionsynth.studio](https://perceptionsynth.studio/) from `main` (`pages.yml`), whose [download page](https://perceptionsynth.studio/download/) gives them all.
 
 ### Signing [RELEASE-SIGNING]
 
 Installers are signed with Nimblesite's developer certificates and notarized wherever possible, so they open without a warning.
 
-- **Mac.** The app and the disk image are signed with Nimblesite Pty Ltd's *Developer ID Application* certificate (team `M8F8L5N745`), then notarized by Apple and stapled. `macos.sh` does this whenever the keychain holds the certificate and a notary login. App Store and development certificates do not work outside the App Store. Only the Apple account's Account Holder can create a Developer ID certificate.
+- **Mac.** The app, its disk image and the VST3 are signed with Nimblesite Pty Ltd's *Developer ID Application* certificate (team `M8F8L5N745`), and the VST3's package with its *Developer ID Installer* certificate. Apple then notarizes both installers and the tickets are stapled. `macos.sh` and `vst3-macos.sh` do this whenever the keychain holds the certificates and a notary login. App Store and development certificates do not work outside the App Store. Only the Apple account's Account Holder can create a Developer ID certificate.
 - **Windows.** Signed with a Nimblesite code-signing certificate once there is one.
 - **In a release** the Mac job gets both from the repository's secrets: `keychain.sh` puts them in a keychain of its own and removes it after. With none of the secrets the image is unsigned and the run warns; with only some of them it fails. Pull requests never get them.
 - **Until then** the installers are published unsigned, and the release notes and the download page say how to open them.
 
 | Secret | What it is |
 |---|---|
-| `APPLE_SIGNING_CERTIFICATES_P12` | The *Developer ID Application* certificate and its private key, exported as a `.p12` and base64-encoded |
+| `APPLE_SIGNING_CERTIFICATES_P12` | The *Developer ID Application* and *Developer ID Installer* certificates and their private keys, exported together as one `.p12` and base64-encoded |
 | `APPLE_SIGNING_CERTIFICATES_PASSWORD` | The password of that `.p12` |
 | `APP_STORE_CONNECT_PRIVATE_KEY` | The text of a team key's `.p8` file, with the Admin role. The notary and TestFlight both use it |
 | `APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID` | That key's two identifiers |
@@ -84,12 +86,12 @@ The sandbox takes some things away. macOS's own `git` refuses to run in it, so a
 
 ### Starting one [RELEASE-DISPATCH]
 
-Pushing a tag `vX.Y.Z` starts `.github/workflows/release.yml`. A machine that may not push tags starts it by hand on `main` with a new tag, and the workflow makes the tag once its checks pass and all three installers are built. Both ways it refuses:
+Pushing a tag `vX.Y.Z` starts `.github/workflows/release.yml`. A machine that may not push tags starts it by hand on `main` with a new tag, and the workflow makes the tag once its checks pass and every installer is built. Both ways it refuses:
 
 - a tag that is not a whole version, such as `v1.2.3-rc.1`
 - a commit that is not on `main`
 - a commit CI has not passed on, itself or as the head of the pull request it was merged from. An answer from GitHub that cannot be read is not a pass
-- anything but exactly the three installers
+- anything but exactly the five installers
 
 A start by hand also refuses a tag that exists and any branch but `main`. A release that failed after its tag was made is started by hand with that tag as its ref. `scripts/release.test.mjs` runs these checks in lint.
 

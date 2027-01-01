@@ -1,4 +1,4 @@
-// [RELEASE-DISPATCH] Runs the release workflow's own checks against a stand-in for `gh`: only a whole version on a commit of main that CI passed is released, and only as its three installers [RELEASE-INSTALLERS].
+// [RELEASE-DISPATCH] Runs the release workflow's own checks against a stand-in for `gh`: only a whole version on a commit of main that CI passed is released, and only as its five installers [RELEASE-INSTALLERS].
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -75,32 +75,30 @@ test('a manual start needs a new tag, on main', () => {
   assert.ok(!passes(name, [['/matching-refs/', '']], { GITHUB_REF: 'refs/heads/topic' }))
 })
 
-test('a release is the Mac, Windows and Linux installers, never a subset and never anything else', () => {
-  const mac = 'Perception-Studio-macos-arm64.dmg'
-  const windows = 'Perception-Studio-windows-x64-setup.exe'
-  const linux = 'Perception-Studio-linux-x64.deb'
-  const whole = 2 * 1024 * 1024
+test("a release is Studio's three installers and the VST3's two, never a subset and never anything else", () => {
+  const studio = ['Perception-Studio-macos-arm64.dmg', 'Perception-Studio-windows-x64-setup.exe', 'Perception-Studio-linux-x64.deb']
+  const vst3 = ['Perception-Modular-macos-arm64.pkg', 'Perception-Modular-windows-x64-setup.exe']
+  const whole = Object.fromEntries([...studio.map((name) => [name, 2 * 1024 * 1024]), ...vst3.map((name) => [name, 200 * 1024])])
+  const names = Object.keys(whole)
   const cases = [
-    [true, { [mac]: whole, [windows]: whole, [linux]: whole }],
+    [true, whole],
     [false, {}],
-    [false, { [mac]: whole }],
-    [false, { [windows]: whole }],
-    [false, { [linux]: whole }],
-    [false, { [mac]: whole, [windows]: whole }],
-    [false, { [mac]: whole, [linux]: whole }],
-    [false, { [windows]: whole, [linux]: whole }],
-    [false, { [mac]: whole, [windows]: whole, [linux]: 10 }],
-    [false, { [mac]: whole, [windows]: 10, [linux]: whole }],
-    [false, { [mac]: 0, [windows]: whole, [linux]: whole }],
-    [false, { [mac]: whole, [windows]: whole, [linux]: whole, 'perception-1.2.3.tar.gz': whole }],
-    [false, { [mac]: whole, [windows]: whole, [linux]: whole, 'source.zip': 10 }],
+    [false, Object.fromEntries(studio.map((name) => [name, whole[name]]))],
+    [false, Object.fromEntries(vst3.map((name) => [name, whole[name]]))],
+    ...names.map((missing) => [false, Object.fromEntries(names.filter((name) => name !== missing).map((name) => [name, whole[name]]))]),
+    ...names.flatMap((cut) => [0, 10].map((size) => [false, { ...whole, [cut]: size }])),
+    // A plug-in's size is not an app's.
+    ...studio.map((cut) => [false, { ...whole, [cut]: 200 * 1024 }]),
+    [false, { ...whole, 'perception-1.2.3.tar.gz': 2 * 1024 * 1024 }],
+    [false, { ...whole, 'Perception-Modular-source.zip': 200 * 1024 }],
+    [false, { ...whole, 'source.zip': 10 }],
   ]
   for (const [want, files] of cases) {
     const cwd = mkdtempSync(join(tmpdir(), 'release-files-'))
     try {
       mkdirSync(join(cwd, 'installers'))
       for (const [name, size] of Object.entries(files)) writeFileSync(join(cwd, 'installers', name), Buffer.alloc(size, 1))
-      const ran = spawnSync('bash', ['-c', script('All three installers and nothing else')], { cwd, encoding: 'utf8' })
+      const ran = spawnSync('bash', ['-c', script('All five installers and nothing else')], { cwd, encoding: 'utf8' })
       assert.equal(ran.status === 0, want, `${JSON.stringify(files)} ${ran.stdout}${ran.stderr}`)
     } finally {
       rmSync(cwd, { recursive: true })

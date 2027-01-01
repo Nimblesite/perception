@@ -8,6 +8,8 @@
 #   NOTARY_KEYCHAIN  the keychain holding the perception-notary login that `xcrun notarytool store-credentials` saved (the login keychain)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+# shellcheck source=scripts/installers/apple-sign.sh
+source scripts/installers/apple-sign.sh
 version=$1
 installed_out=${2:-}
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "'$version' is not a version such as 1.2.3" >&2; exit 1; }
@@ -30,18 +32,11 @@ identity=$(bash scripts/installers/sign.sh "$app" "Developer ID Application: .*(
 ln -s /Applications "$out/disk/Applications"
 hdiutil create -quiet -volname "Perception Studio $version" -srcfolder "$out/disk" -fs HFS+ -format UDZO "$image"
 rm -rf "$out/disk"
-notary=(--keychain-profile perception-notary ${NOTARY_KEYCHAIN:+--keychain "$NOTARY_KEYCHAIN"})
 if [[ -z $identity ]]; then
     echo "macos.sh: NOT signed by Nimblesite: this keychain has no Developer ID Application certificate"
-# A release that was given the login must notarize or fail; only a laptop may have none.
-elif [[ -z ${NOTARY_KEYCHAIN:-} ]] && ! xcrun notarytool history "${notary[@]}" > /dev/null 2>&1; then
-    codesign --sign "$identity" --timestamp "$image"
-    echo "macos.sh: signed, NOT notarized: no notary login named perception-notary"
 else
     codesign --sign "$identity" --timestamp "$image"
-    xcrun notarytool submit "$image" "${notary[@]}" --wait --timeout 30m
-    xcrun stapler staple "$image"
-    spctl --assess --type open --context context:primary-signature "$image"
+    notarize "$image" --type open --context context:primary-signature
 fi
 
 # As a user installs it: opened, and the app copied out.
