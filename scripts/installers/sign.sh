@@ -18,7 +18,7 @@ id=$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")
 main=$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")
 "${sign[@]}" "$app/Contents/MacOS/"*.dylib
 for program in "$app/Contents/MacOS/"*; do
-    [[ $program == *.dylib || $program == */"$main" ]] || "${sign[@]}" --identifier "$id" --entitlements "${TOOL_ENTITLEMENTS:-$entitlements}" "$program"
+    [[ -L $program || $program == *.dylib || $program == */"$main" ]] || "${sign[@]}" --identifier "$id" --entitlements "${TOOL_ENTITLEMENTS:-$entitlements}" "$program"
 done
 "${sign[@]}" --entitlements "$entitlements" "$app"
 codesign --verify --deep --strict "$app"

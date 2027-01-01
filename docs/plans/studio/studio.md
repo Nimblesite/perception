@@ -197,6 +197,7 @@ Spec: [DAW-COMMANDS], [DAW-KEYS], [DAW-ACCESS], [DAW-STORE] in [Perception](../.
 
 - [x] **No song opens by itself** ([#83](https://github.com/Nimblesite/perception/issues/83)): the launchers name no song, the installers carry none, and Studio starts on the Timeline asking for one (golden `start-no-song`) [DAW-PROJECT-START].
 - [ ] Reopen the last project, and list recent projects on the start screen and in the app (#83) [DAW-PROJECT-START].
+- [ ] **Start a song from nothing** (#83): New Song on the start screen and in the File menu, then add a track, a clip and notes by hand. Studio can't do any of these yet, so a new user with no song file has nothing to work on [DAW-PROJECT-START].
 - [x] **Keep a new note when the start marker moves** [DAW-STORE-WATCH] [DAW-STORE-MERGE]. In `songWatchJourney`, add a note through a separate `daw keep`, move the marker before the watcher replies and try both autosave and Save. Check the file, the open editor and the next watch.
 - [x] **Edits from outside are never lost** ([#70](https://github.com/Nimblesite/perception/issues/70)): a save puts Studio's edit onto the file as it is now, names what both changed and logs the other version first (journey `outsideEditsJourney` in `src/studio/test/song_merge.ospml`) [DAW-STORE-MERGE].
 - [ ] Track and Master channel layouts (stereo default, any count) stored in the project; tracks render per channel [SYNTH-GRAPH-CHANNELS].
