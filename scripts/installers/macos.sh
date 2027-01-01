@@ -33,7 +33,8 @@ rm -rf "$out/disk"
 notary=(--keychain-profile perception-notary ${NOTARY_KEYCHAIN:+--keychain "$NOTARY_KEYCHAIN"})
 if [[ -z $identity ]]; then
     echo "macos.sh: NOT signed by Nimblesite: this keychain has no Developer ID Application certificate"
-elif ! xcrun notarytool history "${notary[@]}" > /dev/null 2>&1; then
+# A release that was given the login must notarize or fail; only a laptop may have none.
+elif [[ -z ${NOTARY_KEYCHAIN:-} ]] && ! xcrun notarytool history "${notary[@]}" > /dev/null 2>&1; then
     codesign --sign "$identity" --timestamp "$image"
     echo "macos.sh: signed, NOT notarized: no notary login named perception-notary"
 else
