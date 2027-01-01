@@ -13,13 +13,7 @@ namespace synth
 module BlockRenderer
     at (xs, i) = listGet xs i ?: 0.0
 
-    requireInlet (outs, idx) = BlockKernels::requireInlet (outs, idx)
-
-    optionalInlet (outs, idx, count) = BlockKernels::optionalInlet (outs, idx, count)
-
-    withInlet (outs, idx, next) = Outcomes::carried (requireInlet (outs, idx), next)
-
-    withPair (outs, in0, in1, next) = withInlet (outs, in0, \xs => withInlet (outs, in1, \ys => next (xs, ys)))
+    withPair (outs, in0, in1, next) = BlockKernels::withInlet (outs, in0, \xs => BlockKernels::withInlet (outs, in1, \ys => next (xs, ys)))
 
     // [SYNTH-RENDER-BLOCK] A phase ramp's anchor: the phase and whole cycles where its step last changed, and the
     // frames since. Frame k of a block sits at anchor + (frames + k) × step whatever the earlier block sizes, so
@@ -194,7 +188,7 @@ module BlockRenderer
 
     // @bound count in 0..9223372036854775807
     controlled (plan, rate, snapshot, scheduled, held, outs, pos, count, parts) = match pos >= count
-        true => Success(value = { held = held, samples = Sequences::flattened (listReverse parts) })
+        true => BlockKernels::stateless (held, Sequences::flattened (listReverse parts))
         false =>
             span = Ranges::smallerInt (controlFrames (), satSub count pos)
             sids = mapList (scheduled.entries, \entry => entry.sourceId)
@@ -216,14 +210,14 @@ module BlockRenderer
     bypassBlock (n, outs, in0, count) = match n.processor
         Lfo => Success(value = ones count)
         _ => match processes n
-            true => requireInlet (outs, in0)
+            true => BlockKernels::requireInlet (outs, in0)
             false => Success(value = Sequences::zeros count)
 
     routedBlock (entries, outs, in0, count) = match listGet entries 0
         Error _ => Error(message = IncompatibleLayout(detail = "A channel route needs at least one output channel."))
         Success entry => match entry
             -1 => Success(value = Sequences::zeros count)
-            _ => requireInlet (outs, in0)
+            _ => BlockKernels::requireInlet (outs, in0)
 
     // @bound i in 0..9223372036854775807
     // @bound count in 0..9223372036854775807
@@ -234,7 +228,7 @@ module BlockRenderer
     gainBlock (snapshot, held, outs, in0) =
         use amount <- read (snapshot, held, "gain")
         Ranges::guard (Ranges::within (amount, 0.0, 8.0), "Invalid gain.", \() =>
-            withInlet (outs, in0, \xs => Success(value = { held = held, samples = gainLoop (xs, amount, 0, length xs, []) })))
+            BlockKernels::withInlet (outs, in0, \xs => BlockKernels::stateless (held, gainLoop (xs, amount, 0, length xs, []))))
 
     // @bound i in 0..9223372036854775807
     mixLoop (xs, ys, a, b, i, count, acc) = match i < count
@@ -243,7 +237,7 @@ module BlockRenderer
 
     mixerBlock (snapshot, held, outs, in0, in1, count) =
         BlockKernels::pairSetting (snapshot, held, "firstGain", "secondGain", \(a, b) => Ranges::guard (Ranges::allWithin [[a, 0.0, 1.0], [b, 0.0, 1.0]], "Mixer input gains must be between zero and one.", \() =>
-            withPair (outs, in0, in1, \(xs, ys) => Success(value = { held = held, samples = mixLoop (xs, ys, a, b, 0, count, []) }))))
+            withPair (outs, in0, in1, \(xs, ys) => BlockKernels::stateless (held, mixLoop (xs, ys, a, b, 0, count, [])))))
 
     // @bound i in 0..9223372036854775807
     modGainLoop (xs, cs, amount, i, count, acc) = match i < count
@@ -257,12 +251,12 @@ module BlockRenderer
     modGainBlock (snapshot, held, outs, in0, in1, count) =
         use amount <- read (snapshot, held, "gain")
         Ranges::guard (Ranges::within (amount, 0.0, 8.0), "Invalid gain.", \() =>
-            withPair (outs, in0, in1, \(xs, cs) => Outcomes::carried (modGainLoop (xs, cs, amount, 0, count, []), \gained => Success(value = { held = held, samples = gained }))))
+            withPair (outs, in0, in1, \(xs, cs) => Outcomes::carried (modGainLoop (xs, cs, amount, 0, count, []), \gained => BlockKernels::stateless (held, gained))))
 
-    passthroughBlock (held, outs, in0) = withInlet (outs, in0, \xs => Success(value = { held = held, samples = xs }))
+    passthroughBlock (held, outs, in0) = BlockKernels::withInlet (outs, in0, \xs => BlockKernels::stateless (held, xs))
 
-    spectralAt (config, held, outs, in0, in1, count) = withInlet (outs, in0, \xs =>
-        use side <- Outcomes::carried (optionalInlet (outs, in1, count))
+    spectralAt (config, held, outs, in0, in1, count) = BlockKernels::withInlet (outs, in0, \xs =>
+        use side <- Outcomes::carried (BlockKernels::optionalInlet (outs, in1, count))
         spectralBlock (config, held, xs, side, count))
 
     unsupported () = Error(message = IncompatibleLayout(detail = "Unsupported block processor."))
@@ -279,10 +273,10 @@ module BlockRenderer
 
     native (plan, rate, snapshot, scheduled, held, outs, in0, in1, entries, count) =
         fallback = \() => BlockKernels::run (rate, scheduled, held, outs, in0, in1, count, unsupported)
-        runModal = \config => withInlet (outs, in0, \xs => modalBlock (config, held, xs, count))
+        runModal = \config => BlockKernels::withInlet (outs, in0, \xs => modalBlock (config, held, xs, count))
         match scheduled.node.processor
             Sink | Split | Join | Panner => passthroughBlock (held, outs, in0)
-            Route channelMap => Outcomes::carried (routedBlock (channelMap, outs, in0, count), \xs => Success(value = { held = held, samples = xs }))
+            Route channelMap => Outcomes::carried (routedBlock (channelMap, outs, in0, count), \xs => BlockKernels::stateless (held, xs))
             Amplifier => gainBlock (snapshot, held, outs, in0)
             Mixer => mixerBlock (snapshot, held, outs, in0, in1, count)
             ModulatedGain => modGainBlock (snapshot, held, outs, in0, in1, count)
@@ -291,7 +285,7 @@ module BlockRenderer
             SamplePlayer resource => samplePlayerBlock (resource, rate, snapshot, held, count)
             TableOscillator wavetable => BlockKernels::table (plan, rate, snapshot, held, outs, entrySources entries, entryOrders entries, wavetable, count)
             Filter => match scheduled.filter
-                FixedFilter c => withInlet (outs, in0, \xs => filterBlock (c, held, xs, count))
+                FixedFilter c => BlockKernels::withInlet (outs, in0, \xs => filterBlock (c, held, xs, count))
                 LiveFilter => fallback ()
             Spectral size hop => match scheduled.spectrum
                 FixedSpectrum config => spectralAt (config, held, outs, in0, in1, count)
@@ -310,7 +304,7 @@ module BlockRenderer
     // @bound count in 0..9223372036854775807
     runSwitchable (plan, rate, scheduled, held, outs, entry, count, enabled) = match enabled
         1.0 => dispatchScheduled (plan, rate, scheduled, held, outs, entry, count)
-        0.0 => Outcomes::carried (bypassBlock (scheduled.node, outs, entry.in0, count), \xs => Success(value = { held = held, samples = xs }))
+        0.0 => Outcomes::carried (bypassBlock (scheduled.node, outs, entry.in0, count), \xs => BlockKernels::stateless (held, xs))
         _ => Error(message = InvalidConfiguration(detail = "Enabled must be zero or one."))
 
     // @bound count in 0..9223372036854775807
