@@ -1,6 +1,6 @@
 # Perception Modular: one patch as a VST3 plug-in [STUDIO-VST]
 
-Status: on macOS `make _modular-vst3` builds the plug-in from one track's patch (`src/studio/plugin`), and CI plays it in a VST3 host. It takes notes and velocity; it has no window, parameters or stored state yet, and no DAW has played it. Its Mac installer is `scripts/installers/vst3-macos.sh`. The [delivery plan](../../plans/studio/studio.md#perception-modular-as-a-vst3-plug-in-studio-vst) tracks the work.
+Status: on macOS and Windows `make _modular-vst3` builds the plug-in from one track's patch (`src/studio/plugin`), and CI plays it in a VST3 host. It takes notes, velocity, host tempo (`IProcessContextRequirements`) and fixed-slot parameter automation, saves and loads self-contained patch state with damaged-state refusal, and passes Steinberg's `validator` (47/47 on macOS); it has no window yet, and no DAW has played it. Its installers are `scripts/installers/vst3-macos.sh` (notarized `.pkg`) and `scripts/installers/vst3-windows.sh`. The [delivery plan](../../plans/studio/studio.md#perception-modular-as-a-vst3-plug-in-studio-vst) tracks the work.
 
 **Perception Modular** plays one Studio patch inside another DAW. It is a **self-contained VST3** and nothing else ([DAW-TERMS-PLUGIN](studio.md#-critical-a-track-is-not-a-channel-daw-terms-)): the same patch, the same modules and the same sound as in [Perception Studio](studio.md), with the host DAW doing the recording, arranging and mixing. [VST3 hosting](../synth/vst-hosting.md) is the opposite direction, other plug-ins inside Studio.
 
