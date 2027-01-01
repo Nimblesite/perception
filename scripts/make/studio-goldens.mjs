@@ -39,12 +39,13 @@ mkdirSync(songCopies, { recursive: true });
 // The window's size, told to the host and to the app, so the first frame is already laid out for it.
 const openingSize = '1152x756';
 
-// Each journey runs in its own empty home under work/homes so independent journeys run in parallel.
+// studio-pages shows the keymap path under HOME in its PNG goldens, so it keeps work/home; all other
+// journeys use isolated work/homes/<id> directories so every journey runs in parallel without colliding.
+const fixedHome = join(work, 'home');
 const homesDir = join(work, 'homes');
 mkdirSync(homesDir, { recursive: true });
 
-function runJourney(id, scriptPath, outDir, extraArgs = []) {
-  const home = join(homesDir, String(id));
+function runJourney(home, scriptPath, outDir, extraArgs = []) {
   rmSync(home, { recursive: true, force: true });
   mkdirSync(home, { recursive: true });
   return new Promise((done, fail) => {
@@ -116,12 +117,13 @@ try {
       { shot: 'empty-studio-wired' },
     ],
   }, null, 2));
+  const studioPages = resolve(root, 'src/studio/goldens/journeys/studio-pages.json');
   const journeys = [
     [emptyScript, ['--empty']],
     [resolve(root, 'src/studio/self-test.json'), []],
     [resolve(root, 'src/studio/goldens/journeys/instrument-mode.json'), []],
     [resolve(root, 'src/studio/goldens/journeys/patch-window.json'), ['--song', stagedSong(projectFile('codex-version'))]],
-    [resolve(root, 'src/studio/goldens/journeys/studio-pages.json'), ['--song', stagedSong(projectFile('codex-version'))]],
+    [studioPages, ['--song', stagedSong(projectFile('codex-version'))]],
     [resolve(root, 'src/studio/goldens/journeys/errors.json'), ['--song', join(songCopies, projectFile('gone'))]],
   ];
   // 3. Every remaining hand-written song across Timeline, its first patch and Bus routing (+ Patch sends on silt-relay).
@@ -155,7 +157,7 @@ try {
     journeys.push([script, ['--song', stagedSong(song)]]);
   }
   const workers = Math.max(1, Math.min(cpus().length, 6));
-  await runPool(journeys.map(([script, extra], idx) => () => runJourney(idx, script, shots, extra)), workers);
+  await runPool(journeys.map(([script, extra], idx) => () => runJourney(script === studioPages ? fixedHome : join(homesDir, String(idx)), script, shots, extra)), workers);
 
   const produced = readdirSync(shots).sort();
   const accessFiles = produced.filter((f) => f.endsWith('.access.txt'));
