@@ -18,17 +18,14 @@ module GrainDistributions
         b = ranges.maximum
         Grains::controls (size, a) && Grains::controls (size, b) && structuralEquals (a.window, b.window) && a.start <= b.start && a.rate <= b.rate && a.duration <= b.duration && a.amplitude <= b.amplitude && a.pan <= b.pan
 
-    appendSeed (outcome, number) = match outcome
-        Error why => Error(message = why)
-        Success values => Outcomes::whole (number, \value => Success(value = listAppend values value))
-
-    fromValues outcome = match outcome
-        Error why => Error(message = why)
-        Success values => match values
+    // The five streams' seeds, each `number` of its item as a whole number.
+    seedsOf (items, number) =
+        use values <- Outcomes::carried (Outcomes::every (items, \item => Outcomes::whole (number item, \seed => Success(value = seed))))
+        match values
             [position, rate, duration, amplitude, pan] => Success(value = GrainSeeds(position = position, rate = rate, duration = duration, amplitude = amplitude, pan = pan))
             _ => Error(message = InvalidConfiguration(detail = "Incomplete grain random state."))
 
-    advanced seeds = fromValues (foldList (seedValues seeds, Success(value = []), \(held, seed) => appendSeed (held, GrainMath::nextSeed (toFloat seed))))
+    advanced seeds = seedsOf (seedValues seeds, \seed => GrainMath::nextSeed (toFloat seed))
 
     (** Deterministically initialise separately retained streams; offsets do not guarantee statistical independence.
     # Examples
@@ -40,7 +37,7 @@ module GrainDistributions
     ```
     *)
     // @bound seed in 1..2147483646
-    export seeded seed = Ranges::guard (Ranges::validSeed seed, "Invalid grain variation seed.", \() => fromValues (foldList ([0.0, 104729.0, 130363.0, 155921.0, 196613.0], Success(value = []), \(held, offset) => appendSeed (held, GrainMath::streamSeed (toFloat seed, offset)))))
+    export seeded seed = Ranges::guard (Ranges::validSeed seed, "Invalid grain variation seed.", \() => seedsOf ([0.0, 104729.0, 130363.0, 155921.0, 196613.0], \offset => GrainMath::streamSeed (toFloat seed, offset)))
 
     // One parameter's draw: uniform between the minimum's and the maximum's value from its own seed stream.
     spread (low, high, seed) = GrainMath::uniform (low, high, toFloat seed)
@@ -50,11 +47,9 @@ module GrainDistributions
         b = ranges.maximum
         Outcomes::whole ((GrainMath::discrete (toFloat a.duration, toFloat b.duration, toFloat seeds.duration)), \duration => Success(value = a(start = spread (a.start, b.start, seeds.position), rate = spread (a.rate, b.rate, seeds.rate), duration = duration, amplitude = spread (a.amplitude, b.amplitude, seeds.amplitude), pan = spread (a.pan, b.pan, seeds.pan))))
 
-    event (ranges, outcome, position) = match outcome
-        Error why => Error(message = why)
-        Success held => match advanced held.next
-            Error why => Error(message = why)
-            Success seeds => Outcomes::carried (sampled (ranges, seeds), \controls => Success(value = GrainDistributedEvents(events = listPrepend held.events (GrainEvent(position = position, controls = controls)), next = seeds)))
+    event (ranges, held, position) =
+        use seeds <- Outcomes::carried (advanced held.next)
+        Outcomes::carried (sampled (ranges, seeds), \controls => Success(value = GrainDistributedEvents(events = listPrepend held.events (GrainEvent(position = position, controls = controls)), next = seeds)))
 
     ordered (previous, position) = match previous >= 0 && position >= previous
         true => position
@@ -75,4 +70,4 @@ module GrainDistributions
     // @bound size in 0..9223372036854775807
     export events (positions, ranges, size, seeds) = match size >= 2 && size <= 1048576 && rangesValid (size, ranges) && seedsValid seeds && length positions <= 2048 && foldList (positions, 0, ordered) >= 0
         false => Error(message = InvalidConfiguration(detail = "Invalid grain distribution bounds, sample positions or random seeds."))
-        true => Outcomes::carried (foldList (positions, Success(value = GrainDistributedEvents(events = [], next = seeds)), \(held, position) => event (ranges, held, position)), \held => Success(value = held(events = listReverse held.events)))
+        true => Outcomes::carried (Outcomes::folded (positions, GrainDistributedEvents(events = [], next = seeds), \(held, position) => event (ranges, held, position)), \held => Success(value = held(events = listReverse held.events)))

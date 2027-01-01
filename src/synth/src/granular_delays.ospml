@@ -31,7 +31,7 @@ module GranularDelays
     export cloud sampleRate = GranDelayConfig(sampleRate = sampleRate, grainMs = 20.0, pitchSemitones = 12.0, reverse = false, sprayMs = 5.0, feedback = 0.35, stereoSpread = 0.8, freeze = false, mix = 0.5, seed = 1)
 
     grainDur (c: GranDelayConfig) =
-        raw = floatToInt (floor (c.grainMs * 0.001 * c.sampleRate + 0.5)) ?: 256
+        raw = Ranges::nearest (c.grainMs * 0.001 * c.sampleRate, 256)
         match raw < 16
             true => 16
             false => raw
@@ -82,11 +82,14 @@ module GranularDelays
 
     hannWin (age, dur) = 0.5 - 0.5 * cos (floatDiv (tau * toFloat age, toFloat dur))
 
+    // The line's sample `pos` samples back, or silence should the read fall outside it.
+    tapped (line, pos) = DelayLines::tap (line, pos) ?: 0.0
+
     stepGrain (g: CloudGrain, lineL, lineR, maxDelay, delta, dur, nextSpawn, c) =
         pos = FitMath::clip (g.readPos, 1.0, maxDelay)
         w = hannWin (g.age, g.dur) * 0.5
-        sL = (DelayLines::tap (lineL, pos) ?: 0.0) * w * g.panL
-        sR = (DelayLines::tap (lineR, pos) ?: 0.0) * w * g.panR
+        sL = tapped (lineL, pos) * w * g.panL
+        sR = tapped (lineR, pos) * w * g.panR
         nextAge = satAdd g.age 1
         match nextAge >= g.dur
             true => { grain = spawnGrain (c, dur, 0, nextSpawn), spawned = true, outL = sL, outR = sR }
@@ -96,6 +99,9 @@ module GranularDelays
         true => satAdd sp 1
         false => sp
 
+    // The line's next sample: the input plus the saturated, fed-back grain sum.
+    fed (input, sum, c: GranDelayConfig) = PhysicalMath::flushed (input + NonlinearMath::tanh sum * c.feedback)
+
     stepFrame (st: GranDelayState, inL, inR, maxDelay, delta, dur, c: GranDelayConfig) =
         done = foldList (st.grains, { gs = [], sp = st.spawnCount, sumL = 0.0, sumR = 0.0 }, \(acc, g) =>
             r = stepGrain (g, st.lineL, st.lineR, maxDelay, delta, dur, acc.sp, c)
@@ -103,8 +109,8 @@ module GranularDelays
         nextLines = match c.freeze
             true => { l = st.lineL, r = st.lineR }
             false =>
-                fbL = PhysicalMath::flushed (inL + NonlinearMath::tanh done.sumL * c.feedback)
-                fbR = PhysicalMath::flushed (inR + NonlinearMath::tanh done.sumR * c.feedback)
+                fbL = fed (inL, done.sumL, c)
+                fbR = fed (inR, done.sumR, c)
                 { l = DelayLines::push (st.lineL, fbL), r = DelayLines::push (st.lineR, fbR) }
         Channels::mixedFrame (GranDelayState(lineL = nextLines.l, lineR = nextLines.r, grains = listReverse done.gs, spawnCount = done.sp), inL, inR, done.sumL, done.sumR, c.mix)
 
@@ -127,4 +133,4 @@ module GranularDelays
     ```
     *)
     export block (channels, prior: GranDelayState, c: GranDelayConfig) =
-        Channels::checkedBlock (validConfig c, why, Channels::aligned channels && length channels == 2 && length prior.grains == grainCount, stateWhy, channels, \() => runBlock (channels, prior, c))
+        Channels::checkedBlock (validConfig c, why, Channels::isStereo channels && length prior.grains == grainCount, stateWhy, channels, \() => runBlock (channels, prior, c))
