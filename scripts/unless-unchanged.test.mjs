@@ -98,7 +98,7 @@ test('a failed build, or a source edited while it runs, is built again', () => {
 
 test('two askers at once share one build', { skip: process.platform === 'win32' }, async () => {
   const { root, build, count, start } = room();
-  await Promise.all([start(`sleep 1; ${build}`), start(`sleep 1; ${build}`), start(`sleep 1; ${build}`)]);
+  await Promise.all([start(`sleep 0.25; ${build}`), start(`sleep 0.25; ${build}`), start(`sleep 0.25; ${build}`)]);
   assert.equal(count(), 1);
   rmSync(root, { recursive: true });
 });

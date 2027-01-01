@@ -10,7 +10,9 @@ settings=$HOME/.perception/notes/settings
 [ -n "${NOTE_PYTHON:-}" ] || [ ! -r "$settings" ] || . "$settings"
 # The models end with this process, however it ends.
 NOTE_PLAYER=$$
-export NOTE_PLAYER NOTES_OSC_PORT NOTES_OSC_TO NOTE_PYTHON MIDI_LLM_GGUF NOTES_CHAT_URL NOTES_CHAT_MODEL NOTES_CHAT_KEY
+export NOTE_PLAYER NOTES_OSC_PORT NOTES_OSC_TO NOTE_PYTHON MIDI_LLM_GGUF NOTES_CHAT_URL NOTES_CHAT_MODEL NOTES_CHAT_KEY NOTE_ABANDONED_MS
+poll_seconds=${NOTE_POLL_SECONDS:-0.5}
+stall_ticks=${NOTE_STALL_TICKS:-40}
 
 adapter() {
   case $1 in
@@ -69,7 +71,7 @@ trap 'kill "$bridge" 2>/dev/null; for one in $running; do kill "${one#*:}" 2>/de
 still=0 clock="" parent=$(ps -o ppid= -p $$)
 # The play is over when its clock says so, or has stood still for twenty seconds. It reads 0 until the song starts, which
 # may take minutes when an instrument is made first: until then the play lasts as long as whoever started it.
-while [ "$still" -lt 40 ]; do
+while [ "$still" -lt "$stall_ticks" ]; do
   now=$(cat "$controls.at" 2>/dev/null)
   [ "$now" = -1 ] && break
   if [ "$now" = 0 ]; then
@@ -93,7 +95,7 @@ while [ "$still" -lt 40 ]; do
 $wanted
 EOF
   fi
-  sleep 0.5
+  sleep "$poll_seconds"
 done
 kill "$bridge" 2>/dev/null
 # A model that never answers would hold its conductor for good: what has not ended five seconds after the play is ended here.
@@ -103,7 +105,7 @@ while [ "$patience" -gt 0 ]; do
   for one in $running; do kill -0 "${one#*:}" 2>/dev/null && left=yes; done
   [ -n "$left" ] || break
   patience=$((patience - 1))
-  sleep 0.5
+  sleep "$poll_seconds"
 done
 for one in $running; do kill "${one#*:}" 2>/dev/null; done
 wait

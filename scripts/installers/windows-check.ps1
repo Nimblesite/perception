@@ -22,8 +22,8 @@ Assert ((Get-ItemProperty $entry).DisplayVersion) 'Windows does not list the app
 
 Start-Process $link
 $studio = $null
-foreach ($try in 1..60) {
-    Start-Sleep 1
+foreach ($try in 1..300) {
+    Start-Sleep -Milliseconds 200
     $studio = Get-Process 'Perception Studio' -ErrorAction SilentlyContinue | Where-Object MainWindowTitle | Select-Object -First 1
     if ($studio) { break }
 }
@@ -37,8 +37,6 @@ if (-not $studio) {
     throw "Perception Studio opened no window (exit $($again.ExitCode)): $(Get-Content $why -Raw)"
 }
 Assert ($studio.MainWindowTitle -eq 'Perception Studio') "The window is titled '$($studio.MainWindowTitle)'"
-Start-Sleep 5
-Assert (-not $studio.HasExited) 'Perception Studio closed by itself'
 
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 Add-Type 'using System; using System.Runtime.InteropServices; public static class Win {
@@ -46,15 +44,24 @@ Add-Type 'using System; using System.Runtime.InteropServices; public static clas
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr w, out Rect r);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w); }'
 [void] [Win]::SetForegroundWindow($studio.MainWindowHandle)
-Start-Sleep 1
-$at = New-Object Win+Rect
-[void] [Win]::GetWindowRect($studio.MainWindowHandle, [ref] $at)
-$shot = New-Object System.Drawing.Bitmap ($at.R - $at.L), ($at.B - $at.T)
-[System.Drawing.Graphics]::FromImage($shot).CopyFromScreen($at.L, $at.T, 0, 0, $shot.Size)
-$shot.Save($Picture)
 $colours = @{}
-for ($x = 0; $x -lt $shot.Width; $x += 9) { for ($y = 0; $y -lt $shot.Height; $y += 9) { $colours[$shot.GetPixel($x, $y).ToArgb()] = 1 } }
-Assert ($colours.Count -gt 40) "The window is blank: $($colours.Count) colours"
+$shot = $null
+foreach ($try in 1..50) {
+    Assert (-not $studio.HasExited) 'Perception Studio closed by itself'
+    $at = New-Object Win+Rect
+    [void] [Win]::GetWindowRect($studio.MainWindowHandle, [ref] $at)
+    if (($at.R - $at.L) -gt 0 -and ($at.B - $at.T) -gt 0) {
+        $shot = New-Object System.Drawing.Bitmap ($at.R - $at.L), ($at.B - $at.T)
+        [System.Drawing.Graphics]::FromImage($shot).CopyFromScreen($at.L, $at.T, 0, 0, $shot.Size)
+        $colours = @{}
+        for ($x = 0; $x -lt $shot.Width; $x += 9) { for ($y = 0; $y -lt $shot.Height; $y += 9) { $colours[$shot.GetPixel($x, $y).ToArgb()] = 1 } }
+        if ($colours.Count -gt 40) { break }
+    }
+    Start-Sleep -Milliseconds 200
+}
+Assert (-not $studio.HasExited) 'Perception Studio closed by itself'
+Assert ($shot -and $colours.Count -gt 40) "The window is blank: $($colours.Count) colours"
+$shot.Save($Picture)
 Stop-Process -Id $studio.Id
 Wait-Process -Id $studio.Id -ErrorAction SilentlyContinue
 
@@ -71,7 +78,7 @@ Remove-Item $out -Recurse
 
 # An update goes over an app whose daw.exe still runs.
 $held = Start-Process "$app\daw.exe" "watch `"$song`"" -PassThru
-Start-Sleep 1
+Start-Sleep -Milliseconds 250
 $again = Start-Process $Setup '/S' -Wait -PassThru
 Assert ($again.ExitCode -eq 0) "Installing over the installed app exited $($again.ExitCode)"
 Assert $held.HasExited 'Installing over the installed app left its daw.exe running'

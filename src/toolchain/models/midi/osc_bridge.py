@@ -94,10 +94,10 @@ class Inbox:
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.socket.setblocking(False)
         self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
-        whole_write(self.path, ".")
         port = os.environ.get("NOTES_OSC_PORT") or "9000"
         try:
             self.socket.bind(("127.0.0.1", int(port)))
+            whole_write(self.path, ".")
         except (OSError, OverflowError, ValueError) as why:
             self.trouble(f"OSC input is off, port {port}: {why}")
 
