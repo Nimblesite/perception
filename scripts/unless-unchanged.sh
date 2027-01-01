@@ -31,7 +31,7 @@ shift
 if command -v sha256sum >/dev/null; then sum=(sha256sum); else sum=(shasum -a 256); fi
 digest=$({
     printf '%s\n' "$key" "$*"
-    find -L "${inputs[@]}" -type f \( -name '*.osp*' -o -name '*.toml' -o -name '*.lock' -o -name '*.json' -o -name '*.plist' -o -name '*.png' -o -name '*.sh' \) \
+    find -L "${inputs[@]}" -type f \( -name '*.osp*' -o -name '*.lean' -o -name '*.toml' -o -name '*.lock' -o -name '*.json' -o -name '*.plist' -o -name '*.png' -o -name '*.sh' \) \
         -not -path '*/build/*' -not -path '*/node_modules/*' -not -path '*/tracks/*' -print0 |
         LC_ALL=C sort -z | xargs -0 "${sum[@]}"
 } | "${sum[@]}" | cut -d' ' -f1)

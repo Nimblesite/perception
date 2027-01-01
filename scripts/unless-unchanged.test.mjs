@@ -36,17 +36,22 @@ test('only a changed source, key, command or a missing output builds again', () 
   appendFileSync(at('src', 'one.ospml'), '!');
   builds(2);
   assert.equal(readFileSync(at('out'), 'utf8'), 'one!');
-  renameSync(at('src', 'two.ospml'), at('src', 'three.ospml'));
+  // [SYNTH-DSP-PROOFS-GENERATED] The compiler generates Osprey from the formula files.
+  writeFileSync(at('src', 'formula.lean'), 'def damping := 1');
   builds(3);
-  rmSync(at('src', 'three.ospml'));
+  writeFileSync(at('src', 'formula.lean'), 'def damping := 2');
   builds(4);
-  builds(5, 'another compiler');
-  builds(6, 'k', `${build}; true`);
+  renameSync(at('src', 'two.ospml'), at('src', 'three.ospml'));
+  builds(5);
+  rmSync(at('src', 'three.ospml'));
+  builds(6);
+  builds(7, 'another compiler');
+  builds(8, 'k', `${build}; true`);
   rmSync(at('out'));
-  builds(7, 'k', `${build}; true`);
+  builds(9, 'k', `${build}; true`);
   writeFileSync(at('src', 'tracks', 'song.json'), '{}');
   run('k', `${build}; true`);
-  assert.equal(count(), 7, 'a saved song is no source of the app');
+  assert.equal(count(), 9, 'a saved song is no source of the app');
   rmSync(root, { recursive: true });
 });
 
