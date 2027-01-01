@@ -67,7 +67,7 @@ Installers are signed with Nimblesite's developer certificates and notarized whe
 - **Mac.** The app, its disk image and the VST3 are signed with Nimblesite Pty Ltd's *Developer ID Application* certificate (team `M8F8L5N745`), and the VST3's package with its *Developer ID Installer* certificate. Apple then notarizes both installers and the tickets are stapled. `macos.sh` and `vst3-macos.sh` do this whenever the keychain holds the certificates and a notary login. App Store and development certificates do not work outside the App Store. Only the Apple account's Account Holder can create a Developer ID certificate.
 - **Windows.** Signed with a Nimblesite code-signing certificate once there is one.
 - **In a release** the Mac job gets both from the repository's secrets: `keychain.sh` puts them in a keychain of its own and removes it after. With none of the secrets the image is unsigned and the run warns; with only some of them it fails. Pull requests never get them.
-- **Until then** the installers are published unsigned, and the release notes and the download page say how to open them.
+- **While an installer is unsigned** (Windows, for now) the release notes and the download page say how to open it. The Developer ID certificates expire on January 31, 2028.
 
 | Secret | What it is |
 |---|---|
