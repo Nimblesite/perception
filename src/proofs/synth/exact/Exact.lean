@@ -135,6 +135,7 @@ class Elementary (R : Type) extends Field R where
   exp_pos : ∀ a : R, 0 < Exact.exp a
   log_exp : ∀ a : R, Exact.log (Exact.exp a) = a
   exp_log : ∀ a : R, 0 < a → Exact.exp (Exact.log a) = a
+  pow_eq : ∀ a b : R, 0 < a → a ^ b = Exact.exp (b * Exact.log a)
   sin_sq_add_cos_sq : ∀ a : R, Exact.sin a * Exact.sin a + Exact.cos a * Exact.cos a = 1
   sin_add : ∀ a b : R, Exact.sin (a + b) = Exact.sin a * Exact.cos b + Exact.cos a * Exact.sin b
   cos_add : ∀ a b : R, Exact.cos (a + b) = Exact.cos a * Exact.cos b - Exact.sin a * Exact.sin b
