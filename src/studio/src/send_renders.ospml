@@ -132,7 +132,7 @@ module SendRenders
         false => Outcomes::carried (PatchVoices::told (synth::Renderer::start graph), \audio => ok (ScalarNote(audio = audio)))
 
     (** Nothing made ahead of a note whose memory is `held`. *)
-    export idle (held, ports) = Ahead(aheadFrom = held, aheadLanes = mapList (ports, \_ => []))
+    export idle (held, ports) = Ahead(aheadFrom = held, aheadBefore = 0, aheadLanes = mapList (ports, \_ => []))
 
     preparedNote (graph, rate, ports, span, routing, cue, clock) = Outcomes::carried (scheduled (graph, "The live patch cannot be scheduled"), \plan =>
         Outcomes::carried (memory (graph, rate), \held =>
@@ -285,25 +285,18 @@ module SendRenders
 
     waiting patch = length (listGet patch.ahead.aheadLanes 0 ?: [])
 
-    // The next `count` frames. What its last tick made past them waits in `ahead`, with the memory that tick began from.
+    // The next `count` frames, made in one pass of whole ticks [DAW-TRANSPORT-LIVE-SPEED]. What the pass made past them waits
+    // in `ahead`, with the memory it began from and the frames it made before its last tick.
     performance (patch, offset, count, rate) =
         kept = patch.ahead.aheadLanes
         more = satSub count (waiting patch)
         match more <= 0
-            true => ok { patch = patch(ahead = patch.ahead(aheadLanes = cutLanes (kept, count))), lanes = mapList (kept, \lane => synth::Sequences::take (lane, count)) }
+            true => ok { patch = patch(ahead = patch.ahead(aheadLanes = cutLanes (kept, count))), lanes = mapList (kept, \lane => listTake lane count) }
             false =>
-                spill = more % controlFrames
-                from = satAdd offset (waiting patch)
-                Outcomes::carried (ticks (patch, from, satSub more spill, rate), \whole =>
-                    begun (patch(memory = whole.captureState), satAdd from (satSub more spill), spill, rate, joinedLanes (kept, whole.captureLanes)))
-
-    // `lanes` and the first `spill` frames of the tick at `offset`; the rest of the tick waits.
-    begun (patch, offset, spill, rate, lanes) =
-        size = ui::Pick::either (spill == 0, 0, controlFrames)
-        Outcomes::carried (ticks (patch, offset, size, rate), \last =>
-            rest = Ahead(aheadFrom = patch.memory, aheadLanes = cutLanes (last.captureLanes, spill))
-            made = mapList (last.captureLanes, \lane => synth::Sequences::take (lane, spill))
-            ok { patch = patch(memory = last.captureState, ahead = rest), lanes = joinedLanes (lanes, made) })
+                before = satSub more (satAdd (satSub more 1 % controlFrames) 1)
+                Outcomes::carried (ticks (patch, satAdd offset (waiting patch), satAdd before controlFrames, rate), \pass =>
+                    rest = Ahead(aheadFrom = patch.memory, aheadBefore = before, aheadLanes = cutLanes (pass.captureLanes, more))
+                    ok { patch = patch(memory = pass.captureState, ahead = rest), lanes = joinedLanes (kept, mapList (pass.captureLanes, \lane => listTake lane more)) })
 
     portion (sound, patch, first, count, rate) = Outcomes::carried (performance (patch, satSub first sound.cue.due, count, rate), \played =>
         Outcomes::carried (shapedAll (patch, played.lanes, satSub first sound.cue.due, rate), \lanes =>
@@ -356,13 +349,16 @@ module SendRenders
             _ => Error(message = "The note had no patch.")
         _ => Error(message = "The edited note has no prepared patch.")
 
-    // What `last` made ahead is made again as `patch` plays it, so a turned knob is heard from the very next frame.
+    // The tick `last` is in is made again as `patch` plays it, so a turned knob is heard from the very next frame.
     remade (patch, last, offset, rate) = match waiting last
         0 => ok (patch(memory = last.memory, ahead = idle (last.memory, patch.ports)))
         left =>
             heard = satSub controlFrames left
-            held = last.ahead.aheadFrom
-            Outcomes::carried (performance (patch(memory = held, ahead = idle (held, patch.ports)), satSub offset heard, heard, rate), \made => ok made.patch)
+            tick = satSub offset heard
+            before = last.ahead.aheadBefore
+            Outcomes::carried (ticks (last(memory = last.ahead.aheadFrom), satSub tick before, before, rate), \led =>
+                held = led.captureState
+                Outcomes::carried (performance (patch(memory = held, ahead = idle (held, patch.ports)), tick, heard, rate), \made => ok made.patch))
 
     transfer (fresh, old, from, rate) = match carriedOver (fresh, old, from, rate)
         Success same => ok same
