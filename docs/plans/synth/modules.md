@@ -27,7 +27,7 @@ Every module must have all six of these. It is done, and its row ticked ✅, onl
 
 - ✅ means it is there, 🟡 partly, ☐ missing. A ✅ proof may cover only one function, or hold in exact arithmetic only.
 - "Named in no test" means no test calls the module directly. Another module's test may still run it.
-- **The papers below are where to look, not proof that the code follows them.** Each publication was found in a catalogue, on its publisher's site or in our specs. The equations have not been compared with our code. Git history and AI chats were searched for links. They show no source for the vocoder. The chats behind the other modules have not been read one by one.
+- **The papers below are where to look, not proof that the code follows them.** Each publication was found in a catalogue, on its publisher's site or in our specs. The equations have not been compared with our code. What each module was first built from, by chat and commit, is in [origins.md](../../specs/synth/origins.md) [SYNTH-RESEARCH-ORIGINS]. The vocoder has no source there.
 
 ## First: make it stick
 
