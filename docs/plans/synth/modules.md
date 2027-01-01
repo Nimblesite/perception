@@ -97,7 +97,7 @@ Every module must have all six of these. It is done, and its row ticked ✅, onl
 | ☐ | SpectralFrames | ✅ | ☐ | 🟡 | 🟡 | [Allen 1977] | Find a source for smear and freeze, or say they are our own |
 | ☐ | SpectralPeaks | ✅ | 🟡 PitchShifter | ✅ | ☐ | [Laroche 1999] | Prove a peak moves with its neighbours unchanged |
 | ☐ | SpectralPartials | ✅ | ☐ | 🟡 | ☐ | [Serra 1990] | Tellman, Haken and Holloway (1995) needs a URL. Prove the ends of the morph |
-| ☐ | Vocoders | 🟡 | 🟡 Vocoders | 🟡 | 🟡 | [Dudley 1940], [Cookbook], [Giannoulis 2012] | Header is wrong: it credits all of it to Giannoulis and names a notch it never uses. Prove band spacing, formant shift and the band sum. Say that equal-ratio spacing and the presets are our own |
+| ✅ | Vocoders | ✅ | ✅ Vocoders | ✅ | ✅ | [Dudley 1940], [Cookbook], [Giannoulis 2012] | Done: `VocoderMath` proven REAL (100% Mutant Kit) for band spacing, formant shift, band sum and rectification; header fixed |
 | ☐ | AutoTune | ☐ | 🟡 AutoTune | 🟡 | 🟡 | [YIN 2002], [Laroche 1999] | Prove the correction lands on the scale |
 | ☐ | PitchTrackers | ✅ | 🟡 PitchTrackers | 🟡 | 🟡 | [YIN 2002] | Prove the normalised difference, equation (8) |
 | ☐ | TempoKey | ✅ | ☐ | 🟡 | 🟡 | [Krumhansl 1982], [Ellis 2007] | Add a tempo source. Check the key profiles against the paper |

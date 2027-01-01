@@ -51,4 +51,34 @@ theorem div_of {a b c : R} (h : b ≠ 0) (e : c * b = a) : a / b = c := by
 theorem half_nonneg : (0 : R) ≤ 0.5 := by
   rw [show (0.5 : R) = 0.5 * 0.5 + 0.5 * 0.5 by ring]; exact add_nonneg (square_nonneg _) (square_nonneg _)
 theorem two_pos : (0 : R) < 2 := by rw [show (2 : R) = 1 + 1 by ring]; exact add_pos one_pos zero_le_one
+theorem nat_nonneg : ∀ n : Nat, (0 : R) ≤ Ops.nat n
+  | 0 => le_refl 0
+  | n + 1 => by rw [nat_add]; exact add_nonneg (nat_nonneg n) zero_le_one
+theorem tenth_nonneg : (0 : R) ≤ Field.tenth := by
+  have ten_pos : (0 : R) < 10 := by
+    rw [show (10 : R) = 1 + 9 by ring]
+    exact add_pos one_pos (nat_nonneg 9)
+  have e : (Field.tenth : R) = inv (10 : R) := by
+    rw [← one_mul (Field.tenth : R), ← mul_inv (10 : R) (ne_of_lt ten_pos),
+      show (10 : R) * inv (10 : R) * Field.tenth = inv (10 : R) * ((10 : R) * Field.tenth) by ring, ten_tenth]; ring
+  rw [e]; exact inv_nonneg ten_pos
+theorem sci_nonneg (m : Nat) : ∀ e : Nat, (0 : R) ≤ Ops.sci m true e
+  | 0 => by rw [sci_zero]; exact nat_nonneg m
+  | e + 1 => by rw [sci_succ]; exact mul_nonneg _ _ (sci_nonneg m e) tenth_nonneg
+theorem abs_nonneg (a : R) : 0 ≤ Exact.abs a := (le_total 0 a).elim
+  (fun h => by rw [abs_nonneg_eq a h]; exact h)
+  (fun h => by rw [abs_neg_eq a h]; exact le_by (sub_nonneg h) (by ring))
+theorem abs_neg (a : R) : Exact.abs (-a) = Exact.abs a := (le_total 0 a).elim
+  (fun h => by
+    have na : -a ≤ 0 := le_by h (by ring)
+    rw [abs_neg_eq (-a) na, abs_nonneg_eq a h]; ring)
+  (fun h => by
+    have na : 0 ≤ -a := le_by (sub_nonneg h) (by ring)
+    rw [abs_nonneg_eq (-a) na, abs_neg_eq a h])
+theorem abs_mul_nonneg {c : R} (hc : 0 ≤ c) (a : R) : Exact.abs (c * a) = c * Exact.abs a := (le_total 0 a).elim
+  (fun h => by rw [abs_nonneg_eq _ (mul_nonneg _ _ hc h), abs_nonneg_eq a h])
+  (fun h => by
+    have na : 0 ≤ -a := le_by (sub_nonneg h) (by ring)
+    have ca : c * a ≤ 0 := le_by (mul_nonneg _ _ hc na) (by ring)
+    rw [abs_neg_eq _ ca, abs_neg_eq a h]; ring)
 end Exact
