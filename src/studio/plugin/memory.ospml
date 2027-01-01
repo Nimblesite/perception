@@ -1,0 +1,100 @@
+// [STUDIO-VST-PORTS] The C memory a VST3 host and the plug-in share: whole structs in, copies out.
+// @link(macos): ffi
+namespace plugin
+
+extern osprey_ffi_null () -> Ptr ![]
+extern osprey_ffi_is_null (place : Ptr) -> int ![]
+extern osprey_ffi_free (cells : Ptr) -> int ![]
+extern osprey_ffi_new_ptr (count : int, initial : Ptr) -> Ptr ![]
+extern osprey_ffi_write_ptr (cells : Ptr, index : int, value : Ptr) -> bool ![]
+extern osprey_ffi_read_ptr (cells : Ptr, index : int) -> Result<Ptr, string> ![]
+extern osprey_ffi_borrow_ptr (cells : Ptr, count : int, index : int) -> Result<Ptr, string> ![]
+extern osprey_ffi_new_int (count : int, initial : int) -> Ptr ![]
+extern osprey_ffi_borrow_int (cells : Ptr, count : int, index : int) -> Result<int, string> ![]
+extern osprey_ffi_new_int32 (count : int, initial : int32) -> Ptr ![]
+extern osprey_ffi_write_int32 (cells : Ptr, index : int, value : int32) -> bool ![]
+extern osprey_ffi_read_int32 (cells : Ptr, index : int) -> Result<int32, string> ![]
+extern osprey_ffi_borrow_int32 (cells : Ptr, count : int, index : int) -> Result<int32, string> ![]
+extern osprey_ffi_new_float32 (count : int, initial : float32) -> Ptr ![]
+extern osprey_ffi_write_float32 (cells : Ptr, index : int, value : float32) -> bool ![]
+extern memcpy (to : Ptr, from : Ptr, count : int) -> Ptr ![]
+// `RTLD_SELF` is -3: the plug-in's own library, whichever host loaded it.
+extern dlsym (library : int, name : string) -> Ptr ![]
+extern dladdr (address : Ptr, told : Ptr) -> int32 ![]
+extern strdup (text : Ptr) -> string ![]
+extern ffi_prep_cif (shape : Ptr, abi : int32, count : int, result : Ptr, kinds : Ptr) -> int32 ![]
+extern ffi_call (shape : Ptr, code : Ptr, result : Ptr, values : Ptr) ![]
+
+(** Copies between Osprey's values and C's memory. Everything allocated here is freed here. *)
+module Memory
+    missing place = osprey_ffi_is_null place != 0
+
+    export absent place = missing place
+
+    // `bytes` bytes of `cells` copied to the host's `to`, and the cells freed. A host that gave no place gets nothing.
+    given (to, cells, bytes) =
+        _copied = match missing to
+            true => to
+            false => memcpy (to, cells, bytes)
+        osprey_ffi_free cells
+
+    (** The pointer `value` written where the host asked for one. *)
+    export pointer (to, value) = given (to, osprey_ffi_new_ptr (1, value), 8)
+
+    (** C's table of `items`, kept for good: a host calls through it until it unloads the plug-in. *)
+    export table items =
+        cells = osprey_ffi_new_ptr (satAdd (length items) 1, osprey_ffi_null ())
+        _count = foldList (items, 0, \(at, item) =>
+            _written = osprey_ffi_write_ptr (cells, at, item)
+            satAdd at 1)
+        cells
+
+    (** 32-bit words written to the host's struct. *)
+    export words (to, items) =
+        cells = osprey_ffi_new_int32 (length items, toInt32 0)
+        _count = foldList (items, 0, \(at, item) =>
+            _written = osprey_ffi_write_int32 (cells, at, toInt32 item)
+            satAdd at 1)
+        given (to, cells, satMul (length items) 4)
+
+    byte (text, at) = match at < length text
+        true => byteAt (text, at) ?: 0
+        false => 0
+
+    // Four bytes as the signed word C reads them as.
+    word (a, b, c, d) =
+        whole = satAdd (satAdd a (satMul b 256)) (satAdd (satMul c 65536) (satMul d 16777216))
+        ui::Pick::either (whole >= 2147483648, satSub whole 4294967296, whole)
+
+    (** `text` as a C string in `size` bytes, a multiple of four: words for `words`. *)
+    export narrow (text, size) = toList (map (range (0, intDiv size 4), \i => word (byte (text, satMul i 4), byte (text, satAdd (satMul i 4) 1), byte (text, satAdd (satMul i 4) 2), byte (text, satAdd (satMul i 4) 3))))
+
+    (** `text` as a UTF-16 C string of 128 units: words for `words`. *)
+    export wide text = toList (map (range (0, 64), \i => word (byte (text, satMul i 2), 0, byte (text, satAdd (satMul i 2) 1), 0)))
+
+    (** Samples written to one of the host's channels. *)
+    export samples (to, items) =
+        cells = osprey_ffi_new_float32 (length items, toFloat32 0.0)
+        _count = foldList (items, 0, \(at, item) =>
+            _written = osprey_ffi_write_float32 (cells, at, toFloat32 item)
+            satAdd at 1)
+        given (to, cells, satMul (length items) 4)
+
+    (** An interface's identity as its two halves. *)
+    export identity place = match missing place
+        true => [0, 0]
+        false => [osprey_ffi_borrow_int (place, 2, 0) ?: 0, osprey_ffi_borrow_int (place, 2, 1) ?: 0]
+
+    (** The C function `name` of this library. *)
+    export code name = dlsym (-3, name)
+
+    (** The file this library was loaded from. *)
+    export home at =
+        told = osprey_ffi_new_ptr (4, osprey_ffi_null ())
+        found = toInt (dladdr (at, told)) != 0
+        name = osprey_ffi_read_ptr (told, 0) ?: osprey_ffi_null ()
+        path = match found && !(missing name)
+            true => strdup name
+            false => ""
+        _freed = osprey_ffi_free told
+        path

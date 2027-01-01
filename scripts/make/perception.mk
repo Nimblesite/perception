@@ -23,12 +23,13 @@ CANARY_SMOKE ?= $(filter Darwin,$(UNAME_S))
 canary:
 	$(if $(PERCEPTION_COVERAGE),mkdir -p $(dir $(PERCEPTION_COVERAGE)))
 	mkdir -p target/daw
-	$(DAW_MAKE) -j3 _canary-studio _canary-synth _canary-daw
+	$(DAW_MAKE) -j3 _canary-studio _canary-synth _daw-renderer
+	$(DAW_MAKE) _canary-daw
 	$(if $(CANARY_SMOKE),OSPREY_BIN="$(abspath $(BIN))" bash src/studio/run.sh --smoke)
 	$(if $(CANARY_GOLDENS),$(MAKE) -f $(firstword $(MAKEFILE_LIST)) studio-goldens)
 
 # The canary's independent parts, built and tested side by side: one after another they fill a Mac runner's half hour.
-# `_canary-daw` starts as soon as `_daw-renderer` finishes, overlapping with `_canary-studio` instead of waiting for it.
+# `_canary-daw` waits for them: its checks time live playback, and a busy machine would fail them.
 .PHONY: _canary-studio _canary-synth _canary-daw
 _canary-studio:
 	$(BIN) test src/studio/test$(if $(PERCEPTION_COVERAGE), --coverage-json $(PERCEPTION_COVERAGE))
@@ -69,7 +70,7 @@ studio-goldens:
 HUNT_DRIVERS := src/synth/hunt/wave:24 src/synth/hunt/worker:16 src/studio/hunt/project:3 src/studio/hunt/plugin:8 src/osc/hunt/packet:16 src/studio/hunt/osc:12
 # Heaviest first, so the longest checks start at once and the slowest bounds the step, not the last one queued.
 LINT_JOBS ?= $(if $(GITHUB_ACTIONS),$(shell getconf _NPROCESSORS_ONLN),1)
-LINT_PROJECTS := src/studio/test src/studio/agent src/studio/.osprey/build $(foreach driver,$(HUNT_DRIVERS),$(firstword $(subst :, ,$(driver)))) src/studio/render src/synth/tests src/synth src/osc/tests src/osc src/macos src/studio/record src/studio/record/test src/osprey/examples/pocket_orchestra/test src/osprey/examples/pocket_orchestra/kernel scripts/proof/spectral src/proofs/ir/drive src/proofs/guarantees
+LINT_PROJECTS := src/studio/test src/studio/agent src/studio/.osprey/build $(foreach driver,$(HUNT_DRIVERS),$(firstword $(subst :, ,$(driver)))) src/studio/render src/studio/plugin src/synth/tests src/synth src/osc/tests src/osc src/macos src/studio/record src/studio/record/test src/osprey/examples/pocket_orchestra/test src/osprey/examples/pocket_orchestra/kernel scripts/proof/spectral src/proofs/ir/drive src/proofs/guarantees
 perception-lint: _studio-app
 	bash scripts/proof/guarantees.sh --lay
 	printf '%s\n' $(LINT_PROJECTS) | xargs -P $(LINT_JOBS) -I{} nice $(BIN) --check --warnings-as-errors {}
@@ -137,7 +138,7 @@ synth:
 synth-headless:
 	$(DAW_MAKE) _studio_ui_test HOST_WINDOW=--headless
 
-## _vst_worker_build: Build Perception Modular from the pinned official SDK.
+## _vst_worker_build: Build the worker that hosts other makers' VST3s, with the pinned SDK in ~/.cache/perception [SYNTH-HOST-VST].
 .PHONY: _vst_worker_build _vst_worker_test _vst_worker_live_latency
 _vst_worker_build:
 	python3 src/toolchain/hosts/synth_vst/build.py
@@ -245,6 +246,19 @@ _daw-renderer:
 	mkdir -p target/daw
 	scripts/unless-unchanged.sh renderer target/daw/daw "$(BIN) $(DAW_MEMORY)" src/studio/render/osprey.toml -- \
 	  $(BIN) build src/studio/render --memory=$(DAW_MEMORY) -o target/daw/daw
+
+## modular-vst3: Perception Modular, TRACK's patch from SONG as a VST3 for other DAWs, in target/modular [STUDIO-VST]. macOS.
+TRACK ?= Comet choir
+MODULAR_SONG ?= src/studio/tracks/feral-circuits.$(PROJECT_EXTENSION)
+MODULAR = target/modular/Perception Modular.vst3
+.PHONY: modular-vst3
+modular-vst3:
+	python3 scripts/installers/vst3.py "$(BIN)" "$(MODULAR_SONG)" "$(TRACK)" "$(MODULAR)"
+
+## modular-vst3-test: That VST3 played in a real VST3 host gives the samples Studio renders, at every block size [STUDIO-VST-SOUND].
+.PHONY: modular-vst3-test
+modular-vst3-test: modular-vst3 _vst_worker_build _daw-renderer
+	node scripts/make/vst3-plugin.mjs "$(MODULAR)" target/vst-worker/osprey-vst-worker target/daw/daw
 
 # Perception Studio compiled into its host, with nothing beside it yet.
 .PHONY: _studio-host-app

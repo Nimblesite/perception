@@ -60,7 +60,9 @@ type Cue { due: Int note: Note }
 union NoteMemory { ScalarNote { audio: Rendered } MultichannelNote { clock: GraphState<ProcessorMemory<KernelState>> } }
 # [DAW-REFERENCE] A recording that feeds node `tapeNode` of its track's patch from frame `tapeStart` of its file: side 0 left, 1 right, 2 both as one stereo sound, 3 their average.
 type Tape { tapeFile: String tapeStart: Int tapeSide: Int tapeNode: Int }
-type ActivePatch { plan: Prepared ports: List<TapLane> span: NoteSpan attack: Float release: Float memory: NoteMemory clock: SectionClock tapes: List<Tape> }
+# [SYNTH-RENDER-BLOCK] What a note made past the last block's end, and its memory where that tick began.
+type Ahead { aheadFrom: NoteMemory aheadLanes: List<List<Float>> }
+type ActivePatch { plan: Prepared ports: List<TapLane> span: NoteSpan attack: Float release: Float memory: NoteMemory ahead: Ahead clock: SectionClock tapes: List<Tape> }
 type ActiveOperator { span: NoteSpan tone: Tone firstHz: Float secondHz: Float phases: VoicePair<OperatorState, OperatorState> sends: List<AudioSend> }
 union BuiltInState { Plucked { guide: WaveguideState burst: ExciterState capacity: Int brightness: Float decay: Float } Bowed { strand: BowState capacity: Int pressure: Float brightness: Float depth: Float } Rung { bank: ModalBank modes: ModalState } Drummed { tone: OperatorState burst: ExciterState noise: ExciterConfig hit: Hit } }
 type ActiveVoice { span: NoteSpan current: BuiltInState sends: List<AudioSend> }

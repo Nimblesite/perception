@@ -470,10 +470,13 @@ One patch with MIDI, audio and OSC in and one Audio Output, inside another DAW (
 
 - [x] Ask Osprey for what the plug-in needs: a shared library target with VST3's C interface and a bounded audio path ([osprey#1052](https://github.com/Nimblesite/osprey/issues/1052)), a FerroUI view in a parent window ([osprey-native#163](https://github.com/Nimblesite/osprey-native/issues/163)), and UDP ([osprey#461](https://github.com/Nimblesite/osprey/issues/461)) [STUDIO-VST-NEEDS].
 - [x] `PatchPlayer`: one patch as a block processor, notes and velocity in, stereo out, any block size; journey: blocks from 1 frame up give the samples Studio renders [STUDIO-VST-PORTS] [STUDIO-VST-SOUND].
+- [x] The plug-in itself on macOS, in Osprey with no VST3 SDK: a host finds it, opens it and plays notes, and each block size gives Studio's samples (`make _modular-vst3-test`) [STUDIO-VST-SELF] [STUDIO-VST-SOUND].
+- [ ] The same on Windows, and the host's own tempo in place of 120 [STUDIO-VST-PORTS].
 - [ ] `PatchPlayer` takes the host's audio, pitch bend, pressure, controllers and tempo changes; journey: each block size gives the same sound [STUDIO-VST-PORTS].
 - [ ] Fourteen parameters on fixed slot IDs through the instrument's checked edit, and state as a patch document; journey: automate, save, reload, refuse damaged state [STUDIO-VST-AUTOMATION] [STUDIO-VST-STATE].
 - [ ] Plug-in window with the Patch and Instrument toggle [STUDIO-VST-WINDOW].
-- [ ] VST3 installers for macOS and Windows, built, installed and loaded in a VST3 host in CI, published by `release.yml` and linked from the download page. Every release after v0.10.0 needs them [RELEASE-INSTALLERS].
+- [x] VST3 installer for macOS: a `.pkg` whose plug-in is played in a VST3 host [RELEASE-INSTALLERS].
+- [ ] VST3 installers for macOS and Windows, signed, built, installed and loaded in a VST3 host in CI, published by `release.yml` and linked from the download page. Every release after v0.10.0 needs them [RELEASE-INSTALLERS].
 - [ ] Steinberg's validator passes and a DAW plays it on macOS and Windows; hostile hosts get refusals and silence [STUDIO-VST-SAFETY].
 
 ## Arrangements [SYNTH-ARRANGEMENT]

@@ -1,0 +1,120 @@
+// [STUDIO-VST-PORTS] The host's block of work, as VST3 lays it out, and the keys in it.
+namespace plugin
+
+(** VST3's `ProcessSetup`. *)
+type Setup =
+    mode : int32
+    sampleSize : int32
+    most : int32
+    rate : float
+
+(** VST3's `ProcessData`. *)
+type Work =
+    mode : int32
+    sampleSize : int32
+    frames : int32
+    inputs : int32
+    outputs : int32
+    heard : Ptr
+    played : Ptr
+    turns : Ptr
+    turned : Ptr
+    events : Ptr
+    sent : Ptr
+    context : Ptr
+
+(** VST3's `AudioBusBuffers`. *)
+type Port =
+    channels : int32
+    silent : int
+    sides : Ptr
+
+(** VST3's `Event` as a note lays it out: for a note on, `second` is the velocity. *)
+type Event =
+    port : int32
+    offset : int32
+    beat : float
+    flags : int16
+    kind : int16
+    gap : int32
+    channel : int16
+    pitch : int16
+    first : float32
+    second : float32
+    third : int32
+    fourth : int32
+    spare : int
+
+extern osprey_ffi_borrow_setup (place : Ptr, count : int, index : int) -> Result<Setup, string> ![]
+extern osprey_ffi_borrow_work (place : Ptr, count : int, index : int) -> Result<Work, string> ![]
+extern osprey_ffi_borrow_port (place : Ptr, count : int, index : int) -> Result<Port, string> ![]
+extern osprey_ffi_new_event (count : int, initial : Event) -> Ptr ![]
+extern osprey_ffi_read_event (place : Ptr, index : int) -> Result<Event, string> ![]
+
+(** Calls into the host's own objects, whose functions stand in a table at their start. *)
+module HostEvents
+    (** What libffi must know of the two calls below, worked out once: asking on every block would be slow. *)
+    export shapes () =
+        whole = dlsym (-2, "ffi_type_sint32")
+        place = dlsym (-2, "ffi_type_pointer")
+        mapList ([[place], [place, whole, place]], \kinds =>
+            shape = osprey_ffi_new_int (8, 0)
+            _ready = ffi_prep_cif (shape, toInt32 1, length kinds, whole, Memory::table kinds)
+            shape)
+
+    none () = osprey_ffi_null ()
+
+    method (thing, slot) = osprey_ffi_borrow_ptr (osprey_ffi_borrow_ptr (thing, 1, 0) ?: none (), satAdd slot 1, slot) ?: none ()
+
+    // The answer of method `slot` of the host's `thing`, or `otherwise` when the host has no such method.
+    asked (shape, thing, slot, cells, otherwise) =
+        code = method (thing, slot)
+        match Memory::absent code
+            true => otherwise
+            false =>
+                places = Memory::table cells
+                // libffi writes eight bytes even for a 32-bit answer.
+                answer = osprey_ffi_new_int32 (2, toInt32 otherwise)
+                _called = ffi_call (shape, code, answer, places)
+                result = toInt (osprey_ffi_read_int32 (answer, 0) ?: toInt32 otherwise)
+                _freed = mapList ([answer, places], osprey_ffi_free)
+                result
+
+    blank () = Event(port = toInt32 0, offset = toInt32 0, beat = 0.0, flags = toInt16 0, kind = toInt16 0, gap = toInt32 0, channel = toInt16 0, pitch = toInt16 0, first = toFloat32 0.0, second = toFloat32 0.0, third = toInt32 0, fourth = toInt32 0, spare = 0)
+
+    event (shape, list, index) =
+        this = osprey_ffi_new_ptr (1, list)
+        at = osprey_ffi_new_int32 (1, toInt32 index)
+        place = osprey_ffi_new_event (1, blank ())
+        out = osprey_ffi_new_ptr (1, place)
+        told = asked (shape, list, 4, [this, at, out], 1)
+        read = osprey_ffi_read_event (place, 0) ?: blank ()
+        _freed = mapList ([this, at, place, out], osprey_ffi_free)
+        match told == 0
+            true => [read]
+            false => []
+
+    count (shape, list) =
+        this = osprey_ffi_new_ptr (1, list)
+        many = asked (shape, list, 3, [this], 0)
+        _freed = osprey_ffi_free this
+        many
+
+    // A note on is kind 0 and a note off kind 1. A key outside the block or the keyboard is the host's mistake: it is not played.
+    key (frames, event) =
+        at = toInt event.offset
+        pitch = toInt event.pitch
+        kind = toInt event.kind
+        match (kind == 0 || kind == 1) && at >= 0 && at < frames && pitch >= 0 && pitch <= 127
+            false => []
+            true => [daw::PlayedKey(keyAt = at, keyPitch = pitch, keyVelocity = ui::Pick::either (kind == 0, max 0.0 (min 1.0 (toFloat event.second)), 0.0))]
+
+    (** The most events read in one block, so a broken host can't hold the audio thread. *)
+    most = 2048
+
+    (** The keys pressed and let go in the host's event list, in its order. *)
+    export keys (shapes, list, frames) = match Memory::absent list
+        true => []
+        false => match shapes
+            [counting, reading] => ui::Lists::flatten (ui::Lists::flatten (toList (map (range (0, min most (count (counting, list))), \index => mapList (event (reading, list, index), \e => key (frames, e))))))
+            _ => []
