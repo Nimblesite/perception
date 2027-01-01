@@ -7,10 +7,18 @@ import synth::Outcomes
 module SendRenders
     ok value = Success(value = value)
 
+    (** `graph` prepared for playback, or `refusal`: the reason, as the song shows it. *)
+    export scheduled (graph, refusal) = match synth::Graphs::prepare graph
+        synth::Invalid why => Error(message = "${refusal}: ${why}.")
+        synth::Valid plan => Success(value = plan)
+
     (** Collect checked values in their original order. *)
     export collect (items, read) = foldList (items, ok [], \(held, item) => Outcomes::carried (held, \values => Outcomes::carried (read item, \value => ok (listAppend values value))))
 
     lane (node, outlet, channel, gain) = TapLane(tapNode = node, tapOutlet = outlet, tapChannel = channel, tapGain = gain)
+
+    // Whether two lanes tap the same outlet and channel.
+    sameTap (left: TapLane, right: TapLane) = left.tapNode == right.tapNode && left.tapChannel == right.tapChannel
 
     lanes (graph, routeSend) = Outcomes::carried (PatchVoices::told (synth::ClipInputs::audioPort (graph, routeSend.source, routeSend.outlet)), \port =>
         match port.channels
@@ -117,10 +125,9 @@ module SendRenders
             true => ok (MultichannelNote(clock = synth::GraphClips::origin rate))
         false => Outcomes::carried (PatchVoices::told (synth::Renderer::start graph), \audio => ok (ScalarNote(audio = audio)))
 
-    preparedNote (graph, rate, ports, span, routing, cue, clock) = match synth::Graphs::prepare graph
-        synth::Invalid why => Error(message = "The live patch cannot be scheduled: ${why}.")
-        synth::Valid plan => Outcomes::carried (memory (graph, rate), \held =>
-            ok (Sounding(cue = cue, at = cue.due, lanes = [], driver = PerformingNote(patch = ActivePatch(plan = plan, ports = ports, span = span, attack = routing.attack, release = routing.release, memory = held, clock = clock, tapes = [])))))
+    preparedNote (graph, rate, ports, span, routing, cue, clock) = Outcomes::carried (scheduled (graph, "The live patch cannot be scheduled"), \plan =>
+        Outcomes::carried (memory (graph, rate), \held =>
+            ok (Sounding(cue = cue, at = cue.due, lanes = [], driver = PerformingNote(patch = ActivePatch(plan = plan, ports = ports, span = span, attack = routing.attack, release = routing.release, memory = held, clock = clock, tapes = []))))))
 
     (** Prepare a routed note for the blocks the playhead actually reaches. *)
     export started (song, voice, sends, routing, cue, sounding, shapes) = match ui::Lists::find (sounding, \sound => performing sound)
@@ -165,7 +172,7 @@ module SendRenders
     scalarBlock (patch, audio, size, rate) =
         controls = synth::Parameters::initial patch.plan.graph
         match patch.ports
-            [left, right] => match left.tapNode == right.tapNode && left.tapChannel == right.tapChannel
+            [left, right] => match sameTap (left, right)
                 true => Outcomes::carried (PatchVoices::told (synth::Renderer::taps (patch.plan, rate, controls, audio, size, [left.tapNode])), \next =>
                     dry = listGet next.observation 0 ?: []
                     ok (Capture(captureState = ScalarNote(audio = next.audio), captureLanes = [dry, dry])))
@@ -189,11 +196,8 @@ module SendRenders
         false => ok prior
         true => Outcomes::carried (capturedBlock (patch, prior.captureState, size, rate), \next =>
             Outcomes::carried (collect (ArrangeMath::indices patch.ports, \i =>
-                match listGet prior.captureLanes i
-                    Error _ => Error(message = "The sounding note lost an output lane.")
-                    Success samples => match listGet next.captureLanes i
-                        Error _ => Error(message = "The rendered note lost an output lane.")
-                        Success block => ok (synth::Channels::joined (samples, block))), \lanes => ok (next(captureLanes = lanes))))
+                Outcomes::carried (Projects::required (prior.captureLanes, i, "The sounding note lost an output lane."), \samples =>
+                    Outcomes::carried (Projects::required (next.captureLanes, i, "The rendered note lost an output lane."), \block => ok (synth::Channels::joined (samples, block))))), \lanes => ok (next(captureLanes = lanes))))
 
     gatedLoop (samples, offset, gate, attackFrames, releaseFrames, gain, i, count, acc) = match i < count
         true => gatedLoop (samples, offset, gate, attackFrames, releaseFrames, gain, satAdd i 1, count, listAppend acc (ArrangeMath::scaled ((listGet samples i ?: 0.0) * ArrangeMath::gated (toFloat (satAdd offset i), gate, attackFrames, releaseFrames), gain)))
@@ -215,7 +219,7 @@ module SendRenders
             ok (shapedSamples (patch, samples, offset, rate, port.tapGain))))
 
     shapedAll (patch, lanes, offset, rate) = match patch.ports
-        [left, right] => match left.tapNode == right.tapNode && left.tapChannel == right.tapChannel && left.tapGain == right.tapGain
+        [left, right] => match sameTap (left, right) && left.tapGain == right.tapGain
             true => Outcomes::carried (shapedLane (patch, lanes, offset, rate, 0), \dry => ok [dry, dry])
             false => collect (toList (range (0, 2)), \i => shapedLane (patch, lanes, offset, rate, i))
         _ => collect (ArrangeMath::indices patch.ports, \i => shapedLane (patch, lanes, offset, rate, i))
@@ -392,9 +396,8 @@ module ReferenceVoice
         fed = wired (graph, first)
         Outcomes::carried (PatchVoices::grounded fed, \whole => Outcomes::carried (PatchVoices::audible (whole, []), \heard => loaded (song, heard, portsOf (sink, side), Sections::clock (song, voice, routing, cue), tapesOf (voice, heard, first, side, cue.due), cue)))
 
-    loaded (song: Arrangement, heard, ports, clock, tapes, cue) = match synth::Graphs::prepare heard
-        synth::Invalid why => Error(message = "The reference patch cannot be scheduled: ${why}.")
-        synth::Valid plan => ok (Sounding(cue = cue, at = cue.due, lanes = [], driver = PerformingNote(patch = ActivePatch(plan = plan, ports = ports, span = endless, attack = 0.0, release = 0.0, memory = MultichannelNote(clock = synth::GraphClips::origin (toFloat song.sampleRate)), clock = clock, tapes = tapes))))
+    loaded (song: Arrangement, heard, ports, clock, tapes, cue) = Outcomes::carried (SendRenders::scheduled (heard, "The reference patch cannot be scheduled"), \plan =>
+        ok (Sounding(cue = cue, at = cue.due, lanes = [], driver = PerformingNote(patch = ActivePatch(plan = plan, ports = ports, span = endless, attack = 0.0, release = 0.0, memory = MultichannelNote(clock = synth::GraphClips::origin (toFloat song.sampleRate)), clock = clock, tapes = tapes)))))
 
     playing (song: Arrangement, voice, routing, from) =
         cue = Cue(due = from, note = held (song, from))

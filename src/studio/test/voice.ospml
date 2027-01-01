@@ -20,7 +20,7 @@ inspectorSelected (session, identity) =
     card = Semantics::element (sceneAccess (session, canvas), "Canvas ${n}")
     x = card.accessLeft + 20.0
     y = card.accessTop + 12.0
-    next = sceneEvent (sceneEvent (session, canvas, ui::Hosting::pointer, x, y, true, false), canvas, ui::Hosting::pointer, x, y, false, false)
+    next = sceneClick (session, canvas, x, y)
     selectedIs (next, identity)
     next
 
@@ -108,14 +108,14 @@ inspectorJourney () =
 
 near (actual, expected) = expect (actual - expected < 0.0001 && expected - actual < 0.0001, true)
 
-repeatText (count, chunk, sep) = join (mapList (toList (range (0, count)), \_ => chunk)) sep
+repeatText (count, chunk, sep) = join (steady (chunk, count)) sep
 
 zeroStereoResponse () = "4F535631020000000200000000000000" + repeatText (8, "0001000000000000" + repeatText (512, "00000000", ""), "")
 
 studioIntegratedJourney () =
     opened = editorLaunched []
     nodesAndCables (opened, 5, 4)
-    forEachList (["Filter Cutoff", "Gain Level", "Modules", "Undo", "Redo", "Timeline", "Track patch", "Bus routing"], \label => offeredIn (opened, label, true))
+    forEachList (["Filter Cutoff", "Gain Level", "Modules", "Undo", "Redo", "Timeline", "Bus routing", "History"], \label => offeredIn (opened, label, true))
     forEachList (["Patch controls", "Save project"], \label => offeredIn (opened, label, false))
     changed = studioTap (opened, "Filter Cutoff")
     parameterAt ((Drive::holding changed).graph, 1, 0, \p => near (p.initial, synth::CanvasGeometry::cutoffFrequency 0.5))
@@ -192,7 +192,16 @@ overlappingModuleJourney added =
     selectedIs (covered, 5)
     sameGraph (covered, moved)
 
-controlPoint (driven, label, fraction) = Semantics::point (Semantics::element (driven.drivenSeen.renderedAccess, label), fraction)
+// The point `fraction` of the way along the element `label` of an access tree.
+accessPoint (access, label, fraction) = Semantics::point (Semantics::element (access, label), fraction)
+
+// The point `fraction` of the way along the driven view's control `label`.
+controlPoint (driven, label, fraction) = accessPoint (driven.drivenSeen.renderedAccess, label, fraction)
+
+// A press on a track's name, at the left of its lane, opens its patch in its own window.
+trackPatch (driven, lane) =
+    name = controlPoint (driven, lane, 0.06)
+    clickAt (driven, name.pointX, name.pointY)
 
 studioTap (driven, label) =
     point = controlPoint (driven, label, 0.5)
@@ -342,6 +351,9 @@ dialMoved (d, at, dy, down, shift) = dialPointer (d, at.pointX, at.pointY + dy, 
 // No dial is held.
 dialIdle (d) = heldIs (d, \held => held.dial, synth::DialIdle)
 
+// A dial is held.
+dialHeld (d) = expect ((Drive::holding d).dial != synth::DialIdle, true)
+
 // The dial released `lift` above the point `at`: the gesture is over.
 dialLetGo (d, at, lift) =
     released = dialMoved (d, at, 0.0 - lift, false, false)
@@ -371,6 +383,9 @@ dialOf (d, label) =
     scenes = daw::ArrangeMath::indices d.drivenSeen.renderedScenes
     accessible = ui::Lists::flatten (mapList (scenes, \index => dialAccess (d, index)))
     listGet (filterList (accessible, \a => endsWith a.accessLabel " ${label}")) 0
+
+// The Patch Controls dial of the parameter `label` reads `want`.
+dialValueIs (d, label, want) = reads (dialOf (d, label), \a => expect (a.accessValue, want))
 
 // One press and release on the point `at`: the tap a host sends a dial.
 dialTappedAt (d, at) = dialAt (dialPress (d, at, false), at, false, false)
@@ -474,7 +489,7 @@ dialPagesJourney () =
     back = pageTapped (last, previousParameters)
     spread = dialTapped (back, "Pan spread")
     changed = Drive::choose (spread, "Pan spread", "0.5")
-    reads (dialOf (changed, "Pan spread"), \a => expect (a.accessValue, 0.5))
+    dialValueIs (changed, "Pan spread", 0.5)
     small = component (changed, "sine")
     paging (small, false, false)
     reads (dialOf (small, "Frequency"), \a => expect (a.accessValue > 0.0, true))
@@ -518,12 +533,12 @@ namedPage (driven, label) =
 
 pageHeadingsJourney () =
     opened = editorLaunched ["--empty"]
-    namedPage (opened, "Track patch")
+    offeredIn (opened, "Track patch", false)
     timelinePage = studioTap (opened, "Timeline")
     namedPage (timelinePage, "Timeline")
     routing = studioTap (timelinePage, "Bus routing")
     namedPage (routing, "Bus routing")
-    patch = studioTap (routing, "Track patch")
+    patch = Drive::press (routing, "Track Patch")
     selected = component (Drive::press (patch, patchControls), "stereo-output")
     unlettered (selected, "Parameters")
     viewShows (selected, "Parameters", false)
@@ -536,12 +551,20 @@ faderPressed (d, point, down) =
     faderHeld (Drive::holding moved, down)
     moved
 
+// The song saved in the live room `place`.
+knobsSong (place) = daw::SongFiles::named "${place}/knobs"
+
+// The editor launched on the song of the live room `place`, its renderer and worker beside it.
+roomSession (place) = editorLaunched ["--song", knobsSong place, "--renderer", "${place}/daw", "--vst-worker", "${place}/worker"]
+
+// The driven editor plays the song of the live room `place`.
+liveSongIs (d, place) = expect ((Drive::holding d).songTicket, "daw-song:live:${place}/knobs/live")
+
 // [DAW-TRANSPORT-LIVE-CONTROLS] Every live journey's opening: the folder, the saved song, its launched editor and Play.
 liveLaunched (place, tab, score, check) =
-    succeeds (daw::Projects::saved (score, daw::SongFiles::named "${place}/knobs"), \source =>
-        session = editorLaunched ["--song", daw::SongFiles::named "${place}/knobs", "--renderer", "${place}/daw", "--vst-worker", "${place}/worker"]
-        started = Drive::press (studioTap (session, tab), "Play Song")
-        expect ((Drive::holding started).songTicket, "daw-song:live:${place}/knobs/live")
+    succeeds (daw::Projects::saved (score, knobsSong place), \source =>
+        started = Drive::press (studioTap (roomSession place, tab), "Play Song")
+        liveSongIs (started, place)
         check (source, started))
 
 // [DAW-TRANSPORT-LIVE-CONTROLS] The song's live control stream after the block `played`.

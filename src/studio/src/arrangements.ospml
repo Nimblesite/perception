@@ -11,6 +11,11 @@ import synth::Outcomes
 module Arrangements
     ok value = Success(value = value)
 
+    (** `outcome`'s value, or `why` whatever went wrong. *)
+    export blamed (outcome, why) = match outcome
+        Error _ => Error(message = why)
+        Success value => Success(value = value)
+
     ordered (one, other) = match one.start < other.start
         true => -1
         false => match one.start > other.start
@@ -20,6 +25,9 @@ module Arrangements
     longer (one, other) = match one > other
         true => one
         false => other
+
+    (** How many blocks of `block` frames hold `count` frames; the last may be short. *)
+    export blocks (count, block) = intDiv (satAdd count (satSub block 1)) block
 
     close (latest, note) = synth::TableMath::larger (latest, note.start + note.length)
 
@@ -74,9 +82,7 @@ module Arrangements
         true => Success(value = buses(left = bused (buses.left, left, offset, ArrangeMath::scaled (gain, ArrangeMath::balanceLeft pan)), right = bused (buses.right, right, offset, ArrangeMath::scaled (gain, ArrangeMath::balanceRight pan))))
 
     (** The frame at which `beat` starts, through every tempo change before it. *)
-    export frame (arrangement, beat) = match floatToInt (ArrangeMath::beatFrames (TempoMap::clockBeat (arrangement, beat), arrangement.tempo, toFloat arrangement.sampleRate))
-        Error _ => Error(message = "A start beat is not finite.")
-        Success start => Success(value = start)
+    export frame (arrangement, beat) = blamed (floatToInt (ArrangeMath::beatFrames (TempoMap::clockBeat (arrangement, beat), arrangement.tempo, toFloat arrangement.sampleRate)), "A start beat is not finite.")
 
     keyedLoop (left, right, scale, i, count, acc) = match i < count
         true => keyedLoop (left, right, scale, satAdd i 1, count, listAppend acc (ArrangeMath::scaled ((listGet left i ?: 0.0) + (listGet right i ?: 0.0), scale)))
@@ -94,8 +100,6 @@ module Arrangements
 
     others (buses, name) = filterList (buses.groups, \g => g.name != name)
 
-    joined (buses, name, fed) = Buses(left = buses.left, right = buses.right, groups = listAppend (others (buses, name)) (Stereo(name = name, left = fed.left, right = fed.right)), keys = buses.keys)
-
     // [DAW-MIX-CABLES] Feed one outgoing track cable at its own level after track gain and pan.
     feedCable (buses, voice, left, right, cable: ChannelCable) = match ChannelCables::validLevel cable.level
         false => Error(message = "Cable level must be 0 to 4.")
@@ -104,21 +108,21 @@ module Arrangements
             rGain = ArrangeMath::scaled (ArrangeMath::scaled (voice.gain, ArrangeMath::balanceRight voice.pan), cable.level)
             match cable.destination == ChannelCables::master
                 true => Success(value = buses(left = bused (buses.left, left, 0, lGain), right = bused (buses.right, right, 0, rGain)))
-                false =>
-                    inner = group (buses, cable.destination)
-                    fed = Buses(left = bused (inner.left, left, 0, lGain), right = bused (inner.right, right, 0, rGain), groups = [], keys = [])
-                    Success(value = joined (buses, cable.destination, fed))
+                false => Success(value = grouped (buses, cable.destination, left, right, lGain, rGain))
 
     routed (song, buses, voice, left, right) = match ArrangeMath::mixable (voice.gain, voice.pan)
         false => Error(message = "Gain must be 0 to 4, pan -1 to 1 and the offset not negative.")
         true => foldList (ChannelCables::outgoing (song.cables, false, voice.name), Success(value = buses), \(outcome, cable) =>
             Outcomes::carried (outcome, \acc => feedCable (acc, voice, left, right, cable)))
 
-    (** Sum a stereo signal into a named group without a second pan stage. *)
-    export feedGroup (buses, name, left, right, gain) =
+    // A stereo signal into a named group, each side at its own gain, without a second pan stage.
+    grouped (buses, name, left, right, lGain, rGain) =
         previous = group (buses, name)
-        next = Stereo(name = name, left = bused (previous.left, left, 0, gain), right = bused (previous.right, right, 0, gain))
+        next = Stereo(name = name, left = bused (previous.left, left, 0, lGain), right = bused (previous.right, right, 0, rGain))
         buses(groups = listAppend (others (buses, name)) next)
+
+    (** Sum a stereo signal into a named group without a second pan stage. *)
+    export feedGroup (buses, name, left, right, gain) = grouped (buses, name, left, right, gain, gain)
 
     // Lanes `index` and the next one: `next` takes the pair, or a missing lane is `left` or `right`.
     sides (lanes, index, left, right, next) = Outcomes::carried (Projects::required (lanes, index, left), \first =>
@@ -142,7 +146,10 @@ module Arrangements
         // [DAW-REFERENCE] A recording takes the place of notes.
         _ => ui::Pick::either (Backing::patched voice, [], listSortBy ((AiTakes::performed voice).notes, ordered))
 
-    dialled (item: PatchNode, key, standing) = match ui::Lists::find (item.settings, \s => s.key == key)
+    (** The dial setting called `key` on a patch module. *)
+    export settingOf (item: PatchNode, key) = ui::Lists::find (item.settings, \s => s.key == key)
+
+    dialled (item: PatchNode, key, standing) = match settingOf (item, key)
         Success s => s.value
         Error _ => standing
 
@@ -236,11 +243,17 @@ module Arrangements
         Success cue => cue.due < until
         Error _ => false
 
+    (** The cues that fall due before frame `until`. *)
+    export reached (cues: List<Cue>, until) = filterList (cues, \c => c.due < until)
+
+    (** The cues that fall due at or after frame `until`. *)
+    export unreached (cues: List<Cue>, until) = filterList (cues, \c => c.due >= until)
+
     // Notes due before `until` start sounding.
     begun (song, voice, play, from, until) = match dueBefore (play, until)
         false => ok play
-        true => Outcomes::carried (foldList (filterList (play.pending, \c => c.due < until), ok play, \(outcome, c) => Outcomes::carried (outcome, \held => struck (song, voice, held, c, from))), \next =>
-            ok (next(pending = filterList (play.pending, \c => c.due >= until))))
+        true => Outcomes::carried (foldList (reached (play.pending, until), ok play, \(outcome, c) => Outcomes::carried (outcome, \held => struck (song, voice, held, c, from))), \next =>
+            ok (next(pending = unreached (play.pending, until))))
 
     // A sounding note's sample at song frame `at`, silent before its block starts.
     heard (samples, start, at) = match at >= start

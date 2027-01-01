@@ -144,6 +144,12 @@ offeredIn (d, label, shown) = expect (Semantics::offered (d.drivenSeen.renderedA
 
 viewShows (d, text, shown) = expect (Views::shows (d.drivenSeen, text), shown)
 
+// The driven editor's song path, which must be `path`.
+songPathIs (d, path) = expect ((Drive::holding d).songPath, path)
+
+// No output edit is open in the driven editor.
+outputClosed (d) = expect ((Drive::holding d).outputEdit, synth::OutputClosed)
+
 // A text that says something.
 nonEmpty (text) = expect (text != "", true)
 
@@ -158,12 +164,15 @@ succeeds (outcome, check) = match outcome
         expect (false, true)
     Success value => check value
 
+// The command run on the host's shell through its process callback.
+shellRan (command) = daw::Shell::hosted (\() => daw::Shell::ran (20, command))
+
 // A command that ends with 0 passes; any other ending is an error that names the command.
 commandEndings () =
     ended = \outcome => match outcome
         Success code => "passed ${code}"
         Error why => why
-    ran = \command => ended (daw::Shell::hosted (\() => daw::Shell::ran (20, command)))
+    ran = \command => ended (shellRan command)
     expect (ended (daw::Shell::verdict ("cp a b", Error(message = "No such process"))), "No such process: cp a b")
     expect ([ran "true", ran "sh -c 'exit 7'"], ["passed 0", "Exit 7: sh -c 'exit 7'"])
 
@@ -405,9 +414,7 @@ projectGrainJourney () =
     lost = sourced ("grainCloud", 1, "/nonexistent/osprey-grain.wav")
     lostTrack = patchTrack ("lost", [lost], [], 0.1)
     encoded ((timeline [lostTrack]), \source => expect (contains source "\"asset\":\"/nonexistent/osprey-grain.wav\"", true))
-    match daw::TrackPatches::patch lostTrack
-        Error _ => expect (true, true)
-        Success _ => expect ("an error", "a missing sample")
+    errs (daw::TrackPatches::patch lostTrack)
 
 // A patch's one node: `component`, struck at `seed`, reading `asset`.
 sourced (component, seed, asset) = daw::PatchNode(identity = 1, component = component, size = 0, seed = seed, asset = asset, settings = [])
@@ -569,11 +576,9 @@ saveJourney arrangement =
     patch = (synth::DawSession::shown (selected, synth::PatchPage)).stepStore
     expect (patch.patchTrack, 1)
     gives (daw::TrackPatches::picked (arrangement, 1), patch.graph)
-    row = Semantics::element (synth::MixView::access reopened, "Mix track 2")
-    center = Semantics::point (row, 0.5)
+    center = accessPoint (synth::MixView::access reopened, "Mix track 2", 0.5)
     succeeds (synth::MixView::rowAt (reopened, center.pointX, center.pointY), \got => expect (got, synth::PickTrack(index = 1, bar = -1)))
-    gain = Semantics::element (synth::MixView::access selected, "Track gain")
-    mid = Semantics::point (gain, 0.5)
+    mid = accessPoint (synth::MixView::access selected, "Track gain", 0.5)
     succeeds (synth::MixView::rowAt (selected, mid.pointX, mid.pointY), \action => mixFromRow (selected, action, path))
 
 projectJourney () =
@@ -623,23 +628,23 @@ refusedProjectJourney () =
         expect ((Views::control (session.drivenSeen, openFailedTitle ())).controlKind, "dialog")
         expect (Views::shows (session.drivenSeen, badPath), true)
         expect (Views::shows (session.drivenSeen, "The song project has no field \"hatch\"."), true)
-        expect ((Views::control (session.drivenSeen, "Open Song…")).controlKind, "button")
-        expect ((Views::control (session.drivenSeen, "Dismiss")).controlKind, "button")
-        expect ((Drive::holding session).songPath, "")
+        buttonIs (session, "Open Song…")
+        buttonIs (session, "Dismiss")
+        songPathIs (session, "")
         asked = Drive::press (session, "Open Song…")
         expect (Views::requested (asked.drivenSeen, "choose-file"), true)
         types = ui::Pick::either (osName () == "macos", [], [daw::SongFiles::extension])
         firstAsk (asked, \request => alike (request.capability, ui::ChooseFile(types = types, chosenLimit = 0, chosenSlice = "")))
         opened = Drive::chosen (asked, "daw-open", goodPath)
-        expect ((Drive::holding opened).outputEdit, synth::OutputClosed)
-        expect ((Drive::holding opened).songPath, goodPath)
+        outputClosed opened
+        songPathIs (opened, goodPath)
         expect ((Drive::holding opened).song.title, "Bridge")
         expect (length (Drive::holding opened).song.tracks, 3)
-        expect (Views::shows (opened.drivenSeen, openFailedTitle ()), false)
+        viewShows (opened, openFailedTitle (), false)
         dismissed = Drive::press (session, "Dismiss")
-        expect ((Drive::holding dismissed).outputEdit, synth::OutputClosed)
-        expect (Views::shows (dismissed.drivenSeen, openFailedTitle ()), false)
-        expect ((Drive::holding dismissed).songPath, ""))
+        outputClosed dismissed
+        viewShows (dismissed, openFailedTitle (), false)
+        songPathIs (dismissed, ""))
 
 hostedTest ("a song file that fails validation is named with its error in an accessible dialog, and Open Song… recovers", refusedProjectJourney)
 
@@ -705,7 +710,7 @@ pipeFixtures (root, command) =
     _r = writeFile "${root}/run.sh" "#!/bin/sh\nexport FAIL_DEVICE=\"$1\" FAIL_RENDER=\"$2\"\ncmd=$(cat \"$3\")\nshift 3\nexec sh -c \"$cmd\" \"$@\"\n"
     _d = writeFile "${root}/render.sh" "#!/bin/sh\ni=0\nwhile [ \"$i\" -lt 8 ]; do printf 'block-%d\\n' \"$i\"; read -r ack || exit 2; if [ \"$FAIL_DEVICE\" = 2 ] && [ \"$i\" -eq 2 ]; then grep -q '\"acceptedFrames\":320,' \"$2/played.json\" || exit 4; fi; [ \"$FAIL_RENDER\" = \"1\" ] && [ \"$i\" -eq 2 ] && { echo 'Kick sample missing' > \"$2/fault.txt\"; exit 1; }; i=$((i+1)); done\n"
     _w = writeFile "${root}/worker.sh" "#!/bin/sh\n[ \"$1\" = \"audio-device\" ] || exit 3\ni=0; pending=\nwhile read -r block; do j=0; while [ \"$j\" -lt 80 ]; do printf '{\"event\":\"audio.queue_empty\",\"count\":%d,\"acceptedFrames\":%d}\\n' \"$((i*80+j+1))\" \"$((i*160))\" >&2; j=$((j+1)); done; i=$((i+1)); [ \"$FAIL_DEVICE\" = \"1\" ] && [ \"$i\" -eq 2 ] && { printf '{\"event\":\"audio.failure\",\"message\":\"device disconnected\"}\\n' >&2; exit 1; }; if [ \"$FAIL_DEVICE\" = 2 ] && [ \"$i\" -eq 3 ]; then pending=$i; continue; fi; for receipt in $pending \"$i\"; do printf '{\"status\":0,\"acceptedFrames\":%d,\"returnedFrames\":%d,\"queuedFrames\":0,\"channels\":2,\"emptyCallbacks\":%d,\"running\":true}\\n' \"$((receipt*160))\" \"$((receipt*160))\" \"$((receipt*80))\"; done; pending=; done\n"
-    _x = daw::Shell::hosted (\() => daw::Shell::ran (20, "chmod +x ${daw::Shell::quoted "${root}/run.sh"} ${daw::Shell::quoted "${root}/render.sh"} ${daw::Shell::quoted "${root}/worker.sh"}"))
+    _x = shellRan "chmod +x ${daw::Shell::quoted "${root}/run.sh"} ${daw::Shell::quoted "${root}/render.sh"} ${daw::Shell::quoted "${root}/worker.sh"}"
     root
 
 // One real execution of DawSession's live pipeline under `flags`, checking exit code, output budget and cleanup.
@@ -716,7 +721,7 @@ pipeRun (root, name, failDevice, failRender, limit, ok, errPart, receiptPart) =
     err = "${dir}/err.txt"
     q = \p => daw::Shell::quoted p
     line = "${q "${root}/run.sh"} ${failDevice} ${failRender} ${q "${root}/pipeline.sh"} ${q "${root}/worker.sh"} ${q "${root}/render.sh"} ${q (daw::SongFiles::named "${dir}/project")} ${q dir} 4.0 9.0 live > ${q out} 2> ${q err}"
-    result = daw::Shell::hosted (\() => daw::Shell::ran (20, line))
+    result = shellRan line
     passed = match result
         Success _ => true
         Error _ => false
@@ -828,7 +833,7 @@ rangeJourney ready =
     // Moved while the song plays, a marker cancels the stream, and the new range streams once it is let go.
     playing = (synth::DawSession::play ready).stepStore
     forEachList ([{ step = synth::DawSession::ended (playing, 3), from = 4.0, to = 12.0, beats = "8.0", bars = "2–3" }, { step = synth::DawSession::started (playing, 0), from = 0.0, to = 13.0, beats = "13.0", bars = "1–4" }], \row =>
-        halted (row.step, [ui::Cancel(cancelled = liveTicket ()), ui::Animate(animated = false)])
+        liveHalted row.step
         said (row.step, "", "Play runs bars ${row.bars}.")
         rangeIs (row.step.stepStore, row.from, row.to)
         expect ((synth::DawSession::resumed (false, row.step)).stepStore.songTicket, "")
@@ -931,7 +936,7 @@ renderSongJourney ready =
     // A previous run's finished render would otherwise count as this project's audio.
     _made = makeDir (songFolder ())
     _cleared = writeFile "${songFolder ()}/song.wav" ""
-    forEachList ([{ index = 0, page = synth::TimelinePage }, { index = 1, page = synth::PatchPage }, { index = 2, page = synth::MixPage }, { index = 3, page = synth::HistoryPage }], \row => expect (synth::Header::songAction (ready, row.index), synth::ShowPage(page = row.page)))
+    forEachList ([{ index = 0, page = synth::TimelinePage }, { index = 1, page = synth::MixPage }, { index = 2, page = synth::HistoryPage }], \row => expect (synth::Header::songAction (ready, row.index), synth::ShowPage(page = row.page)))
     said (synth::DawSession::renderSong (ready(renderer = "")), "", noRenderer)
     first = renderStarted ready
     ranWith (first, "${transportRoot ()}/bin/daw", [daw::SongFiles::named "${songFolder ()}/project", songFolder ()])
@@ -1041,7 +1046,7 @@ keptNotes dir = length (filterList (listDir dir ?: [], \entry => endsWith entry 
 // reads back as its stereo lanes, and an edited instrument's old folder is swept by maker 0.
 makerJourney () =
     folder = "${transportRoot ()}/song/makers"
-    _cleared = daw::Shell::hosted (\() => daw::Shell::ran (20, "rm -rf ${daw::Shell::quoted folder}"))
+    _cleared = shellRan "rm -rf ${daw::Shell::quoted folder}"
     plucked = barLined (pluckTrack ())
     echoed = plucked(name = "echoed", notes = listAppend plucked.notes (struck (60, 4.0, 1.0, 0.5)))
     darker = plucked(name = "darker", instrument = daw::PluckInstrument(brightness = 0.3, decay = 0.9))
@@ -1144,9 +1149,9 @@ barLineJourney ready =
     forEachList ([{ x = 1085.0, bar = 3 }, { x = 1084.0, bar = 3 }, { x = 205.0, bar = 0 }, { x = 428.0, bar = 1 }, { x = 868.5, bar = 3 }], \point => laneSetsBar (lined, point.x, 200.0, point.bar))
     picksTrack (lined, 1085.0, 235.0, 0, 3)
     // [DAW-HEADER] The header holds the page tabs and the transport; every other command is in the menu bar.
-    headerLabels (ready, ["Timeline", "Track patch", "Bus routing", "Return to start", "Play"], 1)
-    headerLabels (ready, ["Render song", "Open song", "Save project", "Keyboard", "Play bars", "Stop"], 0)
-    countOf ((synth::TimelineView::headerAreas ready), 9)
+    headerLabels (ready, ["Timeline", "Bus routing", "History", "Return to start", "Play"], 1)
+    headerLabels (ready, ["Track patch", "Render song", "Open song", "Save project", "Keyboard", "Play bars", "Stop"], 0)
+    countOf ((synth::TimelineView::headerAreas ready), 8)
     tabIcons ready
     brandNamed ready
     // The song overview has one column per bar of the song.
@@ -1154,10 +1159,10 @@ barLineJourney ready =
     expect (synth::TimelineGeometry::playableBar (-1.0, 16.0, 4.0), 0.0)
     expect (synth::TimelineGeometry::playableBar (8.0, 0.0, 4.0), 0.0)
     // Return to start moves Play's start marker to bar 1 and pages the piano roll there; the track stays.
-    headerAction (ready(track = 0), 4, synth::MoveStart(bar = 0))
+    headerAction (ready(track = 0), 3, synth::MoveStart(bar = 0))
     returned = (synth::DawSession::started (ready(track = 0, playStart = 3, rollBar = 2), 0)).stepStore
     expect ([returned.playStart, returned.track, returned.rollBar], [0, 0, 0])
-    headerAction (ready, 5, synth::PlaySong)
+    headerAction (ready, 4, synth::PlaySong)
 
 // The header holds each of `labels` exactly `count` times.
 headerLabels (editor, labels, count) = forEachList (labels, \label => countOf ((labelled (editor, label)), count))
@@ -1187,6 +1192,9 @@ halted (step, asks) =
     expect (step.stepStore.playBeat, -1.0)
     expect (asked step, asks)
     expect (synth::DawSession::phase step.stepStore, "Stopped")
+
+// A stream cut off by a moved marker or Stop: its launch and its frame clock are both asked back.
+liveHalted (step) = halted (step, [ui::Cancel(cancelled = liveTicket ()), ui::Animate(animated = false)])
 
 // A play that broke off with `message`, its note models ended with it.
 brokeOff (step, message) =
@@ -1253,7 +1261,7 @@ transportJourney () =
     playing = elsewhere resumed
     stopped = synth::DawSession::stop (framedAfter (playing.stepStore, deviceSaid (48000, 0, "true"), 0.25))
     said (stopped, "", "Stopped.")
-    halted (stopped, [ui::Cancel(cancelled = liveTicket ()), ui::Animate(animated = false)])
+    liveHalted stopped
     loopJourney ready
     liveLoopJourney ready
     rangeJourney ready
@@ -1484,12 +1492,15 @@ journeyTest ("a MIDI note source in a track patch is heard in Master from its no
 
 journeyTest ("the codex sub patch without its Mixer→Gain cable plays silent among audible tracks, and reconnected it is heard", codexSubJourney)
 
+// The folder lists the shipped project `name`.
+hasScore (scores, name) = expect (ui::Lists::any (scores, \path => endsWith path (daw::SongFiles::named "/${name}")), true)
+
 // [DAW-PROJECT-MODEL] Every shipped score must open through the production project reader.
 test ("every example song opens with playable tracks", \() => Runtime::checked (\() =>
     succeeds (listDir (signalflow::App::fromRepository "src/studio/tracks"), \entries =>
         scores = filterList (entries, \path => daw::SongFiles::isProject path)
-        expect (ui::Lists::any (scores, \path => endsWith path (daw::SongFiles::named "/source")), true)
-        expect (ui::Lists::any (scores, \path => endsWith path (daw::SongFiles::named "/codex-version2")), true)
+        hasScore (scores, "source")
+        hasScore (scores, "codex-version2")
         forEachList (scores, \path => succeeds (readFile path, \source =>
             decoded (source, playable))))))
 
@@ -1604,6 +1615,10 @@ hostedTest ("A whole clip is selected, copied, cut, pasted on any track as a dup
 hostedTest ("The Timeline names the clip being edited, what else changes with it and each of its envelopes, and its buttons work [DAW-CLIPS-BAR] [DAW-CLIPS-SHOWN] [DAW-MIDI-ENVELOPES-EDITOR]", clipPanelJourney)
 hostedTest ("An envelope is matched to a recording from its lane: proposed, cancelled, accepted and undone [DAW-MIDI-ENVELOPES-MATCH]", matchLaneJourney)
 hostedTest ("Space starts and stops the song once a press on every page and in a patch window, whatever was clicked, and follows the keymap [DAW-KEYS]", spacePlaysJourney)
+
+hostedTest ("The header switches between Timeline and Bus routing, and a press on a track opens its patch [DAW-PAGES]", pageSwitchJourney)
+
+hostedTest ("Text typed over a canvas is never refused, on any page or in a patch window [NATIVE-SHM-EVENT]", typedOverCanvas)
 hostedTest ("A clip dragged on the Timeline takes its notes and envelopes with it [DAW-CLIPS-PLACE]", clipDragJourney)
 journeyTest ("A reference recording plays through its own patch: gain, switch, filter, envelope, rewiring, seek and reopen [DAW-REFERENCE]", referencePatchJourney)
 journeyTest ("Play from the middle of a held note sounds it as it stands there, to a millionth of full scale [DAW-TRANSPORT-LIVE] [DAW-MIDI-ENVELOPES-SEEK]", heldNotesJourney)

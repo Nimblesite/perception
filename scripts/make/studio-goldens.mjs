@@ -108,11 +108,11 @@ try {
   runJourney(resolve(root, 'src/studio/goldens/journeys/patch-window.json'), shots, ['--song', stagedSong(projectFile('codex-version'))]);
   // 2. Full multi-page Studio journey on codex-version (Timeline, Patch, Mix, live edits, dialogs, keymaps).
   runJourney(resolve(root, 'src/studio/goldens/journeys/studio-pages.json'), shots, ['--song', stagedSong(projectFile('codex-version'))]);
-  // 3. Every remaining hand-written song across Timeline, Track patch and Bus routing (+ Patch sends on silt-relay).
+  // 3. Every remaining hand-written song across Timeline, its first patch and Bus routing (+ Patch sends on silt-relay).
   for (const song of songs) {
     if (song === projectFile('codex-version')) continue;
     const slug = basename(song, projectExtension);
-    // Track patch opens the first track's patch in its own window; shoot that window (osprey-native#65).
+    // View → Track Patch opens the first track's patch in its own window; shoot that window (osprey-native#65).
     const first = JSON.parse(songText(song)).tracks[0].name;
     const steps = [
       { wait: 'Timeline' },
@@ -120,7 +120,7 @@ try {
       // Until the host reports the window's size the page is laid out 940 points tall, with room for a fifth track.
       { gone: 'Track 5' },
       { shot: `${slug}-timeline` },
-      { invoke: 'Track patch' },
+      { invoke: 'Track Patch' },
       { shot: [`${slug}-patch`, `Patch — ${first}`] },
       { invoke: 'Instrument mode' },
       { shot: [`${slug}-instrument`, `Patch — ${first}`] },

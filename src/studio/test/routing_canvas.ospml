@@ -56,10 +56,12 @@ isCablePath shape = match shape
     ui::Path steps (ui::Line _ _ _) _ _ _ _ depth => depth >= 2 && depth <= 4 && length steps >= 2
     _ => false
 
+// The canvas's bus boxes for `editor`'s song.
+busLayout (editor) = synth::RoutingCanvas::busBoxes (editor, synth::SongLayout::mix editor, synth::RoutingCanvas::cablesOf editor.song)
+
 // Assert zero sampled points along any cable pass behind any bus card.
 assertNoCableBehindBus (editor, shapes) =
-    m = synth::SongLayout::mix editor
-    layout = synth::RoutingCanvas::busBoxes (editor, m, synth::RoutingCanvas::cablesOf editor.song)
+    layout = busLayout editor
     cables = filterList (shapes, isCablePath)
     expect (length cables > 0, true)
     forEachList (cables, \shape =>
@@ -101,9 +103,8 @@ boxNamed (boxes, name, check) = succeeds (ui::Lists::find (boxes, \b => b.bus.na
 // sit left-to-right, draw the violet Key cable, and route every direct track->Master cable clear of all bus boxes.
 nestedBusRoutingJourney () = routingEditor (daw::SongFiles::named "silt-relay", 1440.0, 940.0, \ed =>
     shapes = synth::MixView::shapes ed
-    m = synth::SongLayout::mix ed
-    layout = synth::RoutingCanvas::busBoxes (ed, m, synth::RoutingCanvas::cablesOf ed.song)
-    master = synth::RoutingCanvas::masterBox m
+    layout = busLayout ed
+    master = synth::RoutingCanvas::masterBox (synth::SongLayout::mix ed)
     expect (layout.colCount, 2)
     hasAllWords (shapes, ["BUSES", "Key · Pressure kick"])
     expect ([hasVioletKeyCable shapes, hasMintCable shapes], [true, false])
@@ -150,7 +151,7 @@ scaleSong trackCount =
 
 scrollAt (ed, access, label, check) =
     expect (countNamed (access, label), 1)
-    pt = Semantics::point (Semantics::element (access, label), 0.5)
+    pt = accessPoint (access, label, 0.5)
     succeeds (synth::MixView::rowAt (ed, pt.pointX, pt.pointY), check)
 
 // 4. Scale journey: 40 tracks + 8 buses and 64 tracks + 8 buses stay fixed-scale (30 px cards), scroll cleanly,
@@ -184,7 +185,7 @@ isInHandCable shape = match shape
 
 pressPoint (d, pt, down) = Drive::pointer (d, pt.pointX, pt.pointY, down)
 
-dropAt (d, pt) = pressPoint (pressPoint (d, pt, true), pt, false)
+dropAt (d, pt) = clickAt (d, pt.pointX, pt.pointY)
 
 // Drag from `fromLabel` to `toLabel` on the Routing canvas.
 dragCable (d, fromLabel, toLabel) =
@@ -197,6 +198,9 @@ dragCable (d, fromLabel, toLabel) =
 clickPart (d, label, fraction) = dropAt (d, controlPoint (d, label, fraction))
 
 tapOn (d, label) = clickPart (d, label, 0.5)
+
+// The pointer pressed at the centre of the element `label`.
+pressOn (d, label) = pressPoint (d, controlPoint (d, label, 0.5), true)
 
 sameRoute (c, fromBus, source, dest) = c.fromBus == fromBus && c.source == source && c.destination == dest
 
@@ -229,7 +233,7 @@ chooserShows (d, word, shown) =
 unpluggedTrackJourney wired =
     cut = \(d, cable) => tapOn (tapOn (d, "Cable ${cable}"), "Unplug cable")
     silent = cut (cut (wired, "Lead to Master"), "Lead to pads")
-    expect (length (filterList (routesOf silent, \c => c.source == "Lead")), 0)
+    expect (length (leadRoutes silent), 0)
     forEachList ([{ d = wired, footer = "Lead  /  pads + 1" }, { d = silent, footer = "Lead  /  Unplugged" }], \row =>
         expect (hasWord ((sceneSketch (row.d, synth::Surface)).sketchShapes, row.footer), true))
     expect (hasWord ((sceneSketch (studioTap (silent, "Timeline"), synth::Surface)).sketchShapes, "Unplugged"), true)
@@ -241,6 +245,9 @@ unpluggedTrackJourney wired =
 onlyFirst () = [true, false]
 
 routesOf d = (Drive::holding d).song.cables
+
+// The driven song's cables from Lead.
+leadRoutes (d) = filterList (routesOf d, \c => c.source == "Lead")
 
 // The docked inspector shows the bus the selected cable leads to and edits that bus, wherever the cable sits in the list.
 // A click on a plug leaves it in. Choosing an output a track already feeds changes nothing; choosing a new one replaces
@@ -259,7 +266,7 @@ selectedCableJourney wired =
     alike (routesOf (Drive::key (chooser, "enter", true)), routesOf wired)
     // Master, pads, space: two down from Master, the track's first destination in the list.
     moved = Drive::key (Drive::key (Drive::key (chooser, "down", true), "down", true), "enter", true)
-    expect (mapList (filterList (routesOf moved, \c => c.source == "Lead"), \c => c.destination), ["space"])
+    expect (mapList (leadRoutes moved, \c => c.destination), ["space"])
     expect ((Drive::holding moved).selectedCable, -1)
     alike (routesOf (Drive::key (moved, "backspace", true)), routesOf moved)
 
@@ -280,7 +287,7 @@ badgeGestures redoneAdd =
 
 pullPlugGestures levelSaved =
     selected = tapOn (levelSaved, "Cable Lead to space")
-    pulling = pressPoint (selected, controlPoint (selected, "Pull plug Lead to space", 0.5), true)
+    pulling = pressOn (selected, "Pull plug Lead to space")
     selPaths = length (filterList (synth::MixView::shapes (Drive::holding selected), isCablePath))
     pullShapes = synth::MixView::shapes (Drive::holding pulling)
     expect ([length (filterList (pullShapes, isCablePath)), length (filterList (pullShapes, isInHandCable))], [satSub selPaths 2, 1])
@@ -288,7 +295,7 @@ pullPlugGestures levelSaved =
     leadHas (moved, ["pads", "space", ""], [true, false, true])
     leadLevel (moved, "", 0.5)
     selMoved = tapOn (moved, "Cable Lead to Master")
-    unplugged = Drive::pointer (pressPoint (selMoved, controlPoint (selMoved, "Pull plug Lead to Master", 0.5), true), 520.0, 200.0, false)
+    unplugged = Drive::pointer (pressOn (selMoved, "Pull plug Lead to Master"), 520.0, 200.0, false)
     leadHas (unplugged, padsMaster (), onlyFirst ())
     restored = Drive::press (unplugged, "Undo")
     leadHas (restored, padsMaster (), bothConnected ())
