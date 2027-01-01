@@ -57,13 +57,13 @@ Every module must have all six of these. It is done, and its row ticked ✅, onl
 | ☐ | AcidSynths | ✅ | 🟡 AcidSynths | 🟡 | 🟡 | [Välimäki 2012], [Zavalishin 2020], [Giannoulis 2012] | Prove the cutoff sweep and accent stay in range. Accent and overdrive amounts are our own |
 | ☐ | DrumSynths | ☐ | 🟡 DrumInstrument | 🟡 | 🟡 | [Werner 2014], [Werner cymbal 2014] | Prove the pitch drop and decay. No source yet for the snare. The page is DrumInstrument, which shows the kick alone |
 | ☐ | FmSynths | ✅ | 🟡 FmSynths | ☐ | 🟡 | [Chowning 1973] | Prove the averaged feedback is bounded. Find a source for the eight routings |
-| ☐ | Oscillators | ☐ | 🟡 Oscillator | 🟡 | 🟡 | [Puckette periodic], [Välimäki 2012] | Cite the papers |
+| ✅ | Oscillators | ✅ | ✅ Oscillator | ✅ | ✅ | [Puckette periodic], [Välimäki 2012] | Done: its corrections are the two papers’ tables, proven |
 | ☐ | SuperOscillators | ✅ | 🟡 SuperOscillators | 🟡 | 🟡 | [Välimäki 2012], [RP-036], [Puckette superposing] | Prove the detune spread is symmetric. Szabó, How to Emulate the Super Saw (KTH, 2010): find a working copy |
 | ☐ | PartialBanks | ✅ | 🟡 Additive | 🟡 | 🟡 | [Puckette superposing], [Fletcher 1962] | Prove no partial above Nyquist sounds |
 | ✅ | PhaseMath | ✅ | ✅ PhaseMath | ✅ | ✅ | [Smart 2025] | Done: every equation named and proven, 100% Mutant Kit |
 | ✅ | PhaseOperators | ✅ | ✅ PhaseOperator | ✅ | ✅ | [Smart 2025], [Chowning 1973] | Done: its shapes are equations (6), (7) and (9), proven; sync, feedback and pitch tested |
-| ☐ | Waves | ☐ | ☐ | ☐ | 🟡 | [Välimäki 2012] | Name the equation of each polynomial correction |
-| ☐ | Performance | ☐ | ☐ | ☐ | 🟡 | [Puckette periodic] | Find a source for the ring and tone controls, or say they are our own |
+| ✅ | Waves | ✅ | ✅ Waves | ✅ | ✅ | [Välimäki 2012] | Done: 13 theorems, 100% Mutant Kit. Found and fixed a pulse that jumped to 2 at its falling edge |
+| ✅ | Performance | ✅ | ✅ Performance | ✅ | ✅ | [Puckette periodic] | Done: our own design, proven never louder than 1 |
 | ☐ | TableMath | ✅ | ☐ | ✅ | 🟡 | [Puckette wavetable], [Fletcher 1962] | Check the stiff-string formula against the paper |
 | ☐ | Wavetables | ✅ | 🟡 Wavetable | ✅ | 🟡 | [Puckette wavetable] | Prove every level is below 0.45 of the rate |
 | ☐ | StringVoices | ☐ | 🟡 StringVoices | ☐ | 🟡 | [Karplus 1983], [Jaffe 1983] | Voice stealing is our own: prove it never drops the newest note |
@@ -357,6 +357,7 @@ These generate Osprey and have theorems. Each still needs its own ID, a test tha
 [Esqueda 2017]: https://doi.org/10.3390/app7121328 "Esqueda, Pöntynen, Parker and Bilbao, Lockhart and Serge Wavefolders, Applied Sciences 7(12), 1328"
 [D'Angelo 2014]: https://aaltodoc.aalto.fi/server/api/core/bitstreams/f87d5b89-72b1-4b8a-85bd-e8ef9511937d/content "D'Angelo, doctoral thesis with the Buchla lowpass gate, Aalto University"
 [WAVE]: https://www.mmsp.ece.mcgill.ca/Documents/AudioFormats/WAVE/WAVE.html "RIFF/WAVE file specifications, collected by McGill University"
+[Esqueda 2015]: https://new.eurasip.org/Proceedings/Eusipco/Eusipco2015/papers/1570104119.pdf "Esqueda, Välimäki and Bilbao, Aliasing Reduction in Soft-Clipping Algorithms, EUSIPCO, 2014–2018"
 [Smart 2025]: https://www.dafx.de/paper-archive/2025/DAFx25_paper_48.pdf "Smart, Wave Pulse Phase Modulation, DAFx25, 166–169"
 [Allen 1977]: https://doi.org/10.1109/PROC.1977.10770 "Allen and Rabiner, A Unified Approach to Short-Time Fourier Analysis and Synthesis, Proc. IEEE 65(11), 1558–1564"
 [Serra 1990]: https://doi.org/10.2307/3680788 "Serra and Smith, Spectral Modeling Synthesis, CMJ 14(4)"

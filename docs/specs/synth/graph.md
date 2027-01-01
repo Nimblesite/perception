@@ -22,7 +22,7 @@ A track patch can hold any number of components and cables that fit in memory. B
 
 `Components` supplies mono oscillator, filter, gain, mixer, delay and output nodes. `Renderer.start` validates/allocates an offline reference graph, `Renderer.block` carries state across blocks, and `Renderer.automated` applies ordered parameter changes at exact sample positions. `Renderer.observed` produces the next typed meter/parameter snapshot for Signal handlers. The current reference graph supports sine sources and mono routing; other oscillator shapes are available through `Oscillators` directly. For multichannel patches use `GraphClips`.
 
-**Oscillator shapes and performance timbres** are implemented in [waves.ospml](../../../src/synth/src/waves.ospml). The production synthesis formulas live in eleven native Osprey modules. [SYNTH-DSP-PROOFS](dsp.md#mathematical-sources-and-proof-obligations-synth-dsp-proofs) lists the properties checked against production source, their assumptions and their references.
+**Oscillator shapes and performance timbres** are implemented in [waves.lean](../../../src/synth/src/waves.lean). The production synthesis formulas live in eleven native Osprey modules. [SYNTH-DSP-PROOFS](dsp.md#mathematical-sources-and-proof-obligations-synth-dsp-proofs) lists the properties checked against production source, their assumptions and their references.
 
 `Performance.wave` provides UI-free scalar Glass, Bass, additive Pulse and FM Orbit timbres, with harmonic tone and metallic ring-modulation controls. Light Orchestra calls it from its producer thread and keeps delay storage and audio devices in its host. Echo and Schroeder-style reverb currently belong to that host adapter. They are pending extraction into reusable graph processors. Oversampling and measured alias rejection remain outstanding.
 
@@ -72,7 +72,7 @@ A disconnected UI must not stop audio. With no observers, DSP runs with the same
 
 ## Routed modulation [SYNTH-GRAPH-MODULATION]
 
-A normalized sine LFO is a separate control-rate component with its own phase and frequency. A controlled-gain node takes distinct audio and normalized-control inputs; one control sample broadcasts across all audio channels while audio cables retain their declared width. The transfer functions are authored in `waves.ospml`, and the renderer shares oscillator state handling with audio oscillators. Missing controls and values outside zero through one are explicit errors. Native menu actions and canvas cable actions use the same rate/unit/channel validation.
+A normalized sine LFO is a separate control-rate component with its own phase and frequency. A controlled-gain node takes distinct audio and normalized-control inputs; one control sample broadcasts across all audio channels while audio cables retain their declared width. The transfer functions are authored in `waves.lean`, and the renderer shares oscillator state handling with audio oscillators. Missing controls and values outside zero through one are explicit errors. Native menu actions and canvas cable actions use the same rate/unit/channel validation.
 
 The current graph clip path renders modulation at sample resolution. This establishes LFO-driven stereo amplitude modulation. Hosted parameter routes are described below; continuous device processing remains delivery work.
 
