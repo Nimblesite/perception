@@ -257,61 +257,69 @@ module Grains
                             true => admitted (pool, s)
                         admitAt (next, events, satAdd evIdx 1, pos)
 
-    // @bound k in 0..9223372036854775807
-    tailSlice (prev, hasPrev, k, span) = match hasPrev
-        true => Sequences::drop (prev, k)
-        false => Sequences::zeros (satSub span k)
-
-    badWhole () = Outcomes::unsound "A whole-number value is not finite or is out of range."
-
-    badSource () = Outcomes::unsound "A grain read a nonfinite or unnormalised source sample."
-
-    // What the voices before this one left at sample `k`.
-    sampleBefore (prev, hasPrev, k) = match hasPrev
-        true => listGet prev k ?: 0.0
-        false => 0.0
-
+    // [DAW-TRANSPORT-LIVE-SPEED] A grain's own samples, stopping where it ends, leaves its region or reads an unsound source
+    // sample. The loop returns its list alone, so the compiler fills it in place.
     // @bound srcLen in 0..9223372036854775807
     // @bound k in 0..9223372036854775807
-    voiceSpanLoop (src, srcLen, first, lastIdx, firstF, limitF, looping, win, rate, dur, amp, lGain, rGain, prevL, prevR, hasPrev, k, span, cursor, age, accL, accR) = match k < span
-        true => match age < dur && cursor >= firstF && cursor < limitF
-            false => Success(value = { cursor = cursor, age = age, left = listConcat accL (tailSlice (prevL, hasPrev, k, span)), right = listConcat accR (tailSlice (prevR, hasPrev, k, span)) })
-            true =>
-                fl = floor cursor
-                match floatToInt fl
-                    Error _ => badWhole ()
-                    Success index =>
-                        following = nextIndex (index, lastIdx, first, looping)
-                        match index >= 0 && index < srcLen && following >= 0 && following < srcLen
-                            false => Error(message = Outcomes::indexOutOfBounds)
-                            true =>
-                                a = listGet src index ?: 2.0
-                                b = listGet src following ?: 2.0
-                                match sourceSample a && sourceSample b
-                                    false => badSource ()
-                                    true =>
-                                        shaped = GrainMath::weighted (Interpolation::linear (a, b, cursor - fl), amp, GrainWindows::value (win, age, dur))
-                                        baseL = sampleBefore (prevL, hasPrev, k)
-                                        baseR = sampleBefore (prevR, hasPrev, k)
-                                        voiceSpanLoop (src, srcLen, first, lastIdx, firstF, limitF, looping, win, rate, dur, amp, lGain, rGain, prevL, prevR, hasPrev, satAdd k 1, span, GrainMath::regionCursor (cursor, rate, firstF, limitF, looping), satAdd age 1, listAppend accL (GrainMath::summed (baseL, GrainMath::placed (shaped, lGain))), listAppend accR (GrainMath::summed (baseR, GrainMath::placed (shaped, rGain))))
-        false => Success(value = { cursor = cursor, age = age, left = accL, right = accR })
+    grainLoop (src, srcLen, first, lastIdx, firstF, limitF, looping, win, rate, dur, amp, k, count, cursor, age, acc) = match k < count && cursor >= firstF && cursor < limitF
+        false => acc
+        true =>
+            index = floatToInt (floor cursor) ?: -1
+            following = nextIndex (index, lastIdx, first, looping)
+            a = match index >= 0 && index < srcLen
+                true => listGet src index ?: 2.0
+                false => 2.0
+            b = match following >= 0 && following < srcLen
+                true => listGet src following ?: 2.0
+                false => 2.0
+            match sourceSample a && sourceSample b
+                false => acc
+                true => grainLoop (src, srcLen, first, lastIdx, firstF, limitF, looping, win, rate, dur, amp, satAdd k 1, count, GrainMath::regionCursor (cursor, rate, firstF, limitF, looping), satAdd age 1, listAppend acc (GrainMath::weighted (Interpolation::linear (a, b, cursor - floor cursor), amp, GrainWindows::value (win, age, dur))))
 
-    runVoiceSpan (pool, voice, prevL, prevR, hasPrev, span) =
+    // The cursor after `k` more samples.
+    // @bound k in 0..9223372036854775807
+    cursorAfter (cursor, rate, firstF, limitF, looping, k) = match k > 0
+        true => cursorAfter (GrainMath::regionCursor (cursor, rate, firstF, limitF, looping), rate, firstF, limitF, looping, satSub k 1)
+        false => cursor
+
+    // A grain that stopped early must have left its region; otherwise its next sample says what is wrong with the source.
+    ended (src, r, cursor, whole) = match whole || cursor < toFloat r.first || cursor >= toFloat r.limit
+        true => Success(value = 0.0)
+        false => interpolated (src, cursor, r)
+
+    // One side of the mix: what the grains before this one left, plus this grain's `shaped` samples at `gain`.
+    // @bound k in 0..9223372036854775807
+    laneLoop (prev, shaped, count, gain, k, span, acc) = match k < span
+        false => acc
+        true =>
+            before = listGet prev k ?: 0.0
+            y = match k < count
+                true => GrainMath::summed (before, GrainMath::placed (listGet shaped k ?: 0.0, gain))
+                false => before
+            laneLoop (prev, shaped, count, gain, satAdd k 1, span, listAppend acc y)
+
+    lane (prev, shaped, gain, span) = laneLoop (prev, shaped, length shaped, gain, 0, span, [])
+
+    runVoiceSpan (pool, voice, prevL, prevR, span) =
         src = voiceSource (pool, voice)
         c = voice.controls
         r = voice.region
-        voiceSpanLoop (src, length src, r.first, satSub r.limit 1, toFloat r.first, toFloat r.limit, r.boundary == LoopSource, c.window, c.rate, c.duration, c.amplitude, GrainMath::leftGain c.pan, GrainMath::rightGain c.pan, prevL, prevR, hasPrev, 0, span, voice.cursor, voice.age, [], [])
+        looping = r.boundary == LoopSource
+        count = min span (max 0 (satSub c.duration voice.age))
+        shaped = grainLoop (src, length src, r.first, satSub r.limit 1, toFloat r.first, toFloat r.limit, looping, c.window, c.rate, c.duration, c.amplitude, 0, count, voice.cursor, voice.age, [])
+        cursor = cursorAfter (voice.cursor, c.rate, toFloat r.first, toFloat r.limit, looping, length shaped)
+        Outcomes::mapped (ended (src, r, cursor, length shaped == count), \_ => { cursor = cursor, age = satAdd voice.age (length shaped), left = lane (prevL, shaped, GrainMath::leftGain c.pan, span), right = lane (prevR, shaped, GrainMath::rightGain c.pan, span) })
 
     // @bound vIdx in 0..9223372036854775807
-    voicesLoop (pool, voices, vIdx, span, curL, curR, hasPrev, survivors) = match listGet voices vIdx
+    voicesLoop (pool, voices, vIdx, span, curL, curR, survivors) = match listGet voices vIdx
         Error _ => Success(value = { left = curL, right = curR, survivors = survivors })
         Success voice =>
-            use done <- Outcomes::carried (runVoiceSpan (pool, voice, curL, curR, hasPrev, span))
+            use done <- Outcomes::carried (runVoiceSpan (pool, voice, curL, curR, span))
             advancedV = voice(cursor = done.cursor, age = done.age)
             nextSurv = match alive advancedV
                 true => listAppend survivors advancedV
                 false => survivors
-            voicesLoop (pool, voices, satAdd vIdx 1, span, done.left, done.right, true, nextSurv)
+            voicesLoop (pool, voices, satAdd vIdx 1, span, done.left, done.right, nextSurv)
 
     scheduledLoop (pool, events: List<GrainEvent>, evIdx, pos, end, outL, outR) = match pos >= end
         true => Success(value = GrainBlock(left = outL, right = outR, next = pool))
@@ -323,13 +331,10 @@ module Grains
                     Error _ => end
                     Success ev => ev.position
                 span = satSub nextPos pos
-                match p.voices
-                    [] =>
-                        zeros = Sequences::zeros span
-                        scheduledLoop (releaseRetired (p(position = nextPos)), events, admitted.evIdx, nextPos, end, Channels::joined (outL, zeros), Channels::joined (outR, zeros))
-                    voices => match voicesLoop (p, voices, 0, span, [], [], false, [])
-                        Error why => Error(message = why)
-                        Success rendered => scheduledLoop (releaseRetired (p(voices = rendered.survivors, position = nextPos)), events, admitted.evIdx, nextPos, end, Channels::joined (outL, rendered.left), Channels::joined (outR, rendered.right))
+                zeros = Sequences::zeros span
+                match voicesLoop (p, p.voices, 0, span, zeros, zeros, [])
+                    Error why => Error(message = why)
+                    Success rendered => scheduledLoop (releaseRetired (p(voices = rendered.survivors, position = nextPos)), events, admitted.evIdx, nextPos, end, Channels::joined (outL, rendered.left), Channels::joined (outR, rendered.right))
 
     (** Events must be sorted, within [pool.position, pool.position + frames), and at most 2048. Equal positions preserve caller order.
     # Examples
