@@ -2,7 +2,7 @@
 # [DAW-MACOS-INSTALL] [DAW-HOST-FERROUI] Checks the "Perception Studio.app" that run.sh --bundle built with osprey-native's
 # released FerroUI kit: a launchable application named Perception Studio, the Perception Studio logo as its Dock icon, and
 # a launcher that, wherever the bundle is copied, runs only what is inside it (host, machine and its skin art, song renderer, VST worker),
-# copies the example project into Application Support on first launch and keeps the user's edits to it after.
+# opens no song unless it is given one [DAW-PROJECT-START].
 # usage: bundle-check.sh <Perception Studio.app>
 set -euo pipefail
 bundle=${1:?usage: bundle-check.sh <Perception Studio.app>}
@@ -46,10 +46,10 @@ launched() {
 }
 # The value after the first `flag` in the arguments a launch gave the host.
 after() { awk -v flag="$1" 'found { print; exit } $0 == flag { found = 1 }' "$2"; }
-song="$work/home/Library/Application Support/Perception Studio/codex-version.$extension"
 launched > "$work/first"
-cmp -s "$repo/src/studio/tracks/codex-version.$extension" "$song" || fail "the first launch did not copy the example project"
-[[ $(after --song "$work/first") == "$song" ]] || fail "the app did not open the example project in Application Support"
+grep -qxF -e --timeline "$work/first" || fail "the app does not open on the Timeline"
+! grep -qxF -e --song "$work/first" || fail "the app opened a song nobody chose"
+[[ -z $(find "$moved" "$work/home" -name "*.$extension" 2>/dev/null) ]] || fail "the app came with or made a song nobody asked for"
 [[ $(after --machine "$work/first") == "$moved/Contents/Resources/signal_flow.machine.json" && -r "$moved/Contents/Resources/signal_flow.machine.json" ]] ||
     fail "the machine is not the bundle's own"
 [[ "window=$(after --window "$work/first")" == "$(grep '^window=' "$work/first")" ]] || fail "the app is not told the size its window opens at"
@@ -81,11 +81,8 @@ for setting in "title=Perception Studio" window=1152x756 appearance=dark gpu=aut
 done
 OSPREY_GPU=host launched > "$work/host-gpu"
 grep -qxF "gpu=host" "$work/host-gpu" || fail "explicit OSPREY_GPU=host was overwritten"
-outside=$(grep '^/' "$work/first" | grep -v -F -e "$moved/" -e "$song" || true)
+outside=$(grep '^/' "$work/first" | grep -v -F -e "$moved/" || true)
 [[ -z $outside ]] || fail "the launcher runs files outside its bundle: $outside"
-printf 'kept\n' > "$song"
-launched > /dev/null
-[[ $(cat "$song") == kept ]] || fail "a launch replaced the user's edited project"
 launched --song "/elsewhere.$extension" > "$work/explicit"
 [[ $(after --song "$work/explicit") == "/elsewhere.$extension" ]] || fail "--song did not open the chosen project"
 echo "bundle-check: $bundle ok"

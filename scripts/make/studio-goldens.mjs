@@ -117,9 +117,13 @@ try {
       { shot: 'empty-studio-wired' },
     ],
   }, null, 2));
+  // [DAW-PROJECT-START] The installed app's launchers open no song: the Timeline asks for one.
+  const startScript = join(work, 'start.json');
+  writeFileSync(startScript, JSON.stringify({ steps: [{ wait: 'Open song' }, { gone: 'Play' }, { shot: 'start-no-song' }, { invoke: 'Bus routing' }, { wait: 'Open song' }] }, null, 2));
   const studioPages = resolve(root, 'src/studio/goldens/journeys/studio-pages.json');
   const journeys = [
     [emptyScript, ['--empty']],
+    [startScript, ['--timeline']],
     [resolve(root, 'src/studio/self-test.json'), []],
     [resolve(root, 'src/studio/goldens/journeys/instrument-mode.json'), []],
     [resolve(root, 'src/studio/goldens/journeys/patch-window.json'), ['--song', stagedSong(projectFile('codex-version'))]],

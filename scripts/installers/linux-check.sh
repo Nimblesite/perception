@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # [DAW-LINUX-INSTALL] Installs the .deb as a user does, then proves the installed app on a clean PATH: it opens a
-# drawn FerroUI window, copies the example song on first launch and keeps edits after, renders the whole example song
-# with the bundled daw, and uninstalls cleanly without touching the user's songs.
+# drawn FerroUI window with no song [DAW-PROJECT-START], opens a song it is given, renders a whole song with the bundled
+# daw, and uninstalls cleanly without touching the user's songs.
 # Usage: scripts/installers/linux-check.sh <package.deb> <picture.png>
 set -euo pipefail
 deb=${1:?usage: linux-check.sh <package.deb> <picture.png>}
@@ -50,20 +50,20 @@ mkdir -p "$home" "$shots"
 cat > "$work/self-test.json" <<'JSON'
 {
   "steps": [
-    { "wait": "Play" },
+    { "wait": "Open song" },
     { "shot": "studio" }
   ]
 }
 JSON
+sed 's/Open song/Play/' "$work/self-test.json" > "$work/with-song.json"
 
 (cd / && env -i HOME="$home" PATH="$clean_path" /usr/bin/perception-studio --headless --self-test "$work/self-test.json" "$shots") \
     || fail "installed perception-studio failed headless self-test"
 
-song="$home/.local/share/Perception Studio/$project"
-cmp -s "$repo/src/studio/tracks/$project" "$song" || fail "first launch did not copy the example song to $song"
+[[ -z $(find "$home" /opt/perception-studio -name "*.$extension") ]] || fail "the app came with or made a song nobody asked for"
 [[ -s "$shots/studio.access.txt" ]] || fail "headless self-test wrote no accessibility tree"
 grep -q 'button "Timeline"' "$shots/studio.access.txt" || fail "Timeline button missing in accessibility tree"
-grep -q 'button "Play"' "$shots/studio.access.txt" || fail "Play button missing in accessibility tree"
+grep -q 'button "Play"' "$shots/studio.access.txt" && fail "the app opened a song nobody chose"
 [[ -s "$shots/studio.png" ]] || fail "headless self-test wrote no screenshot PNG"
 cp "$shots/studio.png" "$picture"
 
@@ -130,7 +130,9 @@ PY
 )
 [[ $colours -gt 40 ]] || fail "the window is blank: $colours colours"
 
-# Render the whole example song on the clean PATH with the installed renderer.
+# Render a whole song on the clean PATH with the installed renderer.
+song="$home/$project"
+cp "$repo/src/studio/tracks/$project" "$song"
 render_out="$work/render"
 mkdir -p "$render_out"
 (cd / && env -i HOME="$home" PATH="$clean_path" "$app/bin/daw" "$song" "$render_out") \
@@ -141,15 +143,12 @@ wav_bytes=$(stat -c%s "$wav")
 # Ten seconds of 48 kHz stereo floats is 3.84 MB: a longer file was joined from parts.
 [[ $wav_bytes -gt 4194304 ]] || fail "the rendered song is only $wav_bytes bytes"
 
-# Later launches keep the user's edits to the example song, and --song opens another project.
-other="$work/other.$extension"
-cp "$song" "$other"
-printf 'kept\n' > "$song"
+# A song file opens in the installed app.
 shots2="$work/shots2"
 mkdir -p "$shots2"
-(cd / && env -i HOME="$home" PATH="$clean_path" /usr/bin/perception-studio --song "$other" --headless --self-test "$work/self-test.json" "$shots2") \
+(cd / && env -i HOME="$home" PATH="$clean_path" /usr/bin/perception-studio --song "$song" --headless --self-test "$work/with-song.json" "$shots2") \
     || fail "perception-studio --song failed"
-[[ $(cat "$song") == kept ]] || fail "a second launch replaced the user's edited song"
+printf 'kept\n' > "$song"
 
 # Uninstall cleanly without touching the user's songs.
 sudo dpkg -r perception-studio

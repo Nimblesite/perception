@@ -1,5 +1,5 @@
 # [DAW-WINDOWS-INSTALL] Installs the setup program as a user does, then proves the installed app: it opens a drawn window with
-# no console, renders the whole example song with nothing but Windows on the PATH, and uninstalls without touching the songs.
+# no console and no song [DAW-PROJECT-START], renders a whole song with nothing but Windows on the PATH, and uninstalls without touching the songs.
 # Usage: windows-check.ps1 <setup.exe> <picture.png>
 param([Parameter(Mandatory)] [string] $Setup, [Parameter(Mandatory)] [string] $Picture)
 $ErrorActionPreference = 'Stop'
@@ -31,7 +31,7 @@ if (-not $studio) {
     # Say why: run the host where its words can be read.
     $env:OSPREY_NATIVE_TITLE = 'Perception Studio'
     $why = Join-Path $env:TEMP 'studio.err'
-    $words = "--song `"$songs/$project`" --machine `"$app/signal_flow.machine.json`""
+    $words = "--timeline --machine `"$app/signal_flow.machine.json`""
     $again = Start-Process "$app\Perception Studio.exe" $words -RedirectStandardError $why -PassThru
     [void] $again.WaitForExit(15000)
     throw "Perception Studio opened no window (exit $($again.ExitCode)): $(Get-Content $why -Raw)"
@@ -66,7 +66,9 @@ Stop-Process -Id $studio.Id
 Wait-Process -Id $studio.Id -ErrorAction SilentlyContinue
 
 $song = "$songs/$project".Replace('\', '/')
-Assert (Test-Path $song) "The first launch did not copy the example song to $songs"
+Assert (-not (Get-ChildItem $app, $songs -Recurse -Filter "*$([IO.Path]::GetExtension($project))" -ErrorAction SilentlyContinue)) 'The app came with or made a song nobody asked for'
+[void] (New-Item -ItemType Directory -Force $songs)
+Copy-Item "$PSScriptRoot/../../src/studio/tracks/$project" $song
 $out = "$songs/render check".Replace('\', '/')
 [void] (New-Item -ItemType Directory -Force $out)
 $render = Start-Process "$app\daw.exe" "`"$song`" `"$out`"" -Wait -PassThru -RedirectStandardError "$out/err.txt" -RedirectStandardOutput "$out/out.txt"

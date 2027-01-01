@@ -7,7 +7,6 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 version=$1
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "'$version' is not a version such as 1.2.3" >&2; exit 1; }
-extension=$(bash scripts/project-extension.sh)
 out=target/installers/windows
 app=$out/app
 rm -rf "$out"
@@ -32,8 +31,7 @@ cp "$kit/bin/ferroui-osprey-native.exe" "$app/Perception Studio.exe"
 for built in "$app/app.dll" "$app/daw.exe"; do
     ldd "$built" | awk '$3 ~ /^\/ucrt64\// { print $3 }'
 done | sort -u | while read -r library; do cp "$library" "$app/"; done
-cp src/osprey/packages/signal_flow/signal_flow.machine.json "src/studio/tracks/codex-version.$extension" "$app/"
-sed "s/@extension@/$extension/" src/studio/windows/launch.cmd > "$app/launch.cmd"
+cp src/osprey/packages/signal_flow/signal_flow.machine.json src/studio/windows/launch.cmd "$app/"
 cp -R src/studio/skins "$app/skins"
 unix2dos -q "$app/launch.cmd"
 magick src/studio/skins/perception/logo.png -background none -define icon:auto-resize=256,128,64,48,32,16 "$app/Perception Studio.ico"

@@ -42,9 +42,9 @@ settings="$compiler $host $(osprey-native --version 2>/dev/null) $OSPREY_NATIVE_
 [ "${1:-}" != --app ] || exit 0
 python3 "$repo/src/toolchain/hosts/synth_vst/build.py"
 # [DAW-MACOS-INSTALL] Everything the app runs goes inside it, and its launcher finds them beside itself, so the bundle
-# works wherever it is copied: the VST worker, the song renderer (make's _daw-renderer), the machine, its skin art and the example project.
+# works wherever it is copied: the VST worker, the song renderer (make's _daw-renderer), the machine and its skin art.
 cp "$repo/target/vst-worker/osprey-vst-worker" "$repo/target/daw/daw" "$app/Contents/MacOS/"
-cp "$machine" "$repo/src/studio/tracks/codex-version.$(bash "$repo/scripts/project-extension.sh")" "$app/Contents/Resources/"
+cp "$machine" "$app/Contents/Resources/"
 # The skin art the machine draws as {{assets}}/skins/... (Perception's own copy: the registry can't carry PNGs, osprey-packages#126).
 rm -rf "$app/Contents/Resources/skins"
 ditto "$here/skins" "$app/Contents/Resources/skins"

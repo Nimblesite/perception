@@ -6,7 +6,6 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 version=$1
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "'$version' is not a version such as 1.2.3" >&2; exit 1; }
-extension=$(bash scripts/project-extension.sh)
 out=target/installers/linux
 pkg=$out/pkg
 root=$pkg/opt/perception-studio
@@ -48,7 +47,7 @@ for binary in "$root/bin/ferroui-osprey-native" "$root/lib/libferroui_capi.so" "
     fi
 done
 
-cp src/osprey/packages/signal_flow/signal_flow.machine.json "src/studio/tracks/codex-version.$extension" "$root/share/"
+cp src/osprey/packages/signal_flow/signal_flow.machine.json "$root/share/"
 cp -R src/studio/skins "$root/share/skins"
 cp src/toolchain/models/midi/*.{sh,py} "$root/share/notes/"
 for part in singing speech; do
@@ -57,8 +56,7 @@ done
 cp src/toolchain/models/*.{sh,py,json} "$root/share/models/"
 cp src/toolchain/models/singing/requirements.txt "$root/share/models/singing/"
 
-sed "s/@extension@/$extension/g" src/studio/linux/launch.sh > "$root/bin/perception-studio"
-chmod 0755 "$root/bin/perception-studio"
+install -m 0755 src/studio/linux/launch.sh "$root/bin/perception-studio"
 ln -s /opt/perception-studio/bin/perception-studio "$pkg/usr/bin/perception-studio"
 
 if command -v magick >/dev/null 2>&1; then

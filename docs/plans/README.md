@@ -91,7 +91,7 @@ Every open issue has one row, under its GitHub label (`showstopper`, `critical`,
 
 | Issue | State | Plan |
 |---|---|---|
-| [#83](https://github.com/Nimblesite/perception/issues/83) Studio always opens Broken Circuitry; reopen last project and add Recent Projects | To do | [project file](studio/studio.md#project-file-daw-project) |
+| [#83](https://github.com/Nimblesite/perception/issues/83) Studio always opens Broken Circuitry; reopen last project and add Recent Projects | No song opens by itself after 0.10.0. Left: reopen the last project, Recent Projects | [project file](studio/studio.md#project-file-daw-project) |
 | [#80](https://github.com/Nimblesite/perception/issues/80) No splitter between the patch canvas and the module panel | To do | [window layout](studio/studio.md#window-layout-daw-layout-fill) |
 | [#68](https://github.com/Nimblesite/perception/issues/68) No splitter between the arrangement and the piano roll | To do, with #80 | [window layout](studio/studio.md#window-layout-daw-layout-fill) |
 | [#73](https://github.com/Nimblesite/perception/issues/73) Tempo labels overlap | To do | [tempo changes](studio/studio.md#tempo-changes-daw-tempo-changes) |
