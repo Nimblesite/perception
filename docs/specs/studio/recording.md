@@ -4,7 +4,8 @@
 
 `make record` films the Perception Studio that is on screen while it plays its marked section, without restarting it or bringing it to the front. The [recorder](../../../src/studio/record/main.ospml) is an Osprey program for macOS 15 or newer, and it needs ffmpeg.
 
-- **What is filmed.** Every window Studio has open, patch windows included, on any display and behind any other window. Each window is its own recording, which follows the window when it or a display moves. The windows are then laid on one sheet of at most 3840 by 2160, under one another or side by side, whichever shows them larger.
+- **What is filmed.** Every window Studio has open, patch windows included, on any display and behind any other window. Each window is its own recording, which follows the window when it or a display moves. The windows are then put under one another, the highest on screen first and all equally wide, never side by side: a wide film can't be posted.
+- **Ready to post.** The film fits what X takes: H.264 and AAC, at most 1920 by 1200 lying or 1200 by 1900 standing, no wider than 16:9 and no narrower than 9:16. Black bars fill the rest.
 - **From where to where.** It presses Play, so the song runs from the start marker to the end marker ([DAW-TRANSPORT-RANGE](studio.md)). A song already playing is stopped first. The film starts on the first sound and ends with the song. With Loop on it ends at Stop.
 - **Where it goes.** `~/Movies/Perception`, or the file named by `OUT`. Never the repository, which is public.
 - **Permissions.** The terminal it runs in needs Screen Recording and Accessibility, under Privacy & Security.
