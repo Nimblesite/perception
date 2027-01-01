@@ -32,6 +32,8 @@ os.symlink("../Resources/osprey-arguments.json", app + "/Contents/MacOS/osprey-a
 with open(app + "/Contents/Info.plist", "rb") as source: info = plistlib.load(source)
 info |= {"CFBundleExecutable": host, "CFBundleIdentifier": "com.nimblesite.PerceptionStudio",
          "LSApplicationCategoryType": "public.app-category.music",
+         # No program in the app holds or links any encryption. Unsaid, Apple keeps each build from its testers until someone answers.
+         "ITSAppUsesNonExemptEncryption": False,
          "LSEnvironment": {k: v.replace(app, "/Applications/Perception Studio.app")
                            for k, v in (e.split("=", 1) for e in told("environment")) if k.startswith(("OSPREY_", "PERCEPTION_"))}}
 with open(app + "/Contents/Info.plist", "wb") as target: plistlib.dump(info, target)
