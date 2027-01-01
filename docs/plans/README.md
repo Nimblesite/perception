@@ -12,10 +12,10 @@ Most important first. One section of the Studio plan is one feature.
 | # | Plan | Why it comes here |
 |---|---|---|
 | 1 | [Installers](studio/studio.md#installers-release-installers) | 🛑 Nobody can install Studio: no release is published, so on 31 December 2026 the installer links and the [download page](https://perceptionsynth.studio/download/) answered 404. CI builds and tests all three installers; what remains is merging [PR #60](https://github.com/Nimblesite/perception/pull/60) and running [`/release`](../../.agents/skills/release/SKILL.md). Signing does not hold it up |
-| 2 | [Project file](studio/studio.md#project-file-daw-project) | Preserve external edits during autosave, manual Save and file refresh (#70, #69, #74) |
+| 2 | [Project file](studio/studio.md#project-file-daw-project) | Preserve external edits during autosave, manual Save and file refresh (#98, #69, #74) |
 | 3 | [Real-time play](studio/studio.md#real-time-play-daw-transport-live) and [continuous playback](studio/studio.md#continuous-playback-and-the-device-queue-studio-routing-audio-studio-routing-sessions-studio-routing-continuous-studio-routing-throughput-studio-routing-grains) | A DAW that drops out is useless. Start with cold-start dropouts; latency is deferred |
 | 4 | [Envelopes](studio/studio.md#midi-clip-envelopes-daw-midi-envelopes) and [clips](studio/studio.md#midi-clips-daw-clips) | Show live knob values and which placements share an edit. Check seeks and fader moves (#67, #71, #72) against the [editor design](../designs/studio-timeline/clips-and-envelopes.png) |
-| 5 | [Reference checks](studio/studio.md#reference-mix-checks-daw-reference), [analysis](studio/studio.md#analysis-and-mix-advice-daw-analysis), [Spectral Goldens](studio/spectral-goldens.md) and [dynamics, buses and EQ](studio/studio.md#dynamics-buses-and-eq-daw-dynamics-daw-mix-bus-daw-mix-bus-eq) | Flag unexpected track silence on the Timeline [DAW-ANALYSIS-TRACK-SILENCE]. Verify reference isolation (#78) and true peak in Studio. Check the vocal entrance at bar 52, the last growl at bar 108 and the drop dynamics |
+| 5 | [Reference checks](studio/studio.md#reference-mix-checks-daw-reference), [analysis](studio/studio.md#analysis-and-mix-advice-daw-analysis), [Spectral Goldens](studio/spectral-goldens.md) and [dynamics, buses and EQ](studio/studio.md#dynamics-buses-and-eq-daw-dynamics-daw-mix-bus-daw-mix-bus-eq) | Flag unexpected track silence on the Timeline [DAW-ANALYSIS-TRACK-SILENCE]. Verify reference isolation and true peak in Studio. Check the vocal entrance at bar 52, the last growl at bar 108 and the drop dynamics |
 | 6 | [Live Play on Windows](studio/studio.md#arrangements-synth-arrangement) | The Windows app cannot play songs live |
 | 7 | [Window layout](studio/studio.md#window-layout-daw-layout-fill), [patch windows and routing](studio/studio.md#patch-windows-and-routing-interactions-daw-pages-patch-window) and [review regressions](studio/studio.md#native-review-regressions-daw-pages-regressions) | Most user reports are here |
 | 8 | [Plug-in data](studio/plugin-data.md) | A song is stuck when its VST3 is replaced by a newer version. Do step 1 early: songs saved before it can't name a plug-in that has gone missing |
@@ -46,24 +46,19 @@ Every open issue has one row, under its GitHub label (`showstopper`, `critical`,
 
 ### Showstoppers [PLAN-INDEX-SHOWSTOPPER]
 
-| Issue | Why it is here | Plan |
-|---|---|---|
-| [#70](https://github.com/Nimblesite/perception/issues/70) Saving overwrites a song changed outside Studio | Silent data loss | [project file](studio/studio.md#project-file-daw-project) |
+None open.
 
 ### Critical [PLAN-INDEX-CRITICAL]
 
 | Issue | Why it is here | Plan |
 |---|---|---|
-| [#97](https://github.com/Nimblesite/perception/issues/97) Playback jitters and drags at heavy passages | The renderer falls behind at the same bars on every play. Likely cause found, fix in progress | [real-time play](studio/studio.md#real-time-play-daw-transport-live) |
-| [#95](https://github.com/Nimblesite/perception/issues/95) An unmuted track goes silent again | One click toggled mute several times, and an old copy of the file could undo it. The fix is on the release branch: check it in the release | [project file](studio/studio.md#project-file-daw-project) |
+| [#98](https://github.com/Nimblesite/perception/issues/98) Renaming or removing a track outside Studio stops playback | New in 0.10.0. Ships alone as the next patch release | [project file](studio/studio.md#project-file-daw-project) |
+| [#97](https://github.com/Nimblesite/perception/issues/97) Playback jitters and drags at heavy passages | 0.10.0 renders the passage at 2.8 times real time. Left: stopped plays leave `device.*` folders, and a full play on a real device | [real-time play](studio/studio.md#real-time-play-daw-transport-live) |
 | [#72](https://github.com/Nimblesite/perception/issues/72) Moving a control sends envelopes and the reference track back to their start | Any fader move while playing from mid-song breaks the song. A fix is ticked in the plan: check the reference track part | [envelopes](studio/studio.md#midi-clip-envelopes-daw-midi-envelopes) |
 | [#71](https://github.com/Nimblesite/perception/issues/71) Play from exactly on an envelope point starts with NaN | An invalid number goes to the sound engine. A fix is ticked in the plan | [envelopes](studio/studio.md#midi-clip-envelopes-daw-midi-envelopes) |
-| [#77](https://github.com/Nimblesite/perception/issues/77) Switching off Audio Output does nothing | A switch that lies about the sound | [routing](studio/studio.md#patch-windows-and-routing-interactions-daw-pages-patch-window) |
-| [#78](https://github.com/Nimblesite/perception/issues/78) A reference track ignores its own patch | Its Gain and Enabled do nothing. Close to #77 | [reference](studio/studio.md#reference-mix-checks-daw-reference) |
 | [#88](https://github.com/Nimblesite/perception/issues/88) Space doesn't start and stop the song | The most used key in a DAW does nothing | [commands](studio/studio.md#human-centred-ui-daw-human) |
 | [#89](https://github.com/Nimblesite/perception/issues/89) Every action needs a shortcut, every element a context menu | The user's top ask. The menu is the fallback and shows the keys | [commands](studio/studio.md#human-centred-ui-daw-human) |
 | [#87](https://github.com/Nimblesite/perception/issues/87) The Routing page is unusable on a big song | Cards cover each other and the knobs do nothing. Needs a new design, agreed first. Ends #62 too | [routing](studio/studio.md#patch-windows-and-routing-interactions-daw-pages-patch-window) |
-| [#84](https://github.com/Nimblesite/perception/issues/84) The LFO's Retrigger dial can't be turned | Every note restarts the LFO, so on short notes you can't hear it | [modulators](studio/studio.md#modulator-modules-daw-modulators) |
 | [#19](https://github.com/Nimblesite/perception/issues/19) The audio worker reports more sound played than time passed | After a stall the playhead runs ahead | [real-time play](studio/studio.md#real-time-play-daw-transport-live) |
 
 ### High [PLAN-INDEX-HIGH]
@@ -71,15 +66,13 @@ Every open issue has one row, under its GitHub label (`showstopper`, `critical`,
 | Issue | Why it is here | Plan |
 |---|---|---|
 | [#96](https://github.com/Nimblesite/perception/issues/96) There is no Solo button | Hearing one track takes a mute on every other, and as many presses to undo. The user's ask, next after the History page | [commands](studio/studio.md#human-centred-ui-daw-human) |
-| [#85](https://github.com/Nimblesite/perception/issues/85) The Timeline has no visible zoom | A long song is too small to read or edit. The user asked for this one early | [window layout](studio/studio.md#window-layout-daw-layout-fill) |
 | [#94](https://github.com/Nimblesite/perception/issues/94) Several tracks can't be selected and changed together | Muting or unmuting a whole song takes a click a track. The user asked for all tracks at once | [commands](studio/studio.md#human-centred-ui-daw-human) |
 | [#91](https://github.com/Nimblesite/perception/issues/91) The header's Track patch button is redundant | Timeline and Bus routing should be a two-way toggle: pressing a track already opens its patch | [patch windows](studio/studio.md#patch-windows-and-routing-interactions-daw-pages-patch-window) |
 | [#92](https://github.com/Nimblesite/perception/issues/92) Errors are loose red text | They can't be opened, understood or copied. One list, with details to copy | [patch windows](studio/studio.md#patch-windows-and-routing-interactions-daw-pages-patch-window) |
 | [#93](https://github.com/Nimblesite/perception/issues/93) "Unknown event kind 13" when typing over a canvas | The app's native package is older than its window host | [patch windows](studio/studio.md#patch-windows-and-routing-interactions-daw-pages-patch-window) |
-| [#69](https://github.com/Nimblesite/perception/issues/69) Show edits made to the open song outside Studio | The other half of #70 | [project file](studio/studio.md#project-file-daw-project) |
+| [#69](https://github.com/Nimblesite/perception/issues/69) Show edits made to the open song outside Studio | Edits show in place in 0.10.0. Left: say why a half-written file was not taken | [project file](studio/studio.md#project-file-daw-project) |
 | [#74](https://github.com/Nimblesite/perception/issues/74) Working files are written beside the song | A song should be one file | [project file](studio/studio.md#project-file-daw-project) |
 | [#90](https://github.com/Nimblesite/perception/issues/90) The clip buttons are in the wrong place | Needs a new design, agreed with #87's | [clips](studio/studio.md#midi-clips-daw-clips) |
-| [#86](https://github.com/Nimblesite/perception/issues/86) Matching an envelope to a recording is a bare list | It needs a source track selector and a value selector, one match for each envelope | [envelopes](studio/studio.md#midi-clip-envelopes-daw-midi-envelopes) |
 | [#67](https://github.com/Nimblesite/perception/issues/67) Knobs don't move with the sound | Automation is invisible | [envelopes](studio/studio.md#midi-clip-envelopes-daw-midi-envelopes) |
 | [#66](https://github.com/Nimblesite/perception/issues/66) An LFO's modulation is invisible | Shares #67's signals | [modulators](studio/studio.md#modulator-modules-daw-modulators) |
 | [#75](https://github.com/Nimblesite/perception/issues/75) OSC input fails with "port 9000 in use" | No OSC control until the next Play | [OSC](studio/studio.md#osc-daw-osc) |
