@@ -80,6 +80,8 @@ Installers are signed with Nimblesite's developer certificates and notarized whe
 
 After the release is published, `testflight.sh` sends the app inside the released Mac disk image to TestFlight, as `com.nimblesite.PerceptionStudio`. It signs a copy with the App Sandbox (`store.entitlements.plist`, and `store-tool.entitlements.plist` for the programs Studio starts), and `xcodebuild` signs that for the App Store and uploads it. It needs the App Store Connect key above and the app record, "Perception Studio DAW" in App Store Connect ("Perception Studio" was taken). Each build goes by itself to the internal group Nimblesite. Without the key it warns and sends nothing.
 
+**Anyone can test it.** `testflight-public.py` then waits for Apple to process the build, says what to test, adds it to the external group Public Beta, which has the public link, and submits it for Beta App Review. The link installs a build only once Apple has approved it. The contact details Apple asks for are kept in App Store Connect, never here.
+
 The copy declares that it uses no encryption, so Apple doesn't hold a build back to ask. A program that adds any, TLS included, must change that answer in `store-app.sh`.
 
 The App Store refuses an app whose main program is a script, as the disk image's is. `store-app.sh` makes TestFlight's copy start by its native host, with the arguments and environment that script gives it. `macos.sh` opens such a copy in the sandbox on every build.

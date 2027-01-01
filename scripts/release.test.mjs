@@ -1,7 +1,10 @@
 // [RELEASE-DISPATCH] Runs the release workflow's own checks against a stand-in for `gh`: only a whole version on a commit of main that CI passed is released, and only as its five installers [RELEASE-INSTALLERS].
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { generateKeyPairSync, verify } from 'node:crypto'
+import { once } from 'node:events'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -141,4 +144,88 @@ test('a trial push of the installers, which has no inputs, builds all three', ()
   assert.equal(chosen.length, 4)
   // GitHub reads an absent input as equal to false, so `!= false` would skip the job.
   for (const line of chosen) assert.match(line, /^ {4}if: \$\{\{ inputs\.version == '' \|\| [^!]*\}\}$/)
+})
+
+// [RELEASE-TESTFLIGHT] A stand-in for App Store Connect, which checks every login as Apple does.
+const publicTesters = async ({ states = ['VALID'], groups = ['g1'], notes = [], review = [], refuses } = {}) => {
+  const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+  const asked = []
+  const answers = {
+    'GET apps': () => [{ id: 'a1' }],
+    'GET betaGroups': () => groups.map((id) => ({ id })),
+    'GET builds': () => {
+      const state = states.length > 1 ? states.shift() : states[0]
+      return state ? [{ id: 'b1', attributes: { processingState: state } }] : []
+    },
+    'GET builds/b1/betaBuildLocalizations': () => notes,
+    'GET betaAppReviewSubmissions': () => review,
+    'POST betaAppReviewSubmissions': () => ({ attributes: { betaReviewState: 'WAITING_FOR_REVIEW' } }),
+  }
+  const server = createServer(async (request, reply) => {
+    let body = ''
+    for await (const part of request) body += part
+    const [head, claims, signature] = request.headers.authorization.replace('Bearer ', '').split('.')
+    const signed = verify('sha256', Buffer.from(`${head}.${claims}`), { key: publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(signature, 'base64url'))
+    const { iss, aud, iat, exp } = JSON.parse(Buffer.from(claims, 'base64url'))
+    assert.ok(signed && iss === 'i' && aud === 'appstoreconnect-v1' && exp - iat <= 1200)
+    const { pathname, searchParams } = new URL(request.url, 'http://apple')
+    const name = `${request.method} ${pathname.replace('/v1/', '')}`
+    asked.push({ name, query: Object.fromEntries(searchParams), data: body && JSON.parse(body).data })
+    reply.statusCode = name === refuses ? 409 : 200
+    reply.end(name === refuses ? 'ANOTHER_BUILD_IN_REVIEW' : JSON.stringify({ data: answers[name]?.() ?? {} }))
+  })
+  await once(server.listen(0, '127.0.0.1'), 'listening')
+  try {
+    const env = { ...withoutApple, APP_STORE_CONNECT_URL: `http://127.0.0.1:${server.address().port}`, APP_STORE_CONNECT_PAUSE: '0', APP_STORE_CONNECT_KEY_ID: 'K1', APP_STORE_CONNECT_ISSUER_ID: 'i', APP_STORE_CONNECT_PRIVATE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }).trim() }
+    const child = spawn('python3', ['scripts/installers/testflight-public.py', '1.2.3'], { env })
+    let said = ''
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', (part) => { said += part })
+    const [status] = await once(child, 'close')
+    return { status, said, asked, changed: asked.filter(({ name }) => !name.startsWith('GET ')) }
+  } finally {
+    server.close()
+  }
+}
+
+test('public testers get this very build, described and sent for review, once Apple has processed it', async () => {
+  const { status, said, asked, changed } = await publicTesters({ states: [null, 'PROCESSING', 'PROCESSING', 'VALID'] })
+  assert.equal(status, 0, said)
+  assert.match(said, /1\.2\.3 is in Public Beta; review: WAITING_FOR_REVIEW/)
+  const builds = asked.filter(({ name }) => name === 'GET builds')
+  assert.equal(builds.length, 4)
+  for (const { query } of builds) assert.deepEqual(query, { 'filter[app]': 'a1', 'filter[version]': '1.2.3', 'filter[preReleaseVersion.version]': '1.2.3' })
+  assert.deepEqual(asked.find(({ name }) => name === 'GET apps').query, { 'filter[bundleId]': 'com.nimblesite.PerceptionStudio' })
+  assert.deepEqual(asked.find(({ name }) => name === 'GET betaGroups').query, { 'filter[app]': 'a1', 'filter[name]': 'Public Beta' })
+  assert.deepEqual(changed.map(({ name }) => name), ['POST betaBuildLocalizations', 'POST betaGroups/g1/relationships/builds', 'POST betaAppReviewSubmissions'])
+  const [note, member, review] = changed.map(({ data }) => data)
+  assert.equal(note.attributes.locale, 'en-US')
+  assert.match(note.attributes.whatsNew, /releases\/tag\/v1\.2\.3\n[^]*Not working yet/)
+  assert.deepEqual(member, [{ type: 'builds', id: 'b1' }])
+  for (const { relationships } of [note, review]) assert.deepEqual(relationships.build.data, { type: 'builds', id: 'b1' })
+})
+
+test('a second run corrects the description and asks for no second review', async () => {
+  const notes = [{ id: 'fr', attributes: { locale: 'fr-FR' } }, { id: 'en', attributes: { locale: 'en-US', whatsNew: 'old' } }]
+  const { status, said, changed } = await publicTesters({ notes, review: [{ attributes: { betaReviewState: 'APPROVED' } }] })
+  assert.equal(status, 0, said)
+  assert.match(said, /review: APPROVED/)
+  assert.deepEqual(changed.map(({ name }) => name), ['PATCH betaBuildLocalizations/en', 'POST betaGroups/g1/relationships/builds'])
+})
+
+test('a build the public testers cannot have fails the job, and says why', async () => {
+  for (const [world, why, changes] of [
+    [{ states: ['INVALID'] }, /refused build 1\.2\.3: INVALID/, 0],
+    [{ states: ['PROCESSING', 'FAILED'] }, /refused build 1\.2\.3: FAILED/, 0],
+    [{ states: [null] }, /has not processed build 1\.2\.3/, 0],
+    [{ groups: [] }, /0 of the group Public Beta/, 0],
+    [{ groups: ['g1', 'g2'] }, /2 of the group Public Beta/, 0],
+    [{ refuses: 'GET apps' }, /GET apps: 409/, 0],
+    [{ refuses: 'POST betaAppReviewSubmissions' }, /409 ANOTHER_BUILD_IN_REVIEW/, 3],
+  ]) {
+    const { status, said, changed } = await publicTesters(world)
+    assert.equal(status, 1, said)
+    assert.match(said, why)
+    assert.equal(changed.length, changes)
+  }
+  assert.match(workflow, /\n {2}testflight-public:\n(?: {4}.*\n)*? {4}needs: \[allowed, testflight\]\n/)
 })
