@@ -16,6 +16,7 @@ Times are UTC. "First version" = the first commit that has the file. ospreylang 
 | S | Codex chat of 21 November (01a1fcc7) → docs/specs/runtime/Synthesis.md [SYNTH-DSP-PROOFS] in c17c55f34 | 21 Nov 08:55–09:26 | Opened the papers and checked them against finished code, for the proofs. So: **after**, same day |
 | E | Claude chat of 30 November (f8915bb3) | 30 Nov – 4 Dec | Wrote EQ, crossovers, multiband, LFO, ranges |
 | D | First version, Perception 2b1081b7 | 8 Dec | Header comments of the 44 December modules |
+| A | Antigravity chat of 6–9 December (0979ef3e) | 7 Dec 12:03–18:50 | Wrote the 44 December modules, one commit each, now only in the branch of pull request #17 |
 
 Papers opened in R: Smart DAFx25, Parker/Zavalishin/Le Bivic DAFx16, Holters DAFx22 and the catalogue page of Välimäki/Pekonen/Nam. Smith's books at Stanford were tried and blocked. Chowning, Moorer, Serra/Smith and Bilbao: catalogue record only. Zavalishin's PDF was found by search.
 
@@ -59,6 +60,24 @@ Papers opened in R: Smart DAFx25, Parker/Zavalishin/Le Bivic DAFx16, Holters DAF
 | DeEssers | Linkwitz–Riley, by name | "built on Linkwitz-Riley 24 dB/oct" | D | With, by name only |
 | MidiClocks | MIDI 1.0 | "MIDI 1.0 System Realtime / Song Position Pointer byte codec" | D | With |
 
+## The 44 December modules (A)
+
+On 7 December at 11:05 the owner asked for the best synth of all time. The agent chose the modules itself and wrote them in under seven hours. It made no web searches and opened no papers: **every formula came from the model's memory.** A name below means it was thinking of that source, not that it read it. So each of these formulas still has to be compared with its paper.
+
+These are the sources in its notes that the files themselves leave out:
+
+| Module | Source | Quote from its notes | When (7 Dec) |
+| --- | --- | --- | --- |
+| FormantFilters | Peterson and Barney | "Vowel position interpolation relies on Peterson-Barney frequency sets with octave shifting applied multiplicatively" | 14:45 |
+| SuperOscillators | Roland JP-8000, equal-power panning | "Implementing a JP-8000 style non-linear detune curve ensures inner voices cluster closely"; "energy-preserving normalization (`1 / sqrt(voices)`)"; "golden-ratio phase dispersion" | 14:19 |
+| RingModulators | Weaver | "a true 8-pole Weaver Hilbert-transform network" | 15:50 |
+| StereoImagers | Linkwitz–Riley | "splitting into mid/side components allows applying the Linkwitz-Riley filter exclusively to the side low-end" | 14:29 |
+| ShimmerReverbs | Householder matrix, Hann window | "a four-line Householder feedback delay network with mutually prime lengths"; "Dual crossfading taps offset by half a phase yield a constant unity gain summation using Hann window weights" | 16:59 |
+| EuclideanRhythms | Bjorklund | "Manual tracing of the recursive partitioning algorithm confirms correct generation of classic Tresillo, Cinquillo, and Bossa-Nova patterns" | 17:39 |
+| Wavefolders | Buchla, Serge | "Deriving the Buchla-style sinusoidal transfer function for the wavefolder: `sin(π/2 * x)`" | 18:15 |
+
+It names no source for Vocoders: "Smoothing coefficients dynamically adapt between attack and release phases" is all it says of the level detector (16:52).
+
 ## Modelled on hardware, no paper named (first version D)
 
 AcidSynths: TB-303. FmSynths: DX7/TX81Z. DrumSynths: TR-808/909. RotarySpeakers: Leslie 122. Wavefolders: Buchla/Serge, CdS vactrol. TransientShapers: "SPL-style". TapeMachines: reel-to-reel. SpringReverbs: "surf & dub". ModDelays: BBD.
@@ -84,11 +103,12 @@ AcidSynths: TB-303. FmSynths: DX7/TX81Z. DrumSynths: TR-808/909. RotarySpeakers:
 
 In the chats or in the first version of the file:
 
-- **Sound:** Vocoders, SuperOscillators, FormantFilters, Phasers, Convolvers, GranularDelays (Hann window only), ShimmerReverbs (Householder network, no paper), BitCrushers, AnalogSumming, StereoImagers, Gates, DynamicEqs, LinearPhaseEqs, BeatSlicers, EnvelopeFollowers, Resonators ("coupled-form"), Oversamplers ("31-tap Blackman half-band"), StringVoices, Envelopes ("Linear ADSR reference"), EnvelopeModules, LfoShapes, MultiEnvelopes, Smoothers, GrainDistributions, GrainSpreads, MidiOscillators, StereoEqs.
+- **Sound:** Vocoders, Phasers, Convolvers, GranularDelays (Hann window only), BitCrushers, AnalogSumming, Gates, DynamicEqs, LinearPhaseEqs, BeatSlicers, EnvelopeFollowers, Resonators ("coupled-form"), Oversamplers ("31-tap Blackman half-band"), StringVoices, Envelopes ("Linear ADSR reference"), EnvelopeModules, LfoShapes, MultiEnvelopes, Smoothers, GrainDistributions, GrainSpreads, MidiOscillators, StereoEqs.
 - **Sequencing:** Arpeggiators, ChordEngines, StepSequencers, PolyVoices.
 - **Engine:** everything else (graph, renderer, block kernels, host, clips, resources, models, generated files).
 
 ## Gaps
 
 - **The chat that wrote the 20–22 November modules is missing.** Only its design plan (P) and the headers it wrote (H) are left.
-- **The chat that wrote the 44 December modules (D) is not among the Claude, Codex, Pi or opencode chats.** The Antigravity chats are still being read.
+- **The Antigravity chats start on 26 November**, so they cannot hold it either.
+- **Searched:** every Claude, Codex, Pi, opencode and Antigravity chat on this Mac, and the git history of Perception, its pull requests and ospreylang.
