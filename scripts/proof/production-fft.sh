@@ -5,6 +5,7 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 out="$root/target/proof/production-fft"
+kernel_dir="$root/target/proof/kernel"
 tools="$root/src/proofs/synth"
 source="$root/src/synth/src/ffts.ospml"
 math="${source%/*}/spectral_math.ospml"
@@ -21,26 +22,31 @@ phase_math="${source%/*}/phase_math.ospml"
 grain="${source%/*}/grain_windows.ospml"
 grain_math="${source%/*}/grain_math.ospml"
 streams="${source%/*}/spectral_streams.ospml"
-checker="$out/kernel/check-batch"
+checker="$kernel_dir/check-batch"
 : "${OSPREY_BIN:?the released compiler, set by synth-proofs in scripts/make/perception.mk}"
 mkdir -p "$out"
-wasm_runner=$(bash "$root/scripts/proof/proof-kernel.sh" "$OSPREY_BIN" "$out/kernel")
+# Build kernel, reflector and lean4export in parallel.
+wasm_runner_file="$out/wasm-runner.path"
+bash "$root/scripts/proof/proof-kernel.sh" "$OSPREY_BIN" "$kernel_dir" > "$wasm_runner_file" & p_kernel=$!
+cargo build --quiet --release --locked --manifest-path "$tools/reflect/Cargo.toml" --target-dir "$out/reflect" & p_reflect=$!
+(cd "$tools" && lake build lean4export) & p_export=$!
+wait "$p_kernel" && wait "$p_reflect" && wait "$p_export"
+wasm_runner=$(cat "$wasm_runner_file")
 reflector="$out/reflect/release/synth-proof-reflect"
-cargo build --quiet --release --locked --manifest-path "$tools/reflect/Cargo.toml" --target-dir "$out/reflect"
+production_sources=(
+    "${source%/*}/ranges.ospml" "${source%/*}/delay_lines.ospml" "${source%/*}/fit_math.ospml"
+    "${arrange%/*}/dial_math.ospml" "${arrange%/*}/canvas_geometry.ospml" "${arrange%/*}/timeline_geometry.ospml"
+    "${source%/*}/physical_math.ospml" "${source%/*}/dynamics_math.ospml" "${source%/*}/wave_math.ospml"
+    "${source%/*}/eq_math.ospml" "$arrange" "$table" "$waves" "$math" "$source" "$frames" "$strike" "$allpass"
+    "${source%/*}/nonlinear_math.ospml" "$shaper" "$interpolation" "$phase_math" "$phase" "$grain_math" "$grain" "$streams"
+)
 reflect() {
-    local file
-    local bodies=()
-    for file in "${source%/*}/ranges.ospml" "${source%/*}/delay_lines.ospml" "${source%/*}/fit_math.ospml" "${arrange%/*}/dial_math.ospml" "${arrange%/*}/canvas_geometry.ospml" "${arrange%/*}/timeline_geometry.ospml" "${source%/*}/physical_math.ospml" "${source%/*}/dynamics_math.ospml" "${source%/*}/wave_math.ospml" "${source%/*}/eq_math.ospml" "$arrange" "$table" "$waves" "$math" "$source" "$frames" "$strike" "$allpass" "${source%/*}/nonlinear_math.ospml" "$shaper" "$interpolation" "$phase_math" "$phase" "$grain_math" "$grain" "$streams"; do
-        if [[ "$file" == "${1:-}" ]]; then file="$out/mutant.ospml"; fi
-        bodies+=("$file")
-    done
-    "$reflector" "${bodies[@]}" > "$out/bodies"
+    "$reflector" "${production_sources[@]}" > "$out/bodies"
     awk -v body="$out/bodies" '/^-- INSERT PRODUCTION BODIES$/ {while ((getline line < body) > 0) print line; next} {print}' \
         "$tools/ProductionFft.lean.in" > "$out/ProductionFft.lean"
     cat "$tools/ProductionSpectral.lean.in" "$tools/ProductionTransform.lean.in" "$tools/ProductionWaveshaper.lean.in" "$tools/ProductionDsp.lean.in" "$tools/ProductionControl.lean.in" "$tools/ProductionDynamics.lean.in" "$tools/ProductionAudio.lean.in" >> "$out/ProductionFft.lean"
 }
 cd "$tools"
-lake build lean4export
 lean_path=$(lake env printenv LEAN_PATH)
 exporter=$(lake env which lean4export)
 lean_bin=$(lake env which lean)
@@ -48,9 +54,11 @@ lean() { LEAN_PATH="$out:$lean_path" "$lean_bin" --root="$out" "$@"; }
 cp "$tools/Synthesis.lean" "$out/Synthesis.lean"
 lean -o "$out/Synthesis.olean" "$out/Synthesis.lean"
 cp "$tools/Explanatory.lean" "$out/Explanatory.lean"
-lean -o "$out/Explanatory.olean" "$out/Explanatory.lean"
 reflect
-lean -o "$out/ProductionFft.olean" "$out/ProductionFft.lean"
+lean -o "$out/Explanatory.olean" "$out/Explanatory.lean" & p_exp=$!
+lean -o "$out/ProductionFft.olean" "$out/ProductionFft.lean" & p_prod=$!
+wait "$p_exp" && wait "$p_prod"
+
 check_export() {
     local backend=$1 file=$2 name=$3
     if [[ "$backend" == wasm ]]; then
@@ -60,44 +68,64 @@ check_export() {
         printf '%s\t%s\n' "$out/$file" "$name" | "$checker.$backend"
     fi
 }
-# Every theorem of a module replays in the three kernels, printed under what it counts as.
-replay() {
-    local label=$1 module=$2 theorem=$3 backend result name="$2.$3"
-    LEAN_PATH="$out:$lean_path" "$exporter" "$module" -- "$name" > "$out/$theorem.ndjson"
+# Export every theorem of a module in one pass and replay the batch in all three kernels side by side.
+replay_batch() {
+    local label=$1 module=$2
+    shift 2
+    local names=() t joined expected_file="$out/$module.expected"
+    for t in "$@"; do names+=("$module.$t"); done
+    [ "${#names[@]}" -gt 0 ] || return 0
+    LEAN_PATH="$out:$lean_path" "$exporter" "$module" -- "${names[@]}" > "$out/$module.ndjson"
+    joined=$(IFS=,; printf '%s' "${names[*]}")
+    printf 'PASS %s | axioms: none\n' "${names[@]}" > "$expected_file"
+    printf 'batch\t%s\t%s\n' "$out/$module.ndjson" "$joined" | "$checker.gc" > "$out/$module.gc.out" & p_gc=$!
+    printf 'batch\t%s\t%s\n' "$out/$module.ndjson" "$joined" | "$checker.arc" > "$out/$module.arc.out" & p_arc=$!
+    printf 'batch\t%s\t%s\n' "$module.ndjson" "$joined" | node --stack-size=4096 "$wasm_runner" "$checker.wasm" "$out" > "$out/$module.wasm.out" & p_wasm=$!
+    wait "$p_gc" && wait "$p_arc" && wait "$p_wasm"
     for backend in gc arc wasm; do
-        result=$(check_export "$backend" "$theorem.ndjson" "$name")
-        echo "$label$backend $result"
-        test "$result" = "PASS $name | axioms: none"
+        diff -u "$expected_file" "$out/$module.$backend.out"
+        sed "s/^/${label}${backend} /" "$out/$module.$backend.out"
     done
 }
 # [SYNTH-DSP-PROOFS-EXPLANATORY] A handmade model says so, and says how it differs from the code and why it cannot
 # generate it. An unmarked theorem in that file is a step another one uses.
-marked=$(python3 -I "$root/scripts/proof/explanatory.py" "$tools/Explanatory.lean")
-for theorem in $marked; do replay "EXPLANATORY ONLY " Explanatory "$theorem"; done
-while IFS= read -r theorem; do
-    [ -z "$theorem" ] || replay "STEP " Synthesis "$theorem"
-done < <(sed -n 's/^theorem \([A-Za-z0-9]*\).*/\1/p' "$tools/Synthesis.lean")
-for theorem in validatedTransformSchedule mixSuperposition mixPower panEqualPower panHardLeft negativeFrameRejected advertisedSizesAccepted shaperSymmetricInterval hardClipPositiveInterval tanhUpperPlateau upperClipRails wavefolderPair rotationComponents rotationUnitPower realSamplesConjugate addedDftBin grainAsrBoundarySamples grainAsrInterior windowedModulation windowedZeroIndex supportedTransformDepths transformSchedule overlapNecessary hannEnergyEighth hannEnergyQuarter delayPropagation delayFullTraversal heardTimeClamped dialMovement canvasGrabOffset macroLow macroHigh macroMonotone macroInRange envelopeSustain envelopeReleased stridedQuartet additiveSample additivePeriod rotationArithmetic butterflyHalves combinedCorrect quartetCorrect conjugateComponents conjugateTwice combinedDftBins scaledComponents scaledDftBin rotationConjugate strikeDifference strikePeriodicNull allpassStateStep allpassFactoredStep allpassTransfer allpassSteadyMagnitude shaperBypass shaperMidpoint shaperQuotient shaperIntervalAverage shaperCurvePair shaperPrimitiveOffset shaperConstantSegment interpolationEndpoints interpolationInterior interpolationWeights interpolationConstant wavePulseZeroIndices phasePulse wavePulseSegments grainHannEndpoints grainHannInterior grainHannBoundarySamples overlapNormalization overlapReconstructs waveguideDelayIdentity compressorBelowKnee compressorAboveKnee compressorLowerKneeJoin compressorUpperKneeJoin compressorMakeupUnity dynamicsEndpoints monoDownmixIdentities mixerLinearity playbackRateUnity panGainStereoLeft eqBellUnity eqAllPassMirror eqNotchSymmetric eqBandPassZeros eqFirstOrderComplementary eqTiltUnity timelineLaneStep timelineMeterEndpoints eqFlatUnity onePoleEquilibrium balanceCentreUnity excerptShiftInvariant heardSecondsStalled builtInVoiceSustain passBeatAndRangeEnd rangesWithinBounds rangesWithinOrZero rangesAudioRate rangesFinite fitClipBounds fitNormaliseRoundtrip fitLogarithmicEndpoints eqSecondOrderZeros dynamicsMeanSquareEquilibrium timelineRollBounds dynamicsExpansionGate dynamicsSmoothedDetector dynamicsParallelBlend dynamicsLimiterRequired dynamicsMovingAverageSteady dynamicsLimiterCeilingGuard dynamicsInstantCoefficient dynamicsProgrammedAndHeld dynamicsTapStepAndMac eqTdf2SteadyState spectralBandGain spectralFormantAndEnvelope spectralLogBlendEndpoints spectralPeakOffsetSymmetry spectralPolarOrthogonal tableNyquistFadeGuard tableCountGainFade tableStiffRatioAndTilt tableParityAndPeakSafe tableSquareEvenZerosAndOctave eqShelfUnity eqResponseDcAndNyquist eqAlphaAndAmplitude waveshaperZeroAndLowerRails nonlinearDcCoeffUnity physicalPitchInBandGuard physicalDecayAndOmega waveSecondsExact spectralDonorWeightBounds spectralBinAndHopAdvance grainEqualPowerPan grainDensityGuard grainUniformEndpoints grainSpreadClamps grainWeightedAndPlaced phaseCarrierPolarity phaseModulatedPassAndAverage phaseInstantaneousZero; do replay "" ProductionFft "$theorem"; done
+mapfile -t marked < <(python3 -I "$root/scripts/proof/explanatory.py" "$tools/Explanatory.lean")
+mapfile -t synth_steps < <(sed -n 's/^theorem \([A-Za-z0-9]*\).*/\1/p' "$tools/Synthesis.lean")
+prod_theorems=(
+    validatedTransformSchedule mixSuperposition mixPower panEqualPower panHardLeft negativeFrameRejected advertisedSizesAccepted
+    shaperSymmetricInterval hardClipPositiveInterval tanhUpperPlateau upperClipRails wavefolderPair rotationComponents rotationUnitPower
+    realSamplesConjugate addedDftBin grainAsrBoundarySamples grainAsrInterior windowedModulation windowedZeroIndex supportedTransformDepths
+    transformSchedule overlapNecessary hannEnergyEighth hannEnergyQuarter delayPropagation delayFullTraversal heardTimeClamped dialMovement
+    canvasGrabOffset macroLow macroHigh macroMonotone macroInRange envelopeSustain envelopeReleased stridedQuartet additiveSample
+    additivePeriod rotationArithmetic butterflyHalves combinedCorrect quartetCorrect conjugateComponents conjugateTwice combinedDftBins
+    scaledComponents scaledDftBin rotationConjugate strikeDifference strikePeriodicNull allpassStateStep allpassFactoredStep allpassTransfer
+    allpassSteadyMagnitude shaperBypass shaperMidpoint shaperQuotient shaperIntervalAverage shaperCurvePair shaperPrimitiveOffset
+    shaperConstantSegment interpolationEndpoints interpolationInterior interpolationWeights interpolationConstant wavePulseZeroIndices
+    phasePulse wavePulseSegments grainHannEndpoints grainHannInterior grainHannBoundarySamples overlapNormalization overlapReconstructs
+    waveguideDelayIdentity compressorBelowKnee compressorAboveKnee compressorLowerKneeJoin compressorUpperKneeJoin compressorMakeupUnity
+    dynamicsEndpoints monoDownmixIdentities mixerLinearity playbackRateUnity panGainStereoLeft eqBellUnity eqAllPassMirror eqNotchSymmetric
+    eqBandPassZeros eqFirstOrderComplementary eqTiltUnity timelineLaneStep timelineMeterEndpoints eqFlatUnity onePoleEquilibrium
+    balanceCentreUnity excerptShiftInvariant heardSecondsStalled builtInVoiceSustain passBeatAndRangeEnd rangesWithinBounds
+    rangesWithinOrZero rangesAudioRate rangesFinite fitClipBounds fitNormaliseRoundtrip fitLogarithmicEndpoints eqSecondOrderZeros
+    dynamicsMeanSquareEquilibrium timelineRollBounds dynamicsExpansionGate dynamicsSmoothedDetector dynamicsParallelBlend
+    dynamicsLimiterRequired dynamicsMovingAverageSteady dynamicsLimiterCeilingGuard dynamicsInstantCoefficient dynamicsProgrammedAndHeld
+    dynamicsTapStepAndMac eqTdf2SteadyState spectralBandGain spectralFormantAndEnvelope spectralLogBlendEndpoints spectralPeakOffsetSymmetry
+    spectralPolarOrthogonal tableNyquistFadeGuard tableCountGainFade tableStiffRatioAndTilt tableParityAndPeakSafe
+    tableSquareEvenZerosAndOctave eqShelfUnity eqResponseDcAndNyquist eqAlphaAndAmplitude waveshaperZeroAndLowerRails nonlinearDcCoeffUnity
+    physicalPitchInBandGuard physicalDecayAndOmega waveSecondsExact spectralDonorWeightBounds spectralBinAndHopAdvance grainEqualPowerPan
+    grainDensityGuard grainUniformEndpoints grainSpreadClamps grainWeightedAndPlaced phaseCarrierPolarity phaseModulatedPassAndAverage
+    phaseInstantaneousZero
+)
+replay_batch "EXPLANATORY ONLY " Explanatory "${marked[@]}"
+replay_batch "STEP " Synthesis "${synth_steps[@]}"
+replay_batch "" ProductionFft "${prod_theorems[@]}"
 
-# Feed real source edits through the same parser. A syntax/translation error
+# Feed real source edits through the same parser in parallel. A syntax/translation error
 # is an infrastructure failure; only rejection at the named theorem counts.
+mutants_file="$out/mutants.tsv"
+: > "$mutants_file"
 reject_edit() {
-    local theorem=$1 rewrite=$2 input=${3:-$source}
-    sed "$rewrite" "$input" > "$out/mutant.ospml"
-    if cmp -s "$input" "$out/mutant.ospml"; then
-        echo "mutation did not change $input" >&2
-        return 1
-    fi
-    reflect "$input"
-    if lean "$out/ProductionFft.lean" > "$out/rejected.log" 2>&1; then
-        echo "accepted broken production $theorem" >&2
-        return 1
-    fi
-    local start end
-    start=$(grep -n "^theorem $theorem " "$out/ProductionFft.lean" | cut -d: -f1)
-    end=$(awk -v start="$start" 'NR > start && /^(theorem |end )/ {print NR; exit}' "$out/ProductionFft.lean")
-    awk -F: -v start="$start" -v end="$end" '/ProductionFft.lean:[0-9]+:[0-9]+: error:/ && $2 >= start && $2 < end { rejected=1 } END {exit !rejected}' "$out/rejected.log"
-    echo "REJECT $theorem production mutation"
+    printf '%s\t%s\t%s\n' "$1" "$2" "${3:-$source}" >> "$mutants_file"
 }
 reject_edit negativeFrameRejected 's/listContains sizes size/listContains sizes 64/'
 reject_edit advertisedSizesAccepted 's/listContains sizes size/listContains [] size/'
@@ -224,6 +252,9 @@ reject_edit grainWeightedAndPlaced 's/sample [*] amplitude [*] envelope/sample *
 reject_edit phaseCarrierPolarity 's/(-1.0) [*] cos (6.283185307179586 [*] shaped)/1.0 * cos (6.283185307179586 * shaped)/' "$phase_math"
 reject_edit phaseModulatedPassAndAverage 's/feedback [*] (previous + older) \/ 2.0/feedback * (previous - older) \/ 2.0/' "$phase_math"
 reject_edit phaseInstantaneousZero 's/frequency + spread [*] modulation/frequency + spread + modulation/' "$phase_math"
+python3 -I "$root/scripts/proof/reject_mutants.py" \
+    "$tools" "$out" "$reflector" "$lean_bin" "$out:$lean_path" "${production_sources[@]}" < "$mutants_file"
+
 # A source helper must never be silently interpreted as a primitive or as a
 # similarly named function from another module.
 reject_binding() {
@@ -239,10 +270,11 @@ awk '{print} /^module PhaseMath$/ {print "    sin t = cos t"}' "$phase_math" > "
 reject_binding "module declaration shadows a reflected primitive: PhaseMath.sin"
 awk '{sub(/cos \(/, "window ("); print} /^module GrainWindows$/ {print "    window t = sin t"}' "$grain" > "$out/mutant.ospml"
 reject_binding "unreflected local call GrainWindows.window"
-reflect
 
 # Replay an unchanged proof certificate against a different, well-typed
 # production operation. The Osprey kernel itself must reject the stale proof.
+name=ProductionFft.combinedCorrect
+LEAN_PATH="$out:$lean_path" "$exporter" ProductionFft -- "$name" > "$out/combinedCorrect.ndjson"
 node --input-type=module - "$out" <<'JS'
 import fs from "node:fs";
 const dir = process.argv[2];
@@ -258,9 +290,12 @@ if (add.type !== subtract.type || add.value === subtract.value) throw Error("exp
 subtract.value = add.value;
 fs.writeFileSync(dir + "/stale.ndjson", rows.map(r => JSON.stringify(r)).join("\n") + "\n");
 JS
-name=ProductionFft.combinedCorrect
+check_export gc stale.ndjson "$name" > "$out/stale.gc.out" & p_gc=$!
+check_export arc stale.ndjson "$name" > "$out/stale.arc.out" & p_arc=$!
+check_export wasm stale.ndjson "$name" > "$out/stale.wasm.out" & p_wasm=$!
+wait "$p_gc" && wait "$p_arc" && wait "$p_wasm"
 for backend in gc arc wasm; do
-    result=$(check_export "$backend" stale.ndjson "$name")
+    result=$(cat "$out/stale.$backend.out")
     [[ "$result" == "FAIL $name: kernel: type mismatch:"* ]] || { echo "$result" >&2; exit 1; }
     echo "$backend REJECT stale production butterfly proof"
 done
