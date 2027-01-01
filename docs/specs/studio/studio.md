@@ -174,6 +174,12 @@ Everything the daw can do is a **command**: a stable name, a title, its argument
 - **Shortcuts.** A shortcut runs a command, plain or stacked, with or without arguments ([DAW-KEYS]). So one key can run one command, one command with a fixed argument (cable level to −6 dB), or a whole stack.
 - **For an AI agent.** The same commands run from outside the window: by name with their arguments, one line in and one line out saying what happened or why it was refused. The list of commands with their arguments and current availability can be read the same way, so an agent can discover what it may do. A command run this way goes through the same checks and the same undo history as one run by hand.
 
+## Errors [DAW-ERRORS]
+- **One list.** Every failure in the app goes on one list: opening, saving, playing, rendering, plug-ins, AI, voice, the clipboard. Each entry says where it came from, its whole text, when it last happened and how many times. A repeat is counted and moves to the top. The list keeps the newest 100 and starts empty each session.
+- **Always in reach.** While the list has entries, a red button beside Prompt says how many; the **Errors…** command (View menu, palette, shortcut) opens the list from any page, and from a track's patch window. The status line shows a failure in red.
+- **Copy.** Each entry opens to its whole text with a Copy button, and Copy All takes the list. Copied text holds the time, the source, the message and the platform. The home folder is written `~`.
+- **Clear** empties the list.
+
 ## Storage [DAW-STORE]
 
 Where a project is kept is a pluggable layer behind one interface: open, save, list and history. The project model does not know which store is in use.

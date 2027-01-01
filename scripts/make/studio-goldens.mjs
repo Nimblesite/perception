@@ -108,6 +108,8 @@ try {
   runJourney(resolve(root, 'src/studio/goldens/journeys/patch-window.json'), shots, ['--song', stagedSong(projectFile('codex-version'))]);
   // 2. Full multi-page Studio journey on codex-version (Timeline, Patch, Mix, live edits, dialogs, keymaps).
   runJourney(resolve(root, 'src/studio/goldens/journeys/studio-pages.json'), shots, ['--song', stagedSong(projectFile('codex-version'))]);
+  // [DAW-ERRORS] A song file that is not there: the error button, and the list open on that error (2 shots).
+  runJourney(resolve(root, 'src/studio/goldens/journeys/errors.json'), shots, ['--song', join(songCopies, projectFile('gone'))]);
   // 3. Every remaining hand-written song across Timeline, its first patch and Bus routing (+ Patch sends on silt-relay).
   for (const song of songs) {
     if (song === projectFile('codex-version')) continue;
