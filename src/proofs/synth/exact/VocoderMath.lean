@@ -2,12 +2,12 @@ import Order
 import Formula_vocoder_math
 /- Channel vocoder formulas from src/synth/src/vocoder_math.lean.
    Source: Dudley, The Carrier Nature of Speech, BSTJ 19(4), 495-515, 1940 (band multiplication and summation,
-   §§1-3, Figs. 3-4). Geometric band spacing, octave formant shift and pi/2 sine calibration are our own design. -/
+   appendix, eq. (4)). Geometric band spacing, octave formant shift and pi/2 sine calibration are our own design. -/
 open Field Elementary Exact
 namespace Exact.synth.VocoderMath
 variable {R : Type} [Elementary R]
 
-/-- [SYNTH-MODULES-VOCODERS] [SYNTH-MODULES-VOCODERMATH] Geometric band spacing hits `lowHz` at band 0 and `highHz`
+/-- [SYNTH-MODULES-FORMANTFILTERS] [SYNTH-MODULES-VOCODERS] [SYNTH-MODULES-VOCODERMATH] Geometric band spacing hits `lowHz` at band 0 and `highHz`
     at the top band, advances by one constant ratio every step, and stays within `[lowHz, highHz]` for every band
     index `0 ≤ k ≤ denom` when `0 < lowHz ≤ highHz`. -/
 theorem bandSpacing (lowHz highHz k denom : R) (hl : 0 < lowHz) (hle : lowHz ≤ highHz) (hd : 0 < denom)
@@ -68,7 +68,7 @@ theorem bandSpacing (lowHz highHz k denom : R) (hl : 0 < lowHz) (hle : lowHz ≤
     rw [show lowHz * (highHz / lowHz) = highHz / lowHz * lowHz by ring, div_mul lnz] at bound
     exact bound
 
-/-- [SYNTH-MODULES-VOCODERS] [SYNTH-MODULES-VOCODERMATH] Formant shifting is unity at 0 octaves, doubles pitch at +1
+/-- [SYNTH-MODULES-FORMANTFILTERS] [SYNTH-MODULES-VOCODERS] [SYNTH-MODULES-VOCODERMATH] Formant shifting is unity at 0 octaves, doubles pitch at +1
     octave, halves pitch at -1 octave, and composes additively across consecutive shifts. -/
 theorem formantOctaveShift (hz a b : R) :
     formantFrequency hz 0 = hz ∧

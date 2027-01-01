@@ -44,6 +44,8 @@ test('a module with every part passes, and our own design needs no paper', () =>
   assert.deepEqual(problems(world()), [])
   const own = spec.replace(/Papers:\*\* .*/, 'Papers:** none, our own design')
   assert.deepEqual(lacks(sections(own, 'docs/specs/synth/modules/filters.md')[0], SOURCE, (path) => tree[path]), [])
+  const irProof = 'src/proofs/ir/EmittedFilters.lean'
+  assert.deepEqual(problems(world({ spec: spec.replaceAll(PROOF, irProof), files: { [irProof]: tree[PROOF] } })), [])
 })
 
 test('each missing part is named', () => {

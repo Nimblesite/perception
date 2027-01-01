@@ -115,6 +115,9 @@ fn callee(e: &Expr, module: &str) -> Result<String, String> {
             return match path.to_string().as_str() {
                 "Ranges::audioRate" => Ok("Ranges.audioRate ops".into()),
                 "FitMath::clip" => Ok("FitMath.clip ops".into()),
+                "DistortionMath::adaaQuotient" => {
+                    Ok("(fun fCur fPrev cur prev => ops.divide (ops.minus fCur fPrev) (ops.minus cur prev))".into())
+                }
                 "GrainMath::asr" => Ok("GrainMath.asr ops".into()),
                 "DelayLines::push" => Ok("DelayLines.push ops".into()),
                 "DelayLines::tap" => Ok("ops.tap".into()),

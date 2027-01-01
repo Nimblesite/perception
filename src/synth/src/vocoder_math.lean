@@ -3,7 +3,7 @@
 from it.
 Proofs: src/proofs/synth/exact/VocoderMath.lean.
 Sources: [Dudley, The Carrier Nature of Speech, BSTJ 19(4), 495-515, 1940](https://archive.org/details/bstj19-4-495)
-(channel vocoder band multiplication and summation, §§1-3, Figs. 3-4). Equal-ratio geometric band spacing, octave
+(channel vocoder band multiplication and summation, appendix, eq. (4)). Equal-ratio geometric band spacing, octave
 formant shifting and the pi/2 full-wave sine calibration are our own design. -/
 namespace synth.VocoderMath
 

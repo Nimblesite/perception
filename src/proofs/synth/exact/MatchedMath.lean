@@ -6,24 +6,31 @@ open Field Elementary Exact
 namespace Exact.synth.MatchedMath
 variable {R : Type} [Elementary R]
 
-/-- [SYNTH-MODULES-MATCHEDMATH] [SYNTH-MODULES-EQMATH] Equation (12). With `a2 = decay²`, a pair that rings has its
-    poles at `decay (cos ± j sin)`: their sum and product are `-a1` and `a2`. One that does not ring has two real poles,
-    `decay e^(±x)`, with the same sum and product. -/
-theorem polesAreAnalogue (fade w rings : R) :
-    (0 ≤ rings → poleSum fade w rings = -(2 * (fade * cos (w * sqrt rings))) ∧
-      fade * cos (w * sqrt rings) * (fade * cos (w * sqrt rings)) + fade * sin (w * sqrt rings) * (fade * sin (w * sqrt rings)) = fade * fade) ∧
-    (¬ 0 ≤ rings → poleSum fade w rings = -(fade * exp (w * sqrt (-rings)) + fade * exp (-(w * sqrt (-rings)))) ∧
-      fade * exp (w * sqrt (-rings)) * (fade * exp (-(w * sqrt (-rings)))) = fade * fade) := by
-  refine ⟨fun h => ⟨?_, ?_⟩, fun h => ⟨?_, ?_⟩⟩
+private theorem sqrtZero : sqrt (0 : R) = 0 :=
+  Classical.byContradiction fun e => mul_ne e e (sqrt_sq 0 (le_refl 0))
+
+private theorem gapTie : sqrt (0 : R) = 0 := sqrtZero
+
+/-- [SYNTH-MODULES-MATCHEDMATH] [SYNTH-MODULES-EQMATH] Equation (12) for a pair that rings. With `a2 = decay²`, its poles
+    are `decay (cos ± j sin)`: their sum is `-a1` and their product `a2`. -/
+theorem polesRing (fade reach rings : R) (h : 0 ≤ rings) :
+    poleSum fade reach rings = -(2 * (fade * cos reach)) ∧
+    fade * cos reach * (fade * cos reach) + fade * sin reach * (fade * sin reach) = fade * fade := by
+  constructor
   · unfold poleSum; rw [if_pos h]; ring
-  · have u := sin_sq_add_cos_sq (w * sqrt rings)
-    generalize sin (w * sqrt rings) = s at u ⊢
-    generalize cos (w * sqrt rings) = c at u ⊢
-    rw [show fade * c * (fade * c) + fade * s * (fade * s) = (s * s + c * c) * (fade * fade) by ring, u]; ring
-  · unfold poleSum; rw [if_neg h, show -1 * (w * sqrt (-rings)) = -(w * sqrt (-rings)) by ring]; ring
-  · have e := exp_add (w * sqrt (-rings)) (-(w * sqrt (-rings)))
-    rw [show w * sqrt (-rings) + -(w * sqrt (-rings)) = 0 by ring, exp_zero] at e
-    rw [show fade * exp (w * sqrt (-rings)) * (fade * exp (-(w * sqrt (-rings)))) = exp (w * sqrt (-rings)) * exp (-(w * sqrt (-rings))) * (fade * fade) by ring, ← e]; ring
+  · rw [show fade * cos reach * (fade * cos reach) + fade * sin reach * (fade * sin reach) =
+      (sin reach * sin reach + cos reach * cos reach) * (fade * fade) by ring, sin_sq_add_cos_sq]; ring
+
+/-- [SYNTH-MODULES-MATCHEDMATH] [SYNTH-MODULES-EQMATH] Equation (12) for a pair that does not ring: two real poles,
+    `decay e^(±reach)`, with sum `-a1` and product `a2`. -/
+theorem polesFade (fade reach rings : R) (h : rings < 0) :
+    poleSum fade reach rings = -(fade * exp reach + fade * exp (-reach)) ∧
+    fade * exp reach * (fade * exp (-reach)) = fade * fade := by
+  constructor
+  · unfold poleSum; rw [if_neg (not_le_of_lt _ _ h), show -1 * reach = -reach by ring]; ring
+  · have e := exp_add reach (-reach)
+    rw [show reach + -reach = 0 by ring, exp_zero] at e
+    rw [show fade * exp reach * (fade * exp (-reach)) = exp reach * exp (-reach) * (fade * fade) by ring, ← e]; ring
 
 /-- [SYNTH-MODULES-MATCHEDMATH] The pole's distance and angle solve the analogue `s² + s w/Q + w²` of equation (11):
     `decay` is `e^(-w/2Q)`, and `(w/2Q)² + w² ringing = w²`. -/
@@ -57,15 +64,16 @@ theorem powerIsSize (c0 c1 c2 w : R) :
     sin w * sin w * ((c1 + 2 * c2 * cos w) * (c1 + 2 * c2 * cos w)) by ring, ss, c]
   unfold power; ring
 
-/-- [SYNTH-MODULES-MATCHEDMATH] [SYNTH-MODULES-EQMATH] Equations (27) and (29). The three numerator terms have exactly the
-    wanted power at 0 Hz, at half the rate and at the band, whenever any section does: `gap` is then a true root. -/
+/-- [SYNTH-MODULES-MATCHEDMATH] [SYNTH-MODULES-EQMATH] Equations (27) to (29). The three numerator terms have exactly the
+    wanted power at 0 Hz, at half the rate and at the band, whenever any section does: `gap` is then a true root.
+    `b2` never passes `b0`, which picks the solution whose zeros are inside the unit circle. -/
 theorem fitted (wanted low high phi : R) (l : 0 ≤ low) (h : 0 ≤ high) (p : phi ≠ 0) (k : 1 - phi ≠ 0)
     (can : 0 ≤ centre low high * centre low high + middle wanted low high phi) :
     let g := gap (centre low high) (middle wanted low high phi)
     let b0 := share (centre low high) g
     let b1 := lean low high
     let b2 := share (centre low high) (-g)
-    (b0 + b1 + b2) * (b0 + b1 + b2) = low ∧ (b0 - b1 + b2) * (b0 - b1 + b2) = high ∧ power low high (b0 * b2) phi = wanted := by
+    (b0 + b1 + b2) * (b0 + b1 + b2) = low ∧ (b0 - b1 + b2) * (b0 - b1 + b2) = high ∧ power low high (b0 * b2) phi = wanted ∧ b2 ≤ b0 := by
   have rl := sqrt_sq low l
   have rh := sqrt_sq high h
   have four : (4 : R) ≠ 0 := by rw [show (4 : R) = 2 * 2 by ring]; exact mul_ne (ne_of_lt two_pos) (ne_of_lt two_pos)
@@ -75,9 +83,10 @@ theorem fitted (wanted low high phi : R) (l : 0 ≤ low) (h : 0 ≤ high) (p : p
   unfold gap
   rw [if_pos can]
   have root := sqrt_sq _ can
-  generalize middle wanted low high phi = b at m root ⊢
-  generalize sqrt (centre low high * centre low high + b) = g at root ⊢
-  refine ⟨?_, ?_, ?_⟩
+  have up := sqrt_nonneg (centre low high * centre low high + middle wanted low high phi)
+  generalize middle wanted low high phi = b at m root up ⊢
+  generalize sqrt (centre low high * centre low high + b) = g at root up ⊢
+  refine ⟨?_, ?_, ?_, le_by up (by unfold share; ring)⟩
   · unfold share lean centre; rw [show ∀ x y : R, (0.5 * (0.5 * (x + y) + g) + 0.5 * (x - y) + 0.5 * (0.5 * (x + y) + -g)) *
       (0.5 * (0.5 * (x + y) + g) + 0.5 * (x - y) + 0.5 * (0.5 * (x + y) + -g)) = x * x from fun x y => by ring, rl]
   · unfold share lean centre; rw [show ∀ x y : R, (0.5 * (0.5 * (x + y) + g) - 0.5 * (x - y) + 0.5 * (0.5 * (x + y) + -g)) *

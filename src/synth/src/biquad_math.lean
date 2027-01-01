@@ -17,6 +17,17 @@ print "${BiquadMath::alpha (1.5707963267948966, 0.5)}"
 -/
 def alpha (w q : Float) : Float := Float.sin w / (2 * q)
 
+/-- The cookbook's `A = 10^(dB/40)`, the square root of the linear gain.
+# Examples
+```osprey
+print "${BiquadMath::amplitude 0.0} ${BiquadMath::amplitude 40.0}"
+```
+```output
+1.0 10.0
+```
+-/
+def amplitude (gain : Float) : Float := 10 ^ (gain / 40)
+
 /-- The outermost term `1 + α`: `a0` of most sections, and `b0` of a bell.
 # Examples
 ```osprey
@@ -247,6 +258,17 @@ print "${BiquadMath::cascadeQ 1.5707963267948966}"
 ```
 -/
 def cascadeQ (angle : Float) : Float := 1 / (2 * Float.sin angle)
+
+/-- The Q of a second-order section whose power at its own frequency is `power`: ½ is Butterworth's.
+# Examples
+```osprey
+print "${BiquadMath::meetingQ 0.5}"
+```
+```output
+0.7071067811865476
+```
+-/
+def meetingQ (power : Float) : Float := Float.sqrt power
 
 /-- A section's output: its `b0`, the input and the first state word.
 # Examples

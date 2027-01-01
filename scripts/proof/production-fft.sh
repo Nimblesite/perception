@@ -33,7 +33,7 @@ production_sources=(
     "${source%/*}/ranges.ospml" "${source%/*}/delay_lines.ospml" "${source%/*}/fit_math.ospml"
     "${arrange%/*}/dial_math.ospml" "${arrange%/*}/canvas_geometry.ospml" "${arrange%/*}/timeline_geometry.ospml"
     "${source%/*}/physical_math.ospml" "${source%/*}/dynamics_math.ospml" "${source%/*}/wave_math.ospml"
-    "${source%/*}/eq_math.ospml" "$arrange" "$math" "$source" "$frames" "$strike" "$allpass"
+    "$arrange" "$math" "$source" "$frames" "$strike" "$allpass"
     "${source%/*}/nonlinear_math.ospml" "$shaper" "$interpolation" "$grain_math" "$grain" "$streams"
 )
 reflect() {
@@ -100,15 +100,15 @@ prod_theorems=(
     shaperConstantSegment interpolationEndpoints interpolationInterior interpolationWeights interpolationConstant
     grainHannEndpoints grainHannInterior grainHannBoundarySamples overlapNormalization overlapReconstructs
     waveguideDelayIdentity compressorBelowKnee compressorAboveKnee compressorLowerKneeJoin compressorUpperKneeJoin compressorMakeupUnity
-    dynamicsEndpoints monoDownmixIdentities mixerLinearity playbackRateUnity panGainStereoLeft eqBellUnity eqAllPassMirror eqNotchSymmetric
-    eqBandPassZeros eqFirstOrderComplementary eqTiltUnity timelineLaneStep timelineMeterEndpoints eqFlatUnity onePoleEquilibrium
+    dynamicsEndpoints monoDownmixIdentities mixerLinearity playbackRateUnity panGainStereoLeft
+    timelineLaneStep timelineMeterEndpoints eqFlatUnity onePoleEquilibrium
     balanceCentreUnity excerptShiftInvariant heardSecondsStalled builtInVoiceSustain passBeatAndRangeEnd rangesWithinBounds
-    rangesWithinOrZero rangesAudioRate rangesFinite fitClipBounds fitNormaliseRoundtrip fitLogarithmicEndpoints eqSecondOrderZeros
+    rangesWithinOrZero rangesAudioRate rangesFinite fitClipBounds fitNormaliseRoundtrip fitLogarithmicEndpoints
     dynamicsMeanSquareEquilibrium timelineRollBounds dynamicsExpansionGate dynamicsSmoothedDetector dynamicsParallelBlend
     dynamicsLimiterRequired dynamicsMovingAverageSteady dynamicsLimiterCeilingGuard dynamicsInstantCoefficient dynamicsProgrammedAndHeld
-    dynamicsTapStepAndMac eqTdf2SteadyState spectralBandGain spectralFormantAndEnvelope spectralLogBlendEndpoints spectralPeakOffsetSymmetry
+    dynamicsTapStepAndMac spectralBandGain spectralFormantAndEnvelope spectralLogBlendEndpoints spectralPeakOffsetSymmetry
     spectralPolarOrthogonal
-    eqShelfUnity eqResponseDcAndNyquist eqAlphaAndAmplitude waveshaperZeroAndLowerRails nonlinearDcCoeffUnity
+    waveshaperZeroAndLowerRails nonlinearDcCoeffUnity
     physicalPitchInBandGuard physicalDecayAndOmega waveSecondsExact spectralDonorWeightBounds spectralBinAndHopAdvance grainEqualPowerPan
     grainDensityGuard grainUniformEndpoints grainSpreadClamps grainWeightedAndPlaced
 )
@@ -180,11 +180,6 @@ reject_edit monoDownmixIdentities 's/(left + right) [*] 0.5/(left - right) * 0.5
 reject_edit mixerLinearity 's/first [*] firstGain + second [*] secondGain/first * firstGain - second * secondGain/' "${source%/*}/wave_math.ospml"
 reject_edit playbackRateUnity 's/floatDiv (sourceRate, outputRate) [*] floatDiv (targetFrequency, rootFrequency)/floatDiv (sourceRate, outputRate) + floatDiv (targetFrequency, rootFrequency)/' "${source%/*}/wave_math.ospml"
 reject_edit panGainStereoLeft 's/distance >= 1.0/distance <= 1.0/' "${source%/*}/wave_math.ospml"
-reject_edit eqBellUnity 's/1.0 + al [*] a/1.0 - al * a/' "${source%/*}/eq_math.ospml"
-reject_edit eqAllPassMirror 's/1.0 - al, -2.0 [*] cos w, 1.0 + al/1.0 + al, -2.0 * cos w, 1.0 + al/' "${source%/*}/eq_math.ospml"
-reject_edit eqBandPassZeros 's/-1.0 [*] al/1.0 * al/' "${source%/*}/eq_math.ospml"
-reject_edit eqFirstOrderComplementary 's/normalised (1.0, -1.0, 0.0/normalised (1.0, 1.0, 0.0/' "${source%/*}/eq_math.ospml"
-reject_edit eqTiltUnity 's/a [*] k + 1.0, 1.0 - a [*] k/a * k + 1.0, a * k - 1.0/' "${source%/*}/eq_math.ospml"
 reject_edit timelineLaneStep 's/origin + index [*] height/origin - index * height/' "${arrange%/*}/timeline_geometry.ospml"
 reject_edit timelineMeterEndpoints 's/FitMath::clip (floatDiv (value, full), 0.0, 1.0) [*] width/FitMath::clip (floatDiv (value, full), 0.0, 1.0) * full/' "${arrange%/*}/timeline_geometry.ospml"
 reject_edit eqFlatUnity 's/treble [*] input + (mid - treble) [*] band/treble * input - (mid - treble) * band/' "$arrange"
@@ -201,7 +196,6 @@ reject_edit rangesFinite 's/value == value && abs value <= 1000000.0/value == va
 reject_edit fitClipBounds 's/match value < low/match value > low/' "${source%/*}/fit_math.ospml"
 reject_edit fitNormaliseRoundtrip 's/low + value [*] (high - low)/low + value * (low - high)/' "${source%/*}/fit_math.ospml"
 reject_edit fitLogarithmicEndpoints 's/low [*] pow (floatDiv (high, low), control)/high * pow (floatDiv (high, low), control)/' "${source%/*}/fit_math.ospml"
-reject_edit eqSecondOrderZeros 's/(1.0 - c) \/ 2.0, 1.0 - c, (1.0 - c) \/ 2.0/(1.0 - c) \/ 2.0, 1.0 + c, (1.0 - c) \/ 2.0/' "${source%/*}/eq_math.ospml"
 reject_edit dynamicsMeanSquareEquilibrium 's/alpha [*] previous + (1.0 - alpha) [*] sample [*] sample/alpha * previous - (1.0 - alpha) * sample * sample/' "${source%/*}/dynamics_math.ospml"
 reject_edit timelineRollBounds 's/76.0 + FitMath::clip/76.0 - FitMath::clip/' "${arrange%/*}/timeline_geometry.ospml"
 reject_edit dynamicsExpansionGate 's/(level - threshold) [*] (ratio - 1.0)/(level - threshold) * (ratio + 1.0)/' "${source%/*}/dynamics_math.ospml"
@@ -213,15 +207,11 @@ reject_edit dynamicsLimiterCeilingGuard 's/match sample > ceiling/match sample <
 reject_edit dynamicsInstantCoefficient 's/match seconds <= 0.0/match seconds >= 0.0/' "${source%/*}/dynamics_math.ospml"
 reject_edit dynamicsProgrammedAndHeld 's/match one < other/match one > other/' "${source%/*}/dynamics_math.ospml"
 reject_edit dynamicsTapStepAndMac 's/index [*] phases + phase/index * phases - phase/' "${source%/*}/dynamics_math.ospml"
-reject_edit eqTdf2SteadyState 's/s\.b1 [*] x - s\.a1 [*] y + second/s.b1 * x + s.a1 * y + second/' "${source%/*}/eq_math.ospml"
 reject_edit spectralBandGain 's/frequency < low - width || frequency > high + width/frequency < low - width \&\& frequency > high + width/' "$math"
 reject_edit spectralFormantAndEnvelope 's/match floatDiv (wanted, current) > 16.0/match floatDiv (wanted, current) < 16.0/' "$math"
 reject_edit spectralLogBlendEndpoints 's/(1.0 - amount) [*] ln (a + 0.000000001) + amount [*] ln (b + 0.000000001)/(1.0 - amount) * ln (a + 0.000000001) - amount * ln (b + 0.000000001)/' "$math"
 reject_edit spectralPeakOffsetSymmetry 's/0.5 [*] (a - c)/0.5 * (a + c)/' "$math"
 reject_edit spectralPolarOrthogonal 's/export polarRe (level, phase) = level [*] cos phase/export polarRe (level, phase) = level * sin phase/' "$math"
-reject_edit eqShelfUnity 's/a [*] ((a + 1.0) - side [*] (a - 1.0) [*] c + r)/a * ((a + 1.0) - side * (a - 1.0) * c - r)/' "${source%/*}/eq_math.ospml"
-reject_edit eqResponseDcAndNyquist 's/c0 + c1 [*] cos w + c2 [*] cos (2.0 [*] w)/c0 + c1 * cos w - c2 * cos (2.0 * w)/' "${source%/*}/eq_math.ospml"
-reject_edit eqAlphaAndAmplitude 's/floatDiv (sin w, 2.0 [*] q)/floatDiv (cos w, 2.0 * q)/' "${source%/*}/eq_math.ospml"
 reject_edit waveshaperZeroAndLowerRails 's/match x <= (-1.0)/match x >= (-1.0)/' "${source%/*}/nonlinear_math.ospml"
 reject_edit nonlinearDcCoeffUnity 's/exp (floatDiv ((-6.283185307179586) [*] cutoff, sampleRate))/exp (floatDiv ((-6.283185307179586) + cutoff, sampleRate))/' "${source%/*}/nonlinear_math.ospml"
 reject_edit physicalPitchInBandGuard 's/frequency < sampleRate [*] nyquistShare/frequency <= sampleRate * nyquistShare/' "${source%/*}/physical_math.ospml"

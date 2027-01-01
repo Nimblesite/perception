@@ -28,7 +28,7 @@ print "${MatchedMath::ringing 0.5} ${MatchedMath::ringing 1.0}"
 -/
 def ringing (q : Float) : Float := 1 - 1 / (4 * q * q)
 
-/-- Minus the sum of the two poles, equation (12): `a1`.
+/-- Minus the sum of the two poles, equation (12): `a1`. `reach` is `w √|rings|`.
 # Examples
 ```osprey
 print "${MatchedMath::poleSum (0.5, 0.0, 0.75)} ${MatchedMath::poleSum (0.5, 0.0, (-0.75))}"
@@ -37,9 +37,8 @@ print "${MatchedMath::poleSum (0.5, 0.0, 0.75)} ${MatchedMath::poleSum (0.5, 0.0
 -1.0 -1.0
 ```
 -/
-def poleSum (fade w rings : Float) : Float :=
-  if 0 ≤ rings then -2 * fade * Float.cos (w * Float.sqrt rings)
-  else -1 * fade * (Float.exp (w * Float.sqrt (-rings)) + Float.exp (-1 * (w * Float.sqrt (-rings))))
+def poleSum (fade reach rings : Float) : Float :=
+  if 0 ≤ rings then -2 * fade * Float.cos reach else -1 * fade * (Float.exp reach + Float.exp (-1 * reach))
 
 /-- The power of `1 + c1 z⁻¹ + c2 z⁻²` at 0 Hz; with `c1` negated, at half the rate. Equation (27).
 # Examples

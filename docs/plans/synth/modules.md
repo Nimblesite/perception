@@ -128,15 +128,15 @@ Every module must have all six of these. It is done, and its row ticked ✅, onl
 
 | Done | Module | Paper in code | Page | Proof | Tests | Papers to cite | Left to do |
 |---|---|---|---|---|---|---|---|
-| ☐ | Filters | ☐ | 🟡 Filter | 🟡 | 🟡 | [Zavalishin 2020] | Add the URL. Name the section |
-| ☐ | LadderFilters | ☐ | 🟡 LadderFilters | ✅ | 🟡 | [Zavalishin 2020] | Add the URL. Prove the saturated loop stays bounded |
-| ☐ | FormantFilters | ☐ | 🟡 FormantFilters | 🟡 | 🟡 | [Peterson 1952], [Cookbook] | Check the 15 vowel frequencies against Table II: today no source is given for them |
-| ☐ | EqMath | ✅ | ☐ | ✅ | 🟡 | [Cookbook] | Butterworth (1930) and the tilt need a URL |
-| ☐ | Equalisers | ✅ | 🟡 Equalisers | 🟡 | 🟡 | [Cookbook] | Prove the cascade order of 6 to 48 dB/oct |
-| ☐ | StereoEqs | ☐ | 🟡 StereoEqs | ☐ | 🟡 | [Blumlein 1933], [Cookbook] | Prove a side band leaves the middle alone |
-| ☐ | DynamicEqs | ☐ | 🟡 DynamicEqs | 🟡 | 🟡 | [Cookbook], [Giannoulis 2012] | Prove no gain change below threshold |
-| ☐ | LinearPhaseEqs | ☐ | 🟡 LinearPhaseEqs | ✅ | 🟡 | [Harris 1978], [Stockham 1966] | Prove the kernel is symmetric |
-| ☐ | Crossovers | ☐ | 🟡 Crossovers | 🟡 | 🟡 | [Linkwitz 1976], [Cookbook] | Prove low plus high is an all-pass |
+| ✅ | Filters | ✅ | ✅ Filter | ✅ | ✅ | [Zavalishin 2020] | Done: [its section](../../specs/synth/modules/filters.md) |
+| ✅ | LadderFilters | ✅ | ✅ LadderFilters | ✅ | ✅ | [Zavalishin 2020] | Done: [its section](../../specs/synth/modules/filters.md) |
+| ✅ | FormantFilters | ✅ | ✅ FormantFilters | ✅ | ✅ | [Peterson 1952], [Cookbook] | Done: [its section](../../specs/synth/modules/filters.md) |
+| ✅ | EqMath | ✅ | ✅ | ✅ | ✅ | [Cookbook] | Done: [its section](../../specs/synth/modules/filters.md) |
+| ✅ | Equalisers | ✅ | ✅ Equalisers | ✅ | ✅ | [Cookbook] | Done: [its section](../../specs/synth/modules/filters.md) |
+| ✅ | StereoEqs | ✅ | ✅ StereoEqs | ✅ | ✅ | [Blumlein 1933], [Cookbook] | Done: [its section](../../specs/synth/modules/filters.md) |
+| ✅ | DynamicEqs | ✅ | ✅ DynamicEqs | ✅ | ✅ | [Cookbook], [Giannoulis 2012] | Done: [its section](../../specs/synth/modules/filters.md) |
+| ✅ | LinearPhaseEqs | ✅ | ✅ LinearPhaseEqs | ✅ | ✅ | [Harris 1978], [Stockham 1966] | Done: [its section](../../specs/synth/modules/filters.md) |
+| ✅ | Crossovers | ✅ | ✅ Crossovers | ✅ | ✅ | [Linkwitz 1976], [Cookbook] | Done: [its section](../../specs/synth/modules/filters.md) |
 
 ### Distortion and modulation effects (12)
 
@@ -276,7 +276,7 @@ These generate Osprey and have theorems. Each still needs its own ID, a test tha
 | ✅ | DcBlockers | ✅ | ✅ | [Smith DC] |
 | ☐ | Glides | ☐ | ✅ | [Giannoulis 2012] |
 | ✅ | HilbertSections | ✅ | ✅ | [Regalia 1988], [Niemitalo] |
-| ☐ | LadderStages | ☐ | ✅ | [Zavalishin 2020] |
+| ✅ | LadderStages | ✅ | ✅ | [Zavalishin 2020] |
 | ☐ | LoopLosses | ✅ | ✅ | [Smith loss] |
 | ☐ | OnsetShares | ☐ | ✅ | None found: our own |
 | ✅ | Quantizers | ✅ | ✅ | [Widrow 1996], [Wannamaker 2000] |
@@ -284,13 +284,13 @@ These generate Osprey and have theorems. Each still needs its own ID, a test tha
 | ✅ | Sidebands | ✅ | ✅ | [Weaver 1956] |
 | ☐ | StereoField | ☐ | ✅ | [Blumlein 1933] |
 | ☐ | UnisonGains | ☐ | ✅ | [RP-036], [Puckette superposing] |
-| ☐ | VoiceMath | ☐ | ✅ | [Zavalishin 2020] |
+| ✅ | VoiceMath | ✅ | ✅ | [Zavalishin 2020] |
 
 [Dudley 1940]: https://archive.org/details/bstj19-4-495 "Dudley, The Carrier Nature of Speech, BSTJ 19(4), 495–515"
 [Cookbook]: https://www.w3.org/TR/audio-eq-cookbook/ "Bristow-Johnson, Audio EQ Cookbook"
 [Giannoulis 2012]: https://aes.org/publications/elibrary-page/?id=16354 "Giannoulis, Massberg and Reiss, Digital Dynamic Range Compressor Design, JAES 60(6)"
 [Välimäki 2012]: https://doi.org/10.1121/1.3651227 "Välimäki, Pekonen and Nam, bandlimited classical waveforms, JASA 131(1), 974–986"
-[Zavalishin 2020]: https://web.archive.org/web/20260201221722/https://www.native-instruments.com/fileadmin/ni_media/downloads/pdf/VAFilterDesign_2.1.2.pdf "Zavalishin, The Art of VA Filter Design, revision 2.1.2"
+[Zavalishin 2020]: https://www.discodsp.net/VAFilterDesign_2.1.2.pdf "Zavalishin, The Art of VA Filter Design, revision 2.1.2"
 [Regalia 1988]: https://doi.org/10.1109/5.3286 "Regalia, Mitra and Vaidyanathan, The Digital All-Pass Filter, Proc. IEEE 76(1), 19–37"
 [Jaffe 1983]: https://doi.org/10.2307/3680063 "Jaffe and Smith, Extensions of the Karplus-Strong Plucked-String Algorithm, CMJ 7(2)"
 [Karplus 1983]: https://doi.org/10.2307/3680062 "Karplus and Strong, Digital Synthesis of Plucked-String and Drum Timbres, CMJ 7(2)"

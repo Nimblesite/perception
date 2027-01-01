@@ -1,6 +1,7 @@
-/-! A trapezoidal state-variable filter [SYNTH-DSP-PROOFS-GENERATED]. This file is the code: the compiler generates the
-Osprey from it.
-Proofs: src/proofs/synth/exact/VoiceMath.lean. Source: Zavalishin, The Art of VA Filter Design, revision 2.1.2, 2020. -/
+/-! A trapezoidal state-variable filter [SYNTH-MODULES-VOICEMATH] [SYNTH-DSP-PROOFS-GENERATED]. This file is the code: the
+compiler generates the Osprey from it. `k` is the book's `2R`.
+Proofs: src/proofs/synth/exact/VoiceMath.lean.
+Source: [Zavalishin, The Art of VA Filter Design, revision 2.1.2, 2020](https://www.discodsp.net/VAFilterDesign_2.1.2.pdf), §4.4, and (3.13) for the prewarping. -/
 namespace synth.VoiceMath
 
 /-- Prewarped integrator gain `tan (π fc / fs)`.

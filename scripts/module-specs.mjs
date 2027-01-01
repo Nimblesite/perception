@@ -49,7 +49,8 @@ export const lacks = (section, source, read) => {
   const theorems = [...(bullets.Proof ?? '').split('](')[0].matchAll(/`(\w+)`/g)].map(([, name]) => name)
   const proofs = linked('Proof').map((path) => [path, read(path) ?? ''])
   // A theorem's comment is the one that ends right above it.
-  const cited = (name) => proofs.some(([path, text]) => path.startsWith('src/proofs/synth/exact/') && new RegExp(`/--(?:(?!-/)[^])*\\[${id}\\](?:(?!-/)[^])*-/\\s*theorem ${name}\\b`).test(text))
+  const isProof = (path) => path.startsWith('src/proofs/synth/exact/') || path.startsWith('src/proofs/ir/')
+  const cited = (name) => proofs.some(([path, text]) => isProof(path) && new RegExp(`/--(?:(?!-/)[^])*\\[${id}\\](?:(?!-/)[^])*-/\\s*theorem ${name}\\b`).test(text))
   return [
     [id === specId(module), `its ID must be ${specId(module)}`],
     [section.about, 'no description'],
@@ -59,7 +60,7 @@ export const lacks = (section, source, read) => {
     [doc.includes(`[${id}]`), `its doc comment does not cite [${id}]`],
     [linked('Definition').includes(source), `its Definition does not link ${source}`],
     [theorems.length, 'its Proof names no theorem'],
-    ...theorems.map((name) => [cited(name), `no theorem ${name} whose comment cites [${id}] in the files of src/proofs/synth/exact its Proof links`]),
+    ...theorems.map((name) => [cited(name), `no theorem ${name} whose comment cites [${id}] in the files of src/proofs/synth/exact or src/proofs/ir its Proof links`]),
     [linked('Test').some((path) => path.startsWith('src/synth/tests/') && read(path) !== undefined), 'its Test links no file of src/synth/tests'],
   ].flatMap(([ok, why]) => (ok ? [] : [why]))
 }
@@ -69,7 +70,7 @@ export const problems = ({ sources, specs, plan, limit, tests, read }) => {
   const all = specs.flatMap(([file, text]) => sections(text, file))
   const names = all.map(({ module }) => module)
   const open = [...sources.keys()].filter((module) => done.get(module) === false)
-  const named = (id) => [...tests.matchAll(/\btest \("((?:[^"\\]|\\.)*)"/g)].some(([, name]) => name.includes(`[${id}]`))
+  const named = (id) => [...tests.matchAll(/(?:\btest \(|\btitle = )"((?:[^"\\]|\\.)*)"/g)].some(([, name]) => name.includes(`[${id}]`))
   return [
     ...names.filter((name, at) => names.indexOf(name) !== at).map((name) => `${name} has two sections`),
     ...names.filter((name) => !sources.has(name)).map((name) => `${name} has a section and no module`),
@@ -93,7 +94,7 @@ const shipped = () => new Map([
   ...files('src/synth/src/*.ospml').flatMap((path) => [...text(path).matchAll(/^module (\w+)/gm)].map(([, name]) => [name, path])),
   ...files('src/synth/src/*.lean').map((path) => [text(path).match(/^namespace synth\.(\w+)/m)[1], path]),
 ])
-export const specs = () => files(`${SPECS}/*.md`).map((path) => [path, text(path)])
+export const specs = () => files(`${SPECS}/*.md`).filter((path) => !path.endsWith('/README.md')).map((path) => [path, text(path)])
 export const plan = () => text('docs/plans/synth/modules.md') ?? ''
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
