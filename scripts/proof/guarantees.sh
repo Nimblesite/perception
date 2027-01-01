@@ -24,6 +24,9 @@ for module in "$stock"/*.ospml; do
 done
 sed 's/^        "Block" => operand (Scopes::kept/        "Call" => Builtins::of (bounds, node)\n&/' "$stock/intervals.ospml" > "$laid/intervals.ospml"
 grep -q 'Builtins::of' "$laid/intervals.ospml"
+# Written before awaitProcess answered with a Result (Nimblesite/osprey#990): a wait that fails is a compiler that failed.
+sed 's/^        code = awaitProcess process$/        code = awaitProcess process ?: -1/' "$stock/signature.ospml" > "$laid/signature.ospml"
+grep -q 'awaitProcess process ?: -1' "$laid/signature.ospml"
 [ "${1:-}" != --lay ] || exit 0
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
