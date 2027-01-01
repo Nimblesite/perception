@@ -58,7 +58,7 @@ tool clang-format==23.1.5 clang-format --dry-run --Werror "${native[@]}"
 
 echo "==> JavaScript"
 for file in "${scripts[@]}"; do node --check "$file"; done
-node --test scripts/devcontainer.test.mjs scripts/release.test.mjs scripts/plan-index.test.mjs scripts/unless-unchanged.test.mjs
+node --test scripts/ci-changes.test.mjs scripts/devcontainer.test.mjs scripts/release.test.mjs scripts/plan-index.test.mjs scripts/unless-unchanged.test.mjs
 
 echo "==> Duplication gate (.deslop.toml + CI Nimblesite/Deslop action at latest release)"
 deslop_ver=$(sed -n 's/^version=//p' scripts/install-deslop.sh)

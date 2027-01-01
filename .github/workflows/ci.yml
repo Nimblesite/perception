@@ -3,8 +3,9 @@ name: CI
 # Perception builds from this checkout alone [REPO-SPLIT-DISTRIBUTION]: the released compiler at scripts/osprey-version
 # (scripts/osprey-compiler.sh), the Osprey packages from the registry (scripts/osprey-packages.sh) and osprey-native's
 # hosts from brew. Nothing is built from, or laid out of, ospreylang. Three phases, each once:
-# build, lint and check; the canary on Linux and macOS with line coverage, the synthesis proofs, the VST3
-# worker and the KLEE hunt; then the coverage gate.
+# build, lint and check; the canary on Linux (with coverage) and macOS, the synthesis proofs, the VST3 worker,
+# Light Orchestra, macOS Studio+installer built ONCE and tested from its installed .dmg, and Windows/Linux installers;
+# then the coverage gate. Pull requests skip suites whose inputs did not change; pushes to main and manual runs run all.
 on:
   pull_request:
   push:
@@ -19,10 +20,58 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # [CI-JOBS] Decide which suites the change affects so docs/website/isolated edits skip unrelated 10-minute builds.
+  changes:
+    name: Changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      website: ${{ steps.detect.outputs.website }}
+      packages: ${{ steps.detect.outputs.packages }}
+      osprey_lint: ${{ steps.detect.outputs.osprey_lint }}
+      canary: ${{ steps.detect.outputs.canary }}
+      proofs: ${{ steps.detect.outputs.proofs }}
+      vst: ${{ steps.detect.outputs.vst }}
+      orchestra: ${{ steps.detect.outputs.orchestra }}
+      studio: ${{ steps.detect.outputs.studio }}
+      win_installer: ${{ steps.detect.outputs.win_installer }}
+      linux_installer: ${{ steps.detect.outputs.linux_installer }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Classify changed paths
+        id: detect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != pull_request ] || [ -z "$PR_NUMBER" ]; then
+            node scripts/ci-changes.mjs --all | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" --paginate --jq '.[].filename') || {
+            echo "Could not list PR files; running all suites" >&2
+            node scripts/ci-changes.mjs --all | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          }
+          count=$(printf '%s\n' "$files" | grep -c . || true)
+          if [ "$count" -ge 3000 ]; then
+            echo "PR touches $count+ files (API cap); running all suites" >&2
+            node scripts/ci-changes.mjs --all | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          printf '%s\n' "$files" | node scripts/ci-changes.mjs --stdin | tee -a "$GITHUB_OUTPUT"
+
   # The registry packages both locks pin, fetched from packages-api once per run and cached on the locks, so every
   # other job lays them from the cache: jobs fetching at once drew http.transport errors [REPO-SPLIT-DISTRIBUTION].
   packages:
     name: Registry packages
+    needs: changes
+    if: ${{ needs.changes.outputs.packages == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -55,45 +104,40 @@ jobs:
 
   build:
     name: Build
-    needs: packages
+    needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - *checkout
-      - *packages
-      - *lay
-      # The released compiler at scripts/osprey-version, never one built from source [REPO-SPLIT-DISTRIBUTION]: every
-      # make recipe and osprey-native's kits (pinned to that release) use it.
-      - &compiler
-        name: Released compiler at scripts/osprey-version
-        run: echo "BIN=$(bash scripts/osprey-compiler.sh)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
       # [CI-LINT] project coverage, shell, Python, C/C++, JavaScript and the Deslop pin/gate contracts.
       - name: Lint everything else
         env:
           SKIP_DESLOP: "1"
         run: scripts/lint.sh
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: src/studio/website/package-lock.json
       # [CI-LINT] Enforce .deslop.toml's max_duplication_percent gate with the published Marketplace action.
       - name: Duplication gate (.deslop.toml)
         uses: Nimblesite/Deslop@v0.54.0
         with:
           output: target/deslop-report
           log-level: error
+      - uses: actions/setup-node@v7
+        if: ${{ needs.changes.outputs.website == 'true' }}
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: src/studio/website/package-lock.json
       - name: Website build
+        if: ${{ needs.changes.outputs.website == 'true' }}
         run: make -f scripts/make/perception.mk perception-website
 
   # [CI-LINT] Every Perception project with warnings as errors, and every Osprey source formatted. Its own job beside
-  # Build: the compiler's redundant-annotation analysis re-infers a project once per annotation, so the two in one
-  # job left five minutes of a 30-minute budget. On both systems: the released compiler for macOS has reported redundant
-  # annotations that the one for Linux missed.
+  # Build: the compiler's redundant-annotation analysis re-infers a project once per annotation (osprey#1042).
+  # On both systems: the released compiler for macOS has reported redundant annotations that the one for Linux missed.
   lint:
     name: "Lint Osprey (${{ matrix.os }})"
-    needs: packages
+    needs: [changes, packages]
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.osprey_lint == 'true' && needs.packages.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -105,13 +149,16 @@ jobs:
       - *packages
       - *lay
       - *studio-packages
-      - *compiler
+      - &compiler
+        name: Released compiler at scripts/osprey-version
+        run: echo "BIN=$(bash scripts/osprey-compiler.sh)" >> "$GITHUB_ENV"
       - name: Lint Osprey
         run: make -f scripts/make/perception.mk perception-lint
 
   test:
     name: "Canary (${{ matrix.os }})"
-    needs: [build, lint]
+    needs: [changes, packages, build, lint]
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.canary == 'true' && needs.build.result == 'success' && needs.packages.result == 'success' && (needs.lint.result == 'success' || needs.lint.result == 'skipped') }}
     strategy:
       fail-fast: false
       matrix:
@@ -122,7 +169,6 @@ jobs:
       - *checkout
       - *packages
       - *lay
-      # osprey-native's own fetch of Studio finds its packages laid, so the canary never asks packages-api.
       - *studio-packages
       - *compiler
       # The renderer bounds every host command with `timeout` (README prerequisites); macOS ships none,
@@ -134,25 +180,18 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bin"
           ln -sf "$(command -v gtimeout)" "$RUNNER_TEMP/bin/timeout"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      # The canary's Studio smoke replays through osprey-native's released FerroUI kit [DAW-HOST-FERROUI].
-      - &osprey-native
-        name: Install osprey-native (the FerroUI kit)
-        if: runner.os == 'macOS'
-        # Homebrew loads a third-party tap's formulae only once trusted: trust just the three it installs, not the tap.
-        # A kit serves one compiler version, so the tap stays at the commit whose osprey-native, 0.15.0, has the
-        # FerroUI kit for scripts/osprey-version [REPO-SPLIT-HOSTS].
-        env:
-          TAP_COMMIT: df85ad627486f06b6527b0de3195456ceba25c6a
-          HOMEBREW_NO_AUTO_UPDATE: 1
+      # Studio's macOS --smoke and --goldens run in the Studio job against the exact installed .dmg build (no duplicate build).
+      # Line coverage is collected on Linux (ubuntu and macOS cover identical lines: 0 platform-only lines), avoiding
+      # redundant coverage instrumentation overhead on the slower macOS runner while still running every test on both OSes.
+      - name: Canary (the checks ospreylang runs on every build)
         run: |
-          set -euo pipefail
-          brew tap nimblesite/tap
-          git -C "$(brew --repository nimblesite/tap)" checkout --quiet "$TAP_COMMIT"
-          brew trust --formula nimblesite/tap/osprey nimblesite/tap/osprey-pkg nimblesite/tap/osprey-native
-          brew install nimblesite/tap/osprey-native
-      - name: Canary (the checks ospreylang runs on every build), with line coverage
-        run: make -f scripts/make/perception.mk canary CANARY_GOLDENS= PERCEPTION_COVERAGE=target/coverage/${{ matrix.os }}.json
+          if [ "${{ runner.os }}" = Linux ]; then
+            make -f scripts/make/perception.mk canary CANARY_GOLDENS= CANARY_SMOKE= PERCEPTION_COVERAGE=target/coverage/${{ matrix.os }}.json
+          else
+            make -f scripts/make/perception.mk canary CANARY_GOLDENS= CANARY_SMOKE=
+          fi
       - uses: actions/upload-artifact@v7
+        if: runner.os == 'Linux'
         with:
           name: coverage-${{ matrix.os }}
           path: target/coverage/
@@ -162,7 +201,8 @@ jobs:
   # proof kernel built for gc, arc and wasm32. A cold run builds lean4export from source.
   proofs:
     name: "Synthesis proofs"
-    needs: [build, lint]
+    needs: [changes, packages, build, lint]
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.proofs == 'true' && needs.build.result == 'success' && needs.packages.result == 'success' && (needs.lint.result == 'success' || needs.lint.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -226,7 +266,8 @@ jobs:
   # worker's scan, stream, state and device-queue checks (macOS is the verified platform).
   vst:
     name: "VST3 worker (macOS)"
-    needs: [build, lint]
+    needs: [changes, packages, build, lint]
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.vst == 'true' && needs.build.result == 'success' && needs.packages.result == 'success' && (needs.lint.result == 'success' || needs.lint.result == 'skipped') }}
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -244,36 +285,13 @@ jobs:
       - name: Build and test the worker
         run: make -f scripts/make/perception.mk synth-vst
 
-  # KLEE hunt disabled in CI at the user's direction; run it locally with `make _perception-hunt`.
-  # # [CI-HUNT] `osprey hunt`: KLEE symbolic execution of the parsers that read untrusted input. A finding fails.
-  # hunt:
-  #   name: "Hunt (KLEE)"
-  #   needs: [build, lint]
-  #   runs-on: macos-latest
-  #   timeout-minutes: 45
-  #   steps:
-  #     - *checkout
-  #     - *lay
-  #     - *compiler
-  #     - name: Install KLEE
-  #       run: brew install klee llvm@19
-  #     - name: Hunt every driver
-  #       run: make -f scripts/make/perception.mk perception-hunt
-  #     - uses: actions/upload-artifact@v7
-  #       if: always()
-  #       with:
-  #         name: hunt-reports
-  #         path: |
-  #           target/hunt/*/report.html
-  #           target/hunt/*/report.json
-  #         if-no-files-found: error
-
   # [ORCHESTRA-PLAN-ENSEMBLE] Light Orchestra (perception#6): its audio ring raced under the address and
   # undefined-behaviour sanitizers, then the real native server driven by phone browsers (Chromium and WebKit)
   # with the PCM captured, no audio device. Its journeys run in the canary.
   orchestra:
     name: "Light Orchestra (macOS)"
-    needs: [build, lint]
+    needs: [changes, packages, build, lint]
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.orchestra == 'true' && needs.build.result == 'success' && needs.packages.result == 'success' && (needs.lint.result == 'success' || needs.lint.result == 'skipped') }}
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -292,12 +310,14 @@ jobs:
       - name: Ring race, native server and browser journeys
         run: make -f scripts/make/perception.mk pocket-orchestra-headless
 
-  # [DAW-HOST-FERROUI] Perception Studio builds and bundles in osprey-native's released FerroUI kit, from brew as
-  # a user gets it: "Perception Studio.app" with its launcher, VST worker and arguments.
+  # [DAW-HOST-FERROUI] [RELEASE-INSTALLERS] Build Perception Studio ONCE on macOS, pack the .dmg installer,
+  # install from that .dmg, and run EVERY macOS app check (bundle-check, smoke, nine-bar live Master, playback-rate,
+  # and all Studio goldens) against that exact installed .dmg build with zero repeated builds.
   studio:
     # The main branch requires this check by name: renaming it blocks every merge.
     name: "Nine-bar live Master playback (macOS)"
-    needs: [build, lint]
+    needs: [changes, packages, build, lint]
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.studio == 'true' && needs.build.result == 'success' && needs.packages.result == 'success' && (needs.lint.result == 'success' || needs.lint.result == 'skipped') }}
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -307,15 +327,45 @@ jobs:
       - *studio-packages
       - *vst3sdk
       - *compiler
-      - *osprey-native
-      - name: Build Studio and require nine bars of uninterrupted stereo Master output from Play
-        run: make -f scripts/make/perception.mk daw-master-test
+      - name: Install osprey-native (the FerroUI kit)
+        env:
+          TAP_COMMIT: df85ad627486f06b6527b0de3195456ceba25c6a
+          HOMEBREW_NO_AUTO_UPDATE: 1
+        run: |
+          set -euo pipefail
+          brew tap nimblesite/tap
+          git -C "$(brew --repository nimblesite/tap)" checkout --quiet "$TAP_COMMIT"
+          brew trust --formula nimblesite/tap/osprey nimblesite/tap/osprey-pkg nimblesite/tap/osprey-native
+          brew install nimblesite/tap/osprey-native
+      - name: Build Studio once, pack the .dmg installer, and install from it
+        run: |
+          set -euo pipefail
+          make -f scripts/make/perception.mk studio-bundle
+          scripts/installers/macos.sh 0.0.0 "$RUNNER_TEMP/installed"
+          echo "INSTALLED_APP=$RUNNER_TEMP/installed/Perception Studio.app" >> "$GITHUB_ENV"
+      - name: Smoke test the installed .dmg app
+        run: |
+          "$INSTALLED_APP/Contents/MacOS/ferroui-osprey-native" --smoke \
+            --machine "$INSTALLED_APP/Contents/Resources/signal_flow.machine.json" \
+            --journey src/studio/smoke.jsonl
+      - name: Require nine bars of uninterrupted stereo Master output from Play (installed .dmg app)
+        run: |
+          FERROUI_HOST="$INSTALLED_APP/Contents/MacOS/ferroui-osprey-native" \
+          DAW_RENDERER="$INSTALLED_APP/Contents/MacOS/daw" \
+          VST_WORKER="$INSTALLED_APP/Contents/MacOS/osprey-vst-worker" \
+          node src/toolchain/hosts/synth_vst/spectrum.mjs . song
       # [DAW-TRANSPORT-LIVE-SPEED] Every project in src/studio/tracks: eight audible bars on both Master
-      # channels, and no packet late enough to empty the device queue.
+      # channels, and no packet late enough to empty the device queue (using the installed .dmg renderer).
       - name: Require every project to stream eight audible bars in real time
-        run: make -f scripts/make/perception.mk daw-playback-rate
+        run: make -f scripts/make/perception.mk daw-playback-rate DAW_RATE_RENDERER="$INSTALLED_APP/Contents/MacOS/daw"
       - name: Every Studio screen matches its golden [STUDIO-GOLDENS]
-        run: make -f scripts/make/perception.mk studio-goldens
+        run: node scripts/make/studio-goldens.mjs "$INSTALLED_APP/Contents/MacOS/ferroui-osprey-native"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer-macos
+          path: target/installers/macos/*.dmg
+          if-no-files-found: error
+          retention-days: 3
       # [STUDIO-GOLDENS] What the app drew when it no longer matches the goldens, to look at and accept.
       - uses: actions/upload-artifact@v7
         if: failure()
@@ -334,18 +384,24 @@ jobs:
             target/pr-validation/vst-spectrum-*/audio-device.*.out
           retention-days: 3
 
-  # [RELEASE-INSTALLERS] What a release publishes, built and installed for every change, so a release never meets a broken one.
+  # [RELEASE-INSTALLERS] Windows and Linux installers built, installed and proven for every change touching them
+  # (macOS .dmg is built and tested once in the Studio job above; release.yml builds all three via installers.yml).
   installers:
     name: Installers
-    needs: [build, lint]
+    needs: [changes, packages, build, lint]
+    if: ${{ !failure() && !cancelled() && (needs.changes.outputs.win_installer == 'true' || needs.changes.outputs.linux_installer == 'true') && needs.build.result == 'success' && needs.packages.result == 'success' && (needs.lint.result == 'success' || needs.lint.result == 'skipped') }}
     uses: ./.github/workflows/installers.yml
     with:
       version: 0.0.0
+      include_macos: false
+      include_windows: ${{ needs.changes.outputs.win_installer == 'true' }}
+      include_linux: ${{ needs.changes.outputs.linux_installer == 'true' }}
 
   # Reads the reports the test jobs wrote; runs nothing.
   coverage:
     name: Coverage
-    needs: test
+    needs: [changes, test]
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.canary == 'true' && needs.test.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -358,12 +414,49 @@ jobs:
       - name: Merged coverage of this repository's files reaches scripts/coverage-thresholds.json
         run: node scripts/coverage.mjs target/coverage/*.json
 
-  # The one required check.
+  # The one required check. Fails if any selected job did not succeed or any job was skipped due to an upstream failure.
   ci:
     name: CI
     if: always()
-    needs: [packages, build, lint, test, proofs, vst, orchestra, studio, installers, coverage]
+    needs: [changes, packages, build, lint, test, proofs, vst, orchestra, studio, installers, coverage]
     runs-on: ubuntu-latest
     steps:
-      - name: Require every job
-        run: test "${{ needs.packages.result }}" = success && test "${{ needs.build.result }}" = success && test "${{ needs.lint.result }}" = success && test "${{ needs.test.result }}" = success && test "${{ needs.proofs.result }}" = success && test "${{ needs.vst.result }}" = success && test "${{ needs.orchestra.result }}" = success && test "${{ needs.studio.result }}" = success && test "${{ needs.installers.result }}" = success && test "${{ needs.coverage.result }}" = success
+      - name: Require every selected job
+        env:
+          NEED_PACKAGES: ${{ needs.changes.outputs.packages }}
+          NEED_LINT: ${{ needs.changes.outputs.osprey_lint }}
+          NEED_CANARY: ${{ needs.changes.outputs.canary }}
+          NEED_PROOFS: ${{ needs.changes.outputs.proofs }}
+          NEED_VST: ${{ needs.changes.outputs.vst }}
+          NEED_ORCHESTRA: ${{ needs.changes.outputs.orchestra }}
+          NEED_STUDIO: ${{ needs.changes.outputs.studio }}
+          NEED_INSTALLERS: ${{ needs.changes.outputs.win_installer == 'true' || needs.changes.outputs.linux_installer == 'true' }}
+          R_CHANGES: ${{ needs.changes.result }}
+          R_PACKAGES: ${{ needs.packages.result }}
+          R_BUILD: ${{ needs.build.result }}
+          R_LINT: ${{ needs.lint.result }}
+          R_TEST: ${{ needs.test.result }}
+          R_PROOFS: ${{ needs.proofs.result }}
+          R_VST: ${{ needs.vst.result }}
+          R_ORCHESTRA: ${{ needs.orchestra.result }}
+          R_STUDIO: ${{ needs.studio.result }}
+          R_INSTALLERS: ${{ needs.installers.result }}
+          R_COVERAGE: ${{ needs.coverage.result }}
+        run: |
+          set -euo pipefail
+          req() { [ "$2" = success ] || { echo "::error::$1 result is $2 (expected success)"; exit 1; }; }
+          opt() {
+            if [ "$2" = true ]; then req "$1" "$3"
+            else [ "$3" = skipped ] || { echo "::error::$1 result is $3 (expected skipped)"; exit 1; }; fi
+          }
+          req changes "$R_CHANGES"
+          req build "$R_BUILD"
+          opt packages "$NEED_PACKAGES" "$R_PACKAGES"
+          opt lint "$NEED_LINT" "$R_LINT"
+          opt test "$NEED_CANARY" "$R_TEST"
+          opt proofs "$NEED_PROOFS" "$R_PROOFS"
+          opt vst "$NEED_VST" "$R_VST"
+          opt orchestra "$NEED_ORCHESTRA" "$R_ORCHESTRA"
+          opt studio "$NEED_STUDIO" "$R_STUDIO"
+          opt installers "$NEED_INSTALLERS" "$R_INSTALLERS"
+          opt coverage "$NEED_CANARY" "$R_COVERAGE"
