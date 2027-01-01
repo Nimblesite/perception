@@ -89,7 +89,8 @@ replay_batch() {
 }
 # [SYNTH-DSP-PROOFS-EXPLANATORY] A handmade model says so, and says how it differs from the code and why it cannot
 # generate it. An unmarked theorem in that file is a step another one uses.
-mapfile -t marked < <(python3 -I "$root/scripts/proof/explanatory.py" "$tools/Explanatory.lean")
+marked_names=$(python3 -I "$root/scripts/proof/explanatory.py" "$tools/Explanatory.lean")
+mapfile -t marked <<< "$marked_names"
 mapfile -t synth_steps < <(sed -n 's/^theorem \([A-Za-z0-9]*\).*/\1/p' "$tools/Synthesis.lean")
 prod_theorems=(
     validatedTransformSchedule mixSuperposition mixPower panEqualPower panHardLeft negativeFrameRejected advertisedSizesAccepted
