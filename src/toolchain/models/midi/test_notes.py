@@ -3,6 +3,7 @@
 A small server answers in the chat model's place with bars written here, so what is checked is the adapter, not a model.
 """
 
+import contextlib
 import json
 import os
 import re
@@ -478,7 +479,9 @@ class Player(unittest.TestCase):
         self.clock(-1)
         until(lambda: not self.left())
         for pid in self.left():
-            os.kill(pid, 9)
+            # It may end by itself between being listed and being killed.
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, 9)
         self.player.kill()
         self.player.wait()
         Asked.always = False
