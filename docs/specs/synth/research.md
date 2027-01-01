@@ -40,7 +40,7 @@ The architectural opportunity is a common graph and parameter language that supp
 
 #### Zavalishin — The Art of VA Filter Design, revision 2.1.2 (2020)
 
-[Author's book hosted by Native Instruments](https://www.native-instruments.com/fileadmin/ni_media/downloads/pdf/VAFilterDesign_2.1.2.pdf). Reference for topology-preserving transforms, integrators and feedback in virtual-analogue filters. **Osprey experiment:** an actual stateful filter with explicit integrator state, checked cutoff/resonance, modulation trajectories and impulse/step tests. Perception's existing scalar attenuation at the fundamental is not a stateful low-pass filter and cannot substitute for one.
+[Author's book, archived from Native Instruments](https://web.archive.org/web/20260201221722/https://www.native-instruments.com/fileadmin/ni_media/downloads/pdf/VAFilterDesign_2.1.2.pdf). Reference for topology-preserving transforms, integrators and feedback in virtual-analogue filters. **Osprey experiment:** an actual stateful filter with explicit integrator state, checked cutoff/resonance, modulation trajectories and impulse/step tests. Perception's existing scalar attenuation at the fundamental is not a stateful low-pass filter and cannot substitute for one.
 
 #### Parker, Zavalishin and Le Bivic — Reducing the aliasing of nonlinear waveshaping using continuous-time convolution (DAFx 2016)
 
