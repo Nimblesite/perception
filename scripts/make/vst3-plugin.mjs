@@ -1,5 +1,5 @@
 // [STUDIO-VST-SOUND] Plays Perception Modular in a real VST3 host (the worker) and requires the samples Studio renders for the same notes.
-// Usage: node scripts/make/vst3-plugin.mjs <Perception Modular.vst3> <osprey-vst-worker> <daw>
+// Usage: node scripts/make/vst3-plugin.mjs <Perception Modular.vst3> <osprey-vst-worker or vst3-host.py> <daw>
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -9,7 +9,8 @@ import { projectFile } from './project-files.mjs';
 
 const [plugin, worker, daw] = process.argv.slice(2).map((path) => resolve(path));
 const work = mkdtempSync(join(tmpdir(), 'vst3-plugin-'));
-const run = (program, args, input) => spawnSync(program, args, { input, timeout: 120_000, maxBuffer: 1 << 28 });
+const run = (program, args, input) => spawnSync(...(program.endsWith('.py') ? ['python3', [program, ...args]] : [program, args]),
+  { input, timeout: 120_000, maxBuffer: 1 << 28 });
 
 // A chord, a key struck again while held, a note shorter than any block, and one left to ring: pitch, first frame, frames, velocity.
 const notes = [[48, 0, 9000, 0.8], [55, 0, 7000, 0.6], [60, 130, 3000, 0.9], [60, 1600, 5000, 0.5], [67, 9000, 3, 1], [64, 12000, 6000, 0.7]];

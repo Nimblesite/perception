@@ -17,6 +17,8 @@ extern osprey_ffi_read_int32 (cells : Ptr, index : int) -> Result<int32, string>
 extern osprey_ffi_borrow_int32 (cells : Ptr, count : int, index : int) -> Result<int32, string> ![]
 extern osprey_ffi_new_float32 (count : int, initial : float32) -> Ptr ![]
 extern osprey_ffi_write_float32 (cells : Ptr, index : int, value : float32) -> bool ![]
+extern osprey_ffi_new_float (count : int, initial : float) -> Ptr ![]
+extern osprey_ffi_read_float (cells : Ptr, index : int) -> Result<float, string> ![]
 extern memcpy (to : Ptr, from : Ptr, count : int) -> Ptr ![]
 // `RTLD_SELF` is -3: the plug-in's own library, whichever host loaded it.
 extern dlsym (library : int, name : string) -> Ptr ![]
@@ -28,6 +30,9 @@ extern ffi_call (shape : Ptr, code : Ptr, result : Ptr, values : Ptr) ![]
 (** Copies between Osprey's values and C's memory. Everything allocated here is freed here. *)
 module Memory
     missing place = osprey_ffi_is_null place != 0
+
+    (** Whether this is Windows, which always sets SystemRoot: VST3 writes identities and answers there as COM does. *)
+    export windows () = !(isEmpty (env "SystemRoot" ?: ""))
 
     export absent place = missing place
 
@@ -49,13 +54,22 @@ module Memory
             satAdd at 1)
         cells
 
-    (** 32-bit words written to the host's struct. *)
-    export words (to, items) =
-        cells = osprey_ffi_new_int32 (length items, toInt32 0)
+    wordCells items =
+        cells = osprey_ffi_new_int32 (max 1 (length items), toInt32 0)
         _count = foldList (items, 0, \(at, item) =>
             _written = osprey_ffi_write_int32 (cells, at, toInt32 item)
             satAdd at 1)
-        given (to, cells, satMul (length items) 4)
+        cells
+
+    (** 32-bit words written to the host's struct. *)
+    export words (to, items) = given (to, wordCells items, satMul (length items) 4)
+
+    (** IEEE-754 double `value` as two signed 32-bit words, for `words`. *)
+    export doubleWords value =
+        cell = osprey_ffi_new_float (1, value)
+        parts = [toInt (osprey_ffi_borrow_int32 (cell, 2, 0) ?: toInt32 0), toInt (osprey_ffi_borrow_int32 (cell, 2, 1) ?: toInt32 0)]
+        _freed = osprey_ffi_free cell
+        parts
 
     byte (text, at) = match at < length text
         true => byteAt (text, at) ?: 0
@@ -72,6 +86,21 @@ module Memory
     (** `text` as a UTF-16 C string of 128 units: words for `words`. *)
     export wide text = toList (map (range (0, 64), \i => word (byte (text, satMul i 2), 0, byte (text, satAdd (satMul i 2) 1), 0)))
 
+    (** `text` copied into fresh C bytes (padded to 4-byte words); caller frees. *)
+    export bytes text = wordCells (narrow (text, satMul (intDiv (satAdd (length text) 3) 4) 4))
+
+    (** `size` UTF-8 bytes from `cells`, refusing embedded NUL bytes. *)
+    export textFrom (cells, size) = match size <= 0
+        true => Success(value = "")
+        false =>
+            buf = osprey_ffi_new_int32 (satAdd (intDiv (satAdd size 3) 4) 1, toInt32 0)
+            _copied = memcpy (buf, cells, size)
+            text = strdup buf
+            _freed = osprey_ffi_free buf
+            match length text == size
+                true => Success(value = text)
+                false => Error(message = "The patch state contains an invalid byte.")
+
     (** Samples written to one of the host's channels. *)
     export samples (to, items) =
         cells = osprey_ffi_new_float32 (length items, toFloat32 0.0)
@@ -80,13 +109,30 @@ module Memory
             satAdd at 1)
         given (to, cells, satMul (length items) 4)
 
-    (** An interface's identity as its two halves. *)
+    // COM stores an identity's first number, and the two halves of its second, the other way round.
+    turned words = match words
+        [one, two, three, four] => [word (octet (one, 16777216), octet (one, 65536), octet (one, 256), octet (one, 1)), word (octet (two, 256), octet (two, 1), octet (two, 16777216), octet (two, 65536)), three, four]
+        _ => words
+
+    // The byte of a signed word that counts `scale`s.
+    octet (number, scale) = intDiv (ui::Pick::either (number < 0, satAdd number 4294967296, number)) scale % 256
+
+    (** An identity's four words as this system's hosts lay them out. Turning them twice gives them back. *)
+    export laidOut words = match windows ()
+        true => turned words
+        false => words
+
+    (** The four words of an interface's or a class's identity, the same on every system. *)
     export identity place = match missing place
-        true => [0, 0]
-        false => [osprey_ffi_borrow_int (place, 2, 0) ?: 0, osprey_ffi_borrow_int (place, 2, 1) ?: 0]
+        true => []
+        false => laidOut (toList (map (range (0, 4), \i => toInt (osprey_ffi_borrow_int32 (place, 4, i) ?: toInt32 0))))
 
     (** The C function `name` of this library. *)
     export code name = dlsym (-3, name)
+
+    slashed path = match windows ()
+        true => replace (path, "\\", "/") ?: path
+        false => path
 
     (** The file this library was loaded from. *)
     export home at =
@@ -94,7 +140,7 @@ module Memory
         found = toInt (dladdr (at, told)) != 0
         name = osprey_ffi_read_ptr (told, 0) ?: osprey_ffi_null ()
         path = match found && !(missing name)
-            true => strdup name
+            true => slashed (strdup name)
             false => ""
         _freed = osprey_ffi_free told
         path

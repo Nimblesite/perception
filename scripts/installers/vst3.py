@@ -7,6 +7,7 @@ Usage: python3 scripts/installers/vst3.py <osprey> <song.pcp> <track> <out.vst3>
 """
 
 import json
+import os
 import pathlib
 import plistlib
 import re
@@ -28,6 +29,71 @@ METHOD = re.compile(
 RELEASE = re.compile(
     r"  (%r\d+) = load i8\*, i8\*\* (@[\w.]+)\n  call void @osp_release\(i8\* \1\)\n  store i8\* null, i8\*\* \2\n"
 )
+
+
+WINDOWS = sys.platform == "win32"
+# Windows has no dlsym or dladdr, and starts a library through its constructors: LLVM's own text for the three.
+LOADER = """
+declare i32 @GetModuleHandleExA(i32, ptr, ptr)
+declare ptr @GetProcAddress(ptr, ptr)
+declare i32 @GetModuleFileNameA(ptr, ptr, i32)
+declare i32 @main()
+@path = private global [4096 x i8] zeroinitializer
+@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @loaded, ptr null }]
+
+define internal void @loaded() {
+  %ended = call i32 @main()
+  ret void
+}
+
+; This library itself, whichever program loaded it: found by an address inside it, and not held open (4 | 2).
+define internal ptr @self() {
+  %place = alloca ptr
+  store ptr null, ptr %place
+  %found = call i32 @GetModuleHandleExA(i32 6, ptr @loaded, ptr %place)
+  %library = load ptr, ptr %place
+  ret ptr %library
+}
+
+define ptr @dlsym(i64 %any, ptr %name) {
+  %library = call ptr @self()
+  %code = call ptr @GetProcAddress(ptr %library, ptr %name)
+  ret ptr %code
+}
+
+define i32 @dladdr(ptr %address, ptr %told) {
+  %library = call ptr @self()
+  %length = call i32 @GetModuleFileNameA(ptr %library, ptr @path, i32 4096)
+  store ptr @path, ptr %told
+  %whole = icmp ult i32 %length, 4096
+  %answer = select i1 %whole, i32 %length, i32 0
+  ret i32 %answer
+}
+"""
+
+
+def linked(work: pathlib.Path, runtime: pathlib.Path, names: list[str]) -> list[str]:
+    """The command that links `work` into this system's kind of library, which exports `names`."""
+    exports = work.with_suffix(".exports")
+    if not WINDOWS:
+        exports.write_text("".join(f"_{name}\n" for name in names))
+        return [
+            *("xcrun", "clang", "-bundle", str(work), str(runtime), "-lffi"),
+            *("-Wl,-init,_main", "-Wl,-dead_strip"),
+            f"-Wl,-exported_symbols_list,{exports}",
+        ]
+    loader = work.with_name("loader.ll")
+    loader.write_text(LOADER)
+    exports = work.with_suffix(".def")
+    # The plug-in asks its own library for libffi's two types by name.
+    types = ["ffi_type_pointer DATA", "ffi_type_sint32 DATA"]
+    exports.write_text("\n".join(["EXPORTS", *names, *types, ""]))
+    # Whole libraries inside: a DAW looks for none beside a plug-in.
+    return [
+        *(os.environ.get("OSPREY_CC", "clang"), "-shared", "-static"),
+        *(str(work), str(loader), str(exports), str(runtime)),
+        *("-lffi", "-lpthread", "-lws2_32", "-lbcrypt"),
+    ]
 
 
 def library(ir: str) -> tuple[str, list[str]]:
@@ -72,13 +138,15 @@ def main() -> None:
         ).stdout
     )
     shutil.rmtree(out, ignore_errors=True)
-    binary = out / "Contents/MacOS/Perception Modular"
+    binary = out / (
+        "Contents/x86_64-win/Perception Modular.vst3"
+        if WINDOWS
+        else "Contents/MacOS/Perception Modular"
+    )
     binary.parent.mkdir(parents=True)
     (out / "Contents/Resources").mkdir()
     work = out.parent / "plugin.ll"
     work.write_text(ir)
-    exports = out.parent / "plugin.exports"
-    exports.write_text("".join(f"_{name}\n" for name in names))
     # Beside the compiler in its release archive, in lib beside its bin from Homebrew.
     tool = pathlib.Path(osprey).resolve().parent
     runtime = next(
@@ -88,19 +156,8 @@ def main() -> None:
     )
     subprocess.run(
         [
-            "xcrun",
-            "clang",
-            "-bundle",
-            "-O2",
-            "-Wno-override-module",
-            str(work),
-            str(runtime),
-            "-lffi",
-            "-Wl,-init,_main",
-            f"-Wl,-exported_symbols_list,{exports}",
-            "-Wl,-dead_strip",
-            "-o",
-            str(binary),
+            *linked(work, runtime, names),
+            *("-O2", "-Wno-override-module", "-o", str(binary)),
         ],
         check=True,
     )
@@ -117,6 +174,8 @@ def main() -> None:
     }
     project |= {"buses": [], "cables": [], "clips": []}
     (out / "Contents/Resources/patch.pcp").write_text(json.dumps(project))
+    if WINDOWS:
+        return
     with (out / "Contents/Info.plist").open("wb") as target:
         plistlib.dump(
             {

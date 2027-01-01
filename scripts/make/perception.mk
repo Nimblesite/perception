@@ -247,7 +247,7 @@ _daw-renderer:
 	scripts/unless-unchanged.sh renderer target/daw/daw "$(BIN) $(DAW_MEMORY)" src/studio/render/osprey.toml -- \
 	  $(BIN) build src/studio/render --memory=$(DAW_MEMORY) -o target/daw/daw
 
-## modular-vst3: Perception Modular, TRACK's patch from SONG as a VST3 for other DAWs, in target/modular [STUDIO-VST]. macOS.
+## modular-vst3: Perception Modular, TRACK's patch from SONG as a VST3 for other DAWs, in target/modular [STUDIO-VST]. macOS, or Windows in MSYS2.
 TRACK ?= Comet choir
 MODULAR_SONG ?= src/studio/tracks/feral-circuits.$(PROJECT_EXTENSION)
 MODULAR = target/modular/Perception Modular.vst3
