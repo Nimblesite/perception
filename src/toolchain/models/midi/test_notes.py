@@ -675,7 +675,7 @@ class Stopped(unittest.TestCase):
                     play.terminate()
                 for play in plays:
                     play.wait()
-                until(lambda: not self.running(plays), 2)
+                until(lambda active=plays: not self.running(active), 2)
                 left = self.running(plays)
                 for group in {row[0] for row in left}:
                     with contextlib.suppress(ProcessLookupError):
