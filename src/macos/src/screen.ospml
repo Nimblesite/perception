@@ -1,0 +1,231 @@
+// [MACOS-SCREEN] ScreenCaptureKit: the windows on screen, and a recording of one with the Mac's own sound and no microphone.
+namespace macos
+
+extern osprey_ffi_new_box (count : int, initial : Box) -> Ptr ![]
+extern osprey_ffi_read_box (cells : Ptr, index : int) -> Result<Box, string> ![]
+
+(** A window on screen, its size in pixels at Retina scale. *)
+type ScreenWindow =
+    object : Ptr
+    id : int
+    width : int
+    height : int
+    title : string
+    application : string
+    process : int
+
+(** A recording under way. `began` is when its file starts (`monotonicMillis`), so files recorded together can be lined up. *)
+type Recording =
+    stream : Ptr
+    finished : Awaited
+    failed : Awaited
+    path : string
+    began : int
+
+// A `CGRect`, in points from the top left of the main display.
+type Box =
+    x : float
+    y : float
+    width : float
+    height : float
+
+(** Windows on screen, and recording one to an MP4 file. *)
+module Screen
+    kit = "ScreenCaptureKit"
+
+    // The answer of a completion handler `(object, error)`: the object, or what the error says.
+    answered (awaiting, milliseconds) =
+        use news <- C::carried (Handlers::wait (awaiting, milliseconds))
+        match osprey_ffi_is_null news.first
+            0 => Success(value = news.first)
+            _ => refused news.second
+
+    refused error = match osprey_ffi_is_null error
+        0 => C::carried (ObjectiveC::words error, \why => Error(message = why))
+        _ => Error(message = "macOS gave no reason")
+
+    // The answer of a completion handler `(error)`.
+    settled awaiting =
+        use news <- C::carried (Handlers::wait (awaiting, 10000))
+        match osprey_ffi_is_null news.first
+            0 => refused news.first
+            _ => Success(value = 0)
+
+    // ScreenCaptureKit ends the program unless it is connected to the window server first.
+    connected () = C::carried (ObjectiveC::class ("AppKit", "NSApplication"), \application => ObjectiveC::object (application, "sharedApplication", []))
+
+    // Everything on screen now.
+    shared () =
+        use _connected <- C::carried (connected ())
+        use content <- C::carried (ObjectiveC::class (kit, "SCShareableContent"))
+        use awaiting <- C::carried (Handlers::awaited (1, 2))
+        use block <- C::carried (Handlers::block awaiting)
+        use _asked <- C::carried (ObjectiveC::tell (content, "getShareableContentExcludingDesktopWindows:onScreenWindowsOnly:completionHandler:", [Flag(flag = true), Flag(flag = true), Pointer(address = block)]))
+        answered (awaiting, 10000)
+
+    titled shown = match C::carried (ObjectiveC::object (shown, "title", []), ObjectiveC::words)
+        Error _ => ""
+        Success title => title
+
+    window shown =
+        use id <- C::carried (ObjectiveC::narrow (shown, "windowID", []))
+        use area <- C::carried (box (shown, "frame"))
+        use owner <- C::carried (ObjectiveC::object (shown, "owningApplication", []))
+        use name <- C::carried (C::carried (ObjectiveC::object (owner, "applicationName", []), ObjectiveC::words))
+        use process <- C::carried (ObjectiveC::narrow (owner, "processID", []))
+        Success(value = ScreenWindow(object = shown, id = id, width = pixels area.width, height = pixels area.height, title = titled shown, application = name, process = process))
+
+    owned shown = match window shown
+        Error _ => []
+        Success one => [one]
+
+    (** The windows on screen, front to back.
+    # Examples
+    ```osprey
+    counted = match Screen::windows ()
+        Error _ => "no screen or no permission"
+        Success _ => "listed"
+    print "${length counted > 0}"
+    ```
+    ```output
+    true
+    ```
+    *)
+    export windows () =
+        use content <- C::carried (shared ())
+        use array <- C::carried (ObjectiveC::object (content, "windows", []))
+        use found <- C::carried (ObjectiveC::items array)
+        Success(value = foldList (found, [], \(held, shown) => listConcat held (owned shown)))
+
+    // A `CGRect` property, through the `NSValue` that key-value coding wraps it in.
+    box (target, name) =
+        use key <- C::carried (ObjectiveC::text name)
+        use boxed <- C::carried (ObjectiveC::object (target, "valueForKey:", [Pointer(address = key)]))
+        place = osprey_ffi_new_box (1, Box(x = 0.0, y = 0.0, width = 0.0, height = 0.0))
+        use _filled <- C::carried (ObjectiveC::tell (boxed, "getValue:", [Pointer(address = place)]))
+        held = osprey_ffi_read_box (place, 0)
+        _freed = osprey_ffi_free place
+        held
+
+    // Pixels for a length in points at Retina scale, even as H.264 needs it.
+    pixels points = satMul 2 (floatToInt points ?: 0)
+
+    configured (width, height, sound) =
+        use shape <- C::carried (ObjectiveC::made (kit, "SCStreamConfiguration", "init", []))
+        use _wide <- C::carried (ObjectiveC::tell (shape, "setWidth:", [Whole(whole = width)]))
+        use _tall <- C::carried (ObjectiveC::tell (shape, "setHeight:", [Whole(whole = height)]))
+        use _sound <- C::carried (ObjectiveC::tell (shape, "setCapturesAudio:", [Flag(flag = sound)]))
+        use _rate <- C::carried (ObjectiveC::tell (shape, "setSampleRate:", [Whole(whole = 48000)]))
+        use _stereo <- C::carried (ObjectiveC::tell (shape, "setChannelCount:", [Whole(whole = 2)]))
+        use _quiet <- C::carried (ObjectiveC::tell (shape, "setCaptureMicrophone:", [Flag(flag = false)]))
+        use _still <- C::carried (ObjectiveC::tell (shape, "setShowsCursor:", [Flag(flag = false)]))
+        Success(value = shape)
+
+    // The file a recording is written to, and the calls that say it has begun, is finished or has failed.
+    filed (name, path, begun, finished, failed) =
+        use place <- C::carried (ObjectiveC::text path)
+        use address <- C::carried (ObjectiveC::class ("Foundation", "NSURL"))
+        use url <- C::carried (ObjectiveC::object (address, "fileURLWithPath:", [Pointer(address = place)]))
+        use settings <- C::carried (ObjectiveC::made (kit, "SCRecordingOutputConfiguration", "init", []))
+        use _placed <- C::carried (ObjectiveC::tell (settings, "setOutputURL:", [Pointer(address = url)]))
+        use listener <- C::carried (Handlers::listener (name, [Method(message = "recordingOutputDidStartRecording:", awaiting = begun), Method(message = "recordingOutputDidFinishRecording:", awaiting = finished), Method(message = "recordingOutput:didFailWithError:", awaiting = failed)]))
+        ObjectiveC::made (kit, "SCRecordingOutput", "initWithConfiguration:delegate:", [Pointer(address = settings), Pointer(address = listener)])
+
+    told (stream, name) =
+        use awaiting <- C::carried (Handlers::awaited (1, 1))
+        use block <- C::carried (Handlers::block awaiting)
+        use _asked <- C::carried (ObjectiveC::tell (stream, name, [Pointer(address = block)]))
+        settled awaiting
+
+    added (stream, file) =
+        use taken <- C::carried (ObjectiveC::narrow (stream, "addRecordingOutput:error:", [Pointer(address = file), Pointer(address = osprey_ffi_null ())]))
+        match bitAnd taken 255
+            0 => Error(message = "ScreenCaptureKit refused the recording")
+            _ => Success(value = file)
+
+    // macOS says a recording has begun even where it cannot make the file.
+    written (path, recording) = match pathKind path ?: "missing"
+        "file" => Success(value = recording)
+        _ => Error(message = "macOS could not write ${path}")
+
+    // `name` is the class that hears of this recording, one for each file a program records.
+    recorded (name, filter, shape, path) =
+        use begun <- C::carried (Handlers::awaited (2, 1))
+        use finished <- C::carried (Handlers::awaited (2, 1))
+        use failed <- C::carried (Handlers::awaited (2, 2))
+        use file <- C::carried (filed (name, path, begun, finished, failed))
+        use stream <- C::carried (ObjectiveC::made (kit, "SCStream", "initWithFilter:configuration:delegate:", [Pointer(address = filter), Pointer(address = shape), Pointer(address = osprey_ffi_null ())]))
+        use _added <- C::carried (added (stream, file))
+        use _started <- C::carried (told (stream, "startCaptureWithCompletionHandler:"))
+        use news <- C::carried (Handlers::wait (begun, 10000))
+        written (path, Recording(stream = stream, finished = finished, failed = failed, path = path, began = news.at))
+
+    (** Records the picture of a window to an MP4 file at `path`, once a program for each window. The recording follows
+        the window to any screen, and nothing in front of it shows. Needs macOS 15 and the Screen Recording permission.
+    # Examples
+    ```osprey
+    recorded = match Screen::record (ScreenWindow(object = osprey_ffi_null (), id = 0, width = 2, height = 2, title = "", application = "", process = 0), "/nowhere/film.mp4")
+        Error _ => "not recorded"
+        Success _ => "recording"
+    print recorded
+    ```
+    ```output
+    not recorded
+    ```
+    *)
+    export record (window, path) =
+        use _connected <- C::carried (connected ())
+        use shown <- C::carried (C::present (window.object, "There is no window to record"))
+        use filter <- C::carried (ObjectiveC::made (kit, "SCContentFilter", "initWithDesktopIndependentWindow:", [Pointer(address = shown)]))
+        use shape <- C::carried (configured (window.width, window.height, false))
+        recorded ("OspreyWindow${window.id}", filter, shape, path)
+
+    listed (content, name) = C::carried (ObjectiveC::object (content, name, []), ObjectiveC::items)
+
+    other process = \one => (ObjectiveC::narrow (one, "processID", []) ?: process) != process
+
+    (** Records the sound of an application, and of whatever it started, to an MP4 file at `path`, once a program for
+        each process. Every other application and the microphone stay out.
+    # Examples
+    ```osprey
+    recorded = match Screen::listen (0, "/nowhere/sound.mp4")
+        Error _ => "not recorded"
+        Success _ => "recording"
+    print recorded
+    ```
+    ```output
+    not recorded
+    ```
+    *)
+    export listen (process, path) =
+        use content <- C::carried (shared ())
+        use displays <- C::carried (ObjectiveC::object (content, "displays", []))
+        use display <- C::carried (ObjectiveC::object (displays, "firstObject", []))
+        use applications <- C::carried (listed (content, "applications"))
+        use others <- C::carried (ObjectiveC::array (filterList (applications, other process)))
+        use none <- C::carried (ObjectiveC::array [])
+        use filter <- C::carried (ObjectiveC::made (kit, "SCContentFilter", "initWithDisplay:excludingApplications:exceptingWindows:", [Pointer(address = display), Pointer(address = others), Pointer(address = none)]))
+        use shape <- C::carried (configured (16, 16, true))
+        recorded ("OspreySound${process}", filter, shape, path)
+
+    faulty recording = match Handlers::wait (recording.failed, 0)
+        Error _ => Error(message = "macOS never finished ${recording.path}")
+        Success news => refused news.second
+
+    (** Stops a recording and waits until its file is whole. Gives the file's path.
+    # Examples
+    ```osprey
+    finished = match C::carried (Screen::record (ScreenWindow(object = osprey_ffi_null (), id = 0, width = 2, height = 2, title = "", application = "", process = 0), "/nowhere/film.mp4"), Screen::finish)
+        Error _ => "nothing to finish"
+        Success path => path
+    print finished
+    ```
+    ```output
+    nothing to finish
+    ```
+    *)
+    export finish recording =
+        use _stopped <- C::carried (told (recording.stream, "stopCaptureWithCompletionHandler:"))
+        match Handlers::wait (recording.finished, 20000)
+            Error _ => faulty recording
+            Success _ => Success(value = recording.path)

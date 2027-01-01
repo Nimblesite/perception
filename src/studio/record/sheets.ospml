@@ -1,0 +1,56 @@
+// [STUDIO-RECORD] The ffmpeg command that lays every window's recording on one 4K sheet and lines each up with the sound.
+module Sheets
+    widest sizes = foldList (sizes, 1, \(most, size) => max most size)
+
+    total sizes = foldList (sizes, 0, satAdd)
+
+    // How large a sheet of these pixels can be drawn within 3840 by 2160.
+    scale (width, height) = min (3840.0 / toFloat (max width 1)) (2160.0 / toFloat (max height 1))
+
+    widths shown = mapList (shown, \one => one.width)
+
+    heights shown = mapList (shown, \one => one.height)
+
+    under shown = scale (widest (widths shown), total (heights shown))
+
+    beside shown = scale (total (widths shown), widest (heights shown))
+
+    // Under one another or side by side, whichever shows the windows larger, and never larger than they are.
+    size shown = min 1.0 (max (under shown) (beside shown))
+
+    even length = satMul 2 (floatToInt (length / 2.0) ?: 1)
+
+    // A window's film has frames only where the window changed: hold each until the next, the first from when the sound
+    // began and the last until it ends.
+    film (at, one, late, drawn) = "[${satAdd at 1}:v]fps=30,scale=${even (toFloat one.width * drawn)}:${even (toFloat one.height * drawn)},tpad=start_duration=${toFloat (max late 0) / 1000.0}:start_mode=clone:stop=-1:stop_mode=clone[w${at}]"
+
+    indices items = toList (range (0, length items))
+
+    // How far along window `at` starts, as xstack writes it: the lengths of the windows before it, added up.
+    along (side, at) = match at
+        0 => "0"
+        _ => join (mapList (toList (range (0, at)), \before => "${side}${before}")) "+"
+
+    place (shown, at) = match under shown >= beside shown
+        true => "0_${along ("h", at)}"
+        false => "${along ("w", at)}_0"
+
+    sheet shown = match length shown
+        1 => "[w0]format=yuv420p[sheet]"
+        count => "${join (mapList (indices shown, \at => "[w${at}]")) ""}xstack=inputs=${count}:fill=black:layout=${join (mapList (indices shown, \at => place (shown, at))) "|"},format=yuv420p[sheet]"
+
+    films (shown, recordings) =
+        began = mapList (recordings, \one => one.began)
+        first = listGet began 0 ?: 0
+        foldList (shown, [], \(held, one) => listAppend held (film (length held, one, satSub (listGet began (satAdd (length held) 1) ?: first) first, size shown)))
+
+    command (shown, recordings, length, path) =
+        inputs = foldList (recordings, [], \(held, one) => listConcat held ["-i", one.path])
+        filter = join (listAppend (films (shown, recordings)) (sheet shown)) ";"
+        listConcat ["-v", "error", "-y"] (listConcat inputs ["-filter_complex", filter, "-map", "[sheet]", "-map", "0:a", "-c:v", "h264_videotoolbox", "-b:v", "20M", "-c:a", "copy", "-t", length, "-movflags", "+faststart", path])
+
+    (** ffmpeg's arguments for the film at `path`: `recordings` holds the sound's, then each window's in `shown`'s order.
+        Every film holds its last frame for good, so `length`, the sound's in seconds, is what ends the sheet. *)
+    export arguments (shown, recordings, length, path) = match try (command (shown, recordings, length, path))
+        Success held => Success(value = held)
+        Error fault => Error(message = "The windows do not fit a sheet: ${toString fault.kind}")

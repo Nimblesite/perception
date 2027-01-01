@@ -1,0 +1,162 @@
+// [MACOS-OBJC] Objective-C classes and objects through the C functions of Apple's own Objective-C runtime.
+namespace macos
+
+extern objc_getClass (name : string) -> Ptr ![]
+extern sel_registerName (name : string) -> Ptr ![]
+extern strdup (text : string) -> Ptr ![]
+extern strndup (text : Ptr, most : int) -> string ![]
+extern free (held : Ptr) ![]
+extern objc_autorelease (held : Ptr) -> Ptr ![]
+extern objc_autoreleasePoolPush -> Ptr ![]
+extern objc_autoreleasePoolPop (pool : Ptr) ![]
+
+(** Objective-C classes, messages and text. *)
+module ObjectiveC
+    // Every message is `objc_msgSend (target, selector, arguments…)`, called as the C function the method is.
+    sender () = C::symbol ("/usr/lib/libobjc.A.dylib", "objc_msgSend")
+
+    sent (target, name, arguments) = listConcat [Pointer(address = target), Pointer(address = sel_registerName name)] arguments
+
+    (** A class of a framework, which is loaded on first use.
+    # Examples
+    ```osprey
+    print "${C::carried (ObjectiveC::class ("AppKit", "NSNoSuchClass"), \_ => Success(value = "found"))}"
+    ```
+    ```output
+    Error(AppKit has no class NSNoSuchClass)
+    ```
+    *)
+    export class (framework, name) = C::carried (C::opened (C::path framework), \_ => C::present (objc_getClass name, "${framework} has no class ${name}"))
+
+    (** Sends a message that gives back an object. `nil` is an error that names the message.
+    # Examples
+    ```osprey
+    print "${C::carried (ObjectiveC::text "bass", \word => C::carried (ObjectiveC::object (word, "uppercaseString", []), ObjectiveC::words))}"
+    ```
+    ```output
+    Success(BASS)
+    ```
+    *)
+    export object (target, name, arguments) = C::carried (C::carried (sender (), \code => C::pointer (code, sent (target, name, arguments))), \found => C::present (found, "${name} gave nothing"))
+
+    (** Sends a message that gives back an `NSInteger` or `NSUInteger`.
+    # Examples
+    ```osprey
+    print "${C::carried (ObjectiveC::text "bass", \word => ObjectiveC::whole (word, "length", []))}"
+    ```
+    ```output
+    Success(4)
+    ```
+    *)
+    export whole (target, name, arguments) = C::carried (sender (), \code => C::whole (code, sent (target, name, arguments)))
+
+    (** Sends a message that gives back a `BOOL`, an `int32_t` or an enum of that size.
+    # Examples
+    ```osprey
+    print "${C::carried (ObjectiveC::text "42", \word => ObjectiveC::narrow (word, "intValue", []))}"
+    ```
+    ```output
+    Success(42)
+    ```
+    *)
+    export narrow (target, name, arguments) = C::carried (sender (), \code => C::narrow (code, sent (target, name, arguments)))
+
+    (** Sends a message that gives back a `CGFloat` or `double`.
+    # Examples
+    ```osprey
+    print "${C::carried (ObjectiveC::text "2.5", \word => ObjectiveC::real (word, "doubleValue", []))}"
+    ```
+    ```output
+    Success(2.5)
+    ```
+    *)
+    export real (target, name, arguments) = C::carried (sender (), \code => C::real (code, sent (target, name, arguments)))
+
+    (** Sends a message that gives back nothing.
+    # Examples
+    ```osprey
+    print "${C::carried (ObjectiveC::text "bass", \word => ObjectiveC::tell (word, "self", []))}"
+    ```
+    ```output
+    Success(0)
+    ```
+    *)
+    export tell (target, name, arguments) = C::carried (sender (), \code => C::run (code, sent (target, name, arguments)))
+
+    (** A new object: `alloc`, then the `init…` message.
+    # Examples
+    ```osprey
+    print "${C::carried (ObjectiveC::made ("Foundation", "NSMutableArray", "init", []), \list => ObjectiveC::whole (list, "count", []))}"
+    ```
+    ```output
+    Success(0)
+    ```
+    *)
+    export made (framework, name, start, arguments) = C::carried (class (framework, name), \kind => C::carried (object (kind, "alloc", []), \blank => object (blank, start, arguments)))
+
+    (** An `NSString` holding `words`.
+    # Examples
+    ```osprey
+    print "${C::carried (ObjectiveC::text "bass", ObjectiveC::words)}"
+    ```
+    ```output
+    Success(bass)
+    ```
+    *)
+    export text words = C::carried (class ("Foundation", "NSString"), \kind =>
+        copy = strdup words
+        held = object (kind, "stringWithUTF8String:", [Pointer(address = copy)])
+        _freed = free copy
+        held)
+
+    (** What an object says of itself: the words of an `NSString`, the message of an `NSError`.
+    # Examples
+    ```osprey
+    print "${C::carried (ObjectiveC::text "déjà vu", ObjectiveC::words)}"
+    ```
+    ```output
+    Success(déjà vu)
+    ```
+    *)
+    export words held = C::carried (object (held, "description", []), \said => C::carried (object (said, "UTF8String", []), \bytes => Success(value = strndup (bytes, 65536))))
+
+    (** The objects of an `NSArray`.
+    # Examples
+    ```osprey
+    print "${C::carried (ObjectiveC::text "kick,snare", \word => C::carried (ObjectiveC::text ",", \comma => C::carried (ObjectiveC::object (word, "componentsSeparatedByString:", [Pointer(address = comma)]), \parts => C::carried (ObjectiveC::items parts, \found => C::gathered (mapList (found, ObjectiveC::words))))))}"
+    ```
+    ```output
+    Success(["kick", "snare"])
+    ```
+    *)
+    export items array = C::carried (whole (array, "count", []), \count => C::gathered (mapList (toList (range (0, count)), \at => object (array, "objectAtIndex:", [Whole(whole = at)]))))
+
+    (** An `NSArray` of these objects.
+    # Examples
+    ```osprey
+    print "${C::carried (ObjectiveC::text "bass", \word => C::carried (ObjectiveC::array [word, word], \list => ObjectiveC::whole (list, "count", [])))}"
+    ```
+    ```output
+    Success(2)
+    ```
+    *)
+    export array objects = C::carried (class ("Foundation", "NSArray"), \kind =>
+        cells = C::pointers objects
+        held = object (kind, "arrayWithObjects:count:", [Pointer(address = cells), Whole(whole = length objects)])
+        _freed = osprey_ffi_free cells
+        held)
+
+    (** Runs `work` and lets go of every object macOS made for it. Nothing it gives back may be one of those objects.
+    # Examples
+    ```osprey
+    print "${ObjectiveC::pooled (\() => C::carried (ObjectiveC::text "bass", ObjectiveC::words))}"
+    ```
+    ```output
+    Success(bass)
+    ```
+    *)
+    export pooled work =
+        pool = objc_autoreleasePoolPush ()
+        held = work ()
+        _emptied = objc_autoreleasePoolPop pool
+        held
