@@ -25,7 +25,7 @@ const commits = (song) => {
 
 /** Hand edits to the saver exactly as Studio's window does. */
 const keep = (song, edits) => {
-  const input = edits.map((edit) => `${JSON.stringify({ how: edit.how ?? "", prompt: "", song: edit.song })}\n`).join("");
+  const input = edits.map((edit) => `${JSON.stringify({ studio: true, how: edit.how ?? "", prompt: "", song: edit.song })}\n`).join("");
   const run = spawnSync(daw, ["keep", song, daw, String(QUIET), String(LONGEST)], { input, encoding: "utf8" });
   assert.equal(run.status, 0, run.stdout + run.stderr);
 };
