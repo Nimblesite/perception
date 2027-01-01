@@ -292,9 +292,7 @@ module SectionLane
 
     pointed editor = match listGet editor.song.tracks editor.track
         Error _ => false
-        Success voice => match selected (editor, voice)
-            Success _ => true
-            Error _ => false
+        Success voice => TimelineView::succeeded (selected (editor, voice))
 
     (** Escape belongs to the lane while it holds something; the arrows and Delete while a point is selected. *)
     export takes (editor, key) = match (editor.page == TimelinePage && (editor.sectionSlot != velocity || editor.sectionHold != SectionFree))
@@ -303,10 +301,14 @@ module SectionLane
             true => editor.sectionHold != SectionFree || editor.sectionAt >= 0 || editor.proposal != NoProposal
             false => ui::Lists::any (["left", "right", "up", "down", "delete", "backspace"], \k => k == key) && editor.sectionHold == SectionFree && pointed editor
 
-    (** Arrows move the selected point a grid line or one percent, Delete removes it, and Escape drops what is held. *)
-    export keyed (editor, key, down) = match listGet editor.song.tracks editor.track
+    // The selected track takes the key or the pointer; with no track selected, whatever is held is dropped.
+    withVoice (editor, next) = match listGet editor.song.tracks editor.track
         Error _ => Runtime::step (unpicked editor)
-        Success voice => match down
+        Success voice => next voice
+
+    (** Arrows move the selected point a grid line or one percent, Delete removes it, and Escape drops what is held. *)
+    export keyed (editor, key, down) = withVoice (editor, \voice =>
+        match down
             false => Runtime::step editor
             true => match key
                 "left" => nudged (editor, voice, -1.0, 0.0)
@@ -314,7 +316,7 @@ module SectionLane
                 "up" => nudged (editor, voice, 0.0, 0.01)
                 "down" => nudged (editor, voice, 0.0, -0.01)
                 "escape" => Runtime::step (unpicked editor)
-                _ => removed (editor, voice)
+                _ => removed (editor, voice))
 
     // ---- the target list ----
 
@@ -400,20 +402,18 @@ module SectionLane
         header = y >= m.velLabelY - 7.0 && y < m.velGridTop - 6.0
         active = editor.sectionSlot != velocity
         lane = active && x >= m.rollLeft - 4.0 && x <= m.rollRight + 4.0 && y >= m.velGridTop - 6.0 && y <= m.velBase + 6.0
-        editor.sectionHold != SectionFree || editor.outputEdit == OutputClosed && editor.armedNote == -1 && !DawSession::holding editor && (lane || header && (x < 180.0 || active && x <= m.rollRight))
+        editor.sectionHold != SectionFree || DawSession::idle editor && (lane || header && (x < 180.0 || active && x <= m.rollRight))
 
     (** A single commit at release, including when the drag finishes beyond the lane. *)
-    export pointer (editor, x, y, down) = match listGet editor.song.tracks editor.track
-        Error _ => Runtime::step (unpicked editor)
-        Success voice =>
-            m = SongLayout::timeline editor
-            idle = !down && (editor.sectionHold == SectionFree || editor.sectionHold == SectionChoosing)
-            match idle
-                true => Runtime::step editor
-                false => match editor.sectionHold
-                    SectionFree => pressed (editor, voice, m, x, y)
-                    SectionChoosing => chosen (editor, m, voice, x, y)
-                    _ => steered (editor, voice, m, x, y, down)
+    export pointer (editor, x, y, down) = withVoice (editor, \voice =>
+        m = SongLayout::timeline editor
+        idle = !down && (editor.sectionHold == SectionFree || editor.sectionHold == SectionChoosing)
+        match idle
+            true => Runtime::step editor
+            false => match editor.sectionHold
+                SectionFree => pressed (editor, voice, m, x, y)
+                SectionChoosing => chosen (editor, m, voice, x, y)
+                _ => steered (editor, voice, m, x, y, down))
 
     // ---- drawing ----
 
@@ -446,7 +446,10 @@ module SectionLane
 
     dots (editor, m, shown) = ui::Lists::flatten (mapList (handlesOf (editor, m, shown), \h => dotted (editor, h)))
 
-    dotted (editor, h) = match h.curve == editor.sectionCurve && h.at == editor.sectionAt
+    // Whether a handle is the selected point of the lane's own envelope.
+    selectedHandle (editor, h) = h.curve == editor.sectionCurve && h.at == editor.sectionAt
+
+    dotted (editor, h) = match selectedHandle (editor, h)
         true => [Scenes::disc (h.spot.x, h.spot.y, 6.5, TimelineView::ink (), 9), Scenes::disc (h.spot.x, h.spot.y, 4.2, SectionShapes::colour editor.sectionSlot, 10)]
         false => [Scenes::disc (h.spot.x, h.spot.y, 3.8, SectionShapes::colour editor.sectionSlot, 9)]
 
@@ -496,7 +499,7 @@ module SectionLane
         true => [TimelineView::area ("Envelope on", switchLeft m, m.velLabelY - 4.0, 38.0, 23.0, lit (editor, voice))]
 
     // Each point by name, so a screen reader can find it and press it.
-    pointAreas (editor, m, voice, scale) = mapList (handlesOf (editor, m, voice), \h => TimelineView::area ("Envelope point · ${SectionShapes::told (editor, scale, h.point)}", h.spot.x - reach, h.spot.y - reach, 2.0 * reach, 2.0 * reach, h.curve == editor.sectionCurve && h.at == editor.sectionAt))
+    pointAreas (editor, m, voice, scale) = mapList (handlesOf (editor, m, voice), \h => TimelineView::area ("Envelope point · ${SectionShapes::told (editor, scale, h.point)}", h.spot.x - reach, h.spot.y - reach, 2.0 * reach, 2.0 * reach, selectedHandle (editor, h)))
 
     (** The target button, its list while open, every point and the removal of what is in view. *)
     export areas editor = match listGet editor.song.tracks editor.track

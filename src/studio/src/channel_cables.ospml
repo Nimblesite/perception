@@ -26,10 +26,10 @@ module ChannelCables
     sameCable (a: ChannelCable, b: ChannelCable) = a.fromBus == b.fromBus && a.source == b.source && a.destination == b.destination
 
     (** Derive one unity cable per track from legacy `Track.bus` fields. *)
-    export fromTracks (tracks: List<Track>) = mapList (tracks, \t => ChannelCable(fromBus = false, source = t.name, destination = t.bus, level = unity))
+    export fromTracks (tracks: List<Track>) = mapList (tracks, \t => cableOf (false, t.name, t.bus, unity))
 
     (** Derive one unity cable per bus from legacy `Bus.output` fields. *)
-    export fromBuses (buses: List<Bus>) = mapList (buses, \b => ChannelCable(fromBus = true, source = b.name, destination = b.output, level = unity))
+    export fromBuses (buses: List<Bus>) = mapList (buses, \b => cableOf (true, b.name, b.output, unity))
 
     (** Derive all channel cables from legacy `Bus.output` and `Track.bus` fields. *)
     export fromLegacy (buses, tracks) = listConcat (fromTracks tracks) (fromBuses buses)
@@ -72,7 +72,15 @@ module ChannelCables
         use _ <- Outcomes::carried (validSource (buses, tracks, fromBus, source))
         validDestination (buses, destination)
 
+    (** `next` once `(fromBus, source)` and `destination` are both in `song`, or why they are not. *)
+    inSong (song: Arrangement, fromBus, source, destination, next) = Outcomes::carried (validEndpoints (song.buses, song.tracks, fromBus, source, destination), next)
+
     validCableLevel level = require (validLevel level, "Cable level must be 0 to 4.")
+
+    // `next` once `level` is a cable's and both ends of the cable are in `song`.
+    leveled (song: Arrangement, fromBus, source, destination, level, next) =
+        use _ <- Outcomes::carried (validCableLevel level)
+        inSong (song, fromBus, source, destination, next)
 
     checkUniqueNames (groups: List<Bus>) =
         names = mapList (groups, \b => toLowerCase b.name)
@@ -143,8 +151,7 @@ module ChannelCables
     checkDuplicate (cables, cable) = require (length (filterList (cables, \other => sameCable (other, cable))) <= 1, duplicateCable ())
 
     checkOne (song: Arrangement, cable: ChannelCable) =
-        use _ <- Outcomes::carried (validCableLevel cable.level)
-        use _ <- Outcomes::carried (validEndpoints (song.buses, song.tracks, cable.fromBus, cable.source, cable.destination))
+        use _ <- leveled (song, cable.fromBus, cable.source, cable.destination, cable.level)
         checkDuplicate (song.cables, cable)
 
     (** Validate every bus and every channel cable in `song`: sources, destinations, levels, uniqueness and acyclicity. *)
@@ -179,8 +186,7 @@ module ChannelCables
 
     (** Connect one channel output (`fromBus`, `source`) to `destination` (bus name or `""` for Master) at `level`. *)
     export connect (song: Arrangement, fromBus, source, destination, level) =
-        use _ <- Outcomes::carried (validCableLevel level)
-        use _ <- Outcomes::carried (validEndpoints (song.buses, song.tracks, fromBus, source, destination))
+        use _ <- leveled (song, fromBus, source, destination, level)
         cable = cableOf (fromBus, source, destination, level)
         use _ <- Outcomes::carried (require (!hasCable (song.cables, cable), duplicateCable ()))
         commitAdded (song, song.cables, cable)
@@ -190,15 +196,18 @@ module ChannelCables
         use _ <- Outcomes::carried (require (hasCable (cables, target), missingCable ()))
         Success(value = target)
 
+    (** `next` given the cable between `(fromBus, source)` and `destination` of `song`, or why there is none. *)
+    connected (song: Arrangement, fromBus, source, destination, next) = Outcomes::carried (requireCable (song.cables, fromBus, source, destination), next)
+
     (** Disconnect one cable between `(fromBus, source)` and `destination`; refuses if no such cable exists. *)
     export unplug (song: Arrangement, fromBus, source, destination) =
-        use target <- Outcomes::carried (requireCable (song.cables, fromBus, source, destination))
+        use target <- connected (song, fromBus, source, destination)
         Success(value = syncLegacy (song, filterList (song.cables, \c => !sameCable (c, target))))
 
     (** Change the linear gain (`0` to `4`) of an existing cable. *)
     export setLevel (song: Arrangement, fromBus, source, destination, level) =
         use _ <- Outcomes::carried (validCableLevel level)
-        use target <- Outcomes::carried (requireCable (song.cables, fromBus, source, destination))
+        use target <- connected (song, fromBus, source, destination)
         Success(value = song(cables = mapList (song.cables, \c => ui::Pick::either (sameCable (c, target), c(level = level), c))))
 
     (** Move an existing cable from `oldDest` to `newDest`, keeping its level and refusing cycles or duplicates atomically. *)
@@ -214,7 +223,7 @@ module ChannelCables
 
     (** Replace every outgoing cable of `(fromBus, source)` with a single unity cable to `destination`. *)
     export replaceOutput (song: Arrangement, fromBus, source, destination) =
-        use _ <- Outcomes::carried (validEndpoints (song.buses, song.tracks, fromBus, source, destination))
+        use _ <- inSong (song, fromBus, source, destination)
         kept = filterList (song.cables, \c => !(c.fromBus == fromBus && c.source == source))
         commitAdded (song, kept, cableOf (fromBus, source, destination, unity))
 

@@ -11,16 +11,21 @@ module NoteDesk
         Error _ => ""
         Success track => track.name
 
+    failed (editor, why) = Runtime::step (Troubles::failed (editor, NoteCards::title, why))
+
+    // What is saved in `path`, or nothing.
+    saved path = readFile path ?: ""
+
     // The timeline and the overview draw the song as it now is.
     redrawn (next, message) = next(message = message, laneTraces = TimelineView::tracesFor next, laneCurves = TimelineView::curvesFor next, overview = Header::overview next.song, revision = satAdd next.revision 1)
 
     (** Make one edit to the song: saved, one undo, and heard at once by a song that is playing. *)
     export edited (editor, edit) = match DawSession::synced editor
-        Error why => Runtime::step (Troubles::failed (editor, "AI notes", why))
+        Error why => failed (editor, why)
         Success ready => match daw::ProjectEdits::apply (ready.song, edit)
-            Error why => Runtime::step (Troubles::failed (ready, "AI notes", why))
+            Error why => failed (ready, why)
             Success song => match DawSession::committed (ready, song)
-                Error why => Runtime::step (Troubles::failed (ready, "AI notes", why))
+                Error why => failed (ready, why)
                 Success next => Runtime::step (redrawn (next, daw::ProjectEdits::describe (ready.song, edit)))
 
     // What a module plays until it is told more.
@@ -55,7 +60,7 @@ module NoteDesk
 
     (** What track `index`'s module played this Play, as the clip's own notes. *)
     export take (editor, index) =
-        heard = daw::NotePlans::read (readFile (daw::NotePlans::heardFile (controls editor, index)) ?: "")
+        heard = daw::NotePlans::read (saved (daw::NotePlans::heardFile (controls editor, index)))
         clock = daw::LiveNotes::clock (editor.song, DawSession::rangeStart editor, DawSession::rangeEnd editor - DawSession::rangeStart editor)
         daw::LiveNotes::taken (clock, heard.notes)
 
@@ -67,7 +72,7 @@ module NoteDesk
     (** One of the card's or the panel's controls, by name. *)
     export tapped (editor, name) = match name
         "power" => match NoteCards::player editor
-            Error why => Runtime::step (Troubles::failed (editor, "AI notes", why))
+            Error why => failed (editor, why)
             Success held => edited (editor, daw::SwitchNotes(editTrack = trackName editor, editOn = !held.enabled))
         "prompt" => prompted editor
         "record" => recorded editor
@@ -92,7 +97,7 @@ module NoteDesk
 
     (** A field of the module's panel set to `text`; any other name is one of the instrument's controls, let go or taken up. *)
     export typed (editor, name, text) = match NoteCards::player editor
-        Error why => Runtime::step (Troubles::failed (editor, "AI notes", why))
+        Error why => failed (editor, why)
         Success held => changed (editor, held, name, text)
 
     // A run of messages is one undo step, as a fader's drag is.
@@ -102,14 +107,14 @@ module NoteDesk
         match structuralEquals (before.song, arrived.arrivedSong)
             true => told
             false => match DawSession::committed (told, arrived.arrivedSong)
-                Error why => Troubles::failed (told, "AI notes", why)
+                Error why => Troubles::failed (told, NoteCards::title, why)
                 Success next =>
                     kept = ui::Pick::either (startsWith before.message "OSC ", before.past, next.past)
                     PromptDesk::seated (redrawn (next(past = kept), arrived.arrivedWords))
 
     (** [DAW-OSC-PEERS] What other apps sent since the last frame, made into checked edits of the song. *)
     export received editor =
-        arrived = daw::OscInbox::taken (editor.song, readFile (daw::OscInbox::file (controls editor)) ?: "", editor.noteLive.liveSerial)
+        arrived = daw::OscInbox::taken (editor.song, saved (daw::OscInbox::file (controls editor)), editor.noteLive.liveSerial)
         match arrived.arrivedWords
             "" => editor
             _ => messaged (editor, arrived)
@@ -120,15 +125,15 @@ module NoteDesk
             resting = NoteCards::idle
             editor(noteLive = resting(liveSerial = editor.noteLive.liveSerial))
         Success _ =>
-            told = ui::Doc::parse (readFile (daw::NotePlans::stateFile (controls editor, editor.patchTrack)) ?: "")
+            told = ui::Doc::parse (saved (daw::NotePlans::stateFile (controls editor, editor.patchTrack)))
             at = parseInt (trim (readFile (daw::NotePlans::clockFile (controls editor)) ?: "0")) ?: 0
-            body = readFile (daw::NotePlans::file (controls editor, editor.patchTrack)) ?: ""
+            body = saved (daw::NotePlans::file (controls editor, editor.patchTrack))
             plan = match daw::NotePlans::newer (body, editor.noteLive.livePlan.version)
                 true => daw::NotePlans::read body
                 false => editor.noteLive.livePlan
             next = editor(noteLive = NoteLive(livePhase = phased (ui::Doc::text (told, "state")), liveFault = ui::Doc::text (told, "fault"), liveAhead = ui::Doc::number (told, "ahead"), liveMade = ui::Doc::number (told, "made"), liveLate = ui::Doc::number (told, "late"), liveSpeed = ui::Doc::decimal (told, "speed"), liveAt = max 0 at, liveSerial = editor.noteLive.liveSerial, livePlan = plan))
             fault = next.noteLive.liveFault
-            ui::Pick::either (fault != "" && fault != editor.noteLive.liveFault, Troubles::failed (next, "AI notes", fault), next)
+            ui::Pick::either (fault != "" && fault != editor.noteLive.liveFault, Troubles::failed (next, NoteCards::title, fault), next)
 
     (** [LIVE-NOTES-CONDUCTOR] What an earlier play left would be played again, so each Play starts with none of it. *)
     export cleared editor = foldList (daw::ArrangeMath::indices editor.song.tracks, emptied (editor, daw::OscInbox::file (controls editor), "0\n"), \(_, index) =>

@@ -79,16 +79,15 @@ module TimelineView
     // The track count as the lanes' geometry takes it.
     trackCount editor = toFloat (length editor.song.tracks)
 
-    spanFor (editor, duration) = TimelineGeometry::laneSpan (duration, editor.laneZoom)
+    // The beats span of `duration` laid out at `zoom` from `start`, and the first beat of it.
+    windowOf (duration, zoom, start) =
+        span = TimelineGeometry::laneSpan (duration, zoom)
+        { span = span, origin = TimelineGeometry::laneFirst (start, span, duration) }
 
-    originFor (editor, duration, span) = TimelineGeometry::laneFirst (editor.laneStart, span, duration)
-
-    laneWindow (editor, duration) =
-        span = spanFor (editor, duration)
-        { span = span, origin = originFor (editor, duration, span) }
+    laneWindow (editor, duration) = windowOf (duration, editor.laneZoom, editor.laneStart)
 
     (** [DAW-TIMELINE-ZOOM] How many beats the lanes show. *)
-    export shownBeats editor = spanFor (editor, beats editor)
+    export shownBeats editor = (laneWindow (editor, beats editor)).span
 
     (** The first beat the lanes show. *)
     export shownFrom editor = (laneWindow (editor, beats editor)).origin
@@ -191,15 +190,14 @@ module TimelineView
 
     (** Cache the pitch traces for `width`-unit arrangement lanes. *)
     export tracesIn (song: daw::Arrangement, zoom, start, top, width) =
-        span = TimelineGeometry::laneSpan (songBeats song, zoom)
-        origin = TimelineGeometry::laneFirst (start, span, songBeats song)
-        Sequences::mapIndexed (song.tracks, \(i, voice) => noteTrace (voice, TimelineGeometry::rowY (toFloat (satSub i top), rowHeight), rowHeight, origin, span, width))
+        window = windowOf (songBeats song, zoom, start)
+        Sequences::mapIndexed (song.tracks, \(i, voice) => noteTrace (voice, rowTopAt (top, i), rowHeight, window.origin, window.span, width))
 
     (** [DAW-CLIPS-SHOWN] Cache the envelopes over the same lanes; a lane out of view has none. *)
     export curvesIn (song: daw::Arrangement, zoom, start, top, width) =
-        span = TimelineGeometry::laneSpan (songBeats song, zoom)
-        view = LaneView(firstBeat = TimelineGeometry::laneFirst (start, span, songBeats song), beatsShown = span, laneWide = width, laneTall = rowHeight)
-        Sequences::mapIndexed (song.tracks, \(i, voice) => ui::Pick::either (i < top || i > satAdd top 40, [], LaneCurves::traced (voice, view, TimelineGeometry::rowY (toFloat (satSub i top), rowHeight))))
+        window = windowOf (songBeats song, zoom, start)
+        view = LaneView(firstBeat = window.origin, beatsShown = window.span, laneWide = width, laneTall = rowHeight)
+        Sequences::mapIndexed (song.tracks, \(i, voice) => ui::Pick::either (i < top || i > satAdd top 40, [], LaneCurves::traced (voice, view, rowTopAt (top, i))))
 
     (** `make` on what the lanes show: the song, zoom, start, top and width of `editor`'s window. *)
     export lanesWindow (editor, song, make) = make (song, editor.laneZoom, editor.laneStart, editor.laneTop, (SongLayout::timeline editor).lanesSpan)
@@ -276,8 +274,11 @@ module TimelineView
 
     clearTop = 199.0
 
+    // The top of row `index` once track `top` is the first one shown.
+    rowTopAt (top, index) = TimelineGeometry::rowY (toFloat (satSub index top), rowHeight)
+
     // The top of track `index`'s lane, in the row the lanes' scroll gives it.
-    laneY (editor, index) = TimelineGeometry::rowY (toFloat (satSub index editor.laneTop), rowHeight)
+    laneY (editor, index) = rowTopAt (editor.laneTop, index)
 
     lane (editor, m, index, voice) =
         top = laneY (editor, index)
@@ -363,6 +364,11 @@ module TimelineView
     firstHit (outcome, fallback) = match outcome
         Success action => Success(value = action)
         Error _ => fallback ()
+
+    (** Whether `outcome` succeeded. *)
+    export succeeded outcome = match outcome
+        Success _ => true
+        Error _ => false
 
     marked (editor, m, x, y) = firstHit (grabbed (editor, m, x, y), \() => lanePick (editor, m, x, y))
 
@@ -561,8 +567,11 @@ module TimelineView
     (** Where a track's cables lead [DAW-MIX-CABLES]. *)
     export destination (song: daw::Arrangement, voice) = daw::ChannelCables::destinations (song.cables, false, voice.name)
 
+    (** A grey heading at the inspector's left edge. *)
+    export dimLabel (m, words, top, size) = label (words, m.inspX, top, size, dim (), 0, 9)
+
     (** A name and its value on one line of the inspector. *)
-    export fact (m, name, value, top) = [label (name, m.inspX, top, 14.0, dim (), 0, 9), label (value, m.inspRight, top, 14.0, ink (), 2, 9)]
+    export fact (m, name, value, top) = [dimLabel (m, name, top, 14.0), label (value, m.inspRight, top, 14.0, ink (), 2, 9)]
 
     (** A rule and heading in the inspector. *)
     export section (m, name, top) = [box (m.inspX, top, 262.0, 1.0, Scenes::rgb (53, 45, 72), 8), label (name, m.inspX, top + 12.0, 11.0, dim (), 0, 9)]
@@ -572,10 +581,10 @@ module TimelineView
         listConcat (fact (m, name, value, top)) [box (m.inspX, top + 24.0, 262.0, 3.0, Scenes::rgb (61, 52, 84), 9), box (m.inspX, top + 24.0, width, 3.0, accent (), 10), Scenes::disc (m.inspX + width, top + 25.5, 4.0, accent (), 10)]
 
     details (editor, m, voice) = ui::Lists::flatten [
-    [label (voice.name, m.inspX, 196.0, 26.0, ink (), 0, 9), label ("Track ${satAdd editor.track 1}    ·    ${instrumentName voice.instrument} instrument", m.inspX, 236.0, 13.0, dim (), 0, 9)],
+    [label (voice.name, m.inspX, 196.0, 26.0, ink (), 0, 9), dimLabel (m, "Track ${satAdd editor.track 1}    ·    ${instrumentName voice.instrument} instrument", 236.0, 13.0)],
     section (m, "MIX", 270.0), fader (m, "Gain", "${hundredths voice.gain}×", voice.gain, 4.0, 322.0),
     fader (m, "Pan", pan voice.pan, voice.pan + 1.0, 2.0, 381.0), section (m, "BUS ROUTING", 440.0),
-    [label ("Output", m.inspX, 491.0, 14.0, dim (), 0, 9), box (m.inspX, 518.0, 262.0, 36.0, Scenes::rgb (46, 39, 66), 9), Scenes::disc (m.inspX + 19.0, 536.0, 4.0, accent (), 10), label (destination (editor.song, voice), m.inspX + 34.0, 529.0, 14.0, ink (), 0, 10), label ("›", m.inspRight - 16.0, 526.0, 18.0, dim (), 2, 10)]]
+    [dimLabel (m, "Output", 491.0, 14.0), box (m.inspX, 518.0, 262.0, 36.0, Scenes::rgb (46, 39, 66), 9), Scenes::disc (m.inspX + 19.0, 536.0, 4.0, accent (), 10), label (destination (editor.song, voice), m.inspX + 34.0, 529.0, 14.0, ink (), 0, 10), label ("›", m.inspRight - 16.0, 526.0, 18.0, dim (), 2, 10)]]
 
     faderValue (m, x, lo, hi) = TimelineGeometry::fader (x, m.inspX, 262.0, lo, hi)
 
@@ -621,7 +630,7 @@ module TimelineView
     (** The selected track and its current routing and note. *)
     export inspector editor =
         m = SongLayout::timeline editor
-        listConcat [box (m.inspLeft, 142.0, 308.0, m.footerY - 142.0, panelInk (), 8), label ("TRACK INSPECTOR", m.inspX, 164.0, 12.0, dim (), 0, 9)] (chosen (editor, m))
+        listConcat [box (m.inspLeft, 142.0, 308.0, m.footerY - 142.0, panelInk (), 8), dimLabel (m, "TRACK INSPECTOR", 164.0, 12.0)] (chosen (editor, m))
 
     (** Focus and accessibility bounds for the inspector faders. *)
     export inspectorAreas editor =

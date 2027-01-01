@@ -39,7 +39,7 @@ module SongFiles
 
     // A routing must carry a playable gate; a missing `routing`, `attack` or `release` reads as 0 and is refused here.
     routing doc =
-        use nodes <- synth::Outcomes::carried (folded (doc, "nodes", node))
+        use nodes <- allOf (doc, "nodes", node)
         use controls <- synth::Outcomes::carried (ControlFiles::read doc)
         PatchVoices::enveloped (ProjectCodec::readRouting (doc, nodes, each (doc, "cables", ProjectCodec::readPatchCable), each (doc, "modulations", ProjectCodec::readPatchModulation), controls))
 
@@ -54,13 +54,17 @@ module SongFiles
         "PatchInstrument" => mapped (routing (ui::Doc::field (doc, "routing")), ProjectCodec::readPatchInstrument)
         other => Error(message = "Unknown instrument kind \"${other}\".")
 
-    needInt (doc, key, why) = match jsonInt (ui::Doc::field (doc, key))
+    (** `next` given the whole number at `key` of `doc`, or `why`. *)
+    needed (doc, key, why, next) = match jsonInt (ui::Doc::field (doc, key))
         Error _ => Error(message = why)
-        Success n => Success(value = n)
+        Success n => next n
 
-    note doc = mapped (needInt (doc, "pitch", "A note's pitch must be a whole MIDI number."), \_ => ProjectCodec::readNote doc)
+    note doc = needed (doc, "pitch", "A note's pitch must be a whole MIDI number.", \_ => Success(value = ProjectCodec::readNote doc))
 
     folded (doc, key, read) = synth::Outcomes::every (ui::Doc::fieldItems (doc, key), read)
+
+    (** `next` with every item of the list at `key` through `read`, or the first refusal. *)
+    allOf (doc, key, read, next) = synth::Outcomes::carried (folded (doc, key, read), next)
 
     failed (doc, why) = Error(message = "${ui::Doc::text (doc, "name")}: ${why}")
 
@@ -71,12 +75,13 @@ module SongFiles
 
     badOptional (doc, key, kind) = ui::Doc::has (doc, key) && !synth::PluginDocuments::isKind (doc, key, kind)
 
-    listField (doc, key, why, read) = match badOptional (doc, key, "list")
+    (** `next` with every item of the list at `key` through `read`, or `why` when it is not a list or an item is refused. *)
+    listField (doc, key, why, read, next) = match badOptional (doc, key, "list")
         true => Error(message = why)
-        false => folded (doc, key, read)
+        false => allOf (doc, key, read, next)
 
     position doc =
-        use id <- synth::Outcomes::carried (needInt (doc, "layoutNode", "A node position needs a whole layoutNode identity."))
+        use id <- needed (doc, "layoutNode", "A node position needs a whole layoutNode identity.")
         readWhole (id >= 0 && numbers (doc, ["layoutX", "layoutY"]), ProjectCodec::readNodePosition, doc, "A node position needs a node identity and numeric layoutX and layoutY.")
 
     repeated (items, same) = listGet (filterList (items, \item => length (filterList (items, \other => same (item, other))) > 1)) 0
@@ -94,15 +99,15 @@ module SongFiles
     // [DAW-MIX-BUS] A bus with its EQ and compressor.
     bus doc =
         use _ <- synth::Outcomes::carried (ChannelCables::require (!(ui::Doc::has (doc, "output") && !synth::PluginDocuments::isText (doc, "output")), "A bus output must be a bus name or the empty Master output."))
-        use bands <- synth::Outcomes::carried (listField (doc, "bands", "A bus's EQ bands must be a list.", band))
+        use bands <- listField (doc, "bands", "A bus's EQ bands must be a list.", band)
         group = ProjectCodec::readBus (doc, ProjectCodec::readEqualiser (ui::Doc::field (doc, "equaliser")), bands, ProjectCodec::readCompressor (ui::Doc::field (doc, "compressor")))
         use _ <- synth::Outcomes::carried (ChannelCables::require (group.limiterCeiling >= 0.0 && group.limiterCeiling <= 1.0, "A bus limiter ceiling must be 0 (off) to 1."))
         Success(value = group)
 
     routeSend doc =
-        use identity <- synth::Outcomes::carried (needInt (doc, "sendId", "The send needs an identity."))
-        use source <- synth::Outcomes::carried (needInt (doc, "source", "The send needs a source node identity."))
-        use outlet <- synth::Outcomes::carried (needInt (doc, "outlet", "The send outlet must be a whole number."))
+        use identity <- needed (doc, "sendId", "The send needs an identity.")
+        use source <- needed (doc, "source", "The send needs a source node identity.")
+        use outlet <- needed (doc, "outlet", "The send outlet must be a whole number.")
         readWhole (identity >= 0 && source >= 0 && outlet >= 0 && synth::PluginDocuments::isText (doc, "bus") && synth::PluginDocuments::isNumber (doc, "level") && synth::PluginDocuments::isBool (doc, "enabled"), ProjectCodec::readAudioSend, doc, "A send needs a bus, level and enabled flag.")
 
     (** [LIVE-NOTES-CARD] A note module whose limits a model can be held to, or why not. *)
@@ -155,33 +160,36 @@ module SongFiles
     curve doc = checked (doc, ["slot", "control", "off", "points"], \d =>
         badSwitch = ui::Doc::has (d, "off") && !synth::PluginDocuments::isBool (d, "off") || ui::Doc::has (d, "control") && !synth::PluginDocuments::isText (d, "control")
         use _ <- synth::Outcomes::carried (ChannelCables::require (!badSwitch, "An envelope's off switch is true or false and its control is a name."))
-        use _ <- synth::Outcomes::carried (needInt (d, "slot", "An envelope needs a control slot."))
+        use _ <- needed (d, "slot", "An envelope needs a control slot.")
         mapped (folded (d, "points", point), \points => ProjectCodec::readSectionEnvelope (d, points)))
 
-    checkedCurves (doc, key) = synth::Outcomes::carried (folded (doc, key, curve), Sections::checked)
+    // `next` with the envelopes at `key`, each one that can be played, or why they cannot.
+    checkedCurves (doc, key, next) = allOf (doc, key, curve, \read => synth::Outcomes::carried (Sections::checked read, next))
 
     sections doc = match badOptional (doc, "envelopes", "list")
         true => Error(message = "Track envelopes must be a list.")
-        false => checkedCurves (doc, "envelopes")
+        false => checkedCurves (doc, "envelopes", \valid => Success(value = valid))
 
     placement doc = checked (doc, ["placedClip", "placedAt"], \d =>
         readWhole (numbers (d, ["placedClip", "placedAt"]), ProjectCodec::readPlacement, d, "A placement needs a clip's identity and a beat."))
 
     clip doc = checked (doc, ["clipId", "clipName", "clipBeats", "clipNotes", "clipEnvelopes"], \d =>
         use _ <- synth::Outcomes::carried (ChannelCables::require (numbers (d, ["clipId", "clipBeats"]) && synth::PluginDocuments::isText (d, "clipName"), "A clip needs an identity, a name and a length."))
-        use notes <- synth::Outcomes::carried (folded (d, "clipNotes", note))
-        mapped (checkedCurves (d, "clipEnvelopes"), \curves => ProjectCodec::readMidiClip (d, notes, curves)))
+        use notes <- allOf (d, "clipNotes", note)
+        use curves <- checkedCurves (d, "clipEnvelopes")
+        Success(value = ProjectCodec::readMidiClip (d, notes, curves)))
 
     trackBody doc =
         use _ <- synth::Outcomes::carried (declared (doc, ["name", "instrument", "muted", "gain", "pan", "bus", "sends", "positions", "notes", "players", "envelopes", "placements", "audioFile", "audioOffset"]))
         use sound <- synth::Outcomes::carried (instrument (ui::Doc::field (doc, "instrument")))
-        use notes <- synth::Outcomes::carried (folded (doc, "notes", note))
-        use rawPos <- synth::Outcomes::carried (folded (doc, "positions", position))
+        use notes <- allOf (doc, "notes", note)
+        use rawPos <- allOf (doc, "positions", position)
         use positions <- synth::Outcomes::carried (uniquePositions rawPos)
-        use sends <- synth::Outcomes::carried (listField (doc, "sends", "A track’s sends must be a list.", routeSend))
-        use players <- synth::Outcomes::carried (folded (doc, "players", player))
+        use sends <- listField (doc, "sends", "A track’s sends must be a list.", routeSend)
+        use players <- allOf (doc, "players", player)
         use curves <- synth::Outcomes::carried (sections doc)
-        mapped (folded (doc, "placements", placement), \placements => ProjectCodec::readTrack (doc, sound, sends, positions, notes, players, curves, placements))
+        use placements <- allOf (doc, "placements", placement)
+        Success(value = ProjectCodec::readTrack (doc, sound, sends, positions, notes, players, curves, placements))
 
     track doc = match trackBody doc
         Error why => failed (doc, why)
@@ -193,9 +201,9 @@ module SongFiles
     channelCable doc = checked (doc, ["fromBus", "source", "destination", "level"], \d =>
         readWhole (synth::PluginDocuments::isBool (d, "fromBus") && synth::PluginDocuments::isText (d, "source") && synth::PluginDocuments::isText (d, "destination") && synth::PluginDocuments::isNumber (d, "level"), ProjectCodec::readChannelCable, d, "A routing cable needs fromBus, source, destination and a numeric level."))
 
-    cablesOf (doc, buses, tracks) = match ui::Doc::has (doc, "cables")
-        false => Success(value = ChannelCables::fromLegacy (buses, tracks))
-        true => listField (doc, "cables", "The project's cables must be a list.", channelCable)
+    cablesOf (doc, buses, tracks, next) = match ui::Doc::has (doc, "cables")
+        false => next (ChannelCables::fromLegacy (buses, tracks))
+        true => listField (doc, "cables", "The project's cables must be a list.", channelCable, next)
 
     tempoChange doc = checked (doc, ["beat", "tempo"], \d =>
         readWhole (numbers (d, ["beat", "tempo"]), ProjectCodec::readTempoChange, d, "A tempo change needs a numeric beat and tempo."))
@@ -203,7 +211,7 @@ module SongFiles
     inOrder changes = readWhole (TempoMap::valid changes, \held => held, changes, "Tempo changes stand in beat order after the song's start, each from 20 to 400 BPM.")
 
     // [DAW-TEMPO-CHANGES] A project from before they existed has none.
-    temposOf doc = synth::Outcomes::carried (listField (doc, "tempos", "The project's tempo changes must be a list.", tempoChange), inOrder)
+    temposOf doc = listField (doc, "tempos", "The project's tempo changes must be a list.", tempoChange, inOrder)
 
     arranged (doc, tempos, tracks, buses, clips, cables) =
         song = ProjectCodec::readArrangement (doc, tempos, buses, clips, tracks, cables)
@@ -241,11 +249,11 @@ module SongFiles
 
     project doc =
         use _ <- synth::Outcomes::carried (declared (doc, ["title", "tempo", "tempos", "meterTop", "meterBottom", "sampleRate", "playhead", "endBeat", "loops", "buses", "clips", "tracks", "cables"]))
-        use tracks <- synth::Outcomes::carried (folded (doc, "tracks", track))
+        use tracks <- allOf (doc, "tracks", track)
         use _ <- synth::Outcomes::carried (uniqueTracks tracks)
-        use buses <- synth::Outcomes::carried (folded (doc, "buses", bus))
-        use clips <- synth::Outcomes::carried (folded (doc, "clips", clip))
-        use cables <- synth::Outcomes::carried (cablesOf (doc, buses, tracks))
+        use buses <- allOf (doc, "buses", bus)
+        use clips <- allOf (doc, "clips", clip)
+        use cables <- cablesOf (doc, buses, tracks)
         use tempos <- synth::Outcomes::carried (temposOf doc)
         use wired <- synth::Outcomes::carried (ChannelCables::check (arranged (doc, tempos, tracks, buses, clips, cables)))
         use song <- synth::Outcomes::carried (SendRenders::project wired)
@@ -308,12 +316,13 @@ module LiveControls
     (** The slot is complete before its revision is published. A fast drag coalesces to its latest value. *)
     export publish (path, focus) = publishSong (path, focus, perform Signal<Arrangement>.read ())
 
-    publishSong (path, focus, song) =
-        use head <- synth::Outcomes::carried (readFile path)
-        use prior <- synth::Outcomes::carried (version head)
+    (** `next` given the head line published at `path` and its revision. *)
+    headed (path, next) = synth::Outcomes::carried (readFile path, \head => synth::Outcomes::carried (version head, \revision => next (head, revision)))
+
+    publishSong (path, focus, song) = headed (path, \(_, prior) =>
         match prior >= 0 && prior < 9223372036854775807
             false => Error(message = "Live control revisions are exhausted.")
-            true => synth::Outcomes::carried (SongFiles::encode (settings song), \text => write (path, satAdd prior 1, "${focus}\n${text}"))
+            true => synth::Outcomes::carried (SongFiles::encode (settings song), \text => write (path, satAdd prior 1, "${focus}\n${text}")))
 
     // The same track retains its excerpt notes and place in its reference audio when a control changes. Its curves
     // arrive in beats of the song, so they move to the beat Play began at [DAW-MIDI-ENVELOPES-SEEK].
@@ -368,8 +377,7 @@ module LiveControls
 
     (** The settings Studio last published after `version`, for a reader that is not the renderer, or why there are none. *)
     export latest (path, after) =
-        use head <- synth::Outcomes::carried (readFile path)
-        use revision <- synth::Outcomes::carried (version head)
+        use head, revision <- headed path
         newer (path, head, revision, after)
 
     newer (path, head, revision, after) = match revision > after
