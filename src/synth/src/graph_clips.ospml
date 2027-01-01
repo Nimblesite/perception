@@ -75,8 +75,9 @@ module GraphClips
             true => NodeClip(clipNode = n.identity, clipChannels = channels, clipSamples = ModuleSwitches::offSamples (plan, n, samples), clipNotes = [])
         scheduled (plan, listAppend clips clip, held, frames, remaining, useSnap, snap)
 
-    resumeState (held, identity, read, prepare, missing, duplicate) = match banksAt (held, identity)
-        [bank] => read bank.kernelMemory
+    // The node's retained memory, or the fresh memory `prepare ()` makes at the graph origin.
+    resumeState (held, identity, prepare, missing, duplicate) = match banksAt (held, identity)
+        [bank] => Success(value = bank.kernelMemory)
         [] => match held.graphPosition == 0
             true => prepare ()
             false => Error(message = MissingResource(detail = missing))
@@ -84,13 +85,25 @@ module GraphClips
 
     wrongMemory kind = Error(message = IncompatibleLayout(detail = "The ${kind} has incompatible DSP memory."))
 
-    channelMemory memory = match memory
-        ChannelMemory states => Success(value = states)
-        _ => wrongMemory "component"
+    (** Silent memory for `count` channels of `n`, each at its initial state.
+    # Examples
+    ```osprey
+    print "${length (GraphClips::freshChannels (Components::gain (1, 1.0), 2)).channels}"
+    ```
+    ```output
+    2
+    ```
+    *)
+    export freshChannels (n, count) = ChannelMemory(channels = mapList (toList (range (0, count)), \_ => RenderInputs::initialState n))
 
-    kernels (held, n, channels) =
-        prepare = \() => Success(value = mapList (toList (range (0, channels)), \_ => RenderInputs::initialState n))
-        resumeState (held, n.identity, channelMemory, prepare, "A continuing graph lost its component state.", "A component has duplicate kernel state.")
+    // The component's channel states, resumed or fresh.
+    withSaved (held, n, channels, next) =
+        use memory <- Outcomes::carried (resumeState (held, n.identity, \() => Success(value = freshChannels (n, channels)), "A continuing graph lost its component state.", "A component has duplicate kernel state."))
+        match memory
+            ChannelMemory states => next states
+            _ => wrongMemory "component"
+
+    kernels (held, n, channels) = withSaved (held, n, channels, \states => Success(value = states))
 
     runKernel (plan, rate, clips, n, frames, saved, useSnap, snap) = match useSnap
         true => ClipKernels::blockWith (plan, rate, snap, clips, n, frames, saved)
@@ -109,34 +122,31 @@ module GraphClips
                 use rendered <- Outcomes::carried (runKernel (plan, held.graphRate, clips, n, frames, saved, useSnap, snap))
                 emitted (plan, clips, stored (held, n, ChannelMemory(channels = rendered.heldKernel)), frames, n, channels, rendered.kernelSamples, [], remaining, useSnap, snap)
 
-    grainMemory memory = match memory
-        GrainMemory cloud => Success(value = cloud)
-        _ => wrongMemory "grain cloud"
-
     granular (plan, clips, held, frames, n, remaining, useSnap, snap) =
-        use cloud <- Outcomes::carried (resumeState (held, n.identity, grainMemory, \() => GrainGraph::prepare n, "A continuing graph lost its grain-cloud state.", "A grain cloud has duplicate DSP memory."))
-        use rendered <- Outcomes::carried (GrainGraph::block (n, cloud, frames))
-        use samples <- Outcomes::carried (GrainGraph::interleaved rendered)
-        emitted (plan, clips, stored (held, n, GrainMemory(cloud = rendered.next)), frames, n, 2, samples, [], remaining, useSnap, snap)
-
-    midiMemory memory = match memory
-        MidiMemory voice => Success(value = voice)
-        _ => wrongMemory "MIDI oscillator"
+        use memory <- Outcomes::carried (resumeState (held, n.identity, \() => Outcomes::carried (GrainGraph::prepare n, \cloud => Success(value = GrainMemory(cloud = cloud))), "A continuing graph lost its grain-cloud state.", "A grain cloud has duplicate DSP memory."))
+        match memory
+            GrainMemory cloud =>
+                use rendered <- Outcomes::carried (GrainGraph::block (n, cloud, frames))
+                use samples <- Outcomes::carried (GrainGraph::interleaved rendered)
+                emitted (plan, clips, stored (held, n, GrainMemory(cloud = rendered.next)), frames, n, 2, samples, [], remaining, useSnap, snap)
+            _ => wrongMemory "grain cloud"
 
     midi (plan, clips, held, frames, n, remaining, useSnap, snap) =
-        use voice <- Outcomes::carried (resumeState (held, n.identity, midiMemory, \() => Success(value = MidiOscillators::initial n), "A continuing MIDI oscillator lost its voice state.", "A MIDI oscillator has duplicate DSP memory."))
-        use rendered <- Outcomes::carried (MidiOscillators::block (plan, held.graphRate, clips, n, voice, frames))
-        emitted (plan, clips, stored (held, n, MidiMemory(voice = rendered.heldKernel)), frames, n, 1, rendered.kernelSamples, [], remaining, useSnap, snap)
-
-    gateMemory memory = match memory
-        EnvelopeMemory gate => Success(value = gate)
-        _ => wrongMemory "envelope"
+        use memory <- Outcomes::carried (resumeState (held, n.identity, \() => Success(value = MidiMemory(voice = MidiOscillators::initial n)), "A continuing MIDI oscillator lost its voice state.", "A MIDI oscillator has duplicate DSP memory."))
+        match memory
+            MidiMemory voice =>
+                use rendered <- Outcomes::carried (MidiOscillators::block (plan, held.graphRate, clips, n, voice, frames))
+                emitted (plan, clips, stored (held, n, MidiMemory(voice = rendered.heldKernel)), frames, n, 1, rendered.kernelSamples, [], remaining, useSnap, snap)
+            _ => wrongMemory "MIDI oscillator"
 
     // [DAW-MODULATORS] An envelope keeps its stage, level and held note between blocks.
     envelope (plan, clips, held, frames, n, remaining, useSnap, snap) =
-        use gate <- Outcomes::carried (resumeState (held, n.identity, gateMemory, \() => Success(value = EnvelopeModules::initial ()), "A continuing envelope lost its state.", "An envelope has duplicate DSP memory."))
-        use rendered <- Outcomes::carried (EnvelopeModules::block (plan.graph, held.graphRate, clips, n, gate, frames))
-        emitted (plan, clips, stored (held, n, EnvelopeMemory(gate = rendered.heldKernel)), frames, n, 1, rendered.kernelSamples, [], remaining, useSnap, snap)
+        use memory <- Outcomes::carried (resumeState (held, n.identity, \() => Success(value = EnvelopeMemory(gate = EnvelopeModules::initial ())), "A continuing envelope lost its state.", "An envelope has duplicate DSP memory."))
+        match memory
+            EnvelopeMemory gate =>
+                use rendered <- Outcomes::carried (EnvelopeModules::block (plan.graph, held.graphRate, clips, n, gate, frames))
+                emitted (plan, clips, stored (held, n, EnvelopeMemory(gate = rendered.heldKernel)), frames, n, 1, rendered.kernelSamples, [], remaining, useSnap, snap)
+            _ => wrongMemory "envelope"
 
     routedZero (graph, clips, n, next) = Outcomes::carried (ClipInputs::routed (graph, clips, n.identity, 0), next)
 
@@ -194,7 +204,7 @@ module GraphClips
         match Ranges::within (pan.initial, -1.0, 1.0)
             false => Error(message = InvalidConfiguration(detail = "Pan must be between -1 and 1."))
             true =>
-                gains = mapList (toList (range (0, channels)), \lane => ModuleSwitches::panAt (n, channels, lane, pan.initial))
+                gains = Sequences::mapIndices (channels, \lane => ModuleSwitches::panAt (n, channels, lane, pan.initial))
                 routedZero (graph, clips, n, \input => Success(value = pannedSamples (input.clipSamples, gains))))
 
     stereoCopied (graph, clips, n) = routedZero (graph, clips, n, \clip => Success(value = ClipKernels::stereoScale (clip.clipSamples, 1.0, 1.0)))
@@ -259,8 +269,7 @@ module GraphClips
 
     withNodeKernels (held, n, next) =
         use ch <- Outcomes::carried (ClipLayouts::channels n)
-        use saved <- Outcomes::carried (kernels (held, n, ch))
-        next saved
+        withSaved (held, n, ch, next)
 
     delayLimit (held, n, outcome) =
         use limit <- Outcomes::carried outcome
