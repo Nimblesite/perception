@@ -16,6 +16,9 @@ test('docs, plans, agent rules and release workflow edits skip all heavy suites'
 test('website markdown and asset edits build only the website, while website package changes also test Light Orchestra', () => {
   assert.deepEqual(enabled(['src/studio/website/src/blog/grain-clouds.md', 'src/studio/website/src/index.njk']), ['website']);
   assert.deepEqual(enabled(['src/studio/website/package-lock.json']), ['orchestra', 'packages', 'website']);
+  assert.deepEqual(enabled(['docs/specs/synth/modules/filters.md']), ['website']);
+  assert.deepEqual(enabled(['scripts/module-specs.mjs']), ['website']);
+  assert.deepEqual(enabled(['scripts/modules-open', 'docs/specs/synth/dsp.md']), []);
 });
 
 test('isolated subsystems trigger only the suites that depend on them', () => {

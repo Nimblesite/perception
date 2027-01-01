@@ -16,7 +16,7 @@ const SYNTH_ALL = ['osprey_lint', 'canary', 'proofs', 'orchestra', 'studio', 'wi
 const IGNORED = [
   /^(?:docs|\.agents|\.claude|\.codex|\.devcontainer|\.vscode)\//,
   /^(?:LICENSE|\.gitignore|\.gitattributes|\.clang-format|\.mcp\.json|\.deslop\.toml)$/,
-  /^scripts\/(?:plan-index|devcontainer\.test\.mjs|issue-graph\.sh|release\.test\.mjs|lint\.sh|install-deslop\.sh|ci-changes\.test\.mjs|unless-unchanged\.test\.mjs)/,
+  /^scripts\/(?:plan-index|devcontainer\.test\.mjs|issue-graph\.sh|release\.test\.mjs|lint\.sh|install-deslop\.sh|ci-changes\.test\.mjs|unless-unchanged\.test\.mjs|module-specs\.test\.mjs|modules-open)/,
   /^\.github\/workflows\/(?:release|pages|registry-release)\.yml$/,
   /\.md$/,
 ];
@@ -30,6 +30,7 @@ const CORE = [
 const WEBSITE_RULES = [
   [/^src\/studio\/website\/package(?:-lock)?\.json$/, ['website', 'orchestra']],
   [/^src\/studio\/website\//, ['website']],
+  [/^(?:docs\/specs\/synth\/modules\/|docs\/plans\/synth\/modules\.md$|scripts\/module-specs\.mjs$)/, ['website']],
 ];
 
 const RULES = [

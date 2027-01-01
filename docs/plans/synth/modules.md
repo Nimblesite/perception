@@ -4,7 +4,7 @@ Every module must have all six of these. It is done, and its row ticked ✅, onl
 
 | Part | What done means |
 |---|---|
-| **Spec ID** | Its own ID, `SYNTH-MODULES-<NAME>`, with a section in `docs/specs/synth/modules.md`. The code, proof and tests cite it. The website does not |
+| **Spec ID** | Its own ID, `SYNTH-MODULES-<NAME>`, with a section in [its family's file](../../specs/synth/modules/README.md). The code, proof and tests cite it. The website does not |
 | **Papers** | The URL of the paper its maths comes from, with section and equation, in the spec, the module's doc comment and the website page. Our own inventions say so |
 | **Website page** | A page of its own in the [module reference](https://perceptionsynth.studio/learn/modules/), listing its papers |
 | **Definition** | The maths is the code (Osprey first) or generates it (Lean second) [SYNTH-DSP-PROOFS-RULES] |
@@ -13,7 +13,7 @@ Every module must have all six of these. It is done, and its row ticked ✅, onl
 
 ## Where it stands on 1 January 2027
 
-156 Osprey modules and 16 Lean formula files were checked by script. **None is done.**
+161 Osprey modules and 16 Lean formula files. **None is done.** The table below was counted before the check in `make lint` found GrainCapture, PitchMarks, Graphs, FitReports and Timelines.
 
 | Part | Have it | Partly | Missing |
 |---|---|---|---|
@@ -31,12 +31,12 @@ Every module must have all six of these. It is done, and its row ticked ✅, onl
 
 ## First: make it stick
 
-- [ ] `docs/specs/synth/modules.md`: one section per module with its ID, papers with equations, definition, theorem and test. It is the only list; the website reads the papers from it.
-- [ ] A check in `make lint` that fails when a module lacks any part. Modules still open here are its only exceptions, and that list can only shrink.
-- [ ] The website build fails when a module has no page, or its page has no papers.
-- [ ] Each module's card shows its papers under the formula.
-- [ ] A Learn page for the engine modules, apart from the modules musicians use.
-- [ ] The IDs that no spec defines get a definition or go: `SYNTH-ADVANCED-PHYSICAL-PRIMITIVES`, `SYNTH-ADVANCED-PHYSICAL-INSTRUMENTS`, `SYNTH-ADVANCED-SPECTRAL-CORE`, `SYNTH-ADVANCED-SPECTRAL-PITCH`, `SYNTH-ADVANCED-CORE-SIGNALS` and `CONV-OSPREY` are in no document. `SYNTH-RENDER-BLOCK`, `SYNTH-ADVANCED-NONLINEAR`, `SYNTH-ADVANCED-PHASE`, `SYNTH-ADVANCED-TABLES` and `SYNTH-ARRANGEMENT-EFFECTS` are only in plans or reports.
+- [x] [docs/specs/synth/modules](../../specs/synth/modules/README.md): one section per module, in its family's file, with its ID, papers with equations, definition, theorem and test. It is the only list; the website reads the papers from it.
+- [x] `scripts/module-specs.mjs`, run by `make lint`, fails when a module lacks any part. Modules still open here are its only exceptions. `scripts/modules-open` holds their number and only goes down.
+- [x] The website build fails when a module that is done here has no page, or its page has no papers and does not say it is our own.
+- [x] Each module's card shows its papers under the formula.
+- [x] A Learn page for the engine modules, apart from the modules musicians use.
+- [x] The IDs that no spec defined are defined in [the family files](../../specs/synth/modules/README.md).
 
 ## For each module
 
@@ -71,7 +71,7 @@ Every module must have all six of these. It is done, and its row ticked ✅, onl
 | ☐ | MidiOscillators | ☐ | 🟡 MidiOscillator | ☐ | 🟡 | [MIDI 1.0], [Välimäki 2012] | Prove an unrelated note-off changes nothing |
 | ☐ | MicrotonalTunings | ☐ | 🟡 MicrotonalTunings | ☐ | 🟡 | [Scala], [Mathews 1988] | Prove equal divisions multiply to the octave |
 
-### Granular (9)
+### Granular (11)
 
 | Done | Module | Paper in code | Page | Proof | Tests | Papers to cite | Left to do |
 |---|---|---|---|---|---|---|---|
@@ -80,9 +80,11 @@ Every module must have all six of these. It is done, and its row ticked ✅, onl
 | ☐ | GrainDistributions | ☐ | ☐ | 🟡 | 🟡 | [Park 1988], [Truax 1988] | Prove every draw stays in its bounds |
 | ☐ | GrainSpreads | ☐ | ☐ | 🟡 | 🟡 | [Truax 1988] | Prove the clipped width |
 | ☐ | GrainScheduler | ☐ | ☐ | ☐ | 🟡 | [Roads 1978], [Truax 1988] | Prove onsets only move forward |
+| ☐ | PitchMarks | ☐ | ☐ | ☐ | 🟡 | None yet | Find a source for zero-crossing pitch marks |
 | ☐ | GrainTimings | ☐ | ☐ | ☐ | 🟡 | [Truax 1988] | Find a source for the capped exponential interval |
 | ☐ | Grains | ☐ | ☐ | 🟡 | 🟡 | [Gabor 1947], [Roads 1978] | Prove the grain count never passes capacity |
 | ☐ | GrainClouds | ☐ | 🟡 GrainCloud | ☐ | 🟡 | [Roads 1978], [Truax 1988] | Prove the cloud is its scheduler feeding its grains |
+| ☐ | GrainCapture | ☐ | ☐ | 🟡 | 🟡 | None: our own | Its proofs are on the compiled code. Move them where Mutant Kit judges them |
 | ☐ | GranularDelays | ☐ | 🟡 GranularDelays | 🟡 | 🟡 | [Truax 1988], [Harris 1978] | Prove the four overlapped windows sum to a constant |
 
 ### Spectral and analysis (14)
@@ -200,7 +202,7 @@ Every module must have all six of these. It is done, and its row ticked ✅, onl
 | ☐ | FitMath | ☐ | ☐ | ✅ | 🟡 | [Beyer 2002], [Park 1988] | Check the one-fifth rule against the paper |
 | ☐ | Fitting | ☐ | ☐ | 🟡 | 🟡 | [Beyer 2002] | Prove the best fit never gets worse |
 
-### The engine (51)
+### The engine (54)
 
 Mostly graph, storage and messages. Where there is no published maths, the spec section says "no maths: our own design".
 
@@ -219,12 +221,14 @@ Mostly graph, storage and messages. Where there is no published maths, the spec 
 | ☐ | Descriptors | ☐ | ☐ | 🟡 | 🟡 | None: our own | Prove its main rule for every input |
 | ☐ | EffectKernels | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
 | ☐ | Faults | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
+| ☐ | FitReports | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
 | ☐ | GpuLaunch | ☐ | ☐ | ☐ | 🟡 | None: our own | Find a source for the float32 sine and cosine, and prove their error bound |
 | ☐ | GrainGraph | ☐ | ☐ | ☐ | 🟡 | None: our own | Another agent is editing it now |
 | ☐ | GraphClips | ☐ | ☐ | 🟡 | 🟡 | None: our own | Prove its main rule for every input |
 | ☐ | GraphLoops | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
 | ☐ | GraphRebase | ☐ | ☐ | ☐ | 🟡 | None: our own | Another agent is editing it now |
 | ☐ | GraphSweeps | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
+| ☐ | Graphs | ☐ | ☐ | 🟡 | 🟡 | None: our own | Prove the order puts every module after what feeds it |
 | ☐ | HostModulation | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
 | ☐ | HostPackets | ☐ | ☐ | ☐ | 🟡 | [IEEE 754] | Prove decode undoes encode |
 | ☐ | HostResponses | ☐ | ☐ | ✅ | 🟡 | [IEEE 754] | Only the paper link, ID and page |
@@ -253,6 +257,7 @@ Mostly graph, storage and messages. Where there is no published maths, the spec 
 | ☐ | SnapshotSlots | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
 | ☐ | SpectralKernels | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
 | ☐ | TableKernels | ☐ | ☐ | ☐ | ☐ | None: our own | Prove its main rule for every input. Add a test |
+| ☐ | Timelines | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
 | ☐ | Timings | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove declared latency equals the real delay |
 | ☐ | WaveFiles | ☐ | ☐ | ☐ | 🟡 | [WAVE], [IEEE 754] | Prove the header sizes |
 | ☐ | WaveImport | ☐ | ☐ | ☐ | 🟡 | [WAVE] | Prove a bad file is always refused |
