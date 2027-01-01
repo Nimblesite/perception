@@ -50,3 +50,32 @@ Four light timbres for playing live: glass, bass, hollow and modulated. One cont
 - **Definition:** [performance.ospml](../../../../src/synth/src/performance.ospml): `wave` picks a timbre from `Waves` and ring-modulates it
 - **Proof:** `timbresFadeAndStayInRange`, `modulatedIsPhaseModulation`, `ringMakesTwoSidebands` in [Waves.lean](../../../../src/proofs/synth/exact/Waves.lean): no setting makes a timbre louder than 1, and ring modulation makes exactly two sidebands; leaves out floating-point rounding
 - **Test:** [graph_journeys.ospml](../../../../src/synth/tests/graph_journeys.ospml)
+
+### TableMath [SYNTH-MODULES-TABLEMATH]
+
+The formulas of wavetables and additive partials: one harmonic, the classic spectra, a stiff string's partials, and the gains that shape a bank. The fade below half the sample rate, a count of partials that is no whole number, tilt, the balance of odd and even, decay, normalising and the octave control are our own design.
+
+- **Papers:** [Fletcher, Blackham and Stratton 1962](https://doi.org/10.1121/1.1918192), eq. (1): the partials of a stiff string; [Puckette, Periodic Signals](https://msp.ucsd.edu/techniques/latest/book-html/node14.html), §1.7: the Fourier series; [Puckette, Sawtooth wave](https://msp.ucsd.edu/techniques/latest/book-html/node189.html), §10.3.1: a sawtooth's harmonics; [Puckette, Square and symmetric triangle waves](https://msp.ucsd.edu/techniques/latest/book-html/node191.html), §10.3.3: those of a square and a triangle
+- **Definition:** [table_math.lean](../../../../src/synth/src/table_math.lean), which generates the Osprey: `stiffRatio` is Fletcher's eq. (1) with a stretch of our own, `harmonic` is one term of the series, and the three spectra are Puckette's at twice the height
+- **Proof:** `harmonicIsAFourierTerm`, `levelsStayBelowTheLimit`, `nothingSoundsAboveTheFade`, `countFadesItsLastPartial`, `stiffRatioIsEquationOne`, `tiltIsAPowerLaw`, `parityParts`, `decayReachesMinusSixty`, `normalisedNeverExceedsAmplitude`, `classicSpectra`, `largerIsTheMaximum`, `octavesMirror` in [TableMath.lean](../../../../src/proofs/synth/exact/TableMath.lean): every formula, for every input; leaves out floating-point rounding
+- **Test:** [table_journeys.ospml](../../../../src/synth/tests/table_journeys.ospml), against the frequencies the piano paper calculated
+
+### Wavetables [SYNTH-MODULES-WAVETABLES]
+
+A waveform drawn from its harmonics, kept at several levels, each with half the harmonics of the one above. Playback takes the richest level that stays below 0.45 of the sample rate, reads it with straight lines between samples, and crossfades between neighbouring frames. The levels and the limit are our own design.
+
+- **Card:** Wavetable
+- **Papers:** [Puckette, The Wavetable Oscillator](https://msp.ucsd.edu/techniques/latest/book-html/node27.html), §2.1: a table drawn from a Fourier series, read by a phase, and the crossfade of two tables; [Puckette, Periodic Signals](https://msp.ucsd.edu/techniques/latest/book-html/node14.html), §1.7: the series
+- **Definition:** [wavetables.ospml](../../../../src/synth/src/wavetables.ospml): `prepare` and `classic` add up the harmonics, `selectLevel` picks the level and `next` plays it
+- **Proof:** `harmonicIsAFourierTerm`, `levelsStayBelowTheLimit`, `classicSpectra` in [TableMath.lean](../../../../src/proofs/synth/exact/TableMath.lean): no level it may pick has a harmonic above 0.45 of the rate, and the classic frames are the published series; leaves out the sum over all harmonics and the reading between samples, which have tests
+- **Test:** [table_journeys.ospml](../../../../src/synth/tests/table_journeys.ospml)
+
+### PartialBanks [SYNTH-MODULES-PARTIALBANKS]
+
+Up to 64 sine partials added together, in harmonic, stiff-string or chosen ratios. Each keeps its own phase, so an edit never makes it click. Partials fade out before half the sample rate, and the sum never passes the amplitude set.
+
+- **Card:** Additive
+- **Papers:** [Puckette, Periodic Signals](https://msp.ucsd.edu/techniques/latest/book-html/node14.html), §1.7: additive synthesis from a bank of sines; [Fletcher, Blackham and Stratton 1962](https://doi.org/10.1121/1.1918192), eq. (1): the stiff-string layout
+- **Definition:** [partial_banks.ospml](../../../../src/synth/src/partial_banks.ospml): `next` and `block` add the partials, weighted by the gains of `TableMath`
+- **Proof:** `nothingSoundsAboveTheFade`, `countFadesItsLastPartial`, `stiffRatioIsEquationOne`, `tiltIsAPowerLaw`, `parityParts`, `decayReachesMinusSixty`, `normalisedNeverExceedsAmplitude` in [TableMath.lean](../../../../src/proofs/synth/exact/TableMath.lean): the gain and ratio of each partial, and the limit on the sum; leaves out adding the partials up, which has tests
+- **Test:** [table_journeys.ospml](../../../../src/synth/tests/table_journeys.ospml)

@@ -10,8 +10,6 @@ tools="$root/src/proofs/synth"
 source="$root/src/synth/src/ffts.ospml"
 math="${source%/*}/spectral_math.ospml"
 arrange="$root/src/studio/src/arrange_math.ospml"
-table="${source%/*}/table_math.ospml"
-waves="${source%/*}/wavetables.ospml"
 frames="${source%/*}/spectral_frames.ospml"
 strike="${source%/*}/strike_combs.ospml"
 allpass="${source%/*}/allpasses.ospml"
@@ -35,7 +33,7 @@ production_sources=(
     "${source%/*}/ranges.ospml" "${source%/*}/delay_lines.ospml" "${source%/*}/fit_math.ospml"
     "${arrange%/*}/dial_math.ospml" "${arrange%/*}/canvas_geometry.ospml" "${arrange%/*}/timeline_geometry.ospml"
     "${source%/*}/physical_math.ospml" "${source%/*}/dynamics_math.ospml" "${source%/*}/wave_math.ospml"
-    "${source%/*}/eq_math.ospml" "$arrange" "$table" "$waves" "$math" "$source" "$frames" "$strike" "$allpass"
+    "${source%/*}/eq_math.ospml" "$arrange" "$math" "$source" "$frames" "$strike" "$allpass"
     "${source%/*}/nonlinear_math.ospml" "$shaper" "$interpolation" "$grain_math" "$grain" "$streams"
 )
 reflect() {
@@ -95,8 +93,8 @@ prod_theorems=(
     shaperSymmetricInterval hardClipPositiveInterval tanhUpperPlateau upperClipRails wavefolderPair rotationComponents rotationUnitPower
     realSamplesConjugate addedDftBin grainAsrBoundarySamples grainAsrInterior supportedTransformDepths
     transformSchedule overlapNecessary hannEnergyEighth hannEnergyQuarter delayPropagation delayFullTraversal heardTimeClamped dialMovement
-    canvasGrabOffset macroLow macroHigh macroMonotone macroInRange envelopeSustain envelopeReleased stridedQuartet additiveSample
-    additivePeriod rotationArithmetic butterflyHalves combinedCorrect quartetCorrect conjugateComponents conjugateTwice combinedDftBins
+    canvasGrabOffset macroLow macroHigh macroMonotone macroInRange envelopeSustain envelopeReleased stridedQuartet
+    rotationArithmetic butterflyHalves combinedCorrect quartetCorrect conjugateComponents conjugateTwice combinedDftBins
     scaledComponents scaledDftBin rotationConjugate strikeDifference strikePeriodicNull allpassStateStep allpassFactoredStep allpassTransfer
     allpassSteadyMagnitude shaperBypass shaperMidpoint shaperQuotient shaperIntervalAverage shaperCurvePair shaperPrimitiveOffset
     shaperConstantSegment interpolationEndpoints interpolationInterior interpolationWeights interpolationConstant
@@ -109,8 +107,8 @@ prod_theorems=(
     dynamicsMeanSquareEquilibrium timelineRollBounds dynamicsExpansionGate dynamicsSmoothedDetector dynamicsParallelBlend
     dynamicsLimiterRequired dynamicsMovingAverageSteady dynamicsLimiterCeilingGuard dynamicsInstantCoefficient dynamicsProgrammedAndHeld
     dynamicsTapStepAndMac eqTdf2SteadyState spectralBandGain spectralFormantAndEnvelope spectralLogBlendEndpoints spectralPeakOffsetSymmetry
-    spectralPolarOrthogonal tableNyquistFadeGuard tableCountGainFade tableStiffRatioAndTilt tableParityAndPeakSafe
-    tableSquareEvenZerosAndOctave eqShelfUnity eqResponseDcAndNyquist eqAlphaAndAmplitude waveshaperZeroAndLowerRails nonlinearDcCoeffUnity
+    spectralPolarOrthogonal
+    eqShelfUnity eqResponseDcAndNyquist eqAlphaAndAmplitude waveshaperZeroAndLowerRails nonlinearDcCoeffUnity
     physicalPitchInBandGuard physicalDecayAndOmega waveSecondsExact spectralDonorWeightBounds spectralBinAndHopAdvance grainEqualPowerPan
     grainDensityGuard grainUniformEndpoints grainSpreadClamps grainWeightedAndPlaced
 )
@@ -157,8 +155,6 @@ reject_edit panHardLeft 's/panLeft pan = cos (0.7853981633974483 [*] (pan + 1.0)
 reject_edit envelopeSustain 's/attack [*] sampleRate, release [*] sampleRate/release * sampleRate, attack * sampleRate/' "$arrange"
 reject_edit stridedQuartet 's/third = satAdd second stride/third = satAdd first stride/'
 reject_edit stridedQuartet 's/quartet (a, b, c, d, sign))/quartet (a, c, b, d, sign))/'
-reject_edit additiveSample 's/number [*] position + phase/number * phase + position/' "$table"
-reject_edit additiveSample 's/h.amplitude, toFloat h.number, h.phase/h.phase, toFloat h.number, h.amplitude/' "$waves"
 reject_edit rotationArithmetic 's/ar [*] br - ai [*] bi/ar * br + ai * bi/' "$math"
 reject_edit rotationArithmetic 's/ar [*] bi + ai [*] br/ar * br + ai * bi/' "$math"
 reject_edit rotationArithmetic 's/floatDiv (sign [*] 6.283185307179586 [*] index, size)/floatDiv (sign * 6.283185307179586 * size, index)/' "$math"
@@ -223,11 +219,6 @@ reject_edit spectralFormantAndEnvelope 's/match floatDiv (wanted, current) > 16.
 reject_edit spectralLogBlendEndpoints 's/(1.0 - amount) [*] ln (a + 0.000000001) + amount [*] ln (b + 0.000000001)/(1.0 - amount) * ln (a + 0.000000001) - amount * ln (b + 0.000000001)/' "$math"
 reject_edit spectralPeakOffsetSymmetry 's/0.5 [*] (a - c)/0.5 * (a + c)/' "$math"
 reject_edit spectralPolarOrthogonal 's/export polarRe (level, phase) = level [*] cos phase/export polarRe (level, phase) = level * sin phase/' "$math"
-reject_edit tableNyquistFadeGuard 's/match edge >= 0.45/match edge <= 0.45/' "$table"
-reject_edit tableCountGainFade 's/match count - index >= 1.0/match count - index <= 1.0/' "$table"
-reject_edit tableStiffRatioAndTilt 's/1.0 + inharmonicity [*] number [*] number/1.0 - inharmonicity * number * number/' "$table"
-reject_edit tableParityAndPeakSafe 's/match gains <= 1.0/match gains >= 1.0/' "$table"
-reject_edit tableSquareEvenZerosAndOctave 's/1.0 - cos (3.141592653589793 [*] number)/1.0 + cos (3.141592653589793 * number)/' "$table"
 reject_edit eqShelfUnity 's/a [*] ((a + 1.0) - side [*] (a - 1.0) [*] c + r)/a * ((a + 1.0) - side * (a - 1.0) * c - r)/' "${source%/*}/eq_math.ospml"
 reject_edit eqResponseDcAndNyquist 's/c0 + c1 [*] cos w + c2 [*] cos (2.0 [*] w)/c0 + c1 * cos w - c2 * cos (2.0 * w)/' "${source%/*}/eq_math.ospml"
 reject_edit eqAlphaAndAmplitude 's/floatDiv (sin w, 2.0 [*] q)/floatDiv (cos w, 2.0 * q)/' "${source%/*}/eq_math.ospml"

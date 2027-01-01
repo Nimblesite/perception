@@ -59,13 +59,13 @@ Every module must have all six of these. It is done, and its row ticked ✅, onl
 | ☐ | FmSynths | ✅ | 🟡 FmSynths | ☐ | 🟡 | [Chowning 1973] | Prove the averaged feedback is bounded. Find a source for the eight routings |
 | ✅ | Oscillators | ✅ | ✅ Oscillator | ✅ | ✅ | [Puckette periodic], [Välimäki 2012] | Done: its corrections are the two papers’ tables, proven |
 | ☐ | SuperOscillators | ✅ | 🟡 SuperOscillators | 🟡 | 🟡 | [Välimäki 2012], [RP-036], [Puckette superposing] | Prove the detune spread is symmetric. Szabó, How to Emulate the Super Saw (KTH, 2010): find a working copy |
-| ☐ | PartialBanks | ✅ | 🟡 Additive | 🟡 | 🟡 | [Puckette superposing], [Fletcher 1962] | Prove no partial above Nyquist sounds |
+| ✅ | PartialBanks | ✅ | ✅ Additive | ✅ | ✅ | [Puckette superposing], [Fletcher 1962] | Done: every gain proven. No partial sounds from 0.45 of the rate up |
 | ✅ | PhaseMath | ✅ | ✅ PhaseMath | ✅ | ✅ | [Smart 2025] | Done: every equation named and proven, 100% Mutant Kit |
 | ✅ | PhaseOperators | ✅ | ✅ PhaseOperator | ✅ | ✅ | [Smart 2025], [Chowning 1973] | Done: its shapes are equations (6), (7) and (9), proven; sync, feedback and pitch tested |
 | ✅ | Waves | ✅ | ✅ Waves | ✅ | ✅ | [Välimäki 2012] | Done: 13 theorems, 100% Mutant Kit. Found and fixed a pulse that jumped to 2 at its falling edge |
 | ✅ | Performance | ✅ | ✅ Performance | ✅ | ✅ | [Puckette periodic] | Done: our own design, proven never louder than 1 |
-| ☐ | TableMath | ✅ | ☐ | ✅ | 🟡 | [Puckette wavetable], [Fletcher 1962] | Check the stiff-string formula against the paper |
-| ☐ | Wavetables | ✅ | 🟡 Wavetable | ✅ | 🟡 | [Puckette wavetable] | Prove every level is below 0.45 of the rate |
+| ✅ | TableMath | ✅ | ✅ TableMath | ✅ | ✅ | [Puckette wavetable], [Fletcher 1962] | Done: 12 theorems, 100% Mutant Kit. Equation (1) checked against the paper and its Table III |
+| ✅ | Wavetables | ✅ | ✅ Wavetable | ✅ | ✅ | [Puckette wavetable] | Done: every level it may pick stays below 0.45 of the rate, proven |
 | ☐ | StringVoices | ☐ | 🟡 StringVoices | ☐ | 🟡 | [Karplus 1983], [Jaffe 1983] | Voice stealing is our own: prove it never drops the newest note |
 | ☐ | PolyVoices | 🟡 | 🟡 PolyVoices | 🟡 | 🟡 | [MIDI 1.0] | Voice stealing is our own: prove the voice count never passes the limit |
 | ☐ | MidiOscillators | ☐ | 🟡 MidiOscillator | ☐ | 🟡 | [MIDI 1.0], [Välimäki 2012] | Prove an unrelated note-off changes nothing |

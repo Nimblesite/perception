@@ -201,24 +201,6 @@ const SIGNATURES: &[(&str, &[Signature])] = &[
         ],
     ),
     (
-        "TableMath",
-        &[
-            ("harmonic", &["α", "α", "α", "α"], "α"),
-            ("nyquistFade", &["α", "α"], "α"),
-            ("countGain", &["α", "α"], "α"),
-            ("stiffRatio", &["α", "α", "α"], "α"),
-            ("tilt", &["α", "α"], "α"),
-            ("parity", &["α", "α"], "α"),
-            ("normalised", &["α", "α", "α"], "α"),
-            ("squareAmplitude", &["α"], "α"),
-            ("octaveScale", &["α", "α"], "α"),
-        ],
-    ),
-    (
-        "Wavetables",
-        &[("value", &["List (Harmonic α)", "α", "α"], "α")],
-    ),
-    (
         "SpectralMath",
         &[
             ("power", &["α", "α"], "α"),

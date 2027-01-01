@@ -118,7 +118,6 @@ fn callee(e: &Expr, module: &str) -> Result<String, String> {
                 "GrainMath::asr" => Ok("GrainMath.asr ops".into()),
                 "DelayLines::push" => Ok("DelayLines.push ops".into()),
                 "DelayLines::tap" => Ok("ops.tap".into()),
-                "TableMath::harmonic" => Ok("TableMath.harmonic ops".into()),
                 "SpectralMath::twiddle" => Ok("SpectralMath.twiddle ops".into()),
                 "SpectralMath::productRe" => Ok("SpectralMath.productRe ops".into()),
                 "SpectralMath::productIm" => Ok("SpectralMath.productIm ops".into()),
