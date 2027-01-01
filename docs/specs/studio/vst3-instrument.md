@@ -38,7 +38,7 @@ There are no tracks, timeline, mixer, buses, song file or Master. VST3's own doc
 
 New code here is Osprey only, so the plug-in waits for these from the compiler and its hosts:
 
-1. A shared library target whose exports and callbacks follow VST3's C interface, with no C++ shim.
-2. A FerroUI view that draws into a parent window supplied by the host DAW.
-3. An audio path with a proven bound on allocation and time.
+1. A shared library target whose exports and callbacks follow VST3's C interface, with no C++ shim ([osprey#1052](https://github.com/Nimblesite/osprey/issues/1052)).
+2. A FerroUI view that draws into a parent window supplied by the host DAW ([osprey-native#163](https://github.com/Nimblesite/osprey-native/issues/163)).
+3. An audio path with a proven bound on allocation and time ([osprey#1052](https://github.com/Nimblesite/osprey/issues/1052)).
 4. UDP sockets for OSC ([osprey#461](https://github.com/Nimblesite/osprey/issues/461)). The plug-in can ship without OSC before this; it says so in its window.

@@ -467,7 +467,7 @@ These need the profile model under [Device profiles and the virtual device](../d
 
 One patch with MIDI, audio and OSC in and one Audio Output, inside another DAW ([spec](../../specs/studio/vst3-instrument.md)).
 
-- [ ] Ask Osprey for what the plug-in needs: a shared library target with VST3's C interface, a FerroUI view in a parent window, a bounded audio path and UDP [STUDIO-VST-NEEDS].
+- [x] Ask Osprey for what the plug-in needs: a shared library target with VST3's C interface and a bounded audio path ([osprey#1052](https://github.com/Nimblesite/osprey/issues/1052)), a FerroUI view in a parent window ([osprey-native#163](https://github.com/Nimblesite/osprey-native/issues/163)), and UDP ([osprey#461](https://github.com/Nimblesite/osprey/issues/461)) [STUDIO-VST-NEEDS].
 - [ ] Osprey module for one patch as a block processor: MIDI events, stereo in, stereo out, any block size; journey: many block sizes give the samples Studio renders [STUDIO-VST-PORTS] [STUDIO-VST-SOUND].
 - [ ] Fourteen parameters on fixed slot IDs through the instrument's checked edit, and state as a patch document; journey: automate, save, reload, refuse damaged state [STUDIO-VST-AUTOMATION] [STUDIO-VST-STATE].
 - [ ] Plug-in window with the Patch and Instrument toggle [STUDIO-VST-WINDOW].
@@ -492,7 +492,7 @@ A release is these, never source code ([spec](../../specs/ci/ci.md)).
 - [ ] Mac installer signed with Nimblesite's Developer ID certificate and notarized; needs the Account Holder to create the certificate [RELEASE-SIGNING].
 - [x] A release signs and notarizes the Mac installer as soon as the repository holds the Apple secrets; the app opens and plays under the hardened runtime notarization needs [RELEASE-SIGNING].
 - [x] A release sends the Mac app to TestFlight as soon as the repository holds the App Store Connect key [RELEASE-TESTFLIGHT].
-- [ ] The Mac app's main program is its native host, not a shell script [RELEASE-TESTFLIGHT].
+- [x] The app TestFlight gets starts by its native host, not a shell script, and opens in the sandbox [RELEASE-TESTFLIGHT].
 - [ ] First build accepted by TestFlight; needs the app record and the key [RELEASE-TESTFLIGHT].
 - [ ] In the sandbox: song history without macOS's `git`, songs picked anywhere, other makers' VST3 plug-ins, the AI models [RELEASE-TESTFLIGHT].
 - [ ] Windows installer signed; needs a code-signing certificate [RELEASE-SIGNING].
