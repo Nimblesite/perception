@@ -2,12 +2,13 @@
 // Usage: node scripts/make/vst3-plugin.mjs <Perception Modular.vst3> <osprey-vst-worker or vst3-host.py> <daw>
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { projectFile } from './project-files.mjs';
 
 const [plugin, worker, daw] = process.argv.slice(2).map((path) => resolve(path));
+const host = resolve('scripts/make/vst3-host.py');
 const work = mkdtempSync(join(tmpdir(), 'vst3-plugin-'));
 const run = (program, args, input) => spawnSync(...(program.endsWith('.py') ? ['python3', [program, ...args]] : [program, args]),
   { input, timeout: 120_000, maxBuffer: 1 << 28 });
@@ -86,27 +87,35 @@ try {
     console.log(JSON.stringify({ event: 'vst3.sound', blocks: sizes, samples: studio.length, off }));
     assert.ok(studio.length > total && off < 1e-6, `blocks of ${sizes}: ${off} from Studio's samples`);
   }
-  if (!worker.endsWith('.py')) {
-    const described = run(worker, ['describe', plugin, id]);
-    assert.equal(described.status, 0, String(described.stderr));
-    const meta = JSON.parse(described.stdout);
-    assert.equal(meta.inputs, 0);
-    assert.equal(meta.outputs, 2);
-    assert.equal(meta.notes, true);
-    assert.ok(meta.parameters.length >= 6, `expected Comet choir parameters, got ${meta.parameters.length}`);
-    assert.deepEqual(meta.parameters.slice(0, 3).map((p) => [p.id, p.name, p.automatable]), [
-      [0, 'Brightness', true],
-      [1, 'Morph', true],
-      [2, 'Detune', true],
-    ]);
-    const stated = run(worker, ['verify-state', plugin, id]);
-    assert.equal(stated.status, 0, String(stated.stderr));
-    assert.match(String(stated.stdout), /vst\.state-restored/);
-    const bright = played(id, [256], [[0, 0, 0.95]]);
-    const shift = studio.reduce((most, x, i) => Math.max(most, Math.abs(x - bright[i])), 0);
-    console.log(JSON.stringify({ event: 'vst3.automation', slot: 0, value: 0.95, shift }));
-    assert.ok(shift > 0.01, `automating Brightness must change the rendered audio (max diff ${shift})`);
-  }
+  const described = run(worker, ['describe', plugin, id]);
+  assert.equal(described.status, 0, String(described.stderr));
+  const meta = JSON.parse(described.stdout);
+  assert.equal(meta.inputs, 0);
+  assert.equal(meta.outputs, 2);
+  assert.equal(meta.notes, true);
+  assert.ok(meta.parameters.length >= 6, `expected Comet choir parameters, got ${meta.parameters.length}`);
+  assert.deepEqual(meta.parameters.slice(0, 3).map((p) => [p.id, p.name, p.automatable]), [
+    [0, 'Brightness', true],
+    [1, 'Morph', true],
+    [2, 'Detune', true],
+  ]);
+  const stated = run(worker, ['verify-state', plugin, id]);
+  assert.equal(stated.status, 0, String(stated.stderr));
+  assert.match(String(stated.stdout), /vst\.state-restored/);
+  const bright = played(id, [256], [[0, 0, 0.95]]);
+  const shift = studio.reduce((most, x, i) => Math.max(most, Math.abs(x - bright[i])), 0);
+  console.log(JSON.stringify({ event: 'vst3.automation', slot: 0, value: 0.95, shift }));
+  assert.ok(shift > 0.01, `automating Brightness must change the rendered audio (max diff ${shift})`);
+  // A two-way switch moves in one step, so a DAW offers it as two positions.
+  const switched = join(work, 'Switched.vst3');
+  cpSync(plugin, switched, { recursive: true });
+  const patch = join(switched, 'Contents/Resources/patch.pcp');
+  const song = JSON.parse(readFileSync(patch));
+  song.tracks[0].instrument.routing.controls.slice(0, 3).forEach((control, i) => { control.steps = [2, 3, 0][i]; });
+  writeFileSync(patch, JSON.stringify(song));
+  const offered = run(host, ['describe', switched, id]);
+  assert.equal(offered.status, 0, String(offered.stderr));
+  assert.deepEqual(JSON.parse(offered.stdout).parameters.slice(0, 3).map((p) => p.steps), [1, 2, 0]);
 } finally {
   rmSync(work, { recursive: true, force: true });
 }
