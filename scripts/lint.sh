@@ -30,6 +30,12 @@ gpui=$(grep -v -i banned <<<"$gpui" || [ $? = 1 ])
 gpui=$(grep -i gpui <<<"${gpui//gpuIota/}" || [ $? = 1 ])
 [ -z "$gpui" ] || { echo "GPUI is banned; use FerroUI:"; echo "$gpui"; exit 1; }
 
+echo "==> Steinberg's VST3 SDK never enters the repository, not even gitignored [STUDIO-VST]"
+vst_dirs=$(find . -maxdepth 4 \( -iname '*vst3sdk*' -o -iname '*vstgui*' \) -not -path './.git/*' || true)
+[ -z "$vst_dirs" ] || { echo "VST3 SDK files must not live inside the repository (even gitignored):"; echo "$vst_dirs"; exit 1; }
+vst_refs=$(git grep -n 'target/vst3sdk' -- . ':!scripts/lint.sh' || [ $? = 1 ])
+[ -z "$vst_refs" ] || { echo "drags Steinberg's VST3 SDK into the repository:"; echo "$vst_refs"; exit 1; }
+
 echo "==> Every action a workflow uses resolves to a published tag or branch"
 grep -rhoE 'uses: [^./][^ ]*@[^ ]+' .github | sort -u | while read -r _ ref; do
   repo=$(cut -d/ -f1,2 <<<"${ref%@*}")
