@@ -30,7 +30,7 @@ wasm_runner_file="$out/wasm-runner.path"
 bash "$root/scripts/proof/proof-kernel.sh" "$OSPREY_BIN" "$kernel_dir" > "$wasm_runner_file" & p_kernel=$!
 cargo build --quiet --release --locked --manifest-path "$tools/reflect/Cargo.toml" --target-dir "$out/reflect" & p_reflect=$!
 (cd "$tools" && lake build lean4export) & p_export=$!
-wait "$p_kernel" && wait "$p_reflect" && wait "$p_export"
+wait "$p_kernel"; wait "$p_reflect"; wait "$p_export"
 wasm_runner=$(cat "$wasm_runner_file")
 reflector="$out/reflect/release/synth-proof-reflect"
 production_sources=(
@@ -57,7 +57,7 @@ cp "$tools/Explanatory.lean" "$out/Explanatory.lean"
 reflect
 lean -o "$out/Explanatory.olean" "$out/Explanatory.lean" & p_exp=$!
 lean -o "$out/ProductionFft.olean" "$out/ProductionFft.lean" & p_prod=$!
-wait "$p_exp" && wait "$p_prod"
+wait "$p_exp"; wait "$p_prod"
 
 check_export() {
     local backend=$1 file=$2 name=$3
@@ -81,7 +81,7 @@ replay_batch() {
     printf 'batch\t%s\t%s\n' "$out/$module.ndjson" "$joined" | "$checker.gc" > "$out/$module.gc.out" & p_gc=$!
     printf 'batch\t%s\t%s\n' "$out/$module.ndjson" "$joined" | "$checker.arc" > "$out/$module.arc.out" & p_arc=$!
     printf 'batch\t%s\t%s\n' "$module.ndjson" "$joined" | node --stack-size=4096 "$wasm_runner" "$checker.wasm" "$out" > "$out/$module.wasm.out" & p_wasm=$!
-    wait "$p_gc" && wait "$p_arc" && wait "$p_wasm"
+    wait "$p_gc"; wait "$p_arc"; wait "$p_wasm"
     for backend in gc arc wasm; do
         diff -u "$expected_file" "$out/$module.$backend.out"
         sed "s/^/${label}${backend} /" "$out/$module.$backend.out"
@@ -293,7 +293,7 @@ JS
 check_export gc stale.ndjson "$name" > "$out/stale.gc.out" & p_gc=$!
 check_export arc stale.ndjson "$name" > "$out/stale.arc.out" & p_arc=$!
 check_export wasm stale.ndjson "$name" > "$out/stale.wasm.out" & p_wasm=$!
-wait "$p_gc" && wait "$p_arc" && wait "$p_wasm"
+wait "$p_gc"; wait "$p_arc"; wait "$p_wasm"
 for backend in gc arc wasm; do
     result=$(cat "$out/stale.$backend.out")
     [[ "$result" == "FAIL $name: kernel: type mismatch:"* ]] || { echo "$result" >&2; exit 1; }

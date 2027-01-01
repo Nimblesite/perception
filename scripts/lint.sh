@@ -44,6 +44,9 @@ grep -rhoE 'uses: [^./][^ ]*@[^ ]+' .github | sort -u | while read -r _ ref; do
 done
 
 echo "==> Shell"
+# `wait "$a" && wait "$b"` goes on when the first job failed: `set -e` looks only at the last command of an && list.
+hidden=$(git grep -n -E 'wait [^&;]*[$][^&;]* && ' -- '*.sh' '*.mk' '*.yml' Makefile ':!scripts/lint.sh' || [ $? = 1 ])
+[ -z "$hidden" ] || { echo "a failed background job goes unnoticed; give each wait its own command:"; echo "$hidden"; exit 1; }
 tool shellcheck-py==0.12.0.1 shellcheck "${shell[@]}"
 
 echo "==> Python"

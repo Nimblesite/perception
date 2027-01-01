@@ -89,7 +89,7 @@ printf 'PASS %s | axioms: none\n' "${names[@]}" > "$expected_file"
 printf 'batch\t%s\t%s\n' "$out/GeneratedAll.ndjson" "$joined" | "$checker.gc" > "$out/GeneratedAll.gc.out" & p_gc=$!
 printf 'batch\t%s\t%s\n' "$out/GeneratedAll.ndjson" "$joined" | "$checker.arc" > "$out/GeneratedAll.arc.out" & p_arc=$!
 printf 'batch\t%s\t%s\n' "GeneratedAll.ndjson" "$joined" | node --stack-size=4096 "$wasm_runner" "$checker.wasm" "$out" > "$out/GeneratedAll.wasm.out" & p_wasm=$!
-wait "$p_gc" && wait "$p_arc" && wait "$p_wasm"
+wait "$p_gc"; wait "$p_arc"; wait "$p_wasm"
 for backend in gc arc wasm; do
     diff -u "$expected_file" "$out/GeneratedAll.$backend.out"
     cat "$out/GeneratedAll.$backend.out"

@@ -30,7 +30,7 @@ grep -q "\"osprey\": \"$kit_osprey\"" "$kit/kit.json" || { echo "the FerroUI kit
 
 "$compiler" src/studio/.osprey/build --compile --quiet --no-warnings --target=linux-x64 -o "$work/libOspreyApp.a" & p_app=$!
 "$compiler" build src/studio/render --memory=arc --quiet -o "$root/bin/daw" & p_daw=$!
-wait "$p_app" && wait "$p_daw"
+wait "$p_app"; wait "$p_daw"
 cc -shared -fPIC -o "$root/lib/libOspreyApp.so" \
     -Wl,--whole-archive "$work/libOspreyApp.a" -Wl,--no-whole-archive \
     "$kit/app_shim.c" -lpthread -ldl -lm

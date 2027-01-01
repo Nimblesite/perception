@@ -62,6 +62,9 @@ foreach ($try in 1..50) {
 Assert (-not $studio.HasExited) 'Perception Studio closed by itself'
 Assert ($shot -and $colours.Count -gt 40) "The window is blank: $($colours.Count) colours"
 $shot.Save($Picture)
+# It stays open.
+Start-Sleep 5
+Assert (-not $studio.HasExited) 'Perception Studio closed by itself'
 Stop-Process -Id $studio.Id
 Wait-Process -Id $studio.Id -ErrorAction SilentlyContinue
 

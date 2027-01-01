@@ -18,7 +18,7 @@ ditto "$work/disk/Perception Studio.app" "$app"
 
 info="$app/Contents/Info.plist"
 value() { plutil -extract "$1" raw "$info"; }
-file -b "$app/Contents/MacOS/$(value CFBundleExecutable)" | grep -q '^Mach-O' ||
+[[ $(file -b "$app/Contents/MacOS/$(value CFBundleExecutable)") == Mach-O* ]] ||
     { echo "testflight.sh: the app's main program, $(value CFBundleExecutable), is a script, which the App Store refuses" >&2; exit 1; }
 plutil -replace LSApplicationCategoryType -string public.app-category.music "$info"
 ENTITLEMENTS=src/studio/store.entitlements.plist TOOL_ENTITLEMENTS=src/studio/store-tool.entitlements.plist \

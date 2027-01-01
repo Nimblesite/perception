@@ -26,7 +26,7 @@ security import "$own/signing.p12" -k "$keychain" -f pkcs12 -P "$APPLE_SIGNING_C
 rm "$own/signing.p12"
 security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
 security list-keychains -d user -s "$keychain" login.keychain-db
-security find-identity -v -p codesigning "$keychain" | grep -q "Developer ID Application: .*(M8F8L5N745)" ||
+[[ $(security find-identity -v -p codesigning "$keychain") == *"Developer ID Application: "*"(M8F8L5N745)"* ]] ||
     { echo "keychain.sh: APPLE_SIGNING_CERTIFICATES_P12 holds no Developer ID Application certificate of team M8F8L5N745" >&2; exit 1; }
 printf '%s\n' "$APP_STORE_CONNECT_PRIVATE_KEY" > "$own/notary.p8"
 xcrun notarytool store-credentials perception-notary --keychain "$keychain" --key "$own/notary.p8" \

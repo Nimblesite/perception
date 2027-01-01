@@ -414,7 +414,7 @@ class Bridge(unittest.TestCase):
                     return [row.partition("!")[2] for row in rows if "!" in row]
 
                 self.assertTrue(until(lambda n=heard: len(words()) == n), words())
-                time.sleep(0.02)
+                time.sleep(0.3)
                 self.assertIsNone(bridge.poll(), "the bridge goes on")
                 for said, start in zip(words(), told, strict=True):
                     self.assertTrue(said.startswith(start), said)

@@ -20,7 +20,7 @@ if [ ! -x "$out/check-batch.gc" ] || [ ! -x "$out/check-batch.arc" ] || [ ! -f "
     "$osprey" "$batch" --compile --quiet --no-warnings --memory=gc -o "$out/check-batch.gc" & p_gc=$!
     "$osprey" "$batch" --compile --quiet --no-warnings --memory=arc -o "$out/check-batch.arc" & p_arc=$!
     "$osprey" "$batch" --compile --quiet --no-warnings --target=wasm32 -o "$out/check-batch.wasm" & p_wasm=$!
-    wait "$p_gc" && wait "$p_arc" && wait "$p_wasm"
+    wait "$p_gc"; wait "$p_arc"; wait "$p_wasm"
     printf '%s\n' "$digest" > "$out/.digest"
 fi
 echo "$source/scripts/proof/proof-batch-wasm.mjs"

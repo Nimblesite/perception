@@ -48,7 +48,7 @@ _canary-daw: _daw-renderer
 	  node scripts/make/debounce.mjs target/daw/daw src/studio/tracks/rust-choir.$(PROJECT_EXTENSION) & p3=$$!; \
 	  python3 src/toolchain/models/midi/test_notes.py & p4=$$!; \
 	  python3 scripts/make/child-talks.py & p5=$$!; \
-	  wait $$p1 && wait $$p2 && wait $$p3 && wait $$p4 && wait $$p5; \
+	  wait $$p1; wait $$p2; wait $$p3; wait $$p4; wait $$p5; \
 	  node scripts/make/daw-history-playback.mjs target/daw/daw src/studio/tracks/elise-motif.$(PROJECT_EXTENSION) 4 untimed; \
 	  node scripts/make/live-models.mjs target/daw/daw)
 
