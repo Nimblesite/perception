@@ -195,7 +195,7 @@ Spec: [DAW-COMMANDS], [DAW-KEYS], [DAW-ACCESS], [DAW-STORE] in [Perception](../.
 
 ## Project file [DAW-PROJECT]
 
-- [ ] **Keep a new note when the start marker moves** [DAW-STORE-WATCH] [DAW-STORE-MERGE]. In `songWatchJourney`, add a note through a separate `daw keep`, move the marker before the watcher replies and try both autosave and Save. Check the file, the open editor and the next watch.
+- [x] **Keep a new note when the start marker moves** [DAW-STORE-WATCH] [DAW-STORE-MERGE]. In `songWatchJourney`, add a note through a separate `daw keep`, move the marker before the watcher replies and try both autosave and Save. Check the file, the open editor and the next watch.
 - [x] **Edits from outside are never lost** ([#70](https://github.com/Nimblesite/perception/issues/70)): a save puts Studio's edit onto the file as it is now, names what both changed and logs the other version first (journey `outsideEditsJourney` in `src/studio/test/song_merge.ospml`) [DAW-STORE-MERGE].
 - [ ] Track and Master channel layouts (stereo default, any count) stored in the project; tracks render per channel [SYNTH-GRAPH-CHANNELS].
 - [ ] **Built-in instruments become patches**: every built-in (Pluck, Bow, Bell, Mallet, Operator, Drum) expressed as a patch of synth modules that renders the same samples (a test compares the two renders), `tracks/*.json` migrated, the built-in variants and their renderers deleted; the first edit no longer silently saves a fixed approximation [DAW-PROJECT-PATCH].
