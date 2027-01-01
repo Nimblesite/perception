@@ -5,7 +5,7 @@
 RUN = $(MAKE) -f scripts/make/perception.mk BIN="$(shell scripts/osprey-compiler.sh)"
 RARE := studio-bundle guarantees synth-proofs generated-proofs proof-mutants ir-lean-proofs spectral-judge perception-hunt perception-test synth synth-headless synth-vst synth-vst-ui synth-vst-ui-headless synth-vst-spectrum synth-vst-editors daw-models daw-render daw-play daw-playback-rate daw-master-test note-models pocket-orchestra pocket-orchestra-headless
 
-.PHONY: help packages studio lint test ci website _issue-graph $(addprefix _,$(RARE))
+.PHONY: help packages studio record lint test ci website _issue-graph $(addprefix _,$(RARE))
 
 ## help: List the targets.
 help:
@@ -14,6 +14,10 @@ help:
 ## studio: Install Perception Studio.app in /Applications. SONG=<project> opens that project after installing.
 studio: packages
 	$(RUN) studio
+
+## record: Film the Perception Studio on screen playing its marked section into ~/Movies/Perception, every window and its sound, no microphone. OUT=<file.mp4> picks the file.
+record:
+	$(RUN) studio-record
 
 ## lint: Every check but the tests: warnings as errors, formatting of every language, duplication.
 lint: packages

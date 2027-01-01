@@ -1,0 +1,80 @@
+// [STUDIO-RECORD-SOUND] The film's sound is Master, made again from the very song Studio played: on a busy Mac the sound
+// macOS captures can lose whole seconds while Studio plays on. The captured sound says when the music began.
+
+(** What Studio's renderer was asked to play: `beats` of the song in the folder `live`, starting at the beat `from`. *)
+type Score =
+    renderer : string
+    live : string
+    from : string
+    beats : string
+
+module Soundtrack
+    carried (outcome, step) = macos::C::carried (outcome, step)
+
+    last parts = foldList (parts, "", \(_, part) => part)
+
+    first parts = listGet parts 0 ?: ""
+
+    // `<renderer> <live>/project.pcp <live> <from> <beats> live <live>/controls`; any of its paths may hold spaces.
+    playing commands = match filterList (lines commands, \line => contains line "/project.pcp " && contains line " live " && endsWith (trim line) "/controls")
+        [] => Error(message = "Studio's renderer is not running")
+        [line, ..._] => Success(value = trim line)
+
+    place command = replace (last (split command " live " ?: [])) "/controls" "" ?: ""
+
+    score (command, live) =
+        sides = split command " ${live}/project.pcp ${live} " ?: []
+        window = split (last sides) " " ?: []
+        match length sides == 2 && length window > 2
+            false => Error(message = "Studio's renderer was not understood")
+            true => Success(value = Score(renderer = first sides, live = live, from = first window, beats = listGet window 1 ?: ""))
+
+    (** What the renderer among these running `commands`, one a line, was asked to play. *)
+    export asked commands = carried (playing commands, \command => score (command, place command))
+
+    (** Keeps the song being played now in `folder`, and what part of it is playing. *)
+    export kept folder =
+        use commands <- carried (Tools::ran ("/bin/ps", ["-Axww", "-o", "command="]))
+        use score <- carried (asked commands)
+        use song <- carried (readFile "${score.live}/project.pcp")
+        use _copied <- carried (writeFile "${folder}/project.pcp" song)
+        Success(value = score)
+
+    // Each line the renderer prints is a float WAV in hex: 58 bytes of header, then the samples.
+    render = "set -o pipefail; \"$0\" \"$1/project.pcp\" \"$1\" \"$2\" \"$3\" live | cut -c117- | xxd -r -p > \"$1/master.f32\""
+
+    made (folder, held) = match held
+        Error why => Error(message = why)
+        Success score => carried (Tools::ran ("/bin/sh", ["-c", render, score.renderer, folder, score.from, score.beats]), \_ => Success(value = ["-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "${folder}/master.f32"]))
+
+    captured (folder, why) =
+        _told = print "The sound is as macOS captured it, because Master could not be made again: ${why}"
+        ["-i", "${folder}/sound.mp4"]
+
+    source (folder, held) = match made (folder, held)
+        Error why => captured (folder, why)
+        Success master => master
+
+    (** Writes `folder`'s soundtrack, from its first sound on, and gives the file. *)
+    export written (folder, held) =
+        file = "${folder}/soundtrack.wav"
+        use _written <- carried (Tools::ran ("ffmpeg", listConcat ["-nostdin", "-v", "error", "-y"] (listConcat (source (folder, held)) ["-af", "silenceremove=start_periods=1:start_threshold=-60dB", "-c:a", "pcm_f32le", file])))
+        Success(value = file)
+
+    (** How many seconds of sound a file holds. *)
+    export seconds file = carried (Tools::ran ("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", file]), \said => parseFloat said)
+
+    floatSub (whole, part) = match try (whole - part)
+        Success left => left
+        Error _ => 0.0
+
+    told said = match filterList (lines said, \line => startsWith line "lavfi.silence_end=")
+        [] => 0.0
+        [line, ..._] => parseFloat (replace line "lavfi.silence_end=" "" ?: "") ?: 0.0
+
+    (** When in the captured sound the music begins, in seconds. Should the capture have lost the beginning, the
+        soundtrack's `length` counted back from the end of playback says it instead. *)
+    export began (folder, length) =
+        use said <- carried (Tools::ran ("ffmpeg", ["-nostdin", "-v", "error", "-i", "${folder}/sound.mp4", "-vn", "-af", "silencedetect=n=-60dB:d=0.05,ametadata=print:key=lavfi.silence_end:file=-", "-f", "null", "-"]))
+        use whole <- carried (seconds "${folder}/sound.mp4")
+        Success(value = max 0.0 (min (told said) (floatSub (whole, length))))

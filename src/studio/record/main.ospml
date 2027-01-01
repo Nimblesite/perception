@@ -41,10 +41,13 @@ rewound root = match macos::Accessibility::named (root, "Stop")
     Error _ => Success(value = 0)
     Success stop => carried (macos::Accessibility::press stop, \_ => Success(value = untilStopped stop))
 
-played root =
+// Plays to the end. Gives the song that was played, kept as soon as it starts.
+played (root, folder) =
     use _pressed <- carried (pressed (root, "Play"))
     use stop <- carried (started (root, 100))
-    Success(value = untilStopped stop)
+    score = Soundtrack::kept folder
+    _ended = untilStopped stop
+    Success(value = score)
 
 camera (folder, one) = macos::Screen::record (one, "${folder}/${one.id}.mp4")
 
@@ -60,39 +63,34 @@ taken (folder, path, shown, process) =
     use root <- carried (macos::Accessibility::application process)
     use _rewound <- carried (rewound root)
     use recordings <- carried (rolling (folder, process, shown))
-    song = played root
+    song = played (root, folder)
     use _files <- carried (stopped recordings)
-    use _song <- carried (song)
-    use length <- carried (ran ("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", "${folder}/sound.mp4"]))
-    use arguments <- carried (Sheets::arguments (shown, recordings, length, path))
-    use _made <- carried (ran ("ffmpeg", arguments))
+    use score <- carried (song)
+    joined (folder, path, shown, recordings, score)
+
+// The film starts on the first sound and lasts as long as its soundtrack.
+joined (folder, path, shown, recordings, score) =
+    use soundtrack <- carried (Soundtrack::written (folder, score))
+    use length <- carried (Soundtrack::seconds soundtrack)
+    use began <- carried (Soundtrack::began (folder, length))
+    use arguments <- carried (Sheets::arguments (shown, recordings, Cut(soundtrack = soundtrack, began = began, length = length), path))
+    use _made <- carried (Tools::ran ("ffmpeg", arguments))
     Success(value = path)
 
 // The separate recordings go once the film is made; until then they are the only copy.
 kept (folder, film) = match film
     Error why => Error(message = "${why}. The separate recordings are in ${folder}")
     Success path =>
-        _cleared = ran ("/bin/rm", ["-r", folder])
+        _cleared = Tools::ran ("/bin/rm", ["-r", folder])
         Success(value = path)
 
 filmed path =
-    use _tool <- carried (ran ("ffmpeg", ["-version"]))
+    use _tool <- carried (Tools::ran ("ffmpeg", ["-version"]))
     use every <- carried (windows ())
     process = foldList (every, 0, \(front, one) => first (front, one.process))
     shown = filterList (every, \one => one.process == process)
-    use folder <- carried (ran ("/usr/bin/mktemp", ["-d", "-t", "perception-record"]))
+    use folder <- carried (Tools::ran ("/usr/bin/mktemp", ["-d", "-t", "perception-record"]))
     kept (folder, taken (folder, path, shown, process))
-
-ran (command, arguments) = carried (runArgv (command, arguments, ""), \run =>
-    status = runStatus run ?: -1
-    said = trim (runStdout run ?: "")
-    why = trim (runStderr run ?: "")
-    _freed = runFree run
-    finished (command, status, said, why))
-
-finished (command, status, said, why) = match status
-    0 => Success(value = said)
-    _ => Error(message = "${command} failed: ${why}")
 
 // Recordings stay out of the repository, which is public.
 chosen () = match listGet (args ()) 0
@@ -100,7 +98,7 @@ chosen () = match listGet (args ()) 0
     Error _ =>
         use home <- carried (env "HOME")
         use _folder <- carried (makeDir "${home}/Movies/Perception")
-        use time <- carried (ran ("/bin/date", ["+%Y-%m-%d %H.%M.%S"]))
+        use time <- carried (Tools::ran ("/bin/date", ["+%Y-%m-%d %H.%M.%S"]))
         Success(value = "${home}/Movies/Perception/Perception ${time}.mp4")
 
 // [ENTRY-EXIT-STATUS] Print one line, then exit with `status`.

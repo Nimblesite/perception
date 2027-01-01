@@ -42,6 +42,15 @@ _canary-synth:
 	$(BIN) test src/osc/tests$(if $(PERCEPTION_COVERAGE), --coverage-json $(basename $(PERCEPTION_COVERAGE))-osc.json)
 	$(BIN) test src/synth/tests$(if $(PERCEPTION_COVERAGE), --coverage-json $(basename $(PERCEPTION_COVERAGE))-synth.json)
 	$(BIN) test src/osprey/examples/pocket_orchestra/test
+	$(BIN) test src/studio/record/test
+	$(if $(filter Darwin,$(UNAME_S)),$(BIN) src/macos --doctests)
+
+## studio-record: [STUDIO-RECORD] Film the Studio on screen while it plays its marked section. OUT=<file.mp4> picks the file.
+.PHONY: studio-record
+studio-record:
+	@mkdir -p target/daw
+	@$(BIN) build src/studio/record -o target/daw/record --quiet
+	@target/daw/record $(if $(OUT),"$(OUT)")
 
 ## studio-goldens: Every Studio screen drawn headless in the FerroUI host and compared with src/studio/goldens/ferroui [STUDIO-GOLDENS].
 .PHONY: studio-goldens
@@ -53,11 +62,11 @@ studio-goldens:
 HUNT_DRIVERS := src/synth/hunt/wave:24 src/synth/hunt/worker:16 src/studio/hunt/project:3 src/studio/hunt/plugin:8 src/osc/hunt/packet:16 src/studio/hunt/osc:12
 # Heaviest first, so the longest checks start at once and the slowest bounds the step, not the last one queued.
 LINT_JOBS ?= $(if $(GITHUB_ACTIONS),$(shell getconf _NPROCESSORS_ONLN),1)
-LINT_PROJECTS := src/studio/test src/studio/agent src/studio/.osprey/build $(foreach driver,$(HUNT_DRIVERS),$(firstword $(subst :, ,$(driver)))) src/studio/render src/synth/tests src/synth src/osc/tests src/osc src/osprey/examples/pocket_orchestra/test src/osprey/examples/pocket_orchestra/kernel scripts/proof/spectral src/proofs/ir/drive src/proofs/guarantees
+LINT_PROJECTS := src/studio/test src/studio/agent src/studio/.osprey/build $(foreach driver,$(HUNT_DRIVERS),$(firstword $(subst :, ,$(driver)))) src/studio/render src/synth/tests src/synth src/osc/tests src/osc src/macos src/studio/record src/studio/record/test src/osprey/examples/pocket_orchestra/test src/osprey/examples/pocket_orchestra/kernel scripts/proof/spectral src/proofs/ir/drive src/proofs/guarantees
 perception-lint: _studio-app
 	bash scripts/proof/guarantees.sh --lay
 	printf '%s\n' $(LINT_PROJECTS) | xargs -P $(LINT_JOBS) -I{} nice $(BIN) --check --warnings-as-errors {}
-	$(BIN) fmt --check src/osc src/synth $(STUDIO_SOURCES) src/osprey/examples/pocket_orchestra
+	$(BIN) fmt --check src/macos src/osc src/synth $(STUDIO_SOURCES) src/osprey/examples/pocket_orchestra
 
 # Perception Studio is a registry project [REPO-SPLIT-DISTRIBUTION]: its packages are src/studio/osprey.toml's
 # [dependencies], pinned by osprey.local.lock, with Perception's own synth and osc overridden to this checkout
