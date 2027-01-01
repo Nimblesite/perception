@@ -12,13 +12,16 @@ bandProbes (rate, splits) = listConcat splits [20.0, 55.0, 150.0, 440.0, 997.0, 
 // The allpass every band shares: one second-order section per split.
 bandTurn (rate, splits) = mapList (splits, \f => synth::EqMath::allPass (synth::EqMath::omega (f, rate), synth::EqMath::alpha (synth::EqMath::omega (f, rate), 0.7071067811865476)))
 
+// The responses of `chains` at `w` added up, one after the other.
+chainSum (chains, w) = foldList (chains, cx (0.0, 0.0), \(total, chain) =>
+    h = Equalisers::chained (chain, w)
+    cx (total.re + h.re, total.im + h.im))
+
 // At every probe the bands' responses add up to the shared allpass, whose magnitude is one (within 1e-9, about
 // 1e-8 dB); at each split its two neighbours each pass half (−6.02 dB).
 bandFlat (rate, splits, chains) = forEachList (bandProbes (rate, splits), \f =>
     w = synth::EqMath::omega (f, rate)
-    sum = foldList (chains, cx (0.0, 0.0), \(total, chain) =>
-        h = Equalisers::chained (chain, w)
-        cx (total.re + h.re, total.im + h.im))
+    sum = chainSum (chains, w)
     eqClose (sum, Equalisers::chained (bandTurn (rate, splits), w), 0.000000001)
     near (cxSize sum, 1.0, 0.000000001))
 
@@ -26,9 +29,7 @@ bandFlat (rate, splits, chains) = forEachList (bandProbes (rate, splits), \f =>
 // carried by the same lower high-passes); at the first split each is exactly half (−6.02 dB).
 bandHalves (rate, splits, chains) = eachIndex (length splits, \k =>
     w = synth::EqMath::omega (sampleOf (splits, k), rate)
-    above = foldList (toList (range (k + 1, length chains)), cx (0.0, 0.0), \(total, b) =>
-        h = Equalisers::chained (listGet chains b ?: [], w)
-        cx (total.re + h.re, total.im + h.im))
+    above = chainSum (synth::Sequences::drop (chains, k + 1), w)
     own = cxSize (Equalisers::chained (listGet chains k ?: [], w))
     near (own, cxSize above, 0.000000001)
     expect (own <= 0.5 + 0.000000001, true)
@@ -60,6 +61,9 @@ bandTurned (signal, splits) = Equalisers::through (signal, bandTurn (rate, split
 // `side` carries exactly `turned`, sample for sample within 1e-9.
 bandCarries (side, turned) = sameWithin (side, turned, 0.000000001)
 
+// The left of `out` carries `signal` through the shared allpass.
+carriesTurned (out, signal) = bandCarries (ch0 out, bandTurned (signal, bandSplit))
+
 // Split and summed, every channel is the input through the shared allpass, sample for sample within 1e-9.
 bandRebuilt (signal, splits) = succeeds (Crossovers::split ([signal, mapList (signal, \x => -0.5 * x)], rate, splits), \bands =>
     turned = bandTurned (signal, splits)
@@ -80,13 +84,16 @@ bandSplit = [250.0, 4000.0]
 
 bandLevel (out, f) = decibels (cxSize (eqMeasured (out, f)))
 
-bandOpen () = pressTimed (rate, -20.0, 1.0, 0.0, 0.0, 1.0, pressTimes)
+// One band's compressor at `threshold` and `ratio`, the rest as the journey fixes them.
+bandSetting (threshold, ratio) = pressTimed (rate, threshold, ratio, 0.0, 0.0, 1.0, pressTimes)
+
+bandOpen () = bandSetting (-20.0, 1.0)
 
 bandChosen squashed = match squashed
     true => bandSquash ()
     false => bandOpen ()
 
-bandSquash () = pressTimed (rate, -40.0, 10.0, 0.0, 0.0, 1.0, pressTimes)
+bandSquash () = bandSetting (-40.0, 10.0)
 
 bandAllOpen () = [bandOpen (), bandOpen (), bandOpen ()]
 
@@ -105,10 +112,12 @@ bandPressed (signal, j) =
 bandOwnJourney () =
     signal = bandTone (bandTones, eqSettle + eqWindow)
     eachIndex (3, \j => bandPressed (signal, j))
-    succeeds (Multibands::compressed ([signal], rate, bandSplit, bandAllOpen ()), \out =>
-        bandCarries (ch0 out, bandTurned (signal, bandSplit)))
+    succeeds (Multibands::compressed ([signal], rate, bandSplit, bandAllOpen ()), \out => carriesTurned (out, signal))
 
 bandPeak side = peakFrom (0.0, side)
+
+// The three-band limiter at a 0.9 ceiling, each band held at 0.5.
+bandLimited channels = Multibands::limited (channels, rate, bandSplit, [0.5, 0.5, 0.5], 0.9, 5.0, 0.05)
 
 // Loud tones in every band: each band leaves under its own ceiling and near it, and the sum under the final one.
 bandUnder (ceilings, ceiling) =
@@ -124,8 +133,7 @@ bandUnder (ceilings, ceiling) =
 bandLimitJourney () =
     forEachList ([[0.2, 0.5, 0.3], [0.9, 0.1, 0.6], [0.4, 0.4, 0.4]], \ceilings => forEachList ([0.95, 0.5, 0.25], \ceiling => bandUnder (ceilings, ceiling)))
     quiet = bandTone ([[0.02, 60.0], [0.02, 1000.0], [0.02, 16000.0]], 4800)
-    succeeds (Multibands::limited ([quiet], rate, bandSplit, [0.5, 0.5, 0.5], 0.9, 5.0, 0.05), \out =>
-        bandCarries (ch0 out, bandTurned (quiet, bandSplit)))
+    succeeds (bandLimited [quiet], \out => carriesTurned (out, quiet))
 
 bandWhy = "A crossover needs a rate of 8 to 384 kHz and 2 to 4 rising split frequencies (3 to 5 bands), each 20 Hz to 0.45 of the rate."
 
@@ -142,7 +150,7 @@ bandRefusalJourney () =
         refusedWith (Multibands::limited (one, rate, bandSplit, ceilings, 0.9, 5.0, 0.05), bandSettingsWhy)
         refusedWith (Multibands::heldBands (one, rate, bandSplit, ceilings, 5.0, 0.05), bandSettingsWhy))
     refusedWith (Multibands::compressed ([[sqrt (-1.0)]], rate, bandSplit, bandAllOpen ()), linkFinite)
-    refusedWith (Multibands::limited ([[0.5], [0.5, 0.5]], rate, bandSplit, [0.5, 0.5, 0.5], 0.9, 5.0, 0.05), limitWhy)
+    refusedWith (bandLimited [[0.5], [0.5, 0.5]], limitWhy)
 
 bandJourney () =
     bandOracleJourney ()

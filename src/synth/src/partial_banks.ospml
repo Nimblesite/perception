@@ -47,7 +47,7 @@ module PartialBanks
     layout config = match config.layout
         HarmonicLayout => true
         StiffLayout inharmonicity stretch => inharmonicity >= 0.0 && inharmonicity <= 0.1 && stretch >= 0.5 && stretch <= 2.0
-        RatioLayout ratios => length ratios >= 1 && length ratios <= capacity && Seek::count (ratios, \item => validRatio item) == length ratios
+        RatioLayout ratios => length ratios >= 1 && length ratios <= capacity && Ranges::every (ratios, validRatio)
 
     (** Fundamental 0 to 0.45 of the rate, count 0–64 (fractional counts fade the last partial in).
     # Examples
@@ -163,22 +163,18 @@ module PartialBanks
 
     // [DAW-TRANSPORT-LIVE-SPEED] Pack only nonzero-weight partials into flat float lists once per block:
     // eliminates record derefs, skips silent partials above Nyquist, and computes flat damping once per sample.
-    nonzeroWeight (prepared, index) = match listGet prepared index
-        Error _ => false
-        Success partial => partial.weight != 0.0
-
-    partialAt (prepared, index, read) = match listGet prepared index
-        Error _ => 0.0
-        Success partial => read partial
-
     packPartials (phases, prepared, damping, limit) =
-        kept = filterList (Sequences::indices limit, \index => nonzeroWeight (prepared, index))
-        { phases = mapList (kept, \i => listGet phases i ?: 0.0), incs = mapList (kept, \i => partialAt (prepared, i, \partial => partial.increment)), weights = mapList (kept, \i => partialAt (prepared, i, \partial => partial.weight)), damps = mapList (kept, \i => 1.0 + damping * (toFloat (satAdd i 1) - 1.0)), active = length kept }
+        // The partials below `limit` that sound, each with its index in the bank.
+        sounding = filterList (Sequences::mapIndexed (Sequences::take (prepared, limit), \(index, partial) => { index = index, partial = partial }), \entry => entry.partial.weight != 0.0)
+        { phases = mapList (sounding, \entry => listGet phases entry.index ?: 0.0), incs = mapList (sounding, \entry => entry.partial.increment), weights = mapList (sounding, \entry => entry.partial.weight), damps = mapList (sounding, \entry => 1.0 + damping * (toFloat (satAdd entry.index 1) - 1.0)), active = length sounding }
+
+    // The wrapped phase partial `index` reaches after `stepFloat` samples at its packed increment.
+    steppedPhase (ps, incs, index, stepFloat) = Waves::wrap ((listGet ps index ?: 0.0) + stepFloat * (listGet incs index ?: 0.0))
 
     // @bound index in 0..9223372036854775807
     sumFlat (ps, incs, ws, stepFloat, baseDecay, amp, index, active, sample, gain) = match index < active
         true =>
-            phase = Waves::wrap ((listGet ps index ?: 0.0) + stepFloat * (listGet incs index ?: 0.0))
+            phase = steppedPhase (ps, incs, index, stepFloat)
             level = (listGet ws index ?: 0.0) * baseDecay
             sumFlat (ps, incs, ws, stepFloat, baseDecay, amp, satAdd index 1, active, sample + level * TableMath::sinePhase phase, gain + TableMath::magnitude level)
         false => TableMath::normalised (sample, gain, amp)
@@ -186,7 +182,7 @@ module PartialBanks
     // @bound index in 0..9223372036854775807
     sumDamped (ps, incs, ws, damps, stepFloat, neg3Age, denom, amp, index, active, sample, gain) = match index < active
         true =>
-            phase = Waves::wrap ((listGet ps index ?: 0.0) + stepFloat * (listGet incs index ?: 0.0))
+            phase = steppedPhase (ps, incs, index, stepFloat)
             level = (listGet ws index ?: 0.0) * pow (10.0, floatDiv (neg3Age * (listGet damps index ?: 1.0), denom))
             sumDamped (ps, incs, ws, damps, stepFloat, neg3Age, denom, amp, satAdd index 1, active, sample + level * TableMath::sinePhase phase, gain + TableMath::magnitude level)
         false => TableMath::normalised (sample, gain, amp)

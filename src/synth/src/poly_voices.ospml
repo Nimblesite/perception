@@ -36,7 +36,7 @@ module PolyVoices
     ```
     *)
     export prepare (c: PolyConfig) = Ranges::guard (validConfig c, why, \() =>
-        slots = Sequences::mapIndices (c.maxVoices, \i => emptySlot i)
+        slots = mapList (toList (range (0, c.maxVoices)), \i => emptySlot i)
         Success(value = PolyPool(config = c, voices = slots, heldStack = [], sustainPedal = false, pitchBend = 0.0, stolenCount = 0)))
 
     stageRank stage = match stage
@@ -63,7 +63,7 @@ module PolyVoices
         false => best
 
     pickSlot (voices, mode) =
-        first = listGet voices 0 ?: emptySlot 0
+        first = lead voices
         foldList (voices, first, \(best, cand) => betterVictim (mode, best, cand))
 
     swapIf (v: PolyVoiceSlot, targetId, nextSlot) = match v.id == targetId
@@ -73,6 +73,15 @@ module PolyVoices
     replaceAt (voices, targetId, nextSlot) = mapList (voices, \v => swapIf (v, targetId, nextSlot))
 
     removeNote (stack, note) = filterList (stack, \n => n != note)
+
+    // The first slot of `voices`, idle when there is none.
+    lead (voices: List<PolyVoiceSlot>) = listGet voices 0 ?: emptySlot 0
+
+    // `note` on top of `pool`'s held stack, without its earlier occurrence.
+    pushed (pool: PolyPool, note) = listAppend (removeNote (pool.heldStack, note)) note
+
+    // `pool` with `updated` in its own slot and `stack` as its held stack.
+    restacked (pool: PolyPool, updated, stack) = pool(voices = replaceAt (pool.voices, updated.id, updated), heldStack = stack)
 
     youngerSlot (b, v: PolyVoiceSlot) = match v.age < b.age
         true => v
@@ -84,8 +93,8 @@ module PolyVoices
             true => fallbackNote
             false => (foldList (active, listGet active 0 ?: emptySlot 0, youngerSlot)).currentNote
 
-    monoNoteOn (pool: PolyPool, note, velocity) =
-        v0 = listGet pool.voices 0 ?: emptySlot 0
+    monoNoteOn (pool, note, velocity) =
+        v0 = lead pool.voices
         wasActive = v0.stage == VoiceHeld || v0.stage == VoiceSustained
         startNote = match wasActive && pool.config.glideSeconds > 0.0
             true => v0.currentNote
@@ -93,22 +102,19 @@ module PolyVoices
         nextGates = match wasActive
             true => v0.gateCount
             false => satAdd v0.gateCount 1
-        updated = v0(stage = VoiceHeld, note = note, velocity = velocity, currentNote = startNote, age = 0.0, gateCount = nextGates)
-        nextStack = listAppend (removeNote (pool.heldStack, note)) note
-        pool(voices = replaceAt (pool.voices, v0.id, updated), heldStack = nextStack)
+        restacked (pool, v0(stage = VoiceHeld, note = note, velocity = velocity, currentNote = startNote, age = 0.0, gateCount = nextGates), pushed (pool, note))
 
-    polyNoteOn (pool: PolyPool, note, velocity) =
+    polyNoteOn (pool, note, velocity) =
         victim = pickSlot (pool.voices, pool.config.stealMode)
         wasStolen = victim.stage != VoiceIdle
         startNote = match pool.config.glideSeconds > 0.0
             true => lastGlideStart (pool.voices, toFloat note)
             false => toFloat note
-        updated = victim(stage = VoiceHeld, note = note, velocity = velocity, currentNote = startNote, age = 0.0, gateCount = satAdd victim.gateCount 1)
-        nextStack = listAppend (removeNote (pool.heldStack, note)) note
         nextStolen = match wasStolen
             true => satAdd pool.stolenCount 1
             false => pool.stolenCount
-        pool(voices = replaceAt (pool.voices, victim.id, updated), heldStack = nextStack, stolenCount = nextStolen)
+        landing = restacked (pool, victim(stage = VoiceHeld, note = note, velocity = velocity, currentNote = startNote, age = 0.0, gateCount = satAdd victim.gateCount 1), pushed (pool, note))
+        landing(stolenCount = nextStolen)
 
     (** Trigger `note` (0–127) at `velocity` (0–1), allocating a free slot, gliding in MonoLegato, or
         stealing according to `pool.config.stealMode` [SYNTH-DSP].
@@ -133,24 +139,22 @@ module PolyVoices
             true => v(stage = VoiceSustained)
             false => v(stage = VoiceReleasing)
 
-    monoNoteOff (pool: PolyPool, note) =
+    monoNoteOff (pool, note) =
         nextStack = removeNote (pool.heldStack, note)
-        v0 = listGet pool.voices 0 ?: emptySlot 0
+        v0 = lead pool.voices
         match length nextStack > 0
             true =>
                 prevNote = listGet nextStack (satSub (length nextStack) 1) ?: note
                 startNote = match pool.config.glideSeconds > 0.0
                     true => v0.currentNote
                     false => toFloat prevNote
-                updated = v0(stage = VoiceHeld, note = prevNote, currentNote = startNote)
-                pool(voices = replaceAt (pool.voices, v0.id, updated), heldStack = nextStack)
-            false =>
-                nextVoices = mapList (pool.voices, \v => releaseVoice (v, note, pool.sustainPedal))
-                pool(voices = nextVoices, heldStack = [])
+                restacked (pool, v0(stage = VoiceHeld, note = prevNote, currentNote = startNote), nextStack)
+            false => pool(voices = released (pool, note), heldStack = [])
 
-    polyNoteOff (pool: PolyPool, note) =
-        nextVoices = mapList (pool.voices, \v => releaseVoice (v, note, pool.sustainPedal))
-        pool(voices = nextVoices, heldStack = removeNote (pool.heldStack, note))
+    // Every slot holding `note` released, or held on the sustain pedal.
+    released (pool: PolyPool, note) = mapList (pool.voices, \v => releaseVoice (v, note, pool.sustainPedal))
+
+    polyNoteOff (pool, note) = pool(voices = released (pool, note), heldStack = removeNote (pool.heldStack, note))
 
     (** Release `note` (`0` to `127`; anything else is refused) or hold it as `VoiceSustained` while the CC64
         sustain pedal is down; in `MonoLegato`, lifting the top note glides back to the previous held key [SYNTH-DSP].

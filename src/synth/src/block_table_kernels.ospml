@@ -51,6 +51,9 @@ module BlockTableKernels
             tableFastLoop (s0, n0, s1, n1, phase0, step, amp, frac, satAdd i 1, count, listAppend acc (amp * Interpolation::linear (readTableFast (s0, n0, ph), readTableFast (s1, n1, ph), frac)))
         false => acc
 
+    // A block's updated phase and rendered `samples`.
+    withPhase (held, phase, samples) = Success(value = { held = held(phase = phase), samples = samples })
+
     // @bound count in 0..9223372036854775807
     tableStatic (table, config, held, count) =
         use pair <- Outcomes::carried (Wavetables::framePair (table, config.position))
@@ -60,13 +63,10 @@ module BlockTableKernels
         step = config.frequency / config.sampleRate
         n0 = length s0
         n1 = length s1
-        match held.phase >= 0.0 && held.phase < 1.0 && step >= 0.0
-            true =>
-                samples = tableFastLoop (s0, n0, s1, n1, held.phase, step, config.amplitude, pair.fraction, 0, count, [])
-                Success(value = { held = held(phase = BlockKernels::advancePhase (held.phase, count, step)), samples = samples })
-            false =>
-                use samples <- Outcomes::carried (tableStaticLoop (s0, n0, s1, n1, held.phase, step, config.amplitude, pair.fraction, 0, count, []))
-                Success(value = { held = held(phase = BlockKernels::advancePhase (held.phase, count, step)), samples = samples })
+        read = match held.phase >= 0.0 && held.phase < 1.0 && step >= 0.0
+            true => Success(value = tableFastLoop (s0, n0, s1, n1, held.phase, step, config.amplitude, pair.fraction, 0, count, []))
+            false => tableStaticLoop (s0, n0, s1, n1, held.phase, step, config.amplitude, pair.fraction, 0, count, [])
+        Outcomes::carried (read, \samples => withPhase (held, BlockKernels::advancePhase (held.phase, count, step), samples))
 
     // [DAW-TRANSPORT-LIVE-SPEED] Fixed-frequency modulated wavetable: mipmap levels are pre-selected once per block
     // across all frames, and position/amplitude/phase control lanes scan in scalar registers with fast_span reads.
@@ -77,7 +77,7 @@ module BlockTableKernels
             v0 = listGet c0 i ?: 0.0
             v1 = listGet c1 i ?: 0.0
             v3 = listGet c3 i ?: 0.0
-            match (!has0 || Ranges::within (v0, 0.0, 1.0)) && (!has1 || Ranges::within (v1, 0.0, 1.0)) && (!has3 || Ranges::within (v3, 0.0, 1.0))
+            match validValue (has0, v0) && validValue (has1, v1) && validValue (has3, v3)
                 false => Error(message = InvalidConfiguration(detail = "Control inputs must stay between zero and one."))
                 true =>
                     p = pickFloat (has0, v0, pos)
@@ -100,9 +100,12 @@ module BlockTableKernels
                                     tableFixedFreqLoop (frameSamples, maxFrame, maxFrameF, step, pos, amp, has0, has1, has3, c0, c1, c3, Waves::wrap (ph + step), satAdd i 1, count, listAppend acc sample)
         false => Success(value = { phase = ph, samples = acc })
 
-    validUnit (has, xs, i) = match has
+    // A connected control lane's value must stay between zero and one.
+    validValue (has, v) = match has
         false => true
-        true => Ranges::within (BlockKernels::sampleAt (xs, i), 0.0, 1.0)
+        true => Ranges::within (v, 0.0, 1.0)
+
+    validUnit (has, xs, i) = validValue (has, BlockKernels::sampleAt (xs, i))
 
     tableCtrlStep (table, rate, freq, pos, amp, has, lanes, ph, i) = match lanes
         [c0, c1, c2, c3] => match validUnit (has.h0, c0, i) && validUnit (has.h1, c1, i) && validUnit (has.h2, c2, i) && validUnit (has.h3, c3, i)
@@ -131,7 +134,7 @@ module BlockTableKernels
                 frameSamples = mapList (table.frames, \f => levelSamples (Wavetables::selectLevel (f.levels, limit)))
                 maxFrame = satSub (length table.frames) 1
                 use ran <- Outcomes::carried (tableFixedFreqLoop (frameSamples, maxFrame, toFloat maxFrame, freq / rate, pos, amp, has0, has1, has3, c0, c1, c3, held.phase, 0, count, []))
-                Success(value = { held = held(phase = ran.phase), samples = ran.samples })
+                withPhase (held, ran.phase, ran.samples)
 
     (** Render one wavetable oscillator block: pre-selected mipmap + closed-form phase when unmodulated, or 4-inlet scan [SYNTH-RENDER-BLOCK].
     # Examples
@@ -162,5 +165,5 @@ module BlockTableKernels
                         false =>
                             has = { h0 = in0 >= 0, h1 = in1 >= 0, h2 = in2 >= 0, h3 = in3 >= 0 }
                             use ran <- Outcomes::carried (BlockKernels::scanTry (count, 0, held.phase, [], \(ph, i) => tableCtrlStep (table, rate, freq, pos, amp, has, lanes, ph, i)))
-                            Success(value = { held = held(phase = ran.st), samples = ran.samples })
+                            withPhase (held, ran.st, ran.samples)
             _ => Error(message = MissingResource(detail = "Incomplete wavetable controls."))

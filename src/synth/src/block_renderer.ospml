@@ -47,8 +47,6 @@ module BlockRenderer
 
     read (snapshot, held, key, next) = RenderInputs::bound (snapshot, held, key, next)
 
-    missingParam = Error(message = MissingResource(detail = "Required render parameter is missing."))
-
     // @bound i in 0..9223372036854775807
     oscLoop (config, r, step, i, count, acc) = match i < count
         true => oscLoop (config, r, step, satAdd i 1, count, listAppend acc (Waves::shaped (config.waveform, config.pulseWidth, Waves::wrap (rampAt (r, step, i)), step)))
@@ -184,14 +182,11 @@ module BlockRenderer
         false => acc
 
     samplePlayerBlock (resource, rate, snapshot, held, count) =
-        use values <- Outcomes::carried (RenderInputs::settings (snapshot, held.identity, ["rate", "gain"]))
-        match values
-            [speed, gain] =>
-                step = WaveMath::playbackRate (toFloat resource.sampleRate, rate, speed, 1.0)
-                r = ramp (held, step, \position => position, false)
-                samples = samplePlayerLoop (resource, r, step, gain, 0, count, [])
-                Success(value = { held = held(phase = rampAt (r, step, count), memory = ramped (r, step, count)), samples = samples })
-            _ => missingParam
+        BlockKernels::pairSetting (snapshot, held, "rate", "gain", \(speed, gain) =>
+            step = WaveMath::playbackRate (toFloat resource.sampleRate, rate, speed, 1.0)
+            r = ramp (held, step, \position => position, false)
+            samples = samplePlayerLoop (resource, r, step, gain, 0, count, [])
+            Success(value = { held = held(phase = rampAt (r, step, count), memory = ramped (r, step, count)), samples = samples }))
 
     // [SYNTH-RENDER-BLOCK] [DAW-MODULATORS] A modulated processor with no modulated kernel of its own renders native
     // sub-blocks of `controlFrames`: its controls follow its modulators at control rate, read on each sub-block's first frame.
@@ -211,18 +206,15 @@ module BlockRenderer
             Outcomes::carried (native (plan, rate, snap, live, held, window, scheduled.in0, scheduled.in1, scheduled.entries, span), \part =>
                 controlled (plan, rate, snapshot, scheduled, part.held, outs, satAdd pos span, count, listPrepend parts part.samples))
 
-    // @bound i in 0..9223372036854775807
     // @bound count in 0..9223372036854775807
-    onesLoop (i, count, acc) = match i < count
-        true => onesLoop (satAdd i 1, count, listAppend acc 1.0)
-        false => acc
+    ones count = Sequences::mapIndices (count, \_ => 1.0)
 
     // [SYNTH-GRAPH-SWITCH] An effect has a first input called audio, which it hands on when it is off. A sound source has none.
     processes n = (listGet n.inputs 0 ?: Port(name = "", rate = Control, channels = 1, unit = Normalised)).name == "audio"
 
     // @bound count in 0..9223372036854775807
     bypassBlock (n, outs, in0, count) = match n.processor
-        Lfo => Success(value = onesLoop (0, count, []))
+        Lfo => Success(value = ones count)
         _ => match processes n
             true => requireInlet (outs, in0)
             false => Success(value = Sequences::zeros count)
@@ -250,17 +242,14 @@ module BlockRenderer
         false => acc
 
     mixerBlock (snapshot, held, outs, in0, in1, count) =
-        use values <- Outcomes::carried (RenderInputs::settings (snapshot, held.identity, ["firstGain", "secondGain"]))
-        match values
-            [a, b] => Ranges::guard (Ranges::within (a, 0.0, 1.0) && Ranges::within (b, 0.0, 1.0), "Mixer input gains must be between zero and one.", \() =>
-                withPair (outs, in0, in1, \(xs, ys) => Success(value = { held = held, samples = mixLoop (xs, ys, a, b, 0, count, []) })))
-            _ => missingParam
+        BlockKernels::pairSetting (snapshot, held, "firstGain", "secondGain", \(a, b) => Ranges::guard (Ranges::allWithin [[a, 0.0, 1.0], [b, 0.0, 1.0]], "Mixer input gains must be between zero and one.", \() =>
+            withPair (outs, in0, in1, \(xs, ys) => Success(value = { held = held, samples = mixLoop (xs, ys, a, b, 0, count, []) }))))
 
     // @bound i in 0..9223372036854775807
     modGainLoop (xs, cs, amount, i, count, acc) = match i < count
         true =>
             c = listGet cs i ?: 0.0
-            match c >= 0.0 && c <= 1.0
+            match Ranges::within (c, 0.0, 1.0)
                 false => Error(message = InvalidConfiguration(detail = "Gain modulation must stay between zero and one."))
                 true => modGainLoop (xs, cs, amount, satAdd i 1, count, listAppend acc (Waves::controlledGain (listGet xs i ?: 0.0, amount, c)))
         false => Success(value = acc)
