@@ -6,6 +6,7 @@ A small server answers in the chat model's place with bars written here, so what
 import contextlib
 import json
 import os
+import random
 import re
 import socket
 import struct
@@ -624,6 +625,62 @@ class Player(unittest.TestCase):
         self.assertEqual(self.state()["state"], "fault")
         self.assertIn("stood still for 1 second", self.state()["fault"])
         self.assertEqual(self.left(), [])
+
+
+class Stopped(unittest.TestCase):
+    """note-player.sh with a stand-in renderer and model that run until they are told to stop."""
+
+    DAW = '#!/bin/sh\ncase $5 in modules) echo "0 chat" ;; *) exec cat ;; esac\n'
+    PYTHON = (
+        "#!/bin/sh\ncase $1 in *osc_bridge.py) exec sleep 60 ;; *) exec cat ;; esac\n"
+    )
+
+    def play(self, folder):
+        folder.mkdir()
+        (folder / "controls").write_text("1\n")
+        (folder / "controls.at").write_text("0\n")
+        return subprocess.Popen(
+            ["/bin/sh", HERE / "note-player.sh", folder.parent / "daw"]
+            + [folder / "project", folder, "0", "8", folder / "controls"],
+            env=os.environ
+            | {
+                "NOTE_PYTHON": str(folder.parent / "python"),
+                "NOTE_POLL_SECONDS": "0.02",
+            },
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+
+    def running(self, plays):
+        """Every process of these plays, each of which is a process group."""
+        table = subprocess.check_output(["ps", "-Ao", "pgid=,stat=,args="], text=True)
+        groups = {str(play.pid) for play in plays}
+        rows = [row.split(None, 2) for row in table.splitlines()]
+        return [row for row in rows if row[0] in groups and row[1][0] != "Z"]
+
+    def test_a_play_stopped_at_any_moment_leaves_nothing_running(self):
+        chance = random.Random(7)
+        with tempfile.TemporaryDirectory() as home:
+            for name, text in (("daw", self.DAW), ("python", self.PYTHON)):
+                (Path(home) / name).write_text(text)
+                (Path(home) / name).chmod(0o755)
+            for batch in range(16):
+                now = time.monotonic()
+                plays = [self.play(Path(home) / f"{batch}-{i}") for i in range(25)]
+                stops = sorted(now + chance.uniform(0.02, 0.4) for _ in plays)
+                for play, stop in zip(chance.sample(plays, 25), stops):
+                    time.sleep(max(0, stop - time.monotonic()))
+                    play.terminate()
+                for play in plays:
+                    play.wait()
+                until(lambda: not self.running(plays), 2)
+                left = self.running(plays)
+                for group in {row[0] for row in left}:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(int(group), 9)
+                self.assertEqual(left, [])
 
 
 if __name__ == "__main__":
