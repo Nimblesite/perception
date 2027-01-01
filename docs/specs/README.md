@@ -19,6 +19,7 @@ What Perception is, who it is for and how it is described come from the [Percept
 - [AI notes: a note model that plays a sound source live](studio/live-notes.md) [LIVE-NOTES]
 - [Spectral Goldens: check how a song sounds without listening](studio/spectral-goldens.md) [DAW-GOLDENS]
 - [Patch editor and instrument builder](studio/patch-editor.md) [STUDIO-ROUTING-EDITOR] [STUDIO-INSTRUMENT]
+- [Plug-in data: see, repoint and remap a VST3](studio/plugin-data.md) [STUDIO-PLUGIN-DATA]
 - [Perception Modular: one patch as a VST3 plug-in](studio/vst3-instrument.md) [STUDIO-VST]
 - [How Studio uses the synth package](studio/package.md) [PERCEPTION-SYNTH]
 - [Prompting: the prompt box, voice and any ACP agent](studio/prompting.md) [PROMPT-BOX] [PROMPT-TOOLS] [PROMPT-VOICE] [PROMPT-AGENT-ACP]
@@ -46,4 +47,4 @@ The device is compiled with the [embedded targets](https://github.com/Nimblesite
 ## Delivery plans
 
 - [Plan index: the backlog of plans, and the open bugs, each most important first](../plans/README.md) [PLAN-INDEX] [PLAN-INDEX-GRAPH]
-- [Perception Studio](../plans/studio/studio.md) · [Spectral Goldens](../plans/studio/spectral-goldens.md) · [advanced synthesis](../plans/synth/advanced.md) · [one engine (done)](../plans/synth/one-engine.md) · [released Osprey](../plans/repo-split/released-osprey.md) · [device](../plans/device/device.md) · [Pocket Orchestra](../plans/orchestra/pocket-orchestra.md)
+- [Perception Studio](../plans/studio/studio.md) · [Spectral Goldens](../plans/studio/spectral-goldens.md) · [plug-in data](../plans/studio/plugin-data.md) · [advanced synthesis](../plans/synth/advanced.md) · [one engine (done)](../plans/synth/one-engine.md) · [released Osprey](../plans/repo-split/released-osprey.md) · [device](../plans/device/device.md) · [Pocket Orchestra](../plans/orchestra/pocket-orchestra.md)

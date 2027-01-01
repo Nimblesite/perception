@@ -67,6 +67,8 @@ Studio offers its edits as MCP tools: tempo, meter, mix, routing, dials, effects
 - Down the ACP connection itself, when the agent says it carries MCP over ACP. This is a draft of the protocol.
 - Through a small stdio MCP server the agent starts, which every ACP agent supports [PROMPT-TOOLS-DOOR]. The agent must run on this computer. It may start the server more than once: each one gets the answers to its own calls.
 
+The [plug-in data editor](plugin-data.md#asking-the-ai-studio-plugin-data-ai) will add tools that repoint a VST3 and match its parameters; they are not built yet [STUDIO-PLUGIN-DATA-AI].
+
 A repeated call gets its first answer again, and the edit is not made twice [PROMPT-TOOLS-ONCE].
 
 ## For AI

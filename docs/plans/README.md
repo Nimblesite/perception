@@ -18,13 +18,14 @@ Most important first. One section of the Studio plan is one feature.
 | 5 | [Reference checks](studio/studio.md#reference-mix-checks-daw-reference), [analysis](studio/studio.md#analysis-and-mix-advice-daw-analysis), [Spectral Goldens](studio/spectral-goldens.md) and [dynamics, buses and EQ](studio/studio.md#dynamics-buses-and-eq-daw-dynamics-daw-mix-bus-daw-mix-bus-eq) | Flag unexpected track silence on the Timeline [DAW-ANALYSIS-TRACK-SILENCE]. Verify reference isolation (#78) and true peak in Studio. Check the vocal entrance at bar 52, the last growl at bar 108 and the drop dynamics |
 | 6 | [Live Play on Windows](studio/studio.md#arrangements-synth-arrangement) | The Windows app cannot play songs live |
 | 7 | [Window layout](studio/studio.md#window-layout-daw-layout-fill), [patch windows and routing](studio/studio.md#patch-windows-and-routing-interactions-daw-pages-patch-window) and [review regressions](studio/studio.md#native-review-regressions-daw-pages-regressions) | Most user reports are here |
-| 8 | [Incremental builds](ci/builds.md) | Speeds up every other plan |
-| 9 | [One graph](studio/studio.md#one-graph-daw-graph) and [controls while playing](studio/studio.md#controls-while-playing-daw-mix-drag) | Under routing, buses and live controls |
-| 10 | The rest of the [Studio plan](studio/studio.md), in its own order | Instruments, prompting, OSC, singing and commands |
-| 11 | [Released Osprey only](repo-split/released-osprey.md) and [guarantees upstream](synth/guarantees-upstream.md) | Upkeep, partly awaiting Osprey releases |
-| 12 | [Advanced synthesis](synth/advanced.md) | Once the DAW is dependable |
-| 13 | [Perception Modular](studio/studio.md#perception-modular-as-a-vst3-plug-in-studio-vst) | A second product, after the first ships |
-| 14 | [Pocket Orchestra](orchestra/pocket-orchestra.md) | A separate product, played into Studio over OSC |
+| 8 | [Plug-in data](studio/plugin-data.md) | A song is stuck when its VST3 is replaced by a newer version. Do step 1 early: songs saved before it can't name a plug-in that has gone missing |
+| 9 | [Incremental builds](ci/builds.md) | Speeds up every other plan |
+| 10 | [One graph](studio/studio.md#one-graph-daw-graph) and [controls while playing](studio/studio.md#controls-while-playing-daw-mix-drag) | Under routing, buses and live controls |
+| 11 | The rest of the [Studio plan](studio/studio.md), in its own order | Instruments, prompting, OSC, singing and commands |
+| 12 | [Released Osprey only](repo-split/released-osprey.md) and [guarantees upstream](synth/guarantees-upstream.md) | Upkeep, partly awaiting Osprey releases |
+| 13 | [Advanced synthesis](synth/advanced.md) | Once the DAW is dependable |
+| 14 | [Perception Modular](studio/studio.md#perception-modular-as-a-vst3-plug-in-studio-vst) | A second product, after the first ships |
+| 15 | [Pocket Orchestra](orchestra/pocket-orchestra.md) | A separate product, played into Studio over OSC |
 | ⏸️ | [Perception device](device/device.md) | Waits for the user to lift stabilisation mode |
 | ✅ | [One engine](synth/one-engine.md) | Done. Delete once a release proves it |
 
