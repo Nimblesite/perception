@@ -469,6 +469,7 @@ One patch with MIDI, audio and OSC in and one Audio Output, inside another DAW (
 - [ ] Osprey module for one patch as a block processor: MIDI events, stereo in, stereo out, any block size; journey: many block sizes give the samples Studio renders [STUDIO-VST-PORTS] [STUDIO-VST-SOUND].
 - [ ] Fourteen parameters on fixed slot IDs through the instrument's checked edit, and state as a patch document; journey: automate, save, reload, refuse damaged state [STUDIO-VST-AUTOMATION] [STUDIO-VST-STATE].
 - [ ] Plug-in window with the Patch and Instrument toggle [STUDIO-VST-WINDOW].
+- [ ] VST3 installers for macOS and Windows, built, installed and loaded in a VST3 host in CI, published by `release.yml` and linked from the download page. Every release after v0.10.0 needs them [RELEASE-INSTALLERS].
 - [ ] Steinberg's validator passes and a DAW plays it on macOS and Windows; hostile hosts get refusals and silence [STUDIO-VST-SAFETY].
 
 ## Arrangements [SYNTH-ARRANGEMENT]

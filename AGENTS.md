@@ -26,6 +26,7 @@
 
 ## 📦 A release is installers [RELEASE-INSTALLERS]
 - 🚨 **RELEASE = INSTALLERS: one for Mac, one for Windows and one for Linux.** Nobody using Perception Studio builds it. ❌ a release with any installer missing. ❌ ever upload source code, a source archive or a bundle of the repository to a release
+- 🎹 **Plus the VST3 installers:** Perception Modular, the VST3 version of Perception that other DAWs load [STUDIO-VST]. v0.10.0 alone ships without them; every later release must include them
 - 🖊️ Sign and notarize with Nimblesite's certificates wherever possible [RELEASE-SIGNING]
 - 🌐 The website goes out with every release: its [download page](https://perceptionsynth.studio/download/) gives the installers. [How](docs/specs/ci/ci.md)
 

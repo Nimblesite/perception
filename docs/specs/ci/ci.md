@@ -46,6 +46,8 @@ Build (compile every program, lint everything but Osprey, website — whose site
 
 **A release is Perception Studio's installers: one for Mac, one for Windows and one for Linux.** It is what a musician downloads, installs and opens. It is never source code: no source archive is uploaded to a release, and a release with any installer missing is not published.
 
+**It also includes the VST3 installers:** Perception Modular, the VST3 version of Perception that other DAWs load ([STUDIO-VST](../studio/vst3-instrument.md)). v0.10.0 alone ships without them, because Perception Modular isn't built yet. Every later release must include them, and the workflow's check for exactly three files grows with them.
+
 | Installer | What it does | Built and proven by |
 |---|---|---|
 | `Perception-Studio-macos-arm64.dmg` | A disk image: drag Perception Studio to Applications. Apple silicon, macOS 12 or later [DAW-MACOS-INSTALL] | `scripts/installers/macos.sh` copies the app out of the image and runs `src/studio/bundle-check.sh` on it |

@@ -31,7 +31,7 @@ No merge and no tag until every agent working on this repository on TMC has sign
 
 ## 📦 Installers [RELEASE-INSTALLERS]
 
-One each for Mac, Windows and Linux, plus the website. ❌ source code in a release. ❌ any installer missing. Sign and notarize wherever possible ([RELEASE-SIGNING]); for an unsigned one, the notes say how to open it.
+One each for Mac, Windows and Linux, plus the website. After v0.10.0, also the VST3 installers: Perception Modular, for other DAWs [STUDIO-VST]. ❌ source code in a release. ❌ any installer missing. Sign and notarize wherever possible ([RELEASE-SIGNING]); for an unsigned one, the notes say how to open it.
 
 ## Steps
 
@@ -44,7 +44,7 @@ One each for Mac, Windows and Linux, plus the website. ❌ source code in a rele
 5. **`/release-review`** of all of `main` HEAD against the last tag. Regression → branch off `main`, fix it with a pinning test, back to step 1. ❌ tagging a known regression, or any commit but the one reviewed.
 6. **Tag**, once `make _issue-graph` passes [PLAN-INDEX-GRAPH] and every sign-off is on this HEAD:
    - Newest tag: `git ls-remote --tags --sort=-v:refname origin 'v*' | head -1`. Minor for features, patch for fixes only.
-   - `git tag vX.Y.Z && git push origin vX.Y.Z` starts `release.yml`: it builds and proves the installers, publishes exactly those three files and releases the website.
+   - `git tag vX.Y.Z && git push origin vX.Y.Z` starts `release.yml`: it builds and proves the installers, publishes exactly those files and releases the website.
    - Can't push tags → same workflow by hand, while `main` is still the signed commit [RELEASE-DISPATCH]: `gh api -X POST repos/Nimblesite/perception/actions/workflows/release.yml/dispatches -f ref=main -f 'inputs[tag]=vX.Y.Z'`
    - Notes: `gh release edit vX.Y.Z --notes-file <notes.md>` (Added / Changed / Fixed, spec IDs cited).
 7. **`/verify-release`.** Then report: PR, merge commit, review verdict, sign-offs (name, SHA), tag, release URL, issues verified.

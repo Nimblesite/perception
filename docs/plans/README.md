@@ -24,7 +24,7 @@ Most important first. One section of the Studio plan is one feature.
 | 11 | The rest of the [Studio plan](studio/studio.md), in its own order | Instruments, prompting, OSC, singing and commands |
 | 12 | [Released Osprey only](repo-split/released-osprey.md) and [guarantees upstream](synth/guarantees-upstream.md) | Upkeep, partly awaiting Osprey releases |
 | 13 | [Advanced synthesis](synth/advanced.md) | Once the DAW is dependable |
-| 14 | [Perception Modular](studio/studio.md#perception-modular-as-a-vst3-plug-in-studio-vst) | A second product, after the first ships |
+| 14 | [Perception Modular](studio/studio.md#perception-modular-as-a-vst3-plug-in-studio-vst) | The VST3 for other DAWs. No release after v0.10.0 ships without its installers |
 | 15 | [Pocket Orchestra](orchestra/pocket-orchestra.md) | A separate product, played into Studio over OSC |
 | ⏸️ | [Perception device](device/device.md) | Waits for the user to lift stabilisation mode |
 | ✅ | [One engine](synth/one-engine.md) | Done. Delete once a release proves it |
