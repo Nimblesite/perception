@@ -18,9 +18,7 @@ ditto "$work/disk/Perception Studio.app" "$app"
 
 info="$app/Contents/Info.plist"
 value() { plutil -extract "$1" raw "$info"; }
-[[ $(file -b "$app/Contents/MacOS/$(value CFBundleExecutable)") == Mach-O* ]] ||
-    { echo "testflight.sh: the app's main program, $(value CFBundleExecutable), is a script, which the App Store refuses" >&2; exit 1; }
-plutil -replace LSApplicationCategoryType -string public.app-category.music "$info"
+bash scripts/installers/store-app.sh "$app"
 ENTITLEMENTS=src/studio/store.entitlements.plist TOOL_ENTITLEMENTS=src/studio/store-tool.entitlements.plist \
     bash scripts/installers/sign.sh "$app" "no certificate: xcodebuild signs it again"
 

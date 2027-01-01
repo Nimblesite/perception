@@ -50,6 +50,17 @@ hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mounted" "$image"
 ditto "$mounted/Perception Studio.app" "$work/Perception Studio.app"
 codesign --verify --deep --strict "$work/Perception Studio.app"
 bash src/studio/bundle-check.sh "$work/Perception Studio.app"
+# [RELEASE-TESTFLIGHT] The store's copy of it starts in the sandbox, where it may read only its own folder, and asks for a song.
+store="$work/store/Perception Studio.app"
+ditto "$work/Perception Studio.app" "$store"
+bash scripts/installers/store-app.sh "$store"
+echo '{"steps": [{"wait": "Open song"}, {"shot": "start"}]}' > "$store/Contents/Resources/store-check.json"
+ENTITLEMENTS=src/studio/store.entitlements.plist TOOL_ENTITLEMENTS=src/studio/store-tool.entitlements.plist \
+    bash scripts/installers/sign.sh "$store" "no certificate: only TestFlight's is signed by Apple's"
+host="$store/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$store/Contents/Info.plist")"
+[[ $(file -b "$host") == Mach-O* ]] || { echo "macos.sh: the store's app starts with a script" >&2; exit 1; }
+(cd / && OSPREY_NATIVE_WINDOW=1152x756 "$host" --headless --self-test "$store/Contents/Resources/store-check.json" \
+    "$HOME/Library/Containers/com.nimblesite.PerceptionStudio/Data/tmp/store-check")
 if [[ -n $installed_out ]]; then
     rm -rf "$installed_out"
     mkdir -p "$installed_out"

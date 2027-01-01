@@ -78,7 +78,7 @@ Installers are signed with Nimblesite's developer certificates and notarized whe
 
 After the release is published, `testflight.sh` sends the app inside the released Mac disk image to TestFlight, as `com.nimblesite.PerceptionStudio`. It signs a copy with the App Sandbox (`store.entitlements.plist`, and `store-tool.entitlements.plist` for the programs Studio starts), and `xcodebuild` signs that for the App Store and uploads it. It needs the App Store Connect key above and an app record in App Store Connect, which only a person can create. Without the key it warns and sends nothing.
 
-The App Store refuses an app whose main program is a script, so the Mac app's main program is its native host.
+The App Store refuses an app whose main program is a script, as the disk image's is. `store-app.sh` makes TestFlight's copy start by its native host, with the arguments and environment that script gives it. `macos.sh` opens such a copy in the sandbox on every build.
 
 The sandbox takes some things away. macOS's own `git` refuses to run in it, so a song's history waits unsaved. Songs picked outside the app's own folder, other makers' VST3 plug-ins and the Python-based AI models are not yet proven there.
 
