@@ -6,7 +6,7 @@ open Field Exact
 namespace Exact.synth.AllpassStages
 variable {R : Type} [Field R]
 
-/-- A first-order all-pass section. Lossless: it holds `before - c · output`, and the energy out and the new store equal
+/-- [SYNTH-MODULES-ALLPASSSTAGES] A first-order all-pass section. Lossless: it holds `before - c · output`, and the energy out and the new store equal
     the energy in and the old store at every sample, so no frequency gains or loses level. A steady input passes
     unchanged, and one that alternates in sign, at half the rate, comes out turned over. -/
 theorem firstAllpass (c x before output : R) :
@@ -17,7 +17,7 @@ theorem firstAllpass (c x before output : R) :
     first c x x x = x ∧ first c x (-x) x = -x := by
   dsimp only; unfold first; exact ⟨by ring, by ring, by ring⟩
 
-/-- Lossless in steps of two samples. The section holds `before + c · output` for each of its two interleaved halves. -/
+/-- [SYNTH-MODULES-ALLPASSSTAGES] Lossless in steps of two samples. The section holds `before + c · output` for each of its two interleaved halves. -/
 theorem secondLossless (c x before output : R) :
     let y := second c x before output
     let held := before + c * output
@@ -25,7 +25,7 @@ theorem secondLossless (c x before output : R) :
     (1 - c * c) * (y * y) + next * next = (1 - c * c) * (x * x) + held * held := by
   dsimp only; unfold second; ring
 
-/-- The bilinear map: the coefficient `c` of a warped frequency `t` solves `1 + c = t (1 - c)`, and it lies strictly
+/-- [SYNTH-MODULES-ALLPASSSTAGES] The bilinear map: the coefficient `c` of a warped frequency `t` solves `1 + c = t (1 - c)`, and it lies strictly
     between -1 and 1 for every positive frequency, so the pole is inside the circle and the section is stable. -/
 theorem coefficientStable (t : R) (h : 0 < t) :
     1 + coefficient t = t * (1 - coefficient t) ∧ -1 < coefficient t ∧ coefficient t < 1 := by

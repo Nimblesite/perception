@@ -1,7 +1,7 @@
-/-! All-pass sections [SYNTH-DSP-PROOFS-GENERATED]. This file is the code: the compiler generates the Osprey from it.
-Proofs: src/proofs/synth/exact/AllpassStages.lean. Source: Regalia, Mitra and Vaidyanathan, "The digital all-pass
-filter: a versatile signal processing building block", Proceedings of the IEEE 76(1), 1988,
-https://doi.org/10.1109/5.3286. -/
+/-! All-pass sections [SYNTH-MODULES-ALLPASSSTAGES] [SYNTH-DSP-PROOFS-GENERATED]. This file is the code: the compiler
+generates the Osprey from it.
+Proofs: src/proofs/synth/exact/AllpassStages.lean.
+Source: [Regalia, Mitra and Vaidyanathan, Proc. IEEE 76(1), 1988](https://doi.org/10.1109/5.3286). -/
 namespace synth.AllpassStages
 
 /-- The coefficient of a first-order section whose phase turns by 90° where the warped frequency is `warped`.

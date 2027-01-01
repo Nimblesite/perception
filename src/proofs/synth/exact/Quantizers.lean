@@ -6,11 +6,11 @@ open Field Elementary Exact
 namespace Exact.synth.Quantizers
 variable {R : Type} [Elementary R]
 
-/-- In steps, the output is a whole number: the floor itself. -/
+/-- [SYNTH-MODULES-QUANTIZERS] In steps, the output is a whole number: the floor itself. -/
 theorem onGrid (x n d : R) (h : 0 < n) : nearest x n d * n = floor (x * n + d + 0.5) := by
   unfold nearest; exact div_mul (ne_of_lt h)
 
-/-- The output is within half a step of the dithered input, for every input, depth and dither. -/
+/-- [SYNTH-MODULES-QUANTIZERS] The output is within half a step of the dithered input, for every input, depth and dither. -/
 theorem halfStep (x n d : R) (h : 0 < n) :
     nearest x n d * n - (x * n + d) ≤ 0.5 ∧ -0.5 < nearest x n d * n - (x * n + d) := by
   rw [onGrid x n d h]

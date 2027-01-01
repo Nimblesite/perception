@@ -5,7 +5,7 @@ open Field Exact
 namespace Exact.synth.HilbertSections
 variable {R : Type} [Field R]
 
-/-- Lossless in steps of two samples: the section holds `a² y - x`, and the energy out and the new store equal the
+/-- [SYNTH-MODULES-HILBERTSECTIONS] Lossless in steps of two samples: the section holds `a² y - x`, and the energy out and the new store equal the
     energy in and the old store, so the pair changes phase and never level. -/
 theorem sectionLossless (a x older olderOut : R) :
     let y := passed a x older olderOut

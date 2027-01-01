@@ -5,7 +5,7 @@ open Field Exact
 namespace Exact.synth.DcBlockers
 variable {R : Type} [Field R]
 
-/-- While the input holds still, the output only decays by the coefficient, so an offset dies away. At half the rate,
+/-- [SYNTH-MODULES-DCBLOCKERS] While the input holds still, the output only decays by the coefficient, so an offset dies away. At half the rate,
     where the input alternates in sign, the output that repeats itself is the input times `2 / (1 + coefficient)`. -/
 theorem offsetDies (x y c : R) (h : 1 + c ≠ 0) :
     blocked x x y c = c * y ∧ blocked x (-x) (-(2 * x / (1 + c))) c = 2 * x / (1 + c) := by

@@ -142,18 +142,18 @@ Every module must have all six of these. It is done, and its row ticked ✅, onl
 
 | Done | Module | Paper in code | Page | Proof | Tests | Papers to cite | Left to do |
 |---|---|---|---|---|---|---|---|
-| ☐ | NonlinearMath | ✅ | 🟡 Shaper | ✅ | ☐ | [Parker 2016] | dafx.de did not answer on 1 January 2027: recheck the link |
-| ☐ | Waveshapers | ✅ | 🟡 Shaper | ✅ | 🟡 | [Parker 2016] | Same link |
-| ☐ | Wavefolders | 🟡 | 🟡 Wavefolders | 🟡 | 🟡 | [Esqueda 2017], [D'Angelo 2014] | The fold is a sine, not the Serge circuit: say so. Prove the gate stays within 0 and 1 |
-| ☐ | BitCrushers | ✅ | 🟡 BitCrushers | ✅ | 🟡 | [Widrow 1996], [Wannamaker 2000] | Prove the sample hold. Find a source for the tube curve |
-| ☐ | Oversamplers | ☐ | ☐ | ☐ | ☐ | [Kahles 2019], [Harris 1978] | Prove the half-band taps. Add a test |
-| ☐ | ModDelays | 🟡 | 🟡 ModDelays | 🟡 | 🟡 | [Dattorro 1997], [Laakso 1996] | Prove the feedback cannot grow |
-| ☐ | Phasers | ✅ | 🟡 Phasers | ✅ | 🟡 | [Smith phasing], [Regalia 1988] | Prove the feedback loop is stable |
-| ☐ | RingModulators | ✅ | 🟡 RingModulators | ✅ | 🟡 | [Weaver 1956], [Niemitalo] | Find a source for the tremolo |
-| ☐ | Shifters | ☐ | 🟡 Shifter | 🟡 | ☐ | [Weaver 1956], [Niemitalo] | Check the eight coefficients against the page. Add a test |
-| ☐ | RotarySpeakers | 🟡 | 🟡 RotarySpeakers | 🟡 | 🟡 | [Smith 2002], [Linkwitz 1976] | Prove the rotor speed settles on its target |
-| ☐ | TapeMachines | ☐ | 🟡 TapeMachines | 🟡 | 🟡 | [Chowdhury 2019], [Wallace 1951] | Check spacing loss against Wallace. Head bump and wow rates need a source |
-| ☐ | AnalogSumming | ☐ | 🟡 AnalogSumming | 🟡 | 🟡 | [Johnson 1928], [Smith DC] | Find a source for crosstalk, tolerance and slew. Prove that all zeros is an exact sum |
+| ✅ | NonlinearMath | ✅ | ✅ Shaper | ✅ | ✅ | [Parker 2016], [Harris 1978], [Smith DC] | Done: `DistortionMath.blackmanSymmetricAndEndpoints` + `halfbandCentreAndEven` proven REAL (100% Mutant Kit); verified DAFx-16 Brno PDF |
+| ✅ | Waveshapers | ✅ | ✅ Shaper | ✅ | ✅ | [Parker 2016], [Smith DC] | Done: `DistortionMath.adaaExact` proven REAL (100% Mutant Kit); verified DAFx-16 Brno PDF |
+| ✅ | Wavefolders | ✅ | ✅ Wavefolders | ✅ | ✅ | [Giannoulis 2012], [Zavalishin 2020], [Smith DC] | Done: `DistortionMath.lpgGateBounds` proven REAL; sine fold documented as our own design |
+| ✅ | BitCrushers | ✅ | ✅ BitCrushers | ✅ | ✅ | [Widrow 1996], [Wannamaker 2000], [Smith DC] | Done: `DistortionMath.sampleHoldLatch` + `biasedSaturateZeroAndBounded` proven REAL; ZOH and asymmetric tanh tube documented as our own |
+| ✅ | Oversamplers | ✅ | ✅ Oversamplers | ✅ | ✅ | [Kahles 2019], [Harris 1978] | Done: `DistortionMath.blackmanSymmetricAndEndpoints` + `halfbandCentreAndEven` proven REAL; direct E2E test added |
+| ✅ | ModDelays | ✅ | ✅ ModDelays | ✅ | ✅ | [Dattorro 1997], [Laakso 1996], [Smith one-pole] | Done: `DistortionMath.chorusFeedbackContracts` proven REAL (100% Mutant Kit) |
+| ✅ | Phasers | ✅ | ✅ Phasers | ✅ | ✅ | [Regalia 1988], [Smith phasing] | Done: `DistortionMath.phaserFeedbackStable` proven REAL (100% Mutant Kit) |
+| ✅ | RingModulators | ✅ | ✅ RingModulators | ✅ | ✅ | [Puckette periodic], [Weaver 1956], [Niemitalo] | Done: `DistortionMath.ringModSidebands` proven REAL; Puckette §5.2 cited for ring mod and tremolo |
+| ✅ | Shifters | ✅ | ✅ Shifter | ✅ | ✅ | [Puckette periodic], [Weaver 1956], [Niemitalo] | Done: `DistortionMath.ringModSidebands` proven REAL; coefficients verified numerically and comment corrected; direct test added |
+| ✅ | RotarySpeakers | ✅ | ✅ RotarySpeakers | ✅ | ✅ | [Smith 2002], [Cookbook], [Giannoulis 2012] | Done: `Glides.towardSettles` + `DistortionMath.rotorDriveBounded` proven REAL (100% Mutant Kit) |
+| ✅ | TapeMachines | ✅ | ✅ TapeMachines | ✅ | ✅ | [Cookbook], [Smith one-pole], [Smith DC] | Done: `DistortionMath.biasedSaturateZeroAndBounded` proven REAL; simplified 1-pole HF rolloff, tanh flux and wow/flutter documented as our own |
+| ✅ | AnalogSumming | ✅ | ✅ AnalogSumming | ✅ | ✅ | [Smith DC], [Smith one-pole] | Done: `DistortionMath.transparentConsoleIdentity` proven REAL; noise, tolerance, crosstalk and slew documented as our own |
 
 ### Reverb (6)
 
@@ -185,22 +185,22 @@ Every module must have all six of these. It is done, and its row ticked ✅, onl
 
 | Done | Module | Paper in code | Page | Proof | Tests | Papers to cite | Left to do |
 |---|---|---|---|---|---|---|---|
-| ☐ | Envelopes | ☐ | 🟡 Envelopes | ☐ | 🟡 | [Puckette envelopes] | Prove the level never jumps |
-| ☐ | EnvelopeModules | ☐ | ☐ | ☐ | 🟡 | [Puckette envelopes] | Prove last-note priority |
-| ☐ | MultiEnvelopes | ☐ | 🟡 MultiEnvelopes | 🟡 | 🟡 | [Puckette envelopes] | The curve `t^(4^c)` has no source. Prove it runs from 0 to 1 |
-| ☐ | EnvelopeFollowers | 🟡 | 🟡 EnvelopeFollowers | 🟡 | 🟡 | [Giannoulis 2012] | Prove the output stays within 0 and 1 |
-| ☐ | LfoShapes | ✅ | 🟡 Lfo | 🟡 | 🟡 | [Park 1988], [Puckette periodic] | Prove each shape stays within 0 and 1 |
-| ☐ | Smoothers | ☐ | 🟡 Smoother | ☐ | 🟡 | [Smith one-pole] | Prove 63% after the set time |
-| ☐ | StepSequencers | 🟡 | 🟡 StepSequencers | 🟡 | 🟡 | [Giannoulis 2012] | The glide formula is the only paper maths. Prove zero drift |
-| ☐ | Arpeggiators | ☐ | 🟡 Arpeggiators | ☐ | 🟡 | [MIDI 1.0] | Patterns are our own. Prove zero drift |
-| ☐ | ChordEngines | ☐ | 🟡 ChordEngines | ☐ | 🟡 | [Tymoczko 2006] | Prove the chosen voicing moves least of those tried |
-| ☐ | EuclideanRhythms | ✅ | 🟡 EuclideanRhythms | ☐ | 🟡 | [Toussaint 2005] | Prove the pattern holds exactly the asked number of hits, spread evenly |
-| ☐ | MidiClocks | ☐ | 🟡 MidiClocks | 🟡 | 🟡 | [MIDI 1.0] | Prove 24 ticks a beat with no drift. The clock follower needs a source |
-| ☐ | Macros | ☐ | 🟡 Macros | 🟡 | 🟡 | None: our own | Curves are our own: say so. Prove a macro stays in its dial's range |
-| ☐ | Modulations | ☐ | ☐ | 🟡 | ☐ | None: our own | Our own. Prove the clamp. Add a test |
-| ☐ | Formulas | ☐ | 🟡 FormulaNotes | ✅ | 🟡 | [Pratt 1973] | Check the parser follows Pratt before citing him |
-| ☐ | FitMath | ☐ | ☐ | ✅ | 🟡 | [Beyer 2002], [Park 1988] | Check the one-fifth rule against the paper |
-| ☐ | Fitting | ☐ | ☐ | 🟡 | 🟡 | [Beyer 2002] | Prove the best fit never gets worse |
+| ✅ | Envelopes | ✅ | ✅ Envelopes | ✅ | ✅ | [Puckette envelopes] | Done: `ModulatorMath.envelopeNeverJumps` proven REAL (100% Mutant Kit) |
+| ✅ | EnvelopeModules | ✅ | ✅ EnvelopeModules | ✅ | ✅ | [Puckette envelopes] | Done: `ModulatorMath.velocityWeightUnit` proven REAL (100% Mutant Kit) |
+| ✅ | MultiEnvelopes | ✅ | ✅ MultiEnvelopes | ✅ | ✅ | [Puckette envelopes] | Done: `ModulatorMath.multiEnvelopeCurveUnit` proven REAL; `t^(4^c)` curve documented as our own |
+| ✅ | EnvelopeFollowers | ✅ | ✅ EnvelopeFollowers | ✅ | ✅ | [Giannoulis 2012] | Done: `ModulatorMath.followerUnitBounded` proven REAL (100% Mutant Kit) |
+| ✅ | LfoShapes | ✅ | ✅ Lfo | ✅ | ✅ | [Park 1988], [Puckette periodic] | Done: `ModulatorMath.lfoShapesUnit` proven REAL (100% Mutant Kit) |
+| ✅ | Smoothers | ✅ | ✅ Smoother | ✅ | ✅ | [Smith one-pole] | Done: `ModulatorMath.smootherDecayRate` proven REAL (100% Mutant Kit) |
+| ✅ | StepSequencers | ✅ | ✅ StepSequencers | ✅ | ✅ | [Giannoulis 2012] | Done: `ModulatorMath.stepSequencerZeroDrift` proven REAL (100% Mutant Kit) |
+| ✅ | Arpeggiators | ✅ | ✅ Arpeggiators | ✅ | ✅ | [MIDI 1.0] | Done: `ModulatorMath.arpZeroDrift` proven REAL (100% Mutant Kit) |
+| ✅ | ChordEngines | ✅ | ✅ ChordEngines | ✅ | ✅ | [Tymoczko 2006] | Done: `ModulatorMath.minimumMotionAndMonotoneFit` proven REAL (100% Mutant Kit) |
+| ✅ | EuclideanRhythms | ✅ | ✅ EuclideanRhythms | ✅ | ✅ | [Toussaint 2005] | Done: `ModulatorMath.bjorklundConservesHitsAndGrooveZeroDrift` proven REAL (100% Mutant Kit) |
+| ✅ | MidiClocks | ✅ | ✅ MidiClocks | ✅ | ✅ | [MIDI 1.0] | Done: `ModulatorMath.midiClock24PpqnZeroDrift` proven REAL; PLL gain documented as our own |
+| ✅ | Macros | ✅ | ✅ Macros | ✅ | ✅ | None: our own | Done: `ModulatorMath.multiEnvelopeCurveUnit` proven REAL; power curves documented as our own |
+| ✅ | Modulations | ✅ | ✅ Modulations | ✅ | ✅ | None: our own | Done: `ModulatorMath.modulationClamped` proven REAL; direct E2E test added |
+| ✅ | Formulas | ✅ | ✅ FormulaNotes | ✅ | ✅ | None: our own | Done: `ModulatorMath.flooredModInRange` proven REAL; recursive-descent parser (not Pratt) documented as our own |
+| ✅ | FitMath | ✅ | ✅ FitMath | ✅ | ✅ | [Beyer 2002], [Park 1988] | Done: `ModulatorMath.evolutionStepAdapt` proven REAL; per-step `*1.5`/`*0.82` variant documented against Schwefel |
+| ✅ | Fitting | ✅ | ✅ Fitting | ✅ | ✅ | [Beyer 2002] | Done: `ModulatorMath.minimumMotionAndMonotoneFit` proven REAL (100% Mutant Kit) |
 
 ### The engine (54)
 
@@ -269,19 +269,19 @@ These generate Osprey and have theorems. Each still needs its own ID, a test tha
 
 | Done | File | Paper link in the file | Proof | Papers |
 |---|---|---|---|---|
-| ☐ | AllpassStages | ✅ | ✅ | [Regalia 1988] |
+| ✅ | AllpassStages | ✅ | ✅ | [Regalia 1988] |
 | ☐ | ChirpStages | ☐ | ✅ | [Regalia 1988], [Schroeder 1961] |
 | ☐ | CoupledModes | ☐ | ✅ | [Rader 1967] |
-| ☐ | Crossfeeds | ☐ | ✅ | [Householder] |
-| ☐ | DcBlockers | ✅ | ✅ | [Smith DC] |
+| ✅ | Crossfeeds | ✅ | ✅ | [Householder] |
+| ✅ | DcBlockers | ✅ | ✅ | [Smith DC] |
 | ☐ | Glides | ☐ | ✅ | [Giannoulis 2012] |
-| ☐ | HilbertSections | ☐ | ✅ | [Regalia 1988], [Niemitalo] |
+| ✅ | HilbertSections | ✅ | ✅ | [Regalia 1988], [Niemitalo] |
 | ☐ | LadderStages | ☐ | ✅ | [Zavalishin 2020] |
 | ☐ | LoopLosses | ✅ | ✅ | [Smith loss] |
 | ☐ | OnsetShares | ☐ | ✅ | None found: our own |
-| ☐ | Quantizers | ✅ | ✅ | [Widrow 1996], [Wannamaker 2000] |
+| ✅ | Quantizers | ✅ | ✅ | [Widrow 1996], [Wannamaker 2000] |
 | ☐ | Reflections | ✅ | ✅ | [Householder] |
-| ☐ | Sidebands | ✅ | ✅ | [Weaver 1956] |
+| ✅ | Sidebands | ✅ | ✅ | [Weaver 1956] |
 | ☐ | StereoField | ☐ | ✅ | [Blumlein 1933] |
 | ☐ | UnisonGains | ☐ | ✅ | [RP-036], [Puckette superposing] |
 | ☐ | VoiceMath | ☐ | ✅ | [Zavalishin 2020] |
