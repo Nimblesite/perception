@@ -17,7 +17,10 @@ mkdir -p "$out"
 exec 3>&1 1>&2
 cp -R "$built" "$plugin"
 # A DAW finds no library beside the plug-in's own, and a user's Windows has none of MinGW's.
-needs=$(ldd "$library" | awk '$3 ~ /^\/ucrt64\// { print $1 }')
+# Read from its import table: ldd refuses a library that isn't named .dll.
+imports=$(llvm-objdump -p "$library" | awk '/DLL Name:/ { print $3 }' | tr -d '\r')
+[[ -n $imports ]] || { echo "vst3-windows.sh: $library names no library at all" >&2; exit 1; }
+needs=$(for name in $imports; do [[ ! -e /ucrt64/bin/$name ]] || echo "$name"; done)
 [[ -z $needs ]] || { echo "vst3-windows.sh: the plug-in needs libraries Windows lacks: $needs" >&2; exit 1; }
 magick src/studio/skins/perception/logo.png -background none -define icon:auto-resize=256,128,64,48,32,16 "$out/modular.ico"
 # What the uninstaller removes: exactly these files, then the folders they leave empty.
