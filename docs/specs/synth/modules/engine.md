@@ -433,7 +433,7 @@ Total, non-failing list utilities (`take`, `drop`, `indices`, `mapIndexed`, `com
 
 - **Papers:** none, our own design: total list helpers, contiguous `laid` packing and hop-spaced window counting
 - **Definition:** [sequences.ospml](../../../../src/synth/src/sequences.ospml): every list helper
-- **Proof:** `copyingKeepsEveryItem`, `replacingChangesOneItem`, `fillingPadsWithSilence` in [Sequences.lean](../../../../src/proofs/osprey/Sequences.lean): taking, joining and flattening lose, repeat and reorder nothing, replacing an item changes that one alone, and a filled block has its exact length with silence past the last sample; leaves out `combined`, `halved`, `chunks`, `laid` and `windowCount`, which have tests only
+- **Proof:** `copyingKeepsEveryItem`, `replacingChangesOneItem`, `fillingPadsWithSilence`, `halvingJoinsBothPasses` in [Sequences.lean](../../../../src/proofs/osprey/Sequences.lean): taking, joining and flattening lose, repeat and reorder nothing, replacing an item changes that one alone, a filled block has its exact length with silence past the last sample, and halving runs both passes over every pair in order, which the FFT proofs rest on; leaves out `combined`, `chunks`, `laid` and `windowCount`, which have tests only
 - **Test:** [engine_module_journeys.ospml](../../../../src/synth/tests/engine_module_journeys.ospml)
 
 ### SnapshotSlots [SYNTH-MODULES-SNAPSHOTSLOTS]

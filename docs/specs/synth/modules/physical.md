@@ -149,9 +149,9 @@ Tuned Karplus–Strong fractional-delay comb filter and 1–6 voice stereo sympa
 
 ### Interpolation [SYNTH-MODULES-INTERPOLATION]
 
-Linear fractional-sample interpolation and dry/wet crossfade `(1 - fraction) * a + fraction * b`, returning exact finite endpoints at `0.0` and `1.0` without floating-point drift, shared across delay lines, wavetables, grains and spectral streams.
+Linear fractional-sample interpolation and dry/wet crossfade `a + (b - a) * fraction` (Smith's one-multiply form), returning exact finite endpoints `a` and `b` at `0.0` and `1.0` without floating-point drift, shared across delay lines, wavetables, grains and spectral streams.
 
 - **Papers:** [Smith, Linear Interpolation](https://www.dsprelated.com/freebooks/pasp/Linear_Interpolation.html), eq. (5.1): two-point linear fractional-sample interpolation
 - **Definition:** [interpolation.lean](../../../../src/synth/src/interpolation.lean): `Interpolation::linear`
-- **Proof:** `linearExact` in [Interpolation.lean](../../../../src/proofs/synth/exact/Interpolation.lean): proves exact endpoints `linear a b 0 = a` and `linear a b 1 = b`, equivalence to `a + (b - a) * f`, constant preservation `linear a a f = a`, and convexity `a ≤ linear a b f ≤ b` for `0 ≤ f ≤ 1` and `a ≤ b`; leaves out binary64 rounding
+- **Proof:** `linearExact` in [Interpolation.lean](../../../../src/proofs/synth/exact/Interpolation.lean): proves that `linear a b f` is Smith's equation (5.1) for every `f`, exact endpoints `linear a b 0 = a` and `linear a b 1 = b`, constant preservation `linear a a f = a`, and convexity `a ≤ linear a b f ≤ b` for `0 ≤ f ≤ 1` and `a ≤ b`; leaves out binary64 rounding
 - **Test:** [physical_module_journeys.ospml](../../../../src/synth/tests/physical_module_journeys.ospml)

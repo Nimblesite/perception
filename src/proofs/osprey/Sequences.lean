@@ -1,4 +1,5 @@
 import Osprey
+import Halves
 /- Theorems about src/synth/src/sequences.ospml: copying a list keeps every item, in order, and adds none. -/
 open Osprey
 namespace synth
@@ -205,5 +206,97 @@ theorem fillingPadsWithSilence (samples : List Flt) (count index : Nat) :
   cases here : samples[index]? with
   | none => rw [listGet_none here]
   | some sample => rw [listGet_some here]
+
+variable {γ : Type}
+
+--! Sequences::halvedLoop (one : List α) (other : List β) (apply : Int → α → β → γ) (i : Int) (half : Int) (a0 : α) (b0 : β) (acc : List γ) : List γ within one.length + 1
+--! Sequences::halved (one : List α) (other : List β) (lower : Int → α → β → γ) (upper : Int → α → β → γ) : List γ
+
+-- Lean's own library proves these with the axiom `propext`; here they need none.
+private theorem wholes {a b : Nat} (most : a ≤ b) : (a : Int) ≤ b := by
+  cases a with
+  | zero => exact Int.NonNeg.mk b
+  | succ a => show Int.NonNeg (Int.subNatNat b (a + 1)); rw [subNat b a most]; exact .mk _
+private theorem passed {a b : Nat} (less : b < a) : ¬(a : Int) ≤ b := by
+  cases a with
+  | zero => exact absurd less (Nat.not_lt_zero _)
+  | succ a =>
+    show ¬Int.NonNeg (Int.subNatNat b (a + 1))
+    unfold Int.subNatNat
+    cases over : a + 1 - b with
+    | zero =>
+      have same := rejoin (Nat.le_of_lt less)
+      rw [over, Nat.zero_add] at same
+      exact absurd (same ▸ less) (Nat.lt_irrefl _)
+    | succ more => exact fun h => nomatch h
+
+private theorem shortest (one : List α) (other : List β) : min (length one) (length other) = ((one.zip other).length : Int) := by
+  have zipped : (one.zip other).length = if one.length ≤ other.length then one.length else other.length := by
+    induction one generalizing other with
+    | nil => exact (if_pos (Nat.zero_le _)).symm
+    | cons _ xs same => cases other with
+      | nil => exact (if_neg (Nat.not_succ_le_zero _)).symm
+      | cons _ ys =>
+        show (xs.zip ys).length + 1 = if xs.length + 1 ≤ ys.length + 1 then xs.length + 1 else ys.length + 1
+        rw [same]
+        cases Nat.lt_or_ge ys.length xs.length with
+        | inl less => rw [if_neg (Nat.not_le_of_gt less), if_neg (Nat.not_le_of_gt (Nat.succ_lt_succ less))]
+        | inr most => rw [if_pos most, if_pos (Nat.succ_le_succ most)]
+  rw [zipped]
+  show (if (one.length : Int) ≤ (other.length : Int) then (one.length : Int) else (other.length : Int)) = _
+  cases Nat.lt_or_ge other.length one.length with
+  | inl less => rw [if_neg (Nat.not_le_of_gt less), if_neg (passed less)]
+  | inr most => rw [if_pos most, if_pos (wholes most)]
+
+private theorem ended (apply : Int → α → β → γ) (a0 : α) (b0 : β) (one : List α) (other : List β) (at_ : Nat) (acc : List γ) (steps : Nat)
+    (some_ : 0 < steps) : Sequences.halvedLoopLoop steps one other apply at_ at_ a0 b0 acc = acc ++ [] := by
+  cases steps with
+  | zero => exact absurd some_ (Nat.lt_irrefl _)
+  | succ steps => unfold Sequences.halvedLoopLoop; rw [less_same]; exact (append_nil _).symm
+
+private theorem paired (apply : Int → α → β → γ) (a0 : α) (b0 : β) (xs : List α) (ys : List β) (before : List α) (behind : List β)
+    (level : before.length = behind.length) (acc : List γ) (steps : Nat) (enough : xs.length < steps)
+    (room : before.length + xs.length ≤ 9223372036854775807) :
+    Sequences.halvedLoopLoop steps (before ++ xs) (behind ++ ys) apply before.length ((before.length + (xs.zip ys).length : Nat) : Int) a0 b0 acc =
+      acc ++ Halves.zippedFrom (fun index => apply (index : Int)) before.length xs ys := by
+  induction xs generalizing ys before behind acc steps with
+  | nil => exact ended apply a0 b0 _ _ _ acc steps enough
+  | cons x xs same => cases ys with
+    | nil => exact ended apply a0 b0 _ _ _ acc steps (Nat.lt_of_le_of_lt (Nat.zero_le _) enough)
+    | cons y ys => cases steps with
+      | zero => exact absurd enough (Nat.not_lt_zero _)
+      | succ steps =>
+        have next : before.length + 1 ≤ 9223372036854775807 := Nat.le_trans (Nat.add_le_add_left (Nat.succ_le_succ (Nat.zero_le _)) _) room
+        have total : ∀ n, before.length + (n + 1) = (before ++ [x]).length + n := fun n => by rw [longer, Nat.add_assoc, Nat.add_comm 1]
+        have other : listGet (behind ++ y :: ys) before.length = .Success y := by rw [level]; exact listGet_past behind ys y
+        unfold Sequences.halvedLoopLoop
+        rw [less_true (show before.length < before.length + ((x :: xs).zip (y :: ys)).length from Nat.lt_add_of_pos_right (Nat.succ_pos _)),
+          satAdd_one next, listGet_past, other]
+        dsimp only
+        have rest := same ys (before ++ [x]) (behind ++ [y]) (by rw [longer, longer, level]) (acc ++ [apply before.length x y]) steps
+          (Nat.lt_of_succ_lt_succ enough) (total xs.length ▸ room)
+        rw [← total, ← moved, ← moved, append_assoc, longer] at rest
+        exact rest
+
+/-- [SYNTH-MODULES-SEQUENCES] [SYNTH-MODULES-FFTS] Halving runs `lower` over every position and pair up to the shorter list, then `upper`
+    over the same. The FFT theorems rest on exactly this. -/
+theorem halvingJoinsBothPasses (one : List α) (other : List β) (lower upper : Int → α → β → γ) (room : Indexable one) :
+    Sequences.halved one other lower upper =
+      Halves.halved (fun index => lower (index : Int)) (fun index => upper (index : Int)) one other := by
+  cases one with
+  | nil => rfl
+  | cons x xs => cases other with
+    | nil => rfl
+    | cons y ys =>
+      have pass (apply : Int → α → β → γ) (acc : List γ) := paired apply x y (x :: xs) (y :: ys) [] [] rfl acc ((x :: xs).length + 1)
+        (Nat.lt_succ_self _) ((Nat.zero_add _).symm ▸ room)
+      have sized := shortest (x :: xs) (y :: ys)
+      show Sequences.halvedLoopLoop _ _ _ upper 0 (min (length (x :: xs)) (length (y :: ys))) x y
+        (Sequences.halvedLoopLoop _ _ _ lower 0 (min (length (x :: xs)) (length (y :: ys))) x y []) = _
+      rw [sized]
+      have first := pass lower []
+      have second := pass upper (Halves.zippedFrom (fun index => lower (index : Int)) 0 (x :: xs) (y :: ys))
+      rw [show ([] : List α).length + ((x :: xs).zip (y :: ys)).length = ((x :: xs).zip (y :: ys)).length from Nat.zero_add _] at first second
+      exact (congrArg _ first).trans second
 
 end synth

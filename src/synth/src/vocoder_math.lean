@@ -13,11 +13,11 @@ namespace synth.VocoderMath
 print "${VocoderMath::bandFrequency (100.0, 800.0, 0.0, 3.0)} ${VocoderMath::bandFrequency (100.0, 800.0, 3.0, 3.0)}"
 ```
 ```output
-100.0 799.9999999999998
+100.0 800.0
 ```
 -/
 def bandFrequency (lowHz highHz k denom : Float) : Float :=
-  lowHz * Float.exp (k / denom * Float.log (highHz / lowHz))
+  lowHz * (highHz / lowHz) ^ (k / denom)
 
 /-- Synthesis band frequency (Hz) shifted by `octaves` octaves relative to analysis band `hz`.
 # Examples
@@ -29,7 +29,7 @@ print "${VocoderMath::formantFrequency (500.0, 0.0)} ${VocoderMath::formantFrequ
 ```
 -/
 def formantFrequency (hz octaves : Float) : Float :=
-  hz * Float.exp (octaves * Float.log 2)
+  hz * 2 ^ octaves
 
 /-- Full-wave rectified modulator band calibrated by `pi / 2` so a unit sine averages to unity.
 # Examples

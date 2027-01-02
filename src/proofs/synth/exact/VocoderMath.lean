@@ -48,6 +48,7 @@ theorem bandSpacing (lowHz highHz k denom : R) (hl : 0 < lowHz) (hle : lowHz ≤
       k / denom * log (highHz / lowHz) + 1 / denom * log (highHz / lowHz) := by
     rw [kd]; ring
   unfold bandFrequency
+  simp only [pow_eq _ _ rpos]
   refine ⟨?_, ?_, ?_, ?_, ?_⟩
   · rw [zdiv, show (0 : R) * log (highHz / lowHz) = 0 by ring, exp_zero]; ring
   · rw [dself, one_mul, hlog, show lowHz * (highHz / lowHz) = highHz / lowHz * lowHz by ring, div_mul lnz]
@@ -85,6 +86,7 @@ theorem formantOctaveShift (hz a b : R) :
     rw [← one_mul (exp (-log (2 : R))), ← mul_inv (2 : R) tnz,
       show (2 : R) * inv (2 : R) * exp (-log (2 : R)) = inv (2 : R) * ((2 : R) * exp (-log (2 : R))) by ring, p]; ring
   unfold formantFrequency
+  simp only [pow_eq _ _ two_pos]
   refine ⟨?_, ?_, ?_, ?_⟩
   · rw [show (0 : R) * log 2 = 0 by ring, exp_zero]; ring
   · rw [one_mul, e2]; ring
