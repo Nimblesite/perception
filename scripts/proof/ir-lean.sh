@@ -147,3 +147,7 @@ verify_ir_function "_12x477261696e43617074757265_14x72657461696e65644672616d6573
 verify_ir_function "_13x537065637472616c5065616b73_6x61744d6f7374\$mono" spectralAtMost EmittedSpectralAtMost \
     's/icmp sgt i64/icmp slt i64/' every \
     every withinLimit clampedToLimit
+
+verify_ir_function '_5x4b696e6473_7x76657273696f6e' kindVersion EmittedKindVersion \
+    's/, 4$/, 5/' every \
+    every

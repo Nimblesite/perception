@@ -47,7 +47,7 @@
 
 ## Install
 
-[Download the installer](https://perceptionsynth.studio/download/) for Mac, Windows or Linux. Every [release](docs/specs/ci/ci.md) is those three installers. You need nothing below unless you work on Perception itself.
+[Download the installer](https://perceptionsynth.studio/download/) for Mac, Windows or Linux. Every [release](docs/specs/ci/ci.md) is those three installers and the Perception Modular VST3 for Mac and Windows. You need nothing below unless you work on Perception itself.
 
 ## Build and test
 

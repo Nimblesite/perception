@@ -23,7 +23,7 @@ theorem atAndAboveCap :
     [some (.int 256), some (.int 256), some (.int 256), some (.int 256),
      some (.int (-9223372036854775808))] := by kernel_rfl
 
-/-- For every 64-bit signed input: what remains below 256, else 256. -/
+/-- [SYNTH-MODULES-HOSTRESPONSES] For every 64-bit signed input: what remains below 256, else 256. -/
 theorem every (remaining : Int) : answer remaining =
     some (.int (if intLt (asSigned 64 remaining) 256 then remaining else 256)) := by every_input
 

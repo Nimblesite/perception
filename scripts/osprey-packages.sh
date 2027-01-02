@@ -2,17 +2,16 @@
 # Lays the Osprey packages Perception's osprey.toml source roots name into <root>/src/osprey/packages/<name>
 # (gitignored), exactly the releases scripts/packages/osprey.lock pins, fetched from the package registry by the
 # released osprey-pkg and verified against the lock [REPO-SPLIT-DISTRIBUTION]. Nothing comes from an ospreylang checkout.
+# @osprey/uitest comes from a lock of its own, scripts/packages/uitest, which says why.
 # Usage: scripts/osprey-packages.sh [root]   (root defaults to this checkout)
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 root=$(cd "${1:-$here}" && pwd)
 dest=$root/src/osprey/packages
-lock=$here/scripts/packages/osprey.lock
-stamp=$(cksum < "$lock")
+pins=$here/scripts/packages
+stamp=$(cat "$pins/osprey.lock" "$pins/uitest/osprey.lock" | cksum)
 [ "$(cat "$dest/.lock" 2>/dev/null)" = "$stamp" ] && exit 0
-store=$HOME/.cache/perception/packages
-mkdir -p "$store"
-cp "$here/scripts/packages/osprey.toml" "$lock" "$store/"
+cache=$HOME/.cache/perception/packages
 # Quiet when it works; a failing fetch or verify prints osprey-pkg's report and fails the lay. One that stalls is
 # stopped after PKG_SECONDS: a fetch takes seconds, and a silent stall once held CI's job until its 10-minute limit.
 bounded() { perl -e 'alarm shift; exec @ARGV or die "cannot run $ARGV[0]: $!\n"' "${PKG_SECONDS:-120}" "$@"; }
@@ -109,16 +108,29 @@ for pkg in lock["packages"]:
     install_pkg(store_root, pkg)
 PY
 }
-case "$(uname -s)" in
-    MINGW* | MSYS* | CYGWIN*) fetch_windows ;;
-    *)
-        pkg=$(bash "$here/scripts/osprey-pkg.sh")
-        quiet fetch || quiet fetch
-        quiet verify --offline
-        ;;
-esac
+# Fetches and verifies what the lock in <pins> names, in <store>.
+fetch() {
+    lock=$1/osprey.lock store=$2
+    mkdir -p "$store"
+    cp "$1/osprey.toml" "$lock" "$store/"
+    case "$(uname -s)" in
+        MINGW* | MSYS* | CYGWIN*) fetch_windows ;;
+        *)
+            pkg=$(bash "$here/scripts/osprey-pkg.sh")
+            quiet fetch || quiet fetch
+            quiet verify --offline
+            ;;
+    esac
+}
+# Lays the packages that the last fetch's lock names, or only the one given.
+lay() {
+    python3 -c 'import json,sys; [print(p["release"]["package"]["name"], p["release"]["digest"].split(":")[1]) for p in json.load(open(sys.argv[1]))["packages"] if p["release"]["package"]["name"] in (sys.argv[2:] or [p["release"]["package"]["name"]])]' "$lock" "$@" | tr -d '\r' |
+        while read -r name digest; do cp -R "$store/.osprey/packages/@osprey/$name/$digest" "$dest/${name//-/_}"; done
+}
+fetch "$pins" "$cache"
 rm -rf "${root:?}/src/osprey/packages"
 mkdir -p "$dest"
-python3 -c 'import json,sys; [print(p["release"]["package"]["name"], p["release"]["digest"].split(":")[1]) for p in json.load(open(sys.argv[1]))["packages"]]' "$lock" | tr -d '\r' |
-    while read -r name digest; do cp -R "$store/.osprey/packages/@osprey/$name/$digest" "$dest/${name//-/_}"; done
+lay
+fetch "$pins/uitest" "$cache/uitest"
+lay uitest
 echo "$stamp" > "$dest/.lock"

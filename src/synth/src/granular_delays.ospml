@@ -2,22 +2,23 @@
 // +/-12 semitone pitch shifting, reverse playback, deterministic spray scatter, stereo spread and freeze.
 namespace synth
 
-(** Stereo granular pitch-cloud delay streaming 4 overlapping Hann-windowed grains over a stereo ring
-    buffer with +/-12 semitone pitch shift, reverse mode, spray scatter, freeze and bit-exact splits [SYNTH-DSP].
+(** Stereo granular pitch-cloud delay streaming 4 quarter-staggered Hann-windowed grains over a stereo
+    ring buffer with +/-12 semitone pitch shift, reverse mode, spray scatter, freeze and bit-exact splits
+    [SYNTH-MODULES-GRANULARDELAYS] [SYNTH-DSP]. Spray scatter, stereo pan alternation, freeze hold,
+    saturated feedback and the `cloud` preset are our own design.
 
-    Proof: its own code has none yet. Formulas it calls have proofs: [waveshaperZeroAndLowerRails](../../proofs/synth/ProductionAudio.lean.in); [fitClipBounds](../../proofs/synth/ProductionControl.lean.in); [rotationConjugate, shaperIntervalAverage](../../proofs/synth/ProductionFft.lean.in); [delayFullTraversal, delayPropagation](../../proofs/synth/ProductionSpectral.lean.in).
+    Proof: [fourOverlappedWindowsSumToOne](../../proofs/synth/exact/GranularMath.lean).
 
-    Source: none recorded. *)
+    Sources: [Truax, CMJ 12(2), 1988](https://doi.org/10.2307/3679938);
+    [Harris, Proc. IEEE 66(1), eq. (27a), 1978](https://doi.org/10.1109/PROC.1978.10837). *)
 module GranularDelays
-    tau = 6.283185307179586
-
     grainCount = 4
 
     why = "A granular delay needs rate 8 to 384 kHz, grainMs 10 to 120, pitchSemitones -12 to 12, sprayMs 0 to 40, feedback 0 to 0.9, stereoSpread 0 to 1 and mix 0 to 1."
 
     stateWhy = "A granular delay block requires two aligned finite stereo channels and 4 active cloud grains."
 
-    validConfig (c: GranDelayConfig) = Ranges::audioRate c.sampleRate && Ranges::allWithin [[c.grainMs, 10.0, 120.0], [c.pitchSemitones, -12.0, 12.0], [c.sprayMs, 0.0, 40.0], [c.feedback, 0.0, 0.9], [c.stereoSpread, 0.0, 1.0], [c.mix, 0.0, 1.0]]
+    validConfig (c: GranDelayConfig) = Ranges::rated (c.sampleRate, [[c.grainMs, 10.0, 120.0], [c.pitchSemitones, -12.0, 12.0], [c.sprayMs, 0.0, 40.0], [c.feedback, 0.0, 0.9], [c.stereoSpread, 0.0, 1.0], [c.mix, 0.0, 1.0]])
 
     (** Dreamy +12 semitone octave-up stereo granular cloud preset [SYNTH-DSP].
     # Examples
@@ -80,14 +81,18 @@ module GranularDelays
         gs = Sequences::mapIndices (grainCount, \k => spawnGrain (c, dur, satMul k step, k))
         Success(value = GranDelayState(lineL = lines.left, lineR = lines.right, grains = gs, spawnCount = grainCount)))
 
-    hannWin (age, dur) = 0.5 - 0.5 * cos (floatDiv (tau * toFloat age, toFloat dur))
+    hannWin (age, dur) =
+        p = floatDiv (toFloat age, toFloat dur)
+        match p < 0.5
+            true => GranularMath::grainWindowGain p
+            false => GranularMath::grainComplementGain (p - 0.5)
 
     // The line's sample `pos` samples back, or silence should the read fall outside it.
     tapped (line, pos) = DelayLines::tap (line, pos) ?: 0.0
 
     stepGrain (g: CloudGrain, lineL, lineR, maxDelay, delta, dur, nextSpawn, c) =
         pos = FitMath::clip (g.readPos, 1.0, maxDelay)
-        w = hannWin (g.age, g.dur) * 0.5
+        w = hannWin (g.age, g.dur)
         sL = tapped (lineL, pos) * w * g.panL
         sR = tapped (lineR, pos) * w * g.panR
         nextAge = satAdd g.age 1

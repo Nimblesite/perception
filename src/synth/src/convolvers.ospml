@@ -3,11 +3,14 @@
 // for impulse-response reverbs and guitar-cabinet IRs, built directly on Ffts and SpectralMath.
 namespace synth
 
-(** Zero-latency partitioned FFT overlap-add stereo IR convolver [DAW-MIX-BUS].
+(** Uniformly partitioned FFT overlap-add stereo IR convolver [SYNTH-MODULES-CONVOLVERS] [DAW-MIX-BUS].
+    Uniform power-of-two block partitioning (64 to 2048), optional RMS IR energy normalization,
+    pre-delay padding and the `syntheticHall` generator are our own design.
 
-    Proof: its own code has none yet. Formulas it calls have proofs: [towardStays](../../proofs/synth/exact/Glides.lean); [fitClipBounds](../../proofs/synth/ProductionControl.lean.in); [interpolationEndpoints, interpolationInterior, interpolationWeights, rotationArithmetic, scaledComponents](../../proofs/synth/ProductionFft.lean.in).
+    Proof: [sixtyDecibels](../../proofs/synth/exact/PhysicalExact.lean) and [towardStays](../../proofs/synth/exact/Glides.lean) for `syntheticHall`; the partitioned products themselves are tested, not proven.
 
-    Source of those formulas: [Giannoulis, Massberg and Reiss, JAES 60(6), 2012](https://aes.org/publications/elibrary-page/?id=16354). *)
+    Sources: [Stockham, AFIPS, 1966](https://doi.org/10.1145/1464182.1464209);
+    [Gardner, JAES 43(3), 1995](https://www.aes.org/e-lib/browse.cfm?elib=7957). *)
 module Convolvers
     blockSizes = [64, 128, 256, 512, 1024, 2048]
 
@@ -21,7 +24,7 @@ module Convolvers
 
     zeroComplex () = Complex(re = 0.0, im = 0.0)
 
-    validConfig (c: ConvolverConfig) = Ranges::audioRate c.sampleRate && listContains blockSizes c.blockSize && Ranges::allWithin [[c.preDelayMs, 0.0, 250.0], [c.mix, 0.0, 1.0]]
+    validConfig (c: ConvolverConfig) = Ranges::rated (c.sampleRate, [[c.preDelayMs, 0.0, 250.0], [c.mix, 0.0, 1.0]]) && listContains blockSizes c.blockSize
 
     validIr irChannels =
         n = length irChannels
@@ -135,9 +138,9 @@ module Convolvers
 
     // @bound seed in 0..9223372036854775807
     // @bound ch in 0..1
-    hallChannel (frames, tau, damp, seed, ch) =
+    hallChannel (frames, decaySec, sampleRate, damp, seed, ch) =
         done = Sequences::foldIndices (frames, { lp = 0.0, out = [] }, \(acc, i) =>
-            env = exp (-6.907755278982137 * floatDiv (toFloat i, tau))
+            env = PhysicalExact::decayGain (decaySec, toFloat i, sampleRate)
             raw = Channels::signedNoise (seed, ch, i) * env
             y = Glides::toward (acc.lp, raw, damp)
             { lp = y, out = listPrepend acc.out y })
@@ -158,5 +161,4 @@ module Convolvers
         false => Outcomes::invalid hallWhy
         true =>
             frames = floatToInt (floor (FitMath::clip (decaySec * sampleRate, 64.0, 16384.0))) ?: 64
-            tau = decaySec * sampleRate
-            Success(value = [hallChannel (frames, tau, damping, seed, 0), hallChannel (frames, tau, damping, seed, 1)])
+            Success(value = [hallChannel (frames, decaySec, sampleRate, damping, seed, 0), hallChannel (frames, decaySec, sampleRate, damping, seed, 1)])

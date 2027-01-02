@@ -271,3 +271,35 @@ Sources: Smith, *Physical Audio Signal Processing* (waveguides, loss filters, pi
 `FitReports.fit(graph, config, training, evaluation)` uses the package’s log-spectrum fitter on the training clip. Supply two normalised, mono 48 kHz references of a supported FFT length. Each reference carries a source identifier and licence. The wrapper rejects identical identifiers or identical sample arrays. The caller supplies genuinely independent recordings or disjoint excerpts.
 
 The report carries the method identifier, implementation licence, both source records, search configuration (including seed and bounds), fitted values, training loss history and a separate evaluation loss. Evaluation scores the selected values once and never influences the search. The original graph remains available. Use the fitter’s explicit apply operation to adopt the values.
+
+### Core signals [SYNTH-ADVANCED-CORE-SIGNALS]
+
+`Activities` and `SnapshotSlots` publish bounded activity snapshots and triple-slot state transfers for the advanced families off the audio path, without adding any UI dependency to `@osprey/synth`.
+
+### Physical primitives [SYNTH-ADVANCED-PHYSICAL-PRIMITIVES]
+
+`PhysicalMath`, `DelayLines`, `Interpolation`, `LossFilters`, `Allpasses`, `StrikeCombs`, `Exciters`, `Resonators` and `PhysicalKernels` provide the composable delay, damping, dispersion, excitation and coupled-mode building blocks shared by waveguides and modal bodies.
+
+### Physical instruments [SYNTH-ADVANCED-PHYSICAL-INSTRUMENTS]
+
+`Waveguides`, `BowedStrings`, `ModalBanks`, `Meshes` and `StringVoices` assemble those primitives into tuned strings, bowed junctions, modal bodies and 2-D finite-difference membranes with declared pitch, decay and stability bounds.
+
+### Tables and additive banks [SYNTH-ADVANCED-TABLES]
+
+`TableMath`, `Wavetables`, `PartialBanks` and `TableKernels` provide octave-bandlimited wavetable banks and up-to-64-partial additive banks with Nyquist fade guards, Fletcher inharmonicity and peak-safe normalisation.
+
+### Spectral core [SYNTH-ADVANCED-SPECTRAL-CORE]
+
+`Ffts`, `SpectralMath`, `SpectralFrames`, `SpectralStreams`, `SpectralPartials` and `SpectralKernels` implement Hann-windowed STFT analysis, frame transforms (freeze, band pass, bin shift, smear and Blend/Envelope/Partial morphing) and constant-overlap-add resynthesis.
+
+### Spectral pitch [SYNTH-ADVANCED-SPECTRAL-PITCH]
+
+`SpectralPeaks` provides peak-locked phase-vocoder pitch shifting (Laroche and Dolson, 1999) with optional formant preservation, used by `PitchShifter` and `AutoTune`.
+
+### Nonlinear waveshaping and effects [SYNTH-ADVANCED-NONLINEAR]
+
+`NonlinearMath`, `Waveshapers`, `Oversamplers`, `Shifters`, `Diffusers`, `FeedbackMatrices`, `Reverbs` and `EffectKernels` provide ADAA waveshaping, half-band oversampling, polyphase Hilbert frequency shifting and lossless Householder FDN reverberation.
+
+### Phase modulation and distortion [SYNTH-ADVANCED-PHASE]
+
+`PhaseMath`, `PhaseOperators` and `OperatorKernels` implement phase distortion, phase modulation, windowed phase modulation and Smart's Wave Pulse Phase Modulation (DAFx25) with averaged self-feedback and graph-routable modulation.

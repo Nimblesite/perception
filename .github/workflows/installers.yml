@@ -1,6 +1,6 @@
 name: Installers
 
-# [RELEASE-INSTALLERS] The three things a release is: Perception Studio's Mac, Windows and Linux installers, each built,
+# [RELEASE-INSTALLERS] What a release is: Perception Studio's Mac, Windows and Linux installers and Perception Modular's, its VST3, each built,
 # installed and proven on its own system. CI builds them for every change; release.yml builds them for a tag and publishes them.
 on:
   workflow_call:
@@ -9,9 +9,25 @@ on:
         description: The version the installers carry, such as 1.2.3
         required: true
         type: string
+      include_macos:
+        description: Build and verify the macOS .dmg installer (ci.yml builds and tests it in its Studio job)
+        required: false
+        default: true
+        type: boolean
+      include_windows:
+        description: Build and verify the Windows installer
+        required: false
+        default: true
+        type: boolean
+      include_linux:
+        description: Build and verify the Linux .deb installer
+        required: false
+        default: true
+        type: boolean
   push:
     branches: [try-installers]
 
+# A trial push has no inputs and builds all three. An absent input equals false, so the jobs ask for the version first.
 permissions:
   contents: read
 
@@ -22,6 +38,7 @@ jobs:
   # osprey-pkg cannot prepare a project on Windows (osprey-packages#127), so Linux derives Studio's.
   project:
     name: Studio's project
+    if: ${{ inputs.version == '' || inputs.include_windows || inputs.include_linux }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -34,7 +51,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.cache/perception/packages
-          key: osprey-packages-${{ hashFiles('scripts/packages/osprey.lock') }}
+          key: osprey-packages-${{ hashFiles('scripts/packages/**/osprey.lock') }}
           enableCrossOsArchive: true
       - &lay
         name: Lay the registry packages
@@ -62,6 +79,7 @@ jobs:
   windows:
     name: Windows installer
     needs: project
+    if: ${{ inputs.version == '' || inputs.include_windows }}
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -80,7 +98,6 @@ jobs:
           update: true
           install: >-
             dos2unix
-            vim
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-clang
             mingw-w64-ucrt-x86_64-llvm
@@ -89,11 +106,12 @@ jobs:
             mingw-w64-ucrt-x86_64-python
             mingw-w64-ucrt-x86_64-imagemagick
             mingw-w64-ucrt-x86_64-nsis
-      # From scoop, as a user gets it [DAW-HOST-FERROUI]. The bucket stays at the commit whose osprey-native is ci.yml's 0.15.0.
+            make
+      # From scoop, as a user gets it [DAW-HOST-FERROUI]. The bucket stays at the commit whose osprey-native is ci.yml's 0.16.1.
       - name: Install osprey-native (the FerroUI kit)
         shell: pwsh
         env:
-          BUCKET_COMMIT: bb06a57
+          BUCKET_COMMIT: ef9c5a383b799bda4315f16916fce4c73d094c8f
         run: |
           Invoke-RestMethod https://get.scoop.sh -OutFile "$env:RUNNER_TEMP\scoop.ps1"
           & "$env:RUNNER_TEMP\scoop.ps1" -RunAsAdmin
@@ -114,6 +132,18 @@ jobs:
       - name: Install it, open it, render a song and uninstall it
         shell: pwsh
         run: scripts/installers/windows-check.ps1 (Get-Item target/installers/windows/*-setup.exe).FullName "$env:RUNNER_TEMP\studio.png"
+      - name: Build Perception Modular and its installer [STUDIO-VST]
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          OSPREY_CC=$(cygpath -m /ucrt64/bin/clang.exe); export OSPREY_CC
+          OSPREY_AR=$(cygpath -m /ucrt64/bin/llvm-ar.exe); export OSPREY_AR
+          make -f scripts/make/perception.mk modular-vst3
+          node scripts/make/vst3-plugin.mjs "target/modular/Perception Modular.vst3" scripts/make/vst3-host.py target/installers/windows/app/daw.exe
+          bash scripts/installers/vst3-windows.sh "$VERSION"
+      - name: Install the VST3, load it and uninstall it
+        shell: pwsh
+        run: scripts/installers/vst3-windows-check.ps1 (Get-Item target/installers/vst3-windows/*-setup.exe).FullName
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -127,12 +157,19 @@ jobs:
           path: target/installers/windows/*-setup.exe
           if-no-files-found: error
           retention-days: 3
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer-vst3-windows
+          path: target/installers/vst3-windows/*-setup.exe
+          if-no-files-found: error
+          retention-days: 3
 
   macos:
     name: Mac installer
-    needs: project
+    if: ${{ inputs.version == '' || inputs.include_macos }}
     runs-on: macos-latest
-    timeout-minutes: 30
+    # Apple's notary can take half an hour by itself.
+    timeout-minutes: 60
     steps:
       - *checkout
       - *packages
@@ -141,12 +178,12 @@ jobs:
       - name: Cached VST3 SDK
         uses: actions/cache@v6
         with:
-          path: target/vst3sdk
+          path: ~/.cache/perception/vst3sdk
           key: vst3sdk-${{ runner.os }}-${{ hashFiles('src/toolchain/hosts/synth_vst/build.py') }}
       # The same tap commit as ci.yml's: the kit there serves the compiler run.sh drives [REPO-SPLIT-HOSTS].
       - name: Install osprey-native (the FerroUI kit)
         env:
-          TAP_COMMIT: df85ad627486f06b6527b0de3195456ceba25c6a
+          TAP_COMMIT: be5794013fea4580de3c813c54217bcec861c667
           HOMEBREW_NO_AUTO_UPDATE: 1
         run: |
           set -euo pipefail
@@ -156,18 +193,43 @@ jobs:
           brew install nimblesite/tap/osprey-native
       - name: Build the app
         run: make -f scripts/make/perception.mk studio-bundle
+      - name: Build Perception Modular and play it in a VST3 host [STUDIO-VST]
+        run: make -f scripts/make/perception.mk modular-vst3-test
+      # [RELEASE-SIGNING] Only a release passes the secrets on. Until it has them the installers are unsigned, and this says so.
+      - name: Nimblesite's certificates and the notary's key
+        env:
+          APPLE_SIGNING_CERTIFICATES_P12: ${{ secrets.APPLE_SIGNING_CERTIFICATES_P12 }}
+          APPLE_SIGNING_CERTIFICATES_PASSWORD: ${{ secrets.APPLE_SIGNING_CERTIFICATES_PASSWORD }}
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+        run: bash scripts/installers/keychain.sh set-up
       - name: Build the installer, install from it and check the app
         run: scripts/installers/macos.sh "$VERSION"
+      - name: Build the VST3 installer, install it and play it
+        env:
+          INSTALL: 1
+        run: scripts/installers/vst3-macos.sh "$VERSION"
+      - name: Remove the certificate and the key
+        if: always()
+        run: bash scripts/installers/keychain.sh remove
       - uses: actions/upload-artifact@v7
         with:
           name: installer-macos
           path: target/installers/macos/*.dmg
           if-no-files-found: error
           retention-days: 3
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer-vst3-macos
+          path: target/installers/vst3-macos/*.pkg
+          if-no-files-found: error
+          retention-days: 3
 
   linux:
     name: Linux installer
     needs: project
+    if: ${{ inputs.version == '' || inputs.include_linux }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -181,7 +243,7 @@ jobs:
       # The same tap commit as macOS: the FerroUI kit there serves scripts/osprey-version [REPO-SPLIT-HOSTS].
       - name: Install osprey-native (the FerroUI kit)
         env:
-          TAP_COMMIT: df85ad627486f06b6527b0de3195456ceba25c6a
+          TAP_COMMIT: be5794013fea4580de3c813c54217bcec861c667
           HOMEBREW_NO_AUTO_UPDATE: 1
         run: |
           set -euo pipefail

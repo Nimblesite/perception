@@ -1,5 +1,7 @@
-/-! Mid/Side stereo [SYNTH-DSP-PROOFS-GENERATED]. This file is the code: the compiler generates the Osprey from it.
-Proofs: src/proofs/synth/exact/StereoField.lean. Source: Blumlein, British patent 394325, 1933. -/
+/-! Mid/Side stereo [SYNTH-MODULES-STEREOFIELD] [SYNTH-DSP-PROOFS-GENERATED]. This file is the code: the compiler
+generates the Osprey from it.
+Proofs: src/proofs/synth/exact/StereoField.lean.
+Source: [Blumlein, British patent 394325, 1933](https://patents.google.com/patent/GB394325A/en). -/
 namespace synth.StereoField
 
 /-- What both channels share: half their sum.

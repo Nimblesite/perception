@@ -2,11 +2,12 @@
 // [SYNTH-ADVANCED-GRAINS-IMPORT] Pure, allocating resource preparation; never call from rendering.
 namespace synth
 
-(** Bounded RIFF/WAVE PCM import. Samples retain their interleaved channel order.
+(** Bounded RIFF/WAVE PCM import [SYNTH-MODULES-WAVEIMPORT]. Samples retain their interleaved channel order.
+    The 8 MiB file-size cap, 1,024-chunk bound and sample range rejection are our own design.
 
-    Proof: none yet.
+    Proof: `waveFileHeaderSizesExact` in [EngineLayout.lean](../../proofs/synth/exact/EngineLayout.lean).
 
-    Source: none recorded. *)
+    Source: [RIFF/WAVE specification](https://www.mmsp.ece.mcgill.ca/Documents/AudioFormats/WAVE/WAVE.html). *)
 module WaveImport
     part (bytes, at, bits, index) =
         use byte <- Outcomes::carried (Outcomes::itemOr (bytes, satAdd at index, MissingResource(detail = "Truncated WAV word.")))
@@ -31,7 +32,7 @@ module WaveImport
                     _ => Outcomes::missing "Invalid WAV chunk fields.")
 
     nextChunk (bytes, start, held, remaining, tag, size) =
-        end = satAdd start (satAdd size (bitAnd size 1))
+        end = EngineLayout::waveChunkEnd (start, size, bitAnd size 1)
         match end <= length bytes
             false => Outcomes::missing "Truncated WAV chunk body or padding."
             true => Outcomes::carried (chunk (held, tag, start, size), \next => chunks (bytes, end, next, satSub remaining 1))
@@ -57,7 +58,7 @@ module WaveImport
     checkedFormat (held, encoding, channels, rate, byteRate, align, bits) =
         supported = (encoding == 1 && (bits == 8 || bits == 16 || bits == 24 || bits == 32)) || (encoding == 3 && bits == 32)
         width = shiftRight bits 3
-        match supported && (channels == 1 || channels == 2) && rate >= 8000 && rate <= 192000 && align == satMul width channels && byteRate == satMul rate align
+        match supported && (channels == 1 || channels == 2) && rate >= 8000 && rate <= 192000 && align == satMul width channels && byteRate == EngineLayout::wavByteRate (rate, channels, width)
             false => Outcomes::missing "WAV requires PCM 8/16/24/32 or float32, mono/stereo, 8–192 kHz and consistent frame/byte rates."
             true =>
                 frames = intDiv held.dataBytes align
@@ -98,7 +99,7 @@ module WaveImport
     export header (bytes, total) =
         use values <- Outcomes::carried (fields (bytes, 0, [WaveField(offset = 0, width = 4), WaveField(offset = 4, width = 4), WaveField(offset = 8, width = 4)]))
         match values
-            [riff, size, wave] => Outcomes::requiring (riff == 1179011410 && wave == 1163280727 && size == satSub total 8, \() => size, MissingResource(detail = "Expected a complete little-endian RIFF/WAVE file."))
+            [riff, size, wave] => Outcomes::requiring (riff == 1179011410 && wave == 1163280727 && size == EngineLayout::waveRiffPayload total, \() => size, MissingResource(detail = "Expected a complete little-endian RIFF/WAVE file."))
             _ => Outcomes::missing "Invalid WAV header."
 
     (** Decode at most 8 MiB; preserve every source channel and the frame count. No resampling.

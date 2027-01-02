@@ -22,7 +22,7 @@ A track patch can hold any number of components and cables that fit in memory. B
 
 `Components` supplies mono oscillator, filter, gain, mixer, delay and output nodes. `Renderer.start` validates/allocates an offline reference graph, `Renderer.block` carries state across blocks, and `Renderer.automated` applies ordered parameter changes at exact sample positions. `Renderer.observed` produces the next typed meter/parameter snapshot for Signal handlers. The current reference graph supports sine sources and mono routing; other oscillator shapes are available through `Oscillators` directly. For multichannel patches use `GraphClips`.
 
-**Oscillator shapes and performance timbres** are implemented in [waves.ospml](../../../src/synth/src/waves.ospml). The production synthesis formulas live in eleven native Osprey modules. [SYNTH-DSP-PROOFS](dsp.md#mathematical-sources-and-proof-obligations-synth-dsp-proofs) lists the properties checked against production source, their assumptions and their references.
+**Oscillator shapes and performance timbres** are implemented in [waves.lean](../../../src/synth/src/waves.lean). The production synthesis formulas live in eleven native Osprey modules. [SYNTH-DSP-PROOFS](dsp.md#mathematical-sources-and-proof-obligations-synth-dsp-proofs) lists the properties checked against production source, their assumptions and their references.
 
 `Performance.wave` provides UI-free scalar Glass, Bass, additive Pulse and FM Orbit timbres, with harmonic tone and metallic ring-modulation controls. Light Orchestra calls it from its producer thread and keeps delay storage and audio devices in its host. Echo and Schroeder-style reverb currently belong to that host adapter. They are pending extraction into reusable graph processors. Oversampling and measured alias rejection remain outstanding.
 
@@ -41,7 +41,11 @@ Four graph components handle channels, and nothing else changes channel count:
 
 A cable connects ports of identical layout only. Converting stereo to 5.1, downmixing a WAV or upmixing a voice is a visible Route or Mix node in the graph, so no channel is silently dropped. A project track declares its output layout, and Master's layout is the project's. Every node carries the project's layout, stereo by default, from source to Master.
 
-All canonical public data models are declared in typeDiagram and generated into Osprey/host representations. Stored patches include schema and component versions; unsupported versions return an explicit error. No silently substituted component or zero-valued parameter hides a failed load.
+All canonical public data models are declared in typeDiagram and generated into Osprey/host representations ([CONV-OSPREY]). Stored patches include schema and component versions; unsupported versions return an explicit error. No silently substituted component or zero-valued parameter hides a failed load.
+
+#### TypeDiagram Osprey code generation [CONV-OSPREY]
+
+Every canonical model schema (`*.td`) is compiled into immutable Osprey records, tagged unions and JSON/wire codecs by `scripts/make/osprey-schema.mjs` (or typeDiagram's own emitters). Generated files carry a `@generated` banner citing `[CONV-OSPREY]` and are never edited by hand.
 
 In Perception Studio’s Add component picker, choose **Channel split** for a separate mono port per lane, **Channel join** to assemble them, or **Channel route** to reorder lanes. The default route swaps left and right. `Components.routeChannels(id, width, map)` takes one input index per output lane, with −1 for silence. **Mixer** combines two inputs of equal width, with independent linear gains from 0 to 1. **Panner** spreads one mono input across the prepared output order at equal power. Position −1 selects the first lane, +1 the last, and intermediate positions blend adjacent lanes. `Components.mix` and `Components.panner` accept widths from 1 to 64.
 
@@ -72,7 +76,7 @@ A disconnected UI must not stop audio. With no observers, DSP runs with the same
 
 ## Routed modulation [SYNTH-GRAPH-MODULATION]
 
-A normalized sine LFO is a separate control-rate component with its own phase and frequency. A controlled-gain node takes distinct audio and normalized-control inputs; one control sample broadcasts across all audio channels while audio cables retain their declared width. The transfer functions are authored in `waves.ospml`, and the renderer shares oscillator state handling with audio oscillators. Missing controls and values outside zero through one are explicit errors. Native menu actions and canvas cable actions use the same rate/unit/channel validation.
+A normalized sine LFO is a separate control-rate component with its own phase and frequency. A controlled-gain node takes distinct audio and normalized-control inputs; one control sample broadcasts across all audio channels while audio cables retain their declared width. The transfer functions are authored in `waves.lean`, and the renderer shares oscillator state handling with audio oscillators. Missing controls and values outside zero through one are explicit errors. Native menu actions and canvas cable actions use the same rate/unit/channel validation.
 
 The current graph clip path renders modulation at sample resolution. This establishes LFO-driven stereo amplitude modulation. Hosted parameter routes are described below; continuous device processing remains delivery work.
 
@@ -121,3 +125,7 @@ Invalid configuration is rejected before activation. Runtime failures return a t
 `GraphClips.start`, `next` and `replied` schedule those states across complete acyclic graph blocks. A typed pending request owns the frozen graph, current block buffers and kernel states; only its named external node can supply the checked response. The graph clock advances once the entire block completes. MIDI note ownership and the 128-frame automation grid use that absolute clock, including unequal block sizes and positions beyond the bounded whole-clip window. A continuing graph that loses or duplicates required kernel state is rejected.
 
 This is producer-side, allocating reference execution. It does not establish allocation-free device callbacks, persistent VST sessions in Perception, graph-wide streaming scheduling or uninterrupted device playback; those integration steps remain required.
+
+### Block-rate rendering [SYNTH-RENDER-BLOCK]
+
+`BlockRenderer`, `BlockKernels`, `BlockInstrumentKernels` and `BlockTableKernels` render whole blocks of frames in one pass using closed-form oscillator phase anchored at a whole frame count and chunked delay-line shifts, matching the per-sample DSP contracts across arbitrary block splits (`Renderer::sooner` picks automation and note split points).

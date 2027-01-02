@@ -1,6 +1,7 @@
-/-! Feedback between two delay lines [SYNTH-DSP-PROOFS-GENERATED]. This file is the code: the compiler generates the
-Osprey from it.
-Proofs: src/proofs/synth/exact/Crossfeeds.lean. Source: Smith, Householder Feedback Matrix, for what a feedback matrix must not do: add energy. -/
+/-! Feedback between two delay lines [SYNTH-MODULES-CROSSFEEDS] [SYNTH-DSP-PROOFS-GENERATED]. This file is the code:
+the compiler generates the Osprey from it.
+Proofs: src/proofs/synth/exact/Crossfeeds.lean.
+Source: [Smith, Householder Feedback Matrix](https://www.dsprelated.com/freebooks/pasp/Householder_Feedback_Matrix.html). -/
 namespace synth.Crossfeeds
 
 /-- What one line is fed: `feedback` times a blend of its own output and the other line's.

@@ -2,11 +2,13 @@
 // [SYNTH-ADVANCED-SPECTRAL-MODULES] Composable per-frame spectral transformations with declared phase policies.
 namespace synth
 
-(** Each transformation maps analysis bins (and its retained memory) to synthesis bins.
+(** Each transformation maps analysis bins (and its retained memory) to synthesis bins
+    [SYNTH-MODULES-SPECTRALFRAMES]. Temporal magnitude smearing and phase-vocoder freeze capture are
+    our own design.
 
-    Proof: its own code has none yet. Formulas it calls have proofs: [spectralBinAndHopAdvance, spectralDonorWeightBounds](../../proofs/synth/ProductionAudio.lean.in); [spectralBandGain, spectralFormantAndEnvelope, spectralLogBlendEndpoints](../../proofs/synth/ProductionDynamics.lean.in); [interpolationEndpoints, interpolationInterior, interpolationWeights, rotationArithmetic, rotationConjugate, scaledComponents](../../proofs/synth/ProductionFft.lean.in).
+    Proof: [smearLevelBounded, partialMorphEndpoints](../../proofs/synth/exact/SpectralExact.lean); formulas it calls have proofs: [spectralBinAndHopAdvance, spectralDonorWeightBounds](../../proofs/synth/ProductionAudio.lean.in); [spectralBandGain, spectralFormantAndEnvelope](../../proofs/synth/ProductionDynamics.lean.in); [interpolationEndpoints, interpolationInterior, interpolationWeights, rotationArithmetic, rotationConjugate, scaledComponents](../../proofs/synth/ProductionFft.lean.in).
 
-    Source: [Laroche and Dolson, WASPAA 1999](https://www.ee.columbia.edu/~dpwe/papers/LaroD99-pvoc.pdf). *)
+    Source: [Allen and Rabiner, Proc. IEEE 65(11), 1977](https://doi.org/10.1109/PROC.1977.10770); [Laroche and Dolson, WASPAA 1999](https://www.ee.columbia.edu/~dpwe/papers/LaroD99-pvoc.pdf). *)
 module SpectralFrames
     magnitude value = SpectralMath::magnitude (value.re, value.im)
 
@@ -80,13 +82,13 @@ module SpectralFrames
 
     // Temporal magnitude smoothing; memory holds the smoothed magnitude in each real part.
     smear (bins, memory, motion, amount) =
-        levels = Sequences::combined (bins, memory, \(value, held) => Interpolation::linear (magnitude value, held.re, amount))
+        levels = Sequences::combined (bins, memory, \(value, held) => SpectralExact::smearLevel (magnitude value, held.re, amount))
         SpectralFrame(bins = Sequences::combined (bins, levels, \(value, level) => withMagnitude (value, level)), memory = mapList (levels, \level => Complex(re = level, im = 0.0)), motion = motion, captured = false)
 
     // [SYNTH-SPECTRAL-MORPH] Blend interpolates log magnitudes; phase comes from the main input below 0.4 and the
     // side from 0.6, and turns along the shorter arc between them, so a sweep through 0.5 leaves no seam.
     morphBin (main, side, amount) =
-        level = SpectralMath::logBlend (magnitude main, magnitude side, amount)
+        level = SpectralExact::partialMorph (magnitude main, magnitude side, amount)
         weight = SpectralMath::donorWeight (magnitude main, magnitude side, amount)
         phase = SpectralMath::arcPhase (SpectralMath::angle (main.re, main.im), SpectralMath::angle (side.re, side.im), weight)
         Complex(re = level * cos phase, im = level * sin phase)
@@ -130,22 +132,20 @@ module SpectralFrames
         Partial => false
         _ => true
 
-    // @bound k in 0..9223372036854775807
-    pitchPrepLoop (bins, memory, hopF, sizeF, zero, k, count, mags, phases, trueBins, nextMem) = match k < count
-        true =>
-            v = listGet bins k ?: zero
-            p = SpectralMath::angle (v.re, v.im)
-            tb = SpectralMath::trueBin (toFloat k, p, (listGet memory k ?: zero).re, hopF, sizeF)
-            pitchPrepLoop (bins, memory, hopF, sizeF, zero, satAdd k 1, count, listAppend mags (magnitude v), listAppend phases p, listAppend trueBins tb, listAppend nextMem (Complex(re = p, im = 0.0)))
-        false => { mags = mags, phases = phases, trueBins = trueBins, memory = nextMem }
+    angleOf v = SpectralMath::angle (v.re, v.im)
 
-    // [DAW-TRANSPORT-LIVE-SPEED] Phase-vocoder pitch shift over flat float lists: single-pass prep loop
-    // builds magnitudes, analysed phases, true bins, and memory without range/map iterators.
-    pitch (config, bins, held, ratio, formant) =
-        count = min (length bins) (length held.memory)
-        prepped = pitchPrepLoop (bins, held.memory, toFloat config.hop, toFloat config.size, Complex(re = 0.0, im = 0.0), 0, count, [], [], [], [])
-        moved = SpectralPeaks::shiftedFlat (config, prepped.mags, prepped.phases, prepped.trueBins, held.motion, ratio, formant)
-        Success(value = SpectralFrame(bins = moved.bins, memory = prepped.memory, motion = moved.motion, captured = false))
+    // [DAW-TRANSPORT-LIVE-SPEED] Phase-vocoder pitch shift over flat float lists. Each list is built on its own: the compiler
+    // fills a list in place only when its loop returns nothing else.
+    // @bound count in 0..9223372036854775807
+    pitchCounted (config, bins, held, ratio, formant, count) =
+        zero = Complex(re = 0.0, im = 0.0)
+        mags = Sequences::mapIndices (count, \k => magnitude (listGet bins k ?: zero))
+        phases = Sequences::mapIndices (count, \k => angleOf (listGet bins k ?: zero))
+        trueBins = Sequences::mapIndices (count, \k => SpectralMath::trueBin (toFloat k, listGet phases k ?: 0.0, (listGet held.memory k ?: zero).re, toFloat config.hop, toFloat config.size))
+        moved = SpectralPeaks::shiftedFlat (config, mags, phases, trueBins, held.motion, ratio, formant)
+        Success(value = SpectralFrame(bins = moved.bins, memory = mapList (phases, \p => Complex(re = p, im = 0.0)), motion = moved.motion, captured = false))
+
+    pitch (config, bins, held, ratio, formant) = pitchCounted (config, bins, held, ratio, formant, min (length bins) (length held.memory))
 
     // Shared analysis: stateless steps (band, shift, morph) run in order on one analysed frame.
     stateless step = match step

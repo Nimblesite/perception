@@ -5,14 +5,14 @@ open Field Elementary Exact
 namespace Exact.synth.UnisonGains
 variable {R : Type} [Elementary R]
 
-/-- Equal power: wherever a voice is panned, its two gains carry the power of its level. -/
+/-- [SYNTH-MODULES-UNISONGAINS] [SYNTH-MODULES-SUPEROSCILLATORS] Equal power: wherever a voice is panned, its two gains carry the power of its level. -/
 theorem equalPower (pan g : R) : left pan g * left pan g + right pan g * right pan g = g * g := by
   unfold left right
   generalize (pan + 1) * 0.7853981633974483 = a
   rw [show cos a * g * (cos a * g) + sin a * g * (sin a * g) = (sin a * sin a + cos a * cos a) * (g * g) by ring, sin_sq_add_cos_sq]
   ring
 
-/-- `voices` voices of this level carry the power of one voice at full level. -/
+/-- [SYNTH-MODULES-UNISONGAINS] [SYNTH-MODULES-SUPEROSCILLATORS] `voices` voices of this level carry the power of one voice at full level. -/
 theorem unitPower (voices : R) (h : 0 < voices) : voices * (level voices * level voices) = 1 ∧ 0 ≤ level voices := by
   have s := sqrt_sq voices (le_of_lt h)
   have n : sqrt voices ≠ 0 := fun e => ne_of_lt h (by rw [← s, e]; ring)

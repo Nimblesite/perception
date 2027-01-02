@@ -30,6 +30,12 @@ gpui=$(grep -v -i banned <<<"$gpui" || [ $? = 1 ])
 gpui=$(grep -i gpui <<<"${gpui//gpuIota/}" || [ $? = 1 ])
 [ -z "$gpui" ] || { echo "GPUI is banned; use FerroUI:"; echo "$gpui"; exit 1; }
 
+echo "==> Steinberg's VST3 SDK never enters the repository, not even gitignored [STUDIO-VST]"
+vst_dirs=$(find . -maxdepth 4 \( -iname '*vst3sdk*' -o -iname '*vstgui*' \) -not -path './.git/*' || true)
+[ -z "$vst_dirs" ] || { echo "VST3 SDK files must not live inside the repository (even gitignored):"; echo "$vst_dirs"; exit 1; }
+vst_refs=$(git grep -n 'target/vst3sdk' -- . ':!scripts/lint.sh' || [ $? = 1 ])
+[ -z "$vst_refs" ] || { echo "drags Steinberg's VST3 SDK into the repository:"; echo "$vst_refs"; exit 1; }
+
 echo "==> Every action a workflow uses resolves to a published tag or branch"
 grep -rhoE 'uses: [^./][^ ]*@[^ ]+' .github | sort -u | while read -r _ ref; do
   repo=$(cut -d/ -f1,2 <<<"${ref%@*}")
@@ -44,6 +50,12 @@ grep -rhoE 'uses: [^./][^ ]*@[^ ]+' .github | sort -u | while read -r _ ref; do
 done
 
 echo "==> Shell"
+# `wait "$a" && wait "$b"` goes on when the first job failed: `set -e` looks only at the last command of an && list.
+hidden=$(git grep -n -E 'wait [^&;]*[$][^&;]* && ' -- '*.sh' '*.mk' '*.yml' Makefile ':!scripts/lint.sh' || [ $? = 1 ])
+[ -z "$hidden" ] || { echo "a failed background job goes unnoticed; give each wait its own command:"; echo "$hidden"; exit 1; }
+# `< <(checker)` hides the checker's failure from `set -e`: take its output with `$(...)` first.
+hidden=$(git grep -n -E '< <[(](python3|node|bash) ' -- '*.sh' '*.mk' '*.yml' Makefile ':!scripts/lint.sh' || [ $? = 1 ])
+[ -z "$hidden" ] || { echo "a failed check goes unnoticed; take its output with \$(...) first:"; echo "$hidden"; exit 1; }
 tool shellcheck-py==0.12.0.1 shellcheck "${shell[@]}"
 
 echo "==> Python"
@@ -58,7 +70,10 @@ tool clang-format==23.1.5 clang-format --dry-run --Werror "${native[@]}"
 
 echo "==> JavaScript"
 for file in "${scripts[@]}"; do node --check "$file"; done
-node --test scripts/devcontainer.test.mjs scripts/release.test.mjs scripts/plan-index.test.mjs scripts/unless-unchanged.test.mjs
+node --test scripts/ci-changes.test.mjs scripts/devcontainer.test.mjs scripts/release.test.mjs scripts/plan-index.test.mjs scripts/unless-unchanged.test.mjs scripts/module-specs.test.mjs
+
+echo "==> Every synth module has its papers, proof and test [SYNTH-MODULES]"
+node scripts/module-specs.mjs
 
 echo "==> Duplication gate (.deslop.toml + CI Nimblesite/Deslop action at latest release)"
 deslop_ver=$(sed -n 's/^version=//p' scripts/install-deslop.sh)

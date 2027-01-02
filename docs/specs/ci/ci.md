@@ -40,38 +40,62 @@ The gate fails on a finding of any verdict (reproduced, KLEE-only or unmodelled)
 
 ## Jobs [CI-JOBS]
 
-Build (compile every program, lint everything but Osprey, website — whose site-local CSS/JS URLs carry content hashes [WEBSITE-ASSET-VERSIONS]) beside Lint Osprey (every project with warnings as errors, heaviest first, on Linux and macOS, whose compilers have not always reported the same warnings) → in parallel: the canary on Linux and macOS with coverage (`make test` / `perception.mk canary` [REPO-SPLIT-CANARY], also run by ospreylang on every build), the synthesis proofs, the VST3 worker on macOS ([SYNTH-HOST-VST]), Perception Studio's app bundle on macOS (`make _studio-bundle` in the released FerroUI host, checked by `src/studio/bundle-check.sh` [DAW-HOST-FERROUI], then live playback and every Studio screen against its golden [STUDIO-GOLDENS], which the canary leaves to this job so it ends well inside its 30 minutes) and Light Orchestra on macOS (its audio ring raced under the address and undefined-behaviour sanitizers, then the native server driven by Chromium and WebKit phone browsers with the PCM captured; its three journeys run in the canary) → the coverage gate. `CI` is the one required check and passes only when every job does. Every job uses the released compiler at `scripts/osprey-version` and the registry packages in `scripts/packages/osprey.lock` [REPO-SPLIT-DISTRIBUTION]. The hunt is out of CI at the user's direction and runs locally ([CI-HUNT]).
+A fast change-detection job (`scripts/ci-changes.mjs`, fail-safe to all suites on `main` pushes, manual dispatches, core toolchain edits or unrecognized paths) skips unaffected heavy suites on pull requests without weakening any check: docs, plans and website-only changes run only the relevant checks instead of rebuilding every binary. Build (lint everything but Osprey, Deslop duplication gate, and website build when touched — whose site-local CSS/JS URLs carry content hashes [WEBSITE-ASSET-VERSIONS]) runs beside Lint Osprey (every project with warnings as errors, heaviest first, on Linux and macOS, whose compilers have not always reported the same warnings, using `scripts/osprey-once.sh` so `_studio-app` writes `.osprey/build/osprey.toml` without compiling an unused binary) → in parallel: the canary on Linux (with line coverage) and macOS (`make test` / `perception.mk canary` [REPO-SPLIT-CANARY], also run by ospreylang on every build, whose timed playback checks run after the test suites so load cannot fail them), the synthesis and generated proofs (batched kernel replay across `gc`, `arc` and `wasm32` in parallel, with parallel Lean formula checks and parallel source-mutation checks), the VST3 worker on macOS ([SYNTH-HOST-VST]), Perception Studio on macOS (built once via `make _studio-bundle` in the released FerroUI host, packed into `Perception-Studio-macos-arm64.dmg` by `scripts/installers/macos.sh`, installed out of that `.dmg`, verified by `codesign` and `src/studio/bundle-check.sh` [DAW-HOST-FERROUI], and then exercised directly from that exact installed `.dmg` app for smoke, nine-bar live Master playback, real-time playback rate and all parallel Studio goldens [STUDIO-GOLDENS] with zero repeated builds), the Windows and Linux installers (`installers.yml`, compiling app and renderer in parallel), and Light Orchestra on macOS (its audio ring raced under the address and undefined-behaviour sanitizers, then the native server driven by Chromium and WebKit phone browsers with the PCM captured; its three journeys run in the canary) → the coverage gate. `CI` is the one required check and passes only when every selected job succeeds and unselected jobs were skipped solely because their inputs did not change. Every job uses the released compiler at `scripts/osprey-version` and the registry packages in `scripts/packages/osprey.lock` [REPO-SPLIT-DISTRIBUTION]. The hunt is out of CI at the user's direction and runs locally ([CI-HUNT]).
 
 ## Release [RELEASE-INSTALLERS]
 
 **A release is Perception Studio's installers: one for Mac, one for Windows and one for Linux.** It is what a musician downloads, installs and opens. It is never source code: no source archive is uploaded to a release, and a release with any installer missing is not published.
+
+**It also includes the VST3 installers:** Perception Modular, the VST3 version of Perception that other DAWs load ([STUDIO-VST](../studio/vst3-instrument.md)). v0.10.0 alone shipped without them. Every later release includes them, and the workflow publishes exactly these five files.
 
 | Installer | What it does | Built and proven by |
 |---|---|---|
 | `Perception-Studio-macos-arm64.dmg` | A disk image: drag Perception Studio to Applications. Apple silicon, macOS 12 or later [DAW-MACOS-INSTALL] | `scripts/installers/macos.sh` copies the app out of the image and runs `src/studio/bundle-check.sh` on it |
 | `Perception-Studio-windows-x64-setup.exe` | A setup program for the person who runs it, with a Start menu entry and an uninstaller. 64-bit Windows [DAW-WINDOWS-INSTALL] | `scripts/installers/windows.sh`, then `windows-check.ps1` installs it, opens it, renders a song and uninstalls it |
 | `Perception-Studio-linux-x64.deb` | A Debian/Ubuntu package with a desktop entry, application icon and `perception-studio` command. 64-bit x86_64 Linux [DAW-LINUX-INSTALL] | `scripts/installers/linux.sh`, then `linux-check.sh` installs it, opens it headless, renders a song and uninstalls it |
+| `Perception-Modular-macos-arm64.pkg` | Puts the VST3 in `/Library/Audio/Plug-Ins/VST3`, where every DAW looks. Apple silicon [STUDIO-VST] | `scripts/installers/vst3-macos.sh` takes the plug-in out of the package, and in CI installs it, and each time plays it in a VST3 host against Studio's own samples |
+| `Perception-Modular-windows-x64-setup.exe` | Puts the VST3 in `%CommonProgramFiles%\VST3`, with an uninstaller. 64-bit Windows, administrator password needed [STUDIO-VST] | `scripts/installers/vst3-windows.sh`, then `vst3-windows-check.ps1` installs it, loads it and uninstalls it |
 
-`.github/workflows/installers.yml` builds all three, for every pull request in CI and again for a release. The names carry no version, so the website's links to the latest release never change; the installers themselves say their version. GitHub adds its own "Source code" links to the page of every release of a repository and offers no way to remove them. They are not part of the release, and nothing we publish links to them.
+`.github/workflows/installers.yml` builds them for every pull request in CI and again for a release; the VST3 worker's job in CI builds the Mac VST3 installer. The names carry no version, so the website's links to the latest release never change; the installers themselves say their version. GitHub adds its own "Source code" links to the page of every release of a repository and offers no way to remove them. They are not part of the release, and nothing we publish links to them.
 
-**The website is released with it.** The release's last step publishes [perceptionsynth.studio](https://perceptionsynth.studio/) from `main` (`pages.yml`), whose [download page](https://perceptionsynth.studio/download/) gives all three installers.
+**The website is released with it.** The release's last step publishes [perceptionsynth.studio](https://perceptionsynth.studio/) from `main` (`pages.yml`), whose [download page](https://perceptionsynth.studio/download/) gives them all.
 
 ### Signing [RELEASE-SIGNING]
 
 Installers are signed with Nimblesite's developer certificates and notarized wherever possible, so they open without a warning.
 
-- **Mac.** The app and the disk image are signed with Nimblesite Pty Ltd's *Developer ID Application* certificate (team `M8F8L5N745`), then notarized by Apple and stapled. `macos.sh` does this whenever the keychain holds the certificate and a notary login. App Store and development certificates do not work outside the App Store. Only the Apple account's Account Holder can create a Developer ID certificate.
+- **Mac.** The app, its disk image and the VST3 are signed with Nimblesite Pty Ltd's *Developer ID Application* certificate (team `M8F8L5N745`), and the VST3's package with its *Developer ID Installer* certificate. Apple then notarizes both installers and the tickets are stapled. `macos.sh` and `vst3-macos.sh` do this whenever the keychain holds the certificates and a notary login. App Store and development certificates do not work outside the App Store. Only the Apple account's Account Holder can create a Developer ID certificate.
 - **Windows.** Signed with a Nimblesite code-signing certificate once there is one.
-- **Until then** the installers are published unsigned, and the release notes and the download page say how to open them.
+- **In a release** the Mac job gets both from the repository's secrets: `keychain.sh` puts them in a keychain of its own and removes it after. With none of the secrets the image is unsigned and the run warns; with only some of them it fails. Pull requests never get them.
+- **While an installer is unsigned** (Windows, for now) the release notes and the download page say how to open it. The Developer ID certificates expire on January 31, 2028.
+
+| Secret | What it is |
+|---|---|
+| `APPLE_SIGNING_CERTIFICATES_P12` | The *Developer ID Application* and *Developer ID Installer* certificates and their private keys, exported together as one `.p12` and base64-encoded |
+| `APPLE_SIGNING_CERTIFICATES_PASSWORD` | The password of that `.p12` |
+| `APP_STORE_CONNECT_PRIVATE_KEY` | The text of a team key's `.p8` file, with the Admin role. The notary and TestFlight both use it |
+| `APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID` | That key's two identifiers |
+
+### TestFlight [RELEASE-TESTFLIGHT]
+
+After the release is published, `testflight.sh` sends the app inside the released Mac disk image to TestFlight, as `com.nimblesite.PerceptionStudio`. It signs a copy with the App Sandbox (`store.entitlements.plist`, and `store-tool.entitlements.plist` for the programs Studio starts), and `xcodebuild` signs that for the App Store and uploads it. It needs the App Store Connect key above and the app record, "Perception Studio DAW" in App Store Connect ("Perception Studio" was taken). Each build goes by itself to the internal group Nimblesite. Without the key it warns and sends nothing.
+
+**Anyone can test it.** `testflight-public.py` then waits for Apple to process the build, says what to test, adds it to the external group Public Beta, which has the public link, and submits it for Beta App Review. The link installs a build only once Apple has approved it. The contact details Apple asks for are kept in App Store Connect, never here.
+
+The copy declares that it uses no encryption, so Apple doesn't hold a build back to ask. A program that adds any, TLS included, must change that answer in `store-app.sh`.
+
+The App Store refuses an app whose main program is a script, as the disk image's is. `store-app.sh` makes TestFlight's copy start by its native host, with the arguments and environment that script gives it. `macos.sh` opens such a copy in the sandbox on every build.
+
+The sandbox takes some things away. macOS's own `git` refuses to run in it, so a song's history waits unsaved. Songs picked outside the app's own folder, other makers' VST3 plug-ins and the Python-based AI models are not yet proven there.
 
 ### Starting one [RELEASE-DISPATCH]
 
-Pushing a tag `vX.Y.Z` starts `.github/workflows/release.yml`. A machine that may not push tags starts it by hand on `main` with a new tag, and the workflow makes the tag once its checks pass and all three installers are built. Both ways it refuses:
+Pushing a tag `vX.Y.Z` starts `.github/workflows/release.yml`. A machine that may not push tags starts it by hand on `main` with a new tag, and the workflow makes the tag once its checks pass and every installer is built. Both ways it refuses:
 
 - a tag that is not a whole version, such as `v1.2.3-rc.1`
 - a commit that is not on `main`
 - a commit CI has not passed on, itself or as the head of the pull request it was merged from. An answer from GitHub that cannot be read is not a pass
-- anything but exactly the three installers
+- anything but exactly the five installers
 
 A start by hand also refuses a tag that exists and any branch but `main`. A release that failed after its tag was made is started by hand with that tag as its ref. `scripts/release.test.mjs` runs these checks in lint.
 

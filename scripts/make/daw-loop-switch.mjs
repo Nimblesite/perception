@@ -36,9 +36,9 @@ async function check(name, mode, switches, passes) {
 }
 
 const quarter = Math.round(range / 4);
-console.log(JSON.stringify({ song, range, whole, cases: [
-  await check('loop switched off in its second pass', 'loop', [[range + quarter, 'once\n']], 1),
-  await check('one play switched on, a torn switch ignored, then off in its third pass', 'live', [[quarter, 'loop\n'], [range, 'lo'], [2 * range + quarter, 'once\n']], 2),
-  await check('one play switched on past its end marker rings out', 'live', [[range + quarter, 'loop\n']], 0),
-  await check('loop switched off and on again inside one pass keeps looping', 'loop', [[quarter, 'once\n'], [2 * quarter, 'loop\n'], [range + quarter, 'once\n']], 1),
-] }));
+console.log(JSON.stringify({ song, range, whole, cases: await Promise.all([
+  check('loop switched off in its second pass', 'loop', [[range + quarter, 'once\n']], 1),
+  check('one play switched on, a torn switch ignored, then off in its third pass', 'live', [[quarter, 'loop\n'], [range, 'lo'], [2 * range + quarter, 'once\n']], 2),
+  check('one play switched on past its end marker rings out', 'live', [[range + quarter, 'loop\n']], 0),
+  check('loop switched off and on again inside one pass keeps looping', 'loop', [[quarter, 'once\n'], [2 * quarter, 'loop\n'], [range + quarter, 'once\n']], 1),
+]) }));

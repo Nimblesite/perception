@@ -3,15 +3,17 @@
 // any channel count, every channel linked, with GPU 16× true-peak FIR dispatch at or above `gpuMinFrames`.
 namespace synth
 
-(** Each frame needs the gain that brings its loudest channel to `ceiling`. The lowest need across the next `lookahead`
-    frames is held (a running block minimum, linear in the length), taken at once downward and released upward (by program: a slow tracker keeps the gain down after dense material),
-    then averaged over the lookahead, so the gain reaches each peak's need exactly as the peak arrives and never
-    overshoots. Peaks are true peaks: each channel is also read four times oversampled (ITU-R BS.1770-4), so a
-    peak between samples counts. A last clamp keeps every sample inside the ceiling. Formulas: dynamics_math.ospml.
+(** Brick-wall lookahead true-peak limiter [SYNTH-MODULES-LIMITERS] [SYNTH-DYNAMICS-LIMITER]. Each frame
+    needs the gain that brings its loudest channel to `ceiling`; the lowest need across the next `lookahead`
+    frames is held (van Herk running block minimum), smoothed by a program-dependent release, averaged over the
+    lookahead, and clamped under `ceiling`. True peak follows ITU-R BS.1770-4 Annex 2 oversampling (16x Hann-sinc
+    with GPU dispatch at >= 4096 frames); the lookahead running minimum + moving-average envelope and final clamp
+    are our own design.
 
-    Proof: its own code has none yet. Formulas it calls have proofs: [dynamicsEndpoints, fitClipBounds](../../proofs/synth/ProductionControl.lean.in); [dynamicsInstantCoefficient, dynamicsLimiterCeilingGuard, dynamicsLimiterRequired, dynamicsMovingAverageSteady, dynamicsProgrammedAndHeld, dynamicsSmoothedDetector, dynamicsTapStepAndMac](../../proofs/synth/ProductionDynamics.lean.in).
+    Proof: [neededGainHolds, neverAboveCeiling](../../proofs/synth/exact/DynamicsExact.lean); also [dynamicsEndpoints, fitClipBounds](../../proofs/synth/ProductionControl.lean.in); [dynamicsInstantCoefficient, dynamicsMovingAverageSteady, dynamicsProgrammedAndHeld, dynamicsSmoothedDetector, dynamicsTapStepAndMac](../../proofs/synth/ProductionDynamics.lean.in).
 
-    Source: [ITU-R BS.1770](https://www.itu.int/rec/R-REC-BS.1770/en). *)
+    Sources: [Giannoulis, Massberg and Reiss, JAES 60(6), 2012](https://aes.org/publications/elibrary-page/?id=16354);
+    [ITU-R BS.1770](https://www.itu.int/rec/R-REC-BS.1770/en). *)
 module Limiters
     phases = 16
 
@@ -69,16 +71,12 @@ module Limiters
 
     gpuPeak (channels, count) = withGpuPeaks (channels, count, \buf => GpuLaunch::chainArith (gpuFold (buf, toFloat32 0.0, GpuLaunch::max32), \pk => Success(value = toFloat pk)))
 
-    gpuNeeds (channels, ceiling, count) = withGpuPeaks (channels, count, \buf => Outcomes::mapped (fromGpu buf, \peaks => mapList (peaks, \pk => DynamicsMath::required (toFloat pk, ceiling))))
+    gpuNeeds (channels, ceiling, count) = withGpuPeaks (channels, count, \buf => Outcomes::mapped (fromGpu buf, \peaks => mapList (peaks, \pk => DynamicsExact::required (toFloat pk, ceiling))))
 
     // Exact L1 upper bound of the 16×24 Hann-sinc prototype (max row sum = 2.2993 < 2.31):
     // if max(|side[index-11 .. index+12]|) * 2.31 <= floor, no oversampled phase can beat `floor`.
-    windowMax (side, lo, hi, best) = match lo < hi
-        true => windowMax (side, satAdd lo 1, hi, DynamicsMath::truePeak (best, listGet side lo ?: 0.0))
-        false => best
-
     aroundBounded (rows, side, index, high) =
-        top = windowMax (side, max 0 (index - 11), min (length side) (satAdd index 13), 0.0)
+        top = Channels::foldRangeFloat (side, max 0 (index - 11), min (length side) (satAdd index 13), 0.0, DynamicsMath::truePeak)
         match top * 2.31 <= high
             true => high
             false => around (rows, side, index, high)
@@ -123,7 +121,7 @@ module Limiters
 
     cpuNeeds (channels, ceiling) =
         rows = prototype ()
-        Channels::eachFrame (channels, \index => DynamicsMath::required (loudest (rows, channels, index), ceiling))
+        Channels::eachFrame (channels, \index => DynamicsExact::required (loudest (rows, channels, index), ceiling))
 
     // The newest gain is the lower of `value` and the one before it, unless `restart` opens a new block.
     carried (gains, restart, value) = match restart
@@ -229,7 +227,7 @@ module Limiters
         false => Outcomes::misfit "A limiter applies one gain per sample under a ceiling above 0 up to 1."
         true => Success(value = Sequences::mapIndices (length side, \index => limitedAt (side, gains, ceiling, index)))
 
-    limitedAt (side, gains, ceiling, index) = DynamicsMath::limitedSample (listGet side index ?: 0.0, listGet gains index ?: 1.0, ceiling)
+    limitedAt (side, gains, ceiling, index) = DynamicsExact::ceilinged (Channels::gainedAt (side, gains, index), ceiling)
 
     half = 12
 
@@ -248,14 +246,14 @@ module Limiters
     extBetween (ext, base, row) = Sequences::foldIndices (taps, 0.0, \(sum, i) => DynamicsMath::accumulated (sum, listGet row i ?: 0.0, listGet ext (satSub (satAdd base taps) i) ?: 0.0))
 
     extPeak (rows, ext, base, floor) =
-        top = windowMax (ext, satAdd base 1, satAdd (satAdd base taps) 1, 0.0)
+        top = Channels::foldRangeFloat (ext, satAdd base 1, satAdd (satAdd base taps) 1, 0.0, DynamicsMath::truePeak)
         match top * 2.31 <= floor
             true => floor
             false => foldList (rows, DynamicsMath::truePeak (floor, listGet ext (satAdd base half) ?: 0.0), \(high, row) => DynamicsMath::truePeak (high, extBetween (ext, base, row)))
 
     frameNeed (rows, exts, ceiling, j) =
         peak = foldList (exts, ceiling, \(hi, ext) => extPeak (rows, ext, j, hi))
-        DynamicsMath::required (peak, ceiling)
+        DynamicsExact::required (peak, ceiling)
 
     followTrackers (reqs, heldMins, releaseCoeff, slowCoeff, i, n, fast, slow, acc) = match i < n
         false => { curves = listReverse acc, fast = fast, slow = slow }

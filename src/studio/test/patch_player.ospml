@@ -1,0 +1,131 @@
+// [STUDIO-VST-SOUND] [STUDIO-VST-PORTS] One patch played from keys, as a plug-in plays it, gives the very samples Studio renders.
+
+// A mistuned saw through a filter and a reverb, whose state runs on between blocks.
+roomyPatch () = daw::TrackPatches::routing ((chainTrack ("roomy", [piece (1, "additive", [pitched "frequency"]), piece (2, "lowpass", [fixed ("cutoff", 1800.0)]), piece (3, "reverb", []), piece (4, "output", [])], 0.03)).instrument)
+
+// An LFO sweeps the wavetable's position, which is read once a tick, on frames counted from the note's first.
+sweptPatch () =
+    routing = roomyPatch ()
+    nodes = [piece (1, "wavetable", [pitched "frequency", fixed ("position", 0.2)]), piece (2, "lfo", [fixed ("frequency", 9.0)]), piece (3, "output", [])]
+    routing(nodes = nodes, cables = [cabled (1, 0, 3, 0)], modulations = [daw::PatchModulation(source = 2, outlet = 0, destination = 1, key = "position", depth = 0.6)])
+
+playerPatches () = [
+daw::TrackPatches::routing ((keysTrack ()).instrument),
+roomyPatch (),
+sweptPatch (),
+// An LFO that runs on through the song knows where in it each key falls.
+daw::TrackPatches::routing (lfoGainPatch ([fixed ("frequency", 6.0), fixed ("retrigger", 0.0)], 0.5))]
+
+// Notes by frame: a chord, a key struck again while it is still held, one shorter than any block, one that starts as another ends, and one left ringing.
+playedFrames () = [[60, 0, 1200], [64, 0, 900], [67, 130, 700], [60, 600, 1500], [72, 1501, 3], [60, 2100, 400], [48, 2500, 400]]
+
+playedAt (row, index) = listGet row index ?: 0
+
+writtenNotes () = mapList (playedFrames (), \row => struck (playedAt (row, 0), toFloat (playedAt (row, 1)) / 24000.0, toFloat (playedAt (row, 2)) / 24000.0, 0.8))
+
+// The same notes as a player's keys, in time order; a key let go comes before one pressed on the same frame.
+playedKeys () =
+    down = mapList (playedFrames (), \row => daw::PlayedKey(keyAt = playedAt (row, 1), keyPitch = playedAt (row, 0), keyVelocity = 0.8))
+    up = mapList (playedFrames (), \row => daw::PlayedKey(keyAt = satAdd (playedAt (row, 1)) (playedAt (row, 2)), keyPitch = playedAt (row, 0), keyVelocity = 0.0))
+    listSortBy (listConcat up down, \(one, other) => satSub one.keyAt other.keyAt)
+
+// Render `total` frames in blocks of `size`, threading player state and joining left/right buffers.
+renderedBlocks (initial, size, total, step) = foldList (toList (range (0, intDiv (satAdd total (satSub size 1)) size)), Success(value = { player = initial, left = [], right = [] }), \(outcome, i) =>
+    use held <- synth::Outcomes::carried outcome
+    from = satMul i size
+    frames = min size (satSub total from)
+    use next <- synth::Outcomes::carried (step (held.player, from, frames))
+    Success(value = { player = next.playing, left = listConcat held.left next.left, right = listConcat held.right next.right }))
+
+// `total` frames in blocks of `size`, each with the keys that fall in it.
+keyBlocks (player, keys, size, total) = renderedBlocks (player, size, total, \(held, from, frames) =>
+    mine = filterList (keys, \key => key.keyAt >= from && key.keyAt < satAdd from frames)
+    daw::PatchPlayer::advanced (held, mapList (mine, \key => key(keyAt = satSub key.keyAt from)), frames))
+
+// Studio's own `total` frames of `song` in blocks of `size`.
+studioBlocks (song, size, total) = synth::Outcomes::carried (daw::Playback::start song, \playing =>
+    renderedBlocks (playing, size, total, \(held, _, frames) => daw::Playback::step (song, held, frames)))
+
+playedC (at, vel) = daw::PlayedKey(keyAt = at, keyPitch = 60, keyVelocity = vel)
+
+// No sample is a trillionth of full scale away: what rounding leaves when a filter or reverb meets its blocks elsewhere.
+roundedAlike (one, other) = expect (length one == length other && !ui::Lists::any (synth::Sequences::mapIndexed (one, \(i, x) => abs (x - (listGet other i ?: 9.0)) > 0.000000000001), \off => off), true)
+
+// In Studio's own blocks the keys give Studio's samples to the last bit, and every block size gives the same sound.
+playedAs (routing, total) =
+    voice = freshTrack ("studio", daw::PatchInstrument(routing = routing))
+    song = timeline [voice(notes = writtenNotes ())]
+    use whole <- playBlock (song, total)
+    audible whole.left
+    use player <- succeeds (daw::PatchPlayer::opened (routing, 48000, 120.0))
+    forEachList ([1, 7, 64, 333, 1024, total], \size =>
+        use live <- succeeds (keyBlocks (player, playedKeys (), size, total))
+        use studio <- succeeds (studioBlocks (song, size, total))
+        expect (structuralEquals (live.left, studio.left) && structuralEquals (live.right, studio.right), true)
+        roundedAlike (live.left, whole.left)
+        roundedAlike (live.right, whole.right))
+
+// A key held for longer than any written note can last sounds until it is let go, and then stops.
+heldKeyJourney routing =
+    key = playedC (5, 1.0)
+    use player <- succeeds (daw::PatchPlayer::opened (routing, 8000, 120.0))
+    use first <- succeeds (daw::PatchPlayer::advanced (player, [key], 64))
+    expect (ui::Lists::slice (first.left, 0, 5), synth::Sequences::zeros 5)
+    audible first.left
+    late = foldList (toList (range (0, 16)), Success(value = first), \(outcome, _) => synth::Outcomes::carried (outcome, \held => daw::PatchPlayer::advanced (held.playing, [], 65536)))
+    use on <- succeeds late
+    audible (ui::Lists::slice (on.left, 65000, 65536))
+    use off <- succeeds (daw::PatchPlayer::advanced (on.playing, [key(keyAt = 0, keyVelocity = 0.0)], 4000))
+    audible (ui::Lists::slice (off.left, 0, 100))
+    use rest <- succeeds (daw::PatchPlayer::advanced (off.playing, [key(keyVelocity = 0.0)], 64))
+    expect (rest.left, synth::Sequences::zeros 64)
+    expect (mapList (rest.playing.tracks, \t => length t.sounding), [0])
+
+// A turn that lands where the knob already was, at any frame of a tick, leaves every patch sounding as if nobody touched it.
+idleTurnJourney routing =
+    keys = [playedC (5, 0.8)]
+    use player <- succeeds (daw::PatchPlayer::opened (routing, 48000, 120.0))
+    forEachList ([6, 69, 1000, 2117], \frames =>
+        use first <- succeeds (daw::PatchPlayer::advanced (player, keys, frames))
+        use same <- succeeds (daw::PatchPlayer::advanced (first.playing, [], 700))
+        use turned <- succeeds (daw::PatchPlayer::turned (first.playing, routing))
+        use after <- succeeds (daw::PatchPlayer::advanced (turned, [], 700))
+        audible same.left
+        roundedAlike (after.left, same.left)
+        roundedAlike (after.right, same.right))
+
+// A knob turned under held keys changes the sound with no gap, and the keys are still held.
+turnedKnobJourney () =
+    routing = daw::TrackPatches::routing ((keysTrack ()).instrument)
+    quiet = routing(nodes = [piece (1, "sine", [setting ("frequency", 2.0, daw::Pitched)]), piece (2, "gain", [setting ("gain", 0.25, daw::Struck)]), piece (3, "output", [])])
+    use player <- succeeds (daw::PatchPlayer::opened (routing, 48000, 120.0))
+    use first <- succeeds (daw::PatchPlayer::advanced (player, [playedC (0, 1.0)], 1000))
+    use same <- succeeds (daw::PatchPlayer::advanced (first.playing, [], 3000))
+    use turned <- succeeds (daw::PatchPlayer::turned (first.playing, quiet))
+    use after <- succeeds (daw::PatchPlayer::advanced (turned, [], 3000))
+    soundsAlike (after.left, mapList (same.left, \x => x * 0.5))
+    use off <- succeeds (daw::PatchPlayer::advanced (after.playing, [playedC (0, 0.0)], 4801))
+    audible off.left
+    expect (mapList (off.playing.tracks, \t => length t.sounding), [0])
+
+// What a host gets wrong is refused in words, and the player it had plays on.
+refusedHostJourney () =
+    routing = daw::TrackPatches::routing ((keysTrack ()).instrument)
+    forEachList ([{ rate = 0, tempo = 120.0 }, { rate = 7999, tempo = 120.0 }, { rate = 192001, tempo = 120.0 }, { rate = 48000, tempo = 0.0 }, { rate = 48000, tempo = 401.0 }], \host =>
+        errs (daw::PatchPlayer::opened (routing, host.rate, host.tempo)))
+    forEachList ([routing(nodes = []), routing(nodes = [piece (1, "nonsense", [])], cables = []), routing(cables = [cabled (1, 0, 9, 0)]), routing(release = 21.0)], \broken => errs (daw::PatchPlayer::opened (broken, 48000, 120.0)))
+    use player <- succeeds (daw::PatchPlayer::opened (routing, 48000, 120.0))
+    forEachList ([0, -1, 65537], \frames => errs (daw::PatchPlayer::advanced (player, [], frames)))
+    good = playedC (0, 0.5)
+    forEachList ([good(keyAt = -1), good(keyAt = 64), good(keyPitch = -1), good(keyPitch = 128), good(keyVelocity = -0.1), good(keyVelocity = 1.1), good(keyVelocity = floatDiv (0.0, 0.0))], \bad => errs (daw::PatchPlayer::advanced (player, [good, bad], 64)))
+    use quiet <- succeeds (daw::PatchPlayer::advanced (player, [good(keyVelocity = 0.0)], 64))
+    expect (quiet.left, synth::Sequences::zeros 64)
+    use loud <- succeeds (daw::PatchPlayer::advanced (player, [good], 2048))
+    audible loud.left
+
+patchPlayerJourney () =
+    forEachList (playerPatches (), \routing => playedAs (routing, 3600))
+    forEachList (playerPatches (), idleTurnJourney)
+    heldKeyJourney (daw::TrackPatches::routing ((keysTrack ()).instrument))
+    turnedKnobJourney ()
+    refusedHostJourney ()

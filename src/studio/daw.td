@@ -60,7 +60,9 @@ type Cue { due: Int note: Note }
 union NoteMemory { ScalarNote { audio: Rendered } MultichannelNote { clock: GraphState<ProcessorMemory<KernelState>> } }
 # [DAW-REFERENCE] A recording that feeds node `tapeNode` of its track's patch from frame `tapeStart` of its file: side 0 left, 1 right, 2 both as one stereo sound, 3 their average.
 type Tape { tapeFile: String tapeStart: Int tapeSide: Int tapeNode: Int }
-type ActivePatch { plan: Prepared ports: List<TapLane> span: NoteSpan attack: Float release: Float memory: NoteMemory clock: SectionClock tapes: List<Tape> }
+# [SYNTH-RENDER-BLOCK] What a note made past the last block's end, and its memory where that tick began.
+type Ahead { aheadFrom: NoteMemory aheadBefore: Int aheadLanes: List<List<Float>> }
+type ActivePatch { plan: Prepared ports: List<TapLane> span: NoteSpan attack: Float release: Float memory: NoteMemory ahead: Ahead clock: SectionClock tapes: List<Tape> }
 type ActiveOperator { span: NoteSpan tone: Tone firstHz: Float secondHz: Float phases: VoicePair<OperatorState, OperatorState> sends: List<AudioSend> }
 union BuiltInState { Plucked { guide: WaveguideState burst: ExciterState capacity: Int brightness: Float decay: Float } Bowed { strand: BowState capacity: Int pressure: Float brightness: Float depth: Float } Rung { bank: ModalBank modes: ModalState } Drummed { tone: OperatorState burst: ExciterState noise: ExciterConfig hit: Hit } }
 type ActiveVoice { span: NoteSpan current: BuiltInState sends: List<AudioSend> }
@@ -92,6 +94,15 @@ type Conducted { phrases: List<Phrase> next: Int made: Int late: Int took: Int l
 # [PROMPT-VOICE-DIP] dip is the gain the last block ended at: 1 at full level, less while the microphone is open.
 # startBeat is where in the song Play began: what the editor sends counts beats from the song's start, the playing excerpt from its own.
 type LiveStream { playing: Playing startBeat: Float controlVersion: Int controlScore: Arrangement noteFolders: List<String> meters: List<Meter> metered: Int looping: Bool pass: Int dip: Float readers: List<PlanReader> models: List<ModelTake> }
+# [STUDIO-VST-PORTS] A key pressed `keyAt` frames into a block, or let go: velocity 0, as MIDI has it.
+type PlayedKey { keyAt: Int keyPitch: Int keyVelocity: Float }
+# [STUDIO-VST-AUTOMATION] [STUDIO-VST-STATE] One self-contained plug-in patch, its fixed-slot parameters and host edit gestures.
+type ModularParam { paramSlot: Int paramName: String paramValue: Float paramSteps: Int paramSlug: String }
+type ModularEvent { editKind: String editSlot: Int editValue: Float }
+type ModularPatch { pluginRouting: Routing pluginGraph: Graph pluginEditing: Int }
+type ModularStep { stepPlugin: ModularPatch stepEvent: ModularEvent }
+type ModularTurn { turnPlugin: ModularPatch turnEvents: List<ModularEvent> }
+type ModularRestored { restoredPlugin: ModularPatch restoredError: String }
 type Played { playing: Playing left: List<Float> right: List<Float> levels: List<Level> }
 # [DAW-TRANSPORT-OVERLOAD] A block's peak on one track, bus or Master, and the meter that shows it: its loudest block since it was last written, the blocks past full scale so far, and whether it is held red.
 type Level { name: String peak: Float }

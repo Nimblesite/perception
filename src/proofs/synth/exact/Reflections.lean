@@ -33,8 +33,9 @@ private theorem moved (h : R) : (xs : List R) → total (xs.map fun x => x - h) 
     show _ = _ - (Ops.nat rest.length + 1) * h
     ring
 
-/-- The reflection keeps the energy of any number of lines, so only the gains between them make a network decay. It is
-    a mirror and not a matrix that does nothing: what the lines have in common comes back with its sign turned. -/
+/-- [SYNTH-MODULES-REFLECTIONS] [SYNTH-MODULES-FEEDBACKMATRICES] [SYNTH-MODULES-REVERBS] The reflection keeps the energy
+    of any number of lines, so only the gains between them make a network decay. It is a mirror and not a matrix that
+    does nothing: what the lines have in common comes back with its sign turned. -/
 theorem energyKept (x : R) (rest : List R) :
     let lines := x :: rest
     total (lines.map fun v => reflected v (total lines) (Ops.nat lines.length) * reflected v (total lines) (Ops.nat lines.length))

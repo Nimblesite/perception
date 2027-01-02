@@ -3,8 +3,10 @@
 A small server answers in the chat model's place with bars written here, so what is checked is the adapter, not a model.
 """
 
+import contextlib
 import json
 import os
+import random
 import re
 import socket
 import struct
@@ -273,6 +275,7 @@ class Bridge(unittest.TestCase):
         self.bridge = subprocess.Popen(
             [sys.executable, HERE / "osc_bridge.py", self.controls], env=environment
         )
+        self.assertTrue(until(lambda: Path(self.controls + ".osc").exists()))
 
     def tearDown(self):
         Path(self.controls + ".at").write_text("-1\n")
@@ -297,7 +300,6 @@ class Bridge(unittest.TestCase):
     def test_notes_and_moves_reach_another_app_before_they_sound_stamped_with_their_time(
         self,
     ):
-        time.sleep(0.3)
         began, bundles = self.played(1.4)
         stamped = {}
         for arrived, packet in bundles:
@@ -321,7 +323,6 @@ class Bridge(unittest.TestCase):
         self.clock(0)
 
     def test_the_newest_value_of_each_address_waits_and_malformed_packets_do_not(self):
-        time.sleep(0.3)
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
             there = ("127.0.0.1", self.port)
             for value in range(50):
@@ -339,8 +340,12 @@ class Bridge(unittest.TestCase):
                 b"track/1\0",
             ):
                 sender.sendto(junk, there)
-        time.sleep(0.3)
-        rows = Path(self.controls + ".osc").read_text().split("\n")
+        osc_file = Path(self.controls + ".osc")
+        self.assertTrue(
+            until(lambda: len(osc_file.read_text().split("\n")) >= 3),
+            osc_file.read_text(),
+        )
+        rows = osc_file.read_text().split("\n")
         self.assertEqual(rows[-1], ".")
         bodies = [bytes(map(int, row.split(" ")[1:])) for row in rows[:-1]]
         self.assertEqual(
@@ -363,15 +368,18 @@ class Bridge(unittest.TestCase):
 
         self.assertEqual(osc_bridge.opened(nested(gain, 4)), [gain])
         self.assertEqual(osc_bridge.opened(nested(gain, 5)), [])
-        time.sleep(0.3)
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
             # A Mac sends no more than 9,216 bytes at once unless it is asked to.
             sender.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65535)
             for packet in (nested(gain, 1200), nested(gain, 3000), nested(pan, 2)):
                 sender.sendto(packet, ("127.0.0.1", self.port))
-        time.sleep(0.3)
+        osc_file = Path(self.controls + ".osc")
+        self.assertTrue(
+            until(lambda: osc_file.read_text().startswith("1 ")),
+            osc_file.read_text(),
+        )
         self.assertIsNone(self.bridge.poll())
-        rows = Path(self.controls + ".osc").read_text().split("\n")
+        rows = osc_file.read_text().split("\n")
         self.assertEqual(
             rows, [f"1 {' '.join(map(str, pan))}", "."], "only the shallow one"
         )
@@ -472,7 +480,9 @@ class Player(unittest.TestCase):
         self.clock(-1)
         until(lambda: not self.left())
         for pid in self.left():
-            os.kill(pid, 9)
+            # It may end by itself between being listed and being killed.
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, 9)
         self.player.kill()
         self.player.wait()
         Asked.always = False
@@ -488,6 +498,9 @@ class Player(unittest.TestCase):
             "NOTES_CHAT_MODEL": "stand-in",
             "NOTES_OSC_PORT": str(self.port),
             "NOTES_OSC_TO": "",
+            "NOTE_ABANDONED_MS": "1000",
+            "NOTE_POLL_SECONDS": "0.05",
+            "NOTE_STALL_TICKS": "20",
         }
         return subprocess.Popen(
             ["/bin/sh", HERE / "note-player.sh", daw, self.live / f"project{SUFFIX}"]
@@ -527,7 +540,7 @@ class Player(unittest.TestCase):
         self,
     ):
         self.wait_started()
-        time.sleep(23)
+        time.sleep(1.4)
         self.assertIsNone(self.player.poll())
         self.assertEqual(len(self.left()), 3)
         made = self.state()["made"]
@@ -539,9 +552,18 @@ class Player(unittest.TestCase):
             sender.sendto(
                 osc_bridge.message("/track/1/gain", 0.5), ("127.0.0.1", self.port)
             )
+        osc_file = Path(self.controls + ".osc")
         for bar in range(1, 5):
             self.clock(bar * 120000)
-            time.sleep(0.4)
+            if until(
+                lambda: (
+                    self.state().get("made", 0) > made
+                    and "second words" in Asked.requests[-1]["messages"][-1]["content"]
+                    and osc_file.read_text().startswith("1 47 ")
+                ),
+                1.0,
+            ):
+                break
         self.assertGreater(self.state()["made"], made)
         self.assertEqual(self.state()["state"], "playing")
         self.assertIn("second words", Asked.requests[-1]["messages"][-1]["content"])
@@ -578,7 +600,7 @@ class Player(unittest.TestCase):
         self.player = self.start(broken)
         self.assertTrue(until(lambda: self.state().get("state") == "fault"))
         self.assertIn("conductor", self.state()["fault"])
-        time.sleep(2)
+        time.sleep(0.3)
         self.assertEqual(tries.read_text(), "try\n")
 
     def test_a_model_that_never_answers_ends_with_the_song(self):
@@ -599,10 +621,66 @@ class Player(unittest.TestCase):
     def test_a_song_that_stands_still_once_started_ends_the_notes_and_says_so(self):
         self.assertTrue(until(lambda: self.state().get("made", 0) >= 1))
         self.clock(960)
-        self.assertEqual(self.player.wait(30), 0)
+        self.assertEqual(self.player.wait(10), 0)
         self.assertEqual(self.state()["state"], "fault")
-        self.assertIn("20 seconds", self.state()["fault"])
+        self.assertIn("stood still for 1 second", self.state()["fault"])
         self.assertEqual(self.left(), [])
+
+
+class Stopped(unittest.TestCase):
+    """note-player.sh with a stand-in renderer and model that run until they are told to stop."""
+
+    DAW = '#!/bin/sh\ncase $5 in modules) echo "0 chat" ;; *) exec cat ;; esac\n'
+    PYTHON = (
+        "#!/bin/sh\ncase $1 in *osc_bridge.py) exec sleep 60 ;; *) exec cat ;; esac\n"
+    )
+
+    def play(self, folder):
+        folder.mkdir()
+        (folder / "controls").write_text("1\n")
+        (folder / "controls.at").write_text("0\n")
+        return subprocess.Popen(
+            ["/bin/sh", HERE / "note-player.sh", folder.parent / "daw"]
+            + [folder / "project", folder, "0", "8", folder / "controls"],
+            env=os.environ
+            | {
+                "NOTE_PYTHON": str(folder.parent / "python"),
+                "NOTE_POLL_SECONDS": "0.02",
+            },
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+
+    def running(self, plays):
+        """Every process of these plays, each of which is a process group."""
+        table = subprocess.check_output(["ps", "-Ao", "pgid=,stat=,args="], text=True)
+        groups = {str(play.pid) for play in plays}
+        rows = [row.split(None, 2) for row in table.splitlines()]
+        return [row for row in rows if row[0] in groups and row[1][0] != "Z"]
+
+    def test_a_play_stopped_at_any_moment_leaves_nothing_running(self):
+        chance = random.Random(7)
+        with tempfile.TemporaryDirectory() as home:
+            for name, text in (("daw", self.DAW), ("python", self.PYTHON)):
+                (Path(home) / name).write_text(text)
+                (Path(home) / name).chmod(0o755)
+            for batch in range(16):
+                now = time.monotonic()
+                plays = [self.play(Path(home) / f"{batch}-{i}") for i in range(25)]
+                stops = sorted(now + chance.uniform(0.02, 0.4) for _ in plays)
+                for play, stop in zip(chance.sample(plays, 25), stops):
+                    time.sleep(max(0, stop - time.monotonic()))
+                    play.terminate()
+                for play in plays:
+                    play.wait()
+                until(lambda active=plays: not self.running(active), 2)
+                left = self.running(plays)
+                for group in {row[0] for row in left}:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(int(group), 9)
+                self.assertEqual(left, [])
 
 
 if __name__ == "__main__":

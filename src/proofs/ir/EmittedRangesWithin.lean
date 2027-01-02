@@ -26,7 +26,7 @@ theorem outOfBounds :
      answer (-9223372036854775808) (-1) 1, answer 9223372036854775807 (-1) 1] =
     [some (.int 0), some (.int 0), some (.int 0), some (.int 0), some (.int 0)] := by kernel_rfl
 
-/-- For every 64-bit signed input: `low` to `high`, both included, and nothing else. -/
+/-- [SYNTH-MODULES-RANGES] For every 64-bit signed input: `low` to `high`, both included, and nothing else. -/
 theorem every (value low high : Int) : answer value low high =
     some (.int (if intLe (asSigned 64 low) (asSigned 64 value) &&
         intLe (asSigned 64 value) (asSigned 64 high) then 1 else 0)) := by every_input

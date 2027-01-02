@@ -44,6 +44,8 @@ export default function (eleventyConfig) {
     return `<div class="formula" tabindex="0">${maths.join("")}</div><p>${where}</p>`;
   });
 
+  eleventyConfig.addFilter("hasFormula", (kind) => kind in FORMULAS);
+
   return {
     pathPrefix: process.env.PAGES_PATH_PREFIX || "/",
     dir: {

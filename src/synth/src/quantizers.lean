@@ -1,6 +1,7 @@
-/-! Uniform quantization [SYNTH-DSP-PROOFS-GENERATED]. This file is the code: the compiler generates the Osprey from it.
-Proofs: src/proofs/synth/exact/Quantizers.lean. Source: Widrow, Kollár and Liu, "Statistical theory of quantization",
-IEEE Transactions on Instrumentation and Measurement 45(2), 1996, https://doi.org/10.1109/19.492748. -/
+/-! Uniform quantization [SYNTH-MODULES-QUANTIZERS] [SYNTH-DSP-PROOFS-GENERATED]. This file is the code: the compiler
+generates the Osprey from it.
+Proofs: src/proofs/synth/exact/Quantizers.lean.
+Source: [Widrow, Kollár and Liu, IEEE TIM 45(2), 1996](https://doi.org/10.1109/19.492748); [Wannamaker, Lipshitz, Vanderkooy and Wright, IEEE TSP 48(2), 2000](https://doi.org/10.1109/78.823976). -/
 open Float (floor)
 
 namespace synth.Quantizers

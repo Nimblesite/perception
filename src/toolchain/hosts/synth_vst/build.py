@@ -12,7 +12,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = pathlib.Path(__file__).resolve().parents[4]
-SDK = ROOT / "target/vst3sdk"
+# Steinberg's SDK never enters the repository, not even ignored: only this worker needs it, and the worker is temporary.
+SDK = pathlib.Path.home() / ".cache/perception/vst3sdk"
 BUILD = ROOT / "target/vst-worker"
 REVISION = "3cdf9ca5d1f5b1b21e0a86832aa4abe55607bd96"
 SOURCE = "https://github.com/steinbergmedia/vst3sdk.git"
@@ -25,8 +26,21 @@ def run(*args, timeout=180):
 def sdk():
     SDK.parent.mkdir(parents=True, exist_ok=True)
     if not SDK.exists():
-        run("git", "clone", "--filter=blob:none", "--no-checkout", SOURCE, str(SDK))
-        run("git", "-C", str(SDK), "checkout", "--detach", REVISION)
+        run("git", "init", "--quiet", str(SDK))
+        # Its submodules' addresses are relative to this one.
+        run("git", "-C", str(SDK), "remote", "add", "origin", SOURCE)
+        run(
+            "git",
+            "-C",
+            str(SDK),
+            "fetch",
+            "--quiet",
+            "--depth",
+            "1",
+            "origin",
+            REVISION,
+        )
+        run("git", "-C", str(SDK), "checkout", "--quiet", "--detach", REVISION)
     actual = subprocess.check_output(
         ["git", "-C", str(SDK), "rev-parse", "HEAD"], text=True, timeout=10
     ).strip()

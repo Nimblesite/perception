@@ -1,7 +1,7 @@
-/-! Single-sideband shifting and tremolo [SYNTH-DSP-PROOFS-GENERATED]. This file is the code: the compiler generates
-the Osprey from it. Proofs: src/proofs/synth/exact/Sidebands.lean. Source: Weaver, "A Third Method of Generation and
-Detection of Single-Sideband Signals", Proceedings of the IRE 44(12), 1956,
-https://doi.org/10.1109/jrproc.1956.275061. -/
+/-! Single-sideband shifting and tremolo [SYNTH-MODULES-SIDEBANDS] [SYNTH-DSP-PROOFS-GENERATED]. This file is the code:
+the compiler generates the Osprey from it.
+Proofs: src/proofs/synth/exact/Sidebands.lean.
+Source: [Weaver, Proc. IRE 44(12), 1956](https://doi.org/10.1109/JRPROC.1956.275061). -/
 open Float (sin cos)
 
 namespace synth.Sidebands

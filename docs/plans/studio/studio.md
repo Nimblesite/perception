@@ -195,6 +195,9 @@ Spec: [DAW-COMMANDS], [DAW-KEYS], [DAW-ACCESS], [DAW-STORE] in [Perception](../.
 
 ## Project file [DAW-PROJECT]
 
+- [x] **No song opens by itself** ([#83](https://github.com/Nimblesite/perception/issues/83)): the launchers name no song, the installers carry none, and Studio starts on the Timeline asking for one (golden `start-no-song`) [DAW-PROJECT-START].
+- [ ] Reopen the last project, and list recent projects on the start screen and in the app (#83) [DAW-PROJECT-START].
+- [ ] **Start a song from nothing** (#83): New Song on the start screen and in the File menu, then add a track, a clip and notes by hand. Studio can't do any of these yet, so a new user with no song file has nothing to work on [DAW-PROJECT-START].
 - [x] **Keep a new note when the start marker moves** [DAW-STORE-WATCH] [DAW-STORE-MERGE]. In `songWatchJourney`, add a note through a separate `daw keep`, move the marker before the watcher replies and try both autosave and Save. Check the file, the open editor and the next watch.
 - [x] **Edits from outside are never lost** ([#70](https://github.com/Nimblesite/perception/issues/70)): a save puts Studio's edit onto the file as it is now, names what both changed and logs the other version first (journey `outsideEditsJourney` in `src/studio/test/song_merge.ospml`) [DAW-STORE-MERGE].
 - [ ] Track and Master channel layouts (stereo default, any count) stored in the project; tracks render per channel [SYNTH-GRAPH-CHANNELS].
@@ -465,10 +468,15 @@ These need the profile model under [Device profiles and the virtual device](../d
 
 One patch with MIDI, audio and OSC in and one Audio Output, inside another DAW ([spec](../../specs/studio/vst3-instrument.md)).
 
-- [ ] Ask Osprey for what the plug-in needs: a shared library target with VST3's C interface, a FerroUI view in a parent window, a bounded audio path and UDP [STUDIO-VST-NEEDS].
-- [ ] Osprey module for one patch as a block processor: MIDI events, stereo in, stereo out, any block size; journey: many block sizes give the samples Studio renders [STUDIO-VST-PORTS] [STUDIO-VST-SOUND].
-- [ ] Fourteen parameters on fixed slot IDs through the instrument's checked edit, and state as a patch document; journey: automate, save, reload, refuse damaged state [STUDIO-VST-AUTOMATION] [STUDIO-VST-STATE].
+- [x] Ask Osprey for what the plug-in needs: a shared library target with VST3's C interface and a bounded audio path ([osprey#1052](https://github.com/Nimblesite/osprey/issues/1052)), a FerroUI view in a parent window ([osprey-native#163](https://github.com/Nimblesite/osprey-native/issues/163)), and UDP ([osprey#461](https://github.com/Nimblesite/osprey/issues/461)) [STUDIO-VST-NEEDS].
+- [x] `PatchPlayer`: one patch as a block processor, notes and velocity in, stereo out, any block size; journey: blocks from 1 frame up give the samples Studio renders [STUDIO-VST-PORTS] [STUDIO-VST-SOUND].
+- [x] The plug-in itself on macOS, in Osprey with no VST3 SDK: a host finds it, opens it and plays notes, and each block size gives Studio's samples (`make _modular-vst3-test`) [STUDIO-VST-SELF] [STUDIO-VST-SOUND].
+- [x] The same on Windows, and the host's own tempo in place of 120 [STUDIO-VST-PORTS].
+- [ ] `PatchPlayer` takes the host's audio, pitch bend, pressure, controllers and tempo changes; journey: each block size gives the same sound [STUDIO-VST-PORTS].
+- [x] Fourteen parameters on fixed slot IDs through the instrument's checked edit, and state as a patch document; journey: automate, save, reload, refuse damaged state [STUDIO-VST-AUTOMATION] [STUDIO-VST-STATE].
 - [ ] Plug-in window with the Patch and Instrument toggle [STUDIO-VST-WINDOW].
+- [x] VST3 installer for macOS: a `.pkg` whose plug-in is played in a VST3 host [RELEASE-INSTALLERS].
+- [x] VST3 installers for macOS and Windows, signed, built, installed and loaded in a VST3 host in CI, published by `release.yml` and linked from the download page. Every release after v0.10.0 needs them [RELEASE-INSTALLERS].
 - [ ] Steinberg's validator passes and a DAW plays it on macOS and Windows; hostile hosts get refusals and silence [STUDIO-VST-SAFETY].
 
 ## Arrangements [SYNTH-ARRANGEMENT]
@@ -485,8 +493,13 @@ A release is these, never source code ([spec](../../specs/ci/ci.md)).
 
 - [x] Mac installer: a disk image, checked by installing from it [DAW-MACOS-INSTALL].
 - [x] Windows installer: installs, opens, renders and uninstalls on a clean PATH in CI [DAW-WINDOWS-INSTALL].
-- [ ] Linux installer: a `.deb` package, installed, opened headless, rendered and uninstalled on a clean PATH in CI [DAW-LINUX-INSTALL].
-- [ ] Mac installer signed with Nimblesite's Developer ID certificate and notarized; needs the Account Holder to create the certificate [RELEASE-SIGNING].
+- [x] Linux installer: a `.deb` package, installed, opened headless, rendered and uninstalled on a clean PATH in CI [DAW-LINUX-INSTALL].
+- [x] Mac installer signed with Nimblesite's Developer ID certificate and notarized [RELEASE-SIGNING].
+- [x] A release signs and notarizes the Mac installer as soon as the repository holds the Apple secrets; the app opens and plays under the hardened runtime notarization needs [RELEASE-SIGNING].
+- [x] A release sends the Mac app to TestFlight as soon as the repository holds the App Store Connect key [RELEASE-TESTFLIGHT].
+- [x] The app TestFlight gets starts by its native host, not a shell script, and opens in the sandbox [RELEASE-TESTFLIGHT].
+- [x] First build accepted by TestFlight and given to its internal testers: the trial build of January 1, 2027 [RELEASE-TESTFLIGHT].
+- [ ] In the sandbox: song history without macOS's `git`, songs picked anywhere, other makers' VST3 plug-ins, the AI models [RELEASE-TESTFLIGHT].
 - [ ] Windows installer signed; needs a code-signing certificate [RELEASE-SIGNING].
 - [ ] VST3 plug-ins, AI instruments, singing and voice prompts on Windows [DAW-WINDOWS-INSTALL].
 

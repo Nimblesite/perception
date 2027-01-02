@@ -2,8 +2,9 @@
 // dialog, keymap, patch interaction and hand-written project in src/studio/tracks.
 // Compares every emitted file (.access.txt today, plus .png once Nimblesite/osprey-native#53 ships).
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, cpSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpus } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { projectExtension, projectFile } from './project-files.mjs';
 
@@ -38,28 +39,45 @@ mkdirSync(songCopies, { recursive: true });
 // The window's size, told to the host and to the app, so the first frame is already laid out for it.
 const openingSize = '1152x756';
 
-// Every journey starts from an empty home at one fixed path, for the same reason.
+// studio-pages shows the keymap path under HOME in its PNG goldens, so it keeps work/home; all other
+// journeys use isolated work/homes/<id> directories so every journey runs in parallel without colliding.
 const fixedHome = join(work, 'home');
+const homesDir = join(work, 'homes');
+mkdirSync(homesDir, { recursive: true });
 
-function runJourney(scriptPath, outDir, extraArgs = []) {
-  const home = fixedHome;
+function runJourney(home, scriptPath, outDir, extraArgs = []) {
   rmSync(home, { recursive: true, force: true });
   mkdirSync(home, { recursive: true });
-  const res = spawnSync(host, ['--machine', machine, '--window', openingSize, ...extraArgs, '--self-test', scriptPath, outDir, '--headless'], {
-    cwd: root,
-    encoding: 'utf8',
-    timeout: 120_000,
-    env: {
-      ...process.env,
-      HOME: home,
-      USERPROFILE: home,
-      XDG_CONFIG_HOME: join(home, '.config'),
-      OSPREY_NATIVE_TITLE: 'Perception Studio',
-      OSPREY_NATIVE_WINDOW: openingSize,
-      OSPREY_NATIVE_APPEARANCE: 'dark',
-    },
+  return new Promise((done, fail) => {
+    const child = spawn(host, ['--machine', machine, '--window', openingSize, ...extraArgs, '--self-test', scriptPath, outDir, '--headless'], {
+      cwd: root,
+      env: {
+        ...process.env,
+        HOME: home,
+        USERPROFILE: home,
+        XDG_CONFIG_HOME: join(home, '.config'),
+        OSPREY_NATIVE_TITLE: 'Perception Studio',
+        OSPREY_NATIVE_WINDOW: openingSize,
+        OSPREY_NATIVE_APPEARANCE: 'dark',
+      },
+    });
+    let out = '', err = '';
+    child.stdout.on('data', (chunk) => { out += chunk; });
+    child.stderr.on('data', (chunk) => { err += chunk; });
+    const timer = setTimeout(() => { child.kill('SIGKILL'); fail(Error(`${scriptPath} timed out after 120s\n${err}\n${out}`)); }, 120_000);
+    child.once('error', (error) => { clearTimeout(timer); fail(error); });
+    child.once('close', (status, signal) => {
+      clearTimeout(timer);
+      if (status !== 0) fail(Error(`${scriptPath} failed (status ${status}, signal ${signal}):\n${err}\n${out}`));
+      else done();
+    });
   });
-  assert.equal(res.status, 0, `${scriptPath} failed (status ${res.status}, signal ${res.signal}${res.error ? `, ${res.error.message}` : ''}):\n${res.stderr}\n${res.stdout}`);
+}
+
+async function runPool(tasks, concurrency) {
+  let next = 0;
+  const worker = async () => { while (next < tasks.length) await tasks[next++](); };
+  await Promise.all(Array.from({ length: Math.min(concurrency, tasks.length) }, worker));
 }
 
 // The lines an access golden lost and gained, so a mismatch on CI says what changed.
@@ -99,17 +117,19 @@ try {
       { shot: 'empty-studio-wired' },
     ],
   }, null, 2));
-  runJourney(emptyScript, shots, ['--empty']);
-  // 1. Standalone Patch editor editing journey (11 shots).
-  runJourney(resolve(root, 'src/studio/self-test.json'), shots);
-  // [STUDIO-INSTRUMENT-MODES] The starter patch played as an instrument: a knob turned, undone, and back to the patch (5 shots).
-  runJourney(resolve(root, 'src/studio/goldens/journeys/instrument-mode.json'), shots);
-  // [STUDIO-ROUTING-EDITOR] [DAW-ZOOM-PAN-CONTROLS] A module added, zoomed and fitted in a track's own patch window (5 shots).
-  runJourney(resolve(root, 'src/studio/goldens/journeys/patch-window.json'), shots, ['--song', stagedSong(projectFile('codex-version'))]);
-  // 2. Full multi-page Studio journey on codex-version (Timeline, Patch, Mix, live edits, dialogs, keymaps).
-  runJourney(resolve(root, 'src/studio/goldens/journeys/studio-pages.json'), shots, ['--song', stagedSong(projectFile('codex-version'))]);
-  // [DAW-ERRORS] A song file that is not there: the error button, and the list open on that error (2 shots).
-  runJourney(resolve(root, 'src/studio/goldens/journeys/errors.json'), shots, ['--song', join(songCopies, projectFile('gone'))]);
+  // [DAW-PROJECT-START] The installed app's launchers open no song: the Timeline asks for one.
+  const startScript = join(work, 'start.json');
+  writeFileSync(startScript, JSON.stringify({ steps: [{ wait: 'Open song' }, { gone: 'Play' }, { shot: 'start-no-song' }, { invoke: 'Bus routing' }, { wait: 'Open song' }] }, null, 2));
+  const studioPages = resolve(root, 'src/studio/goldens/journeys/studio-pages.json');
+  const journeys = [
+    [emptyScript, ['--empty']],
+    [startScript, ['--timeline']],
+    [resolve(root, 'src/studio/self-test.json'), []],
+    [resolve(root, 'src/studio/goldens/journeys/instrument-mode.json'), []],
+    [resolve(root, 'src/studio/goldens/journeys/patch-window.json'), ['--song', stagedSong(projectFile('codex-version'))]],
+    [studioPages, ['--song', stagedSong(projectFile('codex-version'))]],
+    [resolve(root, 'src/studio/goldens/journeys/errors.json'), ['--song', join(songCopies, projectFile('gone'))]],
+  ];
   // 3. Every remaining hand-written song across Timeline, its first patch and Bus routing (+ Patch sends on silt-relay).
   for (const song of songs) {
     if (song === projectFile('codex-version')) continue;
@@ -138,8 +158,10 @@ try {
     }
     const script = join(work, `${slug}.json`);
     writeFileSync(script, JSON.stringify({ steps }, null, 2));
-    runJourney(script, shots, ['--song', stagedSong(song)]);
+    journeys.push([script, ['--song', stagedSong(song)]]);
   }
+  const workers = Math.max(1, Math.min(cpus().length, 6));
+  await runPool(journeys.map(([script, extra], idx) => () => runJourney(script === studioPages ? fixedHome : join(homesDir, String(idx)), script, shots, extra)), workers);
 
   const produced = readdirSync(shots).sort();
   const accessFiles = produced.filter((f) => f.endsWith('.access.txt'));

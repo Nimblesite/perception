@@ -5,11 +5,16 @@
 // it over the same window, so the gain has fully arrived when the peak leaves the delay.
 namespace synth
 
-(** Compressor and limiter gain laws [SYNTH-DYNAMICS].
+(** Compressor and limiter gain laws [SYNTH-MODULES-DYNAMICSMATH] [SYNTH-DYNAMICS]. Implements the
+    Giannoulis, Massberg and Reiss (2012) feed-forward compressor: eq. (4) soft-knee static curve (`reduction`, through `DynamicsExact::curve`),
+    eq. (7) one-pole time constant (`coefficient`), eqs. (16)–(17) decoupled smooth peak detector (`smoothed`),
+    plus ITU-R BS.1770 Annex 2 oversampled true-peak measurement (`oversampleTap`, `truePeak`). Program-dependent
+    dual release (`programmed`) and peak/RMS blend (`detected`) are our own design.
 
-    Proof: [compressorAboveKnee](../../proofs/synth/ProductionControl.lean.in); in exact arithmetic only, [compressorBelowKnee, compressorLowerKneeJoin, compressorUpperKneeJoin, compressorMakeupUnity, dynamicsEndpoints, dynamicsMeanSquareEquilibrium](../../proofs/synth/ProductionControl.lean.in); [dynamicsLimiterRequired, dynamicsInstantCoefficient, dynamicsProgrammedAndHeld](../../proofs/synth/ProductionDynamics.lean.in); in exact arithmetic only, [dynamicsExpansionGate, dynamicsSmoothedDetector, dynamicsParallelBlend, dynamicsMovingAverageSteady, dynamicsLimiterCeilingGuard, dynamicsTapStepAndMac](../../proofs/synth/ProductionDynamics.lean.in).
+    Proof: [kneeTouchesBothLines](../../proofs/synth/exact/DynamicsExact.lean); also on the reflected Osprey, [dynamicsEndpoints, dynamicsMeanSquareEquilibrium](../../proofs/synth/ProductionControl.lean.in) and [dynamicsInstantCoefficient, dynamicsProgrammedAndHeld, dynamicsExpansionGate, dynamicsSmoothedDetector, dynamicsParallelBlend, dynamicsMovingAverageSteady, dynamicsTapStepAndMac](../../proofs/synth/ProductionDynamics.lean.in).
 
-    Source: [Giannoulis, Massberg and Reiss, JAES 60(6), 2012](https://aes.org/publications/elibrary-page/?id=16354); [ITU-R BS.1770](https://www.itu.int/rec/R-REC-BS.1770/en). *)
+    Sources: [Giannoulis, Massberg and Reiss, JAES 60(6), 2012](https://aes.org/publications/elibrary-page/?id=16354);
+    [ITU-R BS.1770](https://www.itu.int/rec/R-REC-BS.1770/en). *)
 module DynamicsMath
     lower (one: float, other) = match one < other
         true => one
@@ -72,17 +77,6 @@ module DynamicsMath
     *)
     export rmsLevel square = 4.342944819032518 * ln (TableMath::larger (square, 0.000000000000000001))
 
-    (** Linked detection: every channel is reduced by the loudest channel's amount, so the image holds.
-    # Examples
-    ```osprey
-    print "${DynamicsMath::linked (-3.0, -6.0)} ${DynamicsMath::linked (-3.0, -1.0)}"
-    ```
-    ```output
-    -3.0 -1.0
-    ```
-    *)
-    export linked (one, other) = TableMath::larger (one, other)
-
     (** Detector level between peak (`blend` 0) and RMS (`blend` 1), in decibels.
     # Examples
     ```osprey
@@ -94,23 +88,6 @@ module DynamicsMath
     *)
     export detected (peak: float, rms, blend) = peak + (rms - peak) * blend
 
-    (** Static curve: output level for input `level`, with `threshold` (dB), `ratio` (≥ 1) and `knee` width (dB). Below the knee the level is unchanged, above it the slope is `1 / ratio`, and inside it a quadratic joins the two with a continuous slope.
-    # Examples
-    ```osprey
-    print "${DynamicsMath::curve (-30.0, -20.0, 4.0, 6.0)} ${DynamicsMath::curve (-18.0, -20.0, 4.0, 6.0)} ${DynamicsMath::curve (-10.0, -20.0, 4.0, 6.0)}"
-    ```
-    ```output
-    -30.0 -19.5625 -17.5
-    ```
-    *)
-    export curve (level, threshold, ratio, knee) =
-        over = level - threshold
-        match 2.0 * over < (-1.0) * knee
-            true => level
-            false => match 2.0 * over <= knee && knee > 0.0
-                true => level + floatDiv ((floatDiv (1.0, ratio) - 1.0) * (over + knee / 2.0) * (over + knee / 2.0), 2.0 * knee)
-                false => threshold + floatDiv (over, ratio)
-
     (** Gain reduction the curve asks for, in decibels (never positive).
     # Examples
     ```osprey
@@ -120,7 +97,7 @@ module DynamicsMath
     0.0 -7.5
     ```
     *)
-    export reduction (level, threshold, ratio, knee) = curve (level, threshold, ratio, knee) - level
+    export reduction (level, threshold, ratio, knee) = DynamicsExact::curve (level, threshold, ratio, knee) - level
 
     (** Downward expansion below `threshold` for a gate: slope `ratio` under the threshold, hard knee.
     # Examples
@@ -158,17 +135,6 @@ module DynamicsMath
     ```
     *)
     export programmed (fast, slow) = lower (fast, slow)
-
-    (** Make-up gain (dB) that restores the level a 0 dB signal lost, scaled by `amount` in [0, 1].
-    # Examples
-    ```osprey
-    print "${DynamicsMath::makeup (-20.0, 4.0, 0.0, 1.0)}"
-    ```
-    ```output
-    15.0
-    ```
-    *)
-    export makeup (threshold, ratio, knee, amount) = (-1.0) * reduction (0.0, threshold, ratio, knee) * amount
 
     (** Parallel compression: `mix` 0 is the dry signal, 1 the compressed one.
     # Examples
@@ -231,19 +197,6 @@ module DynamicsMath
     *)
     export lookahead (milliseconds, rate) = TableMath::larger (1.0, ceil (milliseconds * rate / 1000.0))
 
-    (** Gain (≤ 1) that brings `peak` to `ceiling` (linear); a peak under the ceiling needs none.
-    # Examples
-    ```osprey
-    print "${DynamicsMath::required (0.5, 1.0)} ${DynamicsMath::required (2.0, 1.0)}"
-    ```
-    ```output
-    1.0 0.5
-    ```
-    *)
-    export required (peak, ceiling) = match peak <= ceiling
-        true => 1.0
-        false => floatDiv (ceiling, peak)
-
     (** Hold: the lowest required gain across the lookahead window.
     # Examples
     ```osprey
@@ -266,21 +219,6 @@ module DynamicsMath
     *)
     export averaged (previous, entering, leaving, window) = previous + floatDiv (entering - leaving, window)
 
-    (** The last guard: nothing leaves above the ceiling, whatever the arithmetic before it did.
-    # Examples
-    ```osprey
-    print "${DynamicsMath::ceilinged (1.5, 0.95)} ${DynamicsMath::ceilinged (-1.5, 0.95)} ${DynamicsMath::ceilinged (0.5, 0.95)}"
-    ```
-    ```output
-    0.95 -0.95 0.5
-    ```
-    *)
-    export ceilinged (sample, ceiling) = match sample > ceiling
-        true => ceiling
-        false => match sample < (-1.0) * ceiling
-            true => (-1.0) * ceiling
-            false => sample
-
     (** Multiply-accumulate: one filter tap applied to one sample, added to the running sum.
     # Examples
     ```osprey
@@ -291,14 +229,3 @@ module DynamicsMath
     ```
     *)
     export accumulated (sum: float, tap, sample) = sum + tap * sample
-
-    (** One limited output sample: the input at its gain, clamped to the ceiling.
-    # Examples
-    ```osprey
-    print "${DynamicsMath::limitedSample (2.0, 0.75, 0.95)}"
-    ```
-    ```output
-    0.95
-    ```
-    *)
-    export limitedSample (sample, gain, ceiling) = ceilinged (sample * gain, ceiling)

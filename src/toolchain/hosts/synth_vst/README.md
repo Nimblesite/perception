@@ -4,7 +4,7 @@
 
 This process loads third-party VST3 modules separately from the Osprey application. It scans component IDs and descriptors, probes lifecycle and saved state, and processes checked audio/MIDI/automation blocks through persistent instances at 48 kHz. Failed loads, absent class IDs, unsupported layouts and non-finite audio fail explicitly. Perception Studio uses it for bounded graph auditions; continuous device output and sandboxing remain unfinished.
 
-Run `make -C src/toolchain/targets/tests synth-vst` from the repository. It fetches the pinned official SDK into `target/vst3sdk`, builds the worker and ADelay/mda fixtures into `target/vst-worker`, runs the SDK validator when building those fixtures, then runs nine process-level checks. It does not install plug-ins into the user's library and needs no audio device or window. Fetch/build/test commands have bounded timeouts.
+Run `make -C src/toolchain/targets/tests synth-vst` from the repository. It fetches the pinned official SDK into `~/.cache/perception/vst3sdk`, outside the repository, builds the worker and ADelay/mda fixtures into `target/vst-worker`, runs the SDK validator when building those fixtures, then runs nine process-level checks. It does not install plug-ins into the user's library and needs no audio device or window. Fetch/build/test commands have bounded timeouts.
 
 The SDK is pinned to `3cdf9ca5d1f5b1b21e0a86832aa4abe55607bd96`; its exact submodule commits are supplied by that revision. The SDK and examples retain their upstream notices and [MIT license](https://github.com/steinbergmedia/vst3sdk/blob/3cdf9ca5d1f5b1b21e0a86832aa4abe55607bd96/LICENSE.txt). No SDK sources are copied into the repository.
 

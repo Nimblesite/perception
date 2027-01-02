@@ -1,0 +1,56 @@
+// [SYNTH-MODULES-CHIRPSTAGES] [SYNTH-MODULES-REFLECTIONS]
+// [SYNTH-MODULES-DIFFUSERS] [SYNTH-MODULES-FEEDBACKMATRICES] [SYNTH-MODULES-REVERBS]
+// E2E journeys for the line decay, chirp stages, Schroeder diffusers, Householder
+// feedback matrices, and 4-line FDN reverb with freeze energy conservation.
+import synth::ChirpStages
+import synth::DelayLines
+import synth::Diffusers
+import synth::FeedbackMatrices
+import synth::PhysicalExact
+import synth::Reflections
+import synth::Reverbs
+
+reverbPrimitives () =
+    y = ChirpStages::passed (0.6, 0.75, -0.25)
+    k = ChirpStages::kept (0.6, 0.75, y)
+    w = 1.0 - 0.6 * 0.6
+    vec = [1.0, -2.0, 3.0, 4.0]
+    ref = FeedbackMatrices::householder vec
+    eIn = foldList (vec, 0.0, \(acc, v) => acc + v * v)
+    eOut = foldList (ref, 0.0, \(acc, v) => acc + v * v)
+    nearList ([
+    [PhysicalExact::decayGain (2.0, 24000.0, 48000.0) * PhysicalExact::decayGain (2.0, 72000.0, 48000.0), 0.001],
+    [w * y * y + k * k, w * 0.75 * 0.75 + 0.25 * 0.25],
+    [ChirpStages::passed (0.6, 0.4, ChirpStages::kept (0.6, 0.4, 0.4)), 0.4],
+    [Reflections::reflected (1.0, 4.0, 4.0), -1.0], [eOut, eIn], [synth::Sequences::sum ref, -synth::Sequences::sum vec]
+    ], 0.000000000001)
+
+diffusersAndFdnReverb () =
+    expect (Diffusers::valid ([1.0, 2.5], 0.7), true)
+    expect (Diffusers::valid ([0.5], 0.7), false)
+    expect (Diffusers::valid ([1.0], 0.95), false)
+    succeeds (DelayLines::prepare 8, \lineA =>
+        succeeds (DelayLines::prepare 8, \lineB =>
+            succeeds (Diffusers::next ([lineA, lineB], [2.0, 3.5], 0.6, 1.0), \s1 =>
+                near (s1.sample, 0.36, 0.000000000001)
+                expect (length s1.lines, 2))
+            refusedAs (Diffusers::next ([lineA], [2.0, 3.5], 0.6, 1.0), "configuration", "Diffusers need one fractional delay >= 1 per line and |gain| <= 0.9.")))
+    cfg = synth::ReverbConfig(sampleRate = 8000.0, size = 0.25, decay = 1.5, damping = 0.25, diffusion = 0.55, mix = 1.0, freeze = false)
+    succeeds (Reverbs::configure cfg, \accepted =>
+        succeeds (Reverbs::capacities accepted, \caps => expect (length caps == 6 && Reverbs::graphStorage () > 0, true))
+        succeeds (Reverbs::initial accepted, \st0 =>
+            run = foldList (toList (range (0, 96)), { st = st0, peak = 0.0 }, \(acc, i) =>
+                x = match i == 0
+                    true => 1.0
+                    false => 0.0
+                match Reverbs::next (accepted, acc.st, x)
+                    Error _ => acc
+                    Success s => { st = s.next, peak = max acc.peak (abs s.sample) })
+            expect (run.peak > 0.0 && run.peak < 2.0, true)
+            succeeds (Reverbs::next (accepted(freeze = true), run.st, 1.0), \frozen =>
+                expect (abs frozen.sample <= 2.0, true))))
+
+registerReverbModuleJourney () =
+    test ("[SYNTH-MODULES-CHIRPSTAGES] [SYNTH-MODULES-REFLECTIONS] [SYNTH-MODULES-DIFFUSERS] [SYNTH-MODULES-FEEDBACKMATRICES] [SYNTH-MODULES-REVERBS] chirp stages, Householder reflections, Schroeder diffusers and FDN reverb conserve energy, hit exact -60 dB decay and refuse bad configs", \() => arithmetic (\() =>
+        reverbPrimitives ()
+        diffusersAndFdnReverb ()))

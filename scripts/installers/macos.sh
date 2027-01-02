@@ -3,11 +3,15 @@
 # /Applications, then proves the app copied out of that image. With Nimblesite's "Developer ID Application" certificate in the
 # keychain the app is signed with it, and with the notary's login there too it is notarized [RELEASE-SIGNING]; without them it
 # gets only a local signature, and this says so.
-# Usage: scripts/installers/macos.sh <version>   prints the disk image's path
-#   NOTARY_PROFILE  the keychain profile `xcrun notarytool store-credentials` saved (perception-notary)
+# Usage: scripts/installers/macos.sh <version> [installed-dir]   prints the disk image's path
+#   installed-dir   when set, keeps the verified Perception Studio.app copied out of the .dmg there so CI tests that exact build
+#   NOTARY_KEYCHAIN  the keychain holding the perception-notary login that `xcrun notarytool store-credentials` saved (the login keychain)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+# shellcheck source=scripts/installers/apple-sign.sh
+source scripts/installers/apple-sign.sh
 version=$1
+installed_out=${2:-}
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "'$version' is not a version such as 1.2.3" >&2; exit 1; }
 built="src/studio/build/Perception Studio.app"
 [[ -d $built ]] || { echo "$built is missing: make _studio-bundle" >&2; exit 1; }
@@ -28,17 +32,11 @@ identity=$(bash scripts/installers/sign.sh "$app" "Developer ID Application: .*(
 ln -s /Applications "$out/disk/Applications"
 hdiutil create -quiet -volname "Perception Studio $version" -srcfolder "$out/disk" -fs HFS+ -format UDZO "$image"
 rm -rf "$out/disk"
-profile=${NOTARY_PROFILE:-perception-notary}
 if [[ -z $identity ]]; then
     echo "macos.sh: NOT signed by Nimblesite: this keychain has no Developer ID Application certificate"
-elif ! xcrun notarytool history --keychain-profile "$profile" > /dev/null 2>&1; then
-    codesign --sign "$identity" --timestamp "$image"
-    echo "macos.sh: signed, NOT notarized: no notary login named $profile"
 else
     codesign --sign "$identity" --timestamp "$image"
-    xcrun notarytool submit "$image" --keychain-profile "$profile" --wait --timeout 30m
-    xcrun stapler staple "$image"
-    spctl --assess --type open --context context:primary-signature "$image"
+    notarize "$image" --type open --context context:primary-signature
 fi
 
 # As a user installs it: opened, and the app copied out.
@@ -48,4 +46,20 @@ hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mounted" "$image"
 ditto "$mounted/Perception Studio.app" "$work/Perception Studio.app"
 codesign --verify --deep --strict "$work/Perception Studio.app"
 bash src/studio/bundle-check.sh "$work/Perception Studio.app"
+# [RELEASE-TESTFLIGHT] The store's copy of it starts in the sandbox, where it may read only its own folder, and asks for a song.
+store="$work/store/Perception Studio.app"
+ditto "$work/Perception Studio.app" "$store"
+bash scripts/installers/store-app.sh "$store"
+echo '{"steps": [{"wait": "Open song"}, {"shot": "start"}]}' > "$store/Contents/Resources/store-check.json"
+ENTITLEMENTS=src/studio/store.entitlements.plist TOOL_ENTITLEMENTS=src/studio/store-tool.entitlements.plist \
+    bash scripts/installers/sign.sh "$store" "no certificate: only TestFlight's is signed by Apple's"
+host="$store/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$store/Contents/Info.plist")"
+[[ $(file -b "$host") == Mach-O* ]] || { echo "macos.sh: the store's app starts with a script" >&2; exit 1; }
+(cd / && OSPREY_NATIVE_WINDOW=1152x756 "$host" --headless --self-test "$store/Contents/Resources/store-check.json" \
+    "$HOME/Library/Containers/com.nimblesite.PerceptionStudio/Data/tmp/store-check")
+if [[ -n $installed_out ]]; then
+    rm -rf "$installed_out"
+    mkdir -p "$installed_out"
+    ditto "$work/Perception Studio.app" "$installed_out/Perception Studio.app"
+fi
 echo "$image" >&3

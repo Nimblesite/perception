@@ -3,11 +3,12 @@
 // fixed-frequency modulated fast-path, and 4-inlet per-sample control scan.
 namespace synth
 
-(** Native block kernels for wavetable oscillators (`TableOscillator`).
+(** Native block kernels for wavetable oscillators (`TableOscillator`) [SYNTH-MODULES-BLOCKTABLEKERNELS] [SYNTH-RENDER-BLOCK].
+    Pre-selected mipmap caching and 4-inlet fixed-frequency fast paths are our own design.
 
-    Proof: its own code has none yet. Formulas it calls have proofs: [tableSquareEvenZerosAndOctave](../../proofs/synth/ProductionDynamics.lean.in); [interpolationEndpoints, interpolationInterior, interpolationWeights](../../proofs/synth/ProductionFft.lean.in).
+    Proof: `wavetableReadParity` in [EngineMath.lean](../../proofs/synth/exact/EngineMath.lean).
 
-    Source: none recorded. *)
+    Source: [Puckette, The Wavetable Oscillator](https://msp.ucsd.edu/techniques/latest/book-html/node27.html). *)
 module BlockTableKernels
     pickFloat (flag, yes, no) = match flag
         true => yes
@@ -20,7 +21,7 @@ module BlockTableKernels
     readTable (samples, n, ph) = match n == 0
         true => Success(value = 0.0)
         false =>
-            pos = ph * toFloat n
+            pos = EngineMath::tableReadPos (ph, toFloat n)
             idx = floatToInt (floor pos) ?: -1
             match idx >= 0 && idx < n && pos == pos
                 false => Outcomes::invalid "Wavetable phase is outside the table."
@@ -33,13 +34,13 @@ module BlockTableKernels
             ph = BlockKernels::advancePhase (phase0, i, step)
             use a <- Outcomes::carried (readTable (s0, n0, ph))
             use b <- Outcomes::carried (readTable (s1, n1, ph))
-            tableStaticLoop (s0, n0, s1, n1, phase0, step, amp, frac, satAdd i 1, count, listAppend acc (amp * Interpolation::linear (a, b, frac)))
+            tableStaticLoop (s0, n0, s1, n1, phase0, step, amp, frac, satAdd i 1, count, listAppend acc (EngineMath::tableLerpScaled (amp, a, b, frac)))
         false => Success(value = acc)
 
     readTableFast (samples, n, ph) = match n == 0
         true => 0.0
         false =>
-            pos = ph * toFloat n
+            pos = EngineMath::tableReadPos (ph, toFloat n)
             idx = floatToInt (floor pos) ?: 0
             Interpolation::linear (listGet samples idx ?: 0.0, listGet samples ((satAdd idx 1) % n) ?: 0.0, GrainMath::fraction pos)
 
@@ -48,7 +49,7 @@ module BlockTableKernels
     tableFastLoop (s0, n0, s1, n1, phase0, step, amp, frac, i, count, acc) = match i < count
         true =>
             ph = BlockKernels::advancePhase (phase0, i, step)
-            tableFastLoop (s0, n0, s1, n1, phase0, step, amp, frac, satAdd i 1, count, listAppend acc (amp * Interpolation::linear (readTableFast (s0, n0, ph), readTableFast (s1, n1, ph), frac)))
+            tableFastLoop (s0, n0, s1, n1, phase0, step, amp, frac, satAdd i 1, count, listAppend acc (EngineMath::tableLerpScaled (amp, readTableFast (s0, n0, ph), readTableFast (s1, n1, ph), frac)))
         false => acc
 
     // A block's updated phase and rendered `samples`.
@@ -127,7 +128,7 @@ module BlockTableKernels
 
     // @bound count in 0..9223372036854775807
     tableFixedFreq (table, rate, freq, pos, amp, held, has0, has1, has3, c0, c1, c3, count) =
-        match Ranges::audioRate rate && TableMath::magnitude freq < rate * 0.45 && held.phase >= 0.0 && held.phase < 1.0 && length table.frames > 0
+        match Ranges::audioRate rate && abs freq < rate * 0.45 && held.phase >= 0.0 && held.phase < 1.0 && length table.frames > 0
             false => Outcomes::invalid "Invalid wavetable rate, frequency, position or amplitude."
             true =>
                 limit = TableMath::harmonicLimit (freq, rate)
@@ -158,7 +159,7 @@ module BlockTableKernels
                     tableStatic (table, cfg, held, count)
                 false =>
                     use lanes <- Outcomes::carried (optTableInlets (outs, [in0, in1, in2, in3]))
-                    match in2 < 0 && held.phase >= 0.0 && held.phase < 1.0 && length table.frames > 0 && Ranges::audioRate rate && TableMath::magnitude freq < rate * 0.45
+                    match in2 < 0 && held.phase >= 0.0 && held.phase < 1.0 && length table.frames > 0 && Ranges::audioRate rate && abs freq < rate * 0.45
                         true => match lanes
                             [c0, c1, _c2, c3] => tableFixedFreq (table, rate, freq, pos, amp, held, in0 >= 0, in1 >= 0, in3 >= 0, c0, c1, c3, count)
                             _ => BlockKernels::incompleteParam

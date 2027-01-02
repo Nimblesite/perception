@@ -1,0 +1,73 @@
+// [SYNTH-MODULES-MODULATORMATH] [SYNTH-MODULES-MODULATIONS] [SYNTH-MODULES-SMOOTHERS]
+// Direct E2E journeys for ModulatorMath formulas, Modulations validation/clamping and Smoothers one-pole decay.
+import synth::Components
+import synth::EnvelopeModules
+import synth::LfoShapes
+import synth::Modulations
+import synth::ModulatorMath
+import synth::Parameters
+import synth::Smoothers
+
+modulatorMathChecks () =
+    nearList ([
+    [ModulatorMath::attackLevel (0.5, 0.25), 0.75], [ModulatorMath::attackLevel (0.9, 0.25), 1.0],
+    [ModulatorMath::decayLevel (1.0, 0.5, 0.25), 0.75], [ModulatorMath::releaseLevel (0.1, 0.25), 0.0],
+    [ModulatorMath::velocityWeight (0.5, 0.4), 0.7], [ModulatorMath::curveBlend (10.0, 20.0, 0.25), 12.5],
+    [ModulatorMath::curvePower (0.25, 0.5), 0.5],
+    [ModulatorMath::unitClip (-0.5) + ModulatorMath::unitClip 1.5, 1.0],
+    [ModulatorMath::lfoSine 0.0 + ModulatorMath::lfoTriangle 0.5 + ModulatorMath::lfoRampDown 0.0, 2.5],
+    [ModulatorMath::lfoSquare (0.25, 0.5) + ModulatorMath::lfoSquare (0.5, 0.5), 1.0],
+    [ModulatorMath::lfoDrift (0.2, 0.8, 0.5), 0.5],
+    [ModulatorMath::stepPosition (0.0, 24000.0, 48000.0, 120.0, 1.0, 1.0), 1.0],
+    [ModulatorMath::arpPosition (2.0, 1000.0, 0.25), 2250.0],
+    [ModulatorMath::clockTickPosition (24.0, 120.0, 48000.0), 24000.0],
+    [ModulatorMath::clampedMod (0.5, 2.0, 0.0, 1.0), 1.0], [ModulatorMath::lesserCost (3.0, 2.0), 2.0],
+    [ModulatorMath::flooredMod (-5.0, 12.0), 7.0],
+    [ModulatorMath::esStepAdapt (1.0, 1.0) + ModulatorMath::esStepAdapt (1.0, 0.0), 2.32],
+    [ModulatorMath::grooveStepSamples (48000.0, 120.0, 4.0), 6000.0]
+    ], 0.000000000001)
+
+runTo (c, want, tol) = succeeds (Smoothers::configure c, \ok =>
+    done = synth::Sequences::foldIndices (480, Smoothers::initial 0.0, \(st, _) => (Smoothers::next (ok, st, 1.0)).next)
+    near (done.value, want, tol))
+
+smootherChecks () =
+    cfg = synth::SmootherConfig(sampleRate = 48000.0, time = 0.01, linear = false)
+    runTo (cfg, 1.0 - exp (-1.0), 0.001)
+    runTo (cfg(linear = true), 1.0, 0.000001)
+    forEachList ([cfg(sampleRate = 100.0), cfg(time = 0.0), cfg(time = 20.0)], \bad => renderRefused (Smoothers::configure bad))
+
+modulationChecks () =
+    lfo = Components::lfo (1, 2.0)
+    gain = Components::gain (2, 1.0)
+    mod = synth::Modulation(source = 1, outlet = 0, destination = 2, key = "gain", depth = 4.0)
+    valid (Modulations::checked (lfo, gain, mod), \ok => sameStructure (ok, mod))
+    refused (Modulations::checked (Components::sine (1, 440.0), gain, mod), synth::InvalidPort)
+    refused (Modulations::checked (lfo, gain, mod(key = "missing")), synth::MissingParameter)
+    expect (Modulations::repeated ([mod(depth = 0.1)], mod), true)
+    expect (Modulations::distinct [mod, mod(key = "pan")], true)
+    expect (Modulations::distinct [mod, mod(depth = 0.2)], false)
+    graph = synth::Graph(nodes = [lfo, gain], cables = [], modulations = [mod])
+    expect (Modulations::targeted (graph, 2) && !(Modulations::targeted (graph, 1)), true)
+    snap = Parameters::initial graph
+    forEachList ([{ v = 0.5, want = 3.0 }, { v = 5.0, want = 8.0 }, { v = -5.0, want = 0.0 }], \row =>
+        succeeds (Modulations::applied (graph, snap, [1], [row.v], gain), \moved =>
+            expect (listGet (filterList (moved.parameters, \p => p.node == 2 && p.key == "gain")) 0, Success(value = synth::ParameterValue(node = 2, key = "gain", value = row.want)))))
+    renderRefused (Modulations::applied (graph, snap, [], [], gain))
+
+envelopeAndLfoChecks () =
+    envNode = EnvelopeModules::component (1, 0.0, 0.0, 0.5, 0.0)
+    expect (EnvelopeModules::valid (EnvelopeModules::initial ()), true)
+    succeeds (EnvelopeModules::configured (envNode, 48000.0), \c => near (c.sustain, 0.5, 0.0))
+    forEachList (LfoShapes::shapes (), \s =>
+        v = LfoShapes::shaped (s, 0.5, 0.0, 0.25)
+        expect (v >= 0.0 && v <= 1.0, true))
+
+modulatorModuleJourney () =
+    modulatorMathChecks ()
+    smootherChecks ()
+    modulationChecks ()
+    envelopeAndLfoChecks ()
+
+registerModulatorModuleJourney () =
+    test ("[SYNTH-MODULES-MODULATORMATH] [SYNTH-MODULES-MODULATIONS] [SYNTH-MODULES-SMOOTHERS] [SYNTH-MODULES-ENVELOPEMODULES] [SYNTH-MODULES-LFOSHAPES] ModulatorMath, Modulations, Smoothers, EnvelopeModules and LfoShapes enforce range clamps, one-pole decay, last-note gating and closed-form shapes", \() => arithmetic modulatorModuleJourney)

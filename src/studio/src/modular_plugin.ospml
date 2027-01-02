@@ -1,0 +1,196 @@
+// [STUDIO-VST-SELF] [STUDIO-VST-AUTOMATION] [STUDIO-VST-STATE] [STUDIO-VST-SAFETY]
+// Perception Modular's parameters on fixed panel slot IDs, checked edits across host automation,
+// screen turns, MIDI and OSC, and self-contained patch state (samples included).
+namespace daw
+
+import ui::Doc
+
+(** One self-contained patch held by Perception Modular: its fixed-slot parameters, checked edits and
+    portable state document. Every control change — host automation, screen gesture, MIDI controller
+    or OSC — passes through `synth::Instruments`, and any damaged state leaves the playing patch intact. *)
+module ModularPlugin
+    (** The 14 fixed slots of the instrument panel (0–7 knobs, 8–9 two-way toggles, 10–11 three-way toggles, 12–13 footswitches). *)
+    export panelSlots = 14
+
+    ok value = Success(value = value)
+
+    refused why = Error(message = why)
+
+    carry = synth::Outcomes::carried
+
+    (** The active instrument controls exposed by `plugin`. *)
+    export controls plugin = synth::Instruments::controls (plugin.pluginRouting.controls, plugin.pluginGraph)
+
+    info (graph, control) = ModularParam(paramSlot = control.slot, paramName = control.macro.name, paramValue = synth::Macros::amount (graph, control.macro), paramSteps = control.steps, paramSlug = synth::Instruments::slug control.macro.name)
+
+    (** Every exposed parameter of `plugin`, keyed by its fixed panel slot ID (`0..13` and beyond). *)
+    export parameters plugin = mapList (controls plugin, \c => info (plugin.pluginGraph, c))
+
+    findSlot (plugin, slot) = match ui::Lists::find (controls plugin, \c => c.slot == slot)
+        Error _ => refused "This patch has no parameter on slot ${slot}."
+        Success control => ok control
+
+    (** The parameter on fixed slot `slot`, or a typed refusal when this patch leaves `slot` unassigned. *)
+    export parameter (plugin, slot) = carry (findSlot (plugin, slot), \c => ok (info (plugin.pluginGraph, c)))
+
+    checkedGraph graph = match synth::Graphs::checked graph
+        synth::Invalid fault => refused "The patch graph is invalid: ${fault}."
+        synth::Valid ready => ok ready
+
+    // Every non-builtin sample embedded in `graph`, deduplicated by name and refusing conflicting payloads.
+    addedSample (acc, ready) = match ui::Lists::find (acc, \s => s.name == ready.name)
+        Error _ => ok (listAppend acc ready)
+        Success existing => carry (ChannelCables::require (structuralEquals (existing, ready), "Two embedded samples share the name \"${ready.name}\" with different audio."), \_ => ok acc)
+
+    embeddedOf (acc, resource) = match resource.name == PatchVoices::builtinName
+        true => ok acc
+        false => carry (PatchVoices::told (synth::SampleResources::prepare resource), \ready => addedSample (acc, ready))
+
+    nodeSample (acc, node) = match node.processor
+        synth::SamplePlayer resource => embeddedOf (acc, resource)
+        synth::Granular resource _ _ => embeddedOf (acc, resource)
+        _ => ok acc
+
+    embeddedSamples graph = foldList (graph.nodes, ok [], \(outcome, n) => carry (outcome, \acc => nodeSample (acc, n)))
+
+    (** Open a checked `plugin` from `routing` and its live `graph`. *)
+    export open (routing, graph) =
+        use _ <- carry (PatchVoices::enveloped routing)
+        use ready <- carry (checkedGraph graph)
+        use _ <- carry (embeddedSamples ready)
+        use synced <- carry (PatchRecords::routed (routing, ready))
+        ok (ModularPatch(pluginRouting = synced, pluginGraph = ready, pluginEditing = -1))
+
+    resolvedSample (samples, asset) = match asset == ""
+        true => ok (PatchVoices::builtinSample ())
+        false => synth::Outcomes::orFault (ui::Lists::find (samples, \s => s.name == asset), "The patch state is missing embedded sample \"${asset}\".")
+
+    referenceNote () = Note(pitch = 60, start = 0.0, length = 1.0, velocity = 1.0)
+
+    (** Open a self-contained `plugin` from `routing` and its embedded `samples`, never reading disk [STUDIO-VST-SELF]. *)
+    export fromRouting (routing, samples) =
+        use _ <- carry (PatchVoices::enveloped routing)
+        use graph <- carry (PatchVoices::patchedWith (referenceNote (), routing, \asset => resolvedSample (samples, asset)))
+        open (routing, graph)
+
+    synced (plugin, nextGraph) =
+        use nextRouting <- carry (PatchRecords::routed (plugin.pluginRouting, nextGraph))
+        ok (plugin(pluginRouting = nextRouting, pluginGraph = nextGraph))
+
+    finishControl (plugin, outcome) = carry (outcome, \nextGraph => synced (plugin, nextGraph))
+
+    applyControl (plugin, control, amount) = finishControl (plugin, synth::Instruments::moved (plugin.pluginGraph, control, amount))
+
+    (** [STUDIO-VST-AUTOMATION] Apply host automation at fixed slot `slot` (0 to 1) through the checked instrument edit. *)
+    export automate (plugin, slot, amount) = carry (findSlot (plugin, slot), \control => applyControl (plugin, control, amount))
+
+    (** [STUDIO-VST-AUTOMATION] Apply MIDI controller `number` (`0..127`) through the same checked edit. *)
+    export midiControl (plugin, number, value) = finishControl (plugin, synth::Instruments::controlled (controls plugin, plugin.pluginGraph, number, value))
+
+    (** [STUDIO-VST-AUTOMATION] Apply OSC instrument control `name` (`0..1`) through the same checked edit. *)
+    export oscControl (plugin, name, amount) = finishControl (plugin, synth::Instruments::addressed (controls plugin, plugin.pluginGraph, name, amount))
+
+    editStep (plugin, slot, allowed, why, kind, update) =
+        use _ <- carry (ChannelCables::require (allowed, why))
+        use control <- carry (findSlot (plugin, slot))
+        use next <- carry (update (plugin, control))
+        ok (ModularStep(stepPlugin = next, stepEvent = ModularEvent(editKind = kind, editSlot = slot, editValue = synth::Macros::amount (next.pluginGraph, control.macro))))
+
+    (** [STUDIO-VST-AUTOMATION] Start a screen turn on fixed slot `slot`, emitting the host `begin` edit. *)
+    export beginEdit (plugin, slot) = editStep (plugin, slot, plugin.pluginEditing < 0, "Another parameter turn is already active on slot ${plugin.pluginEditing}.", "begin", \(held, _) => ok (held(pluginEditing = slot)))
+
+    (** [STUDIO-VST-AUTOMATION] Move the active screen turn on `slot` to `amount`, emitting a host `perform` edit. *)
+    export performEdit (plugin, slot, amount) = editStep (plugin, slot, plugin.pluginEditing == slot, "No screen edit is open on slot ${slot}.", "perform", \(held, control) => applyControl (held, control, amount))
+
+    (** [STUDIO-VST-AUTOMATION] Finish the active screen turn on `slot`, emitting the host `end` edit. *)
+    export endEdit (plugin, slot) = editStep (plugin, slot, plugin.pluginEditing == slot, "No screen edit is open on slot ${slot}.", "end", \(held, _) => ok (held(pluginEditing = -1)))
+
+    performAll (plugin, slot, amounts, events) = match amounts
+        [] => ok (ModularTurn(turnPlugin = plugin, turnEvents = events))
+        [amount, ...rest] =>
+            use step <- carry (performEdit (plugin, slot, amount))
+            performAll (step.stepPlugin, slot, rest, listAppend events step.stepEvent)
+
+    (** [STUDIO-VST-AUTOMATION] Complete one screen gesture on `slot`: `begin`, each `perform`, then `end`. *)
+    export screenTurn (plugin, slot, amounts) =
+        use _ <- carry (ChannelCables::require (length amounts > 0, "A screen turn needs at least one value."))
+        use started <- carry (beginEdit (plugin, slot))
+        use moved <- carry (performAll (started.stepPlugin, slot, amounts, [started.stepEvent]))
+        use finished <- carry (endEdit (moved.turnPlugin, slot))
+        ok (ModularTurn(turnPlugin = finished.stepPlugin, turnEvents = listAppend moved.turnEvents finished.stepEvent))
+
+    // Reuse ProjectCodec's generated Routing writer through a one-track wrapper so schema fields exist in one place.
+    routingJson routing =
+        track = Track(name = "", instrument = PatchInstrument(routing = routing), muted = false, gain = 1.0, pan = 0.0, bus = "", sends = [], positions = [], notes = [], players = [], envelopes = [], placements = [], audioFile = "", audioOffset = 0)
+        wrapper = Arrangement(title = "", tempo = 120.0, tempos = [], meterTop = 4, meterBottom = 4, sampleRate = 48000, playhead = 0.0, endBeat = 0.0, loops = false, buses = [], clips = [], tracks = [track], cables = [])
+        Doc::field (Doc::field (Doc::at (Doc::field (ProjectCodec::writeArrangement wrapper, "tracks"), 0), "instrument"), "routing")
+
+    channelsKey = "sourceChannels"
+
+    rootKey = "rootFrequency"
+
+    sampleJson resource = JsonObject [Doc::str ("name", resource.name), Doc::num ("sampleRate", resource.sampleRate), Doc::num (channelsKey, resource.sourceChannels), Doc::dec (rootKey, resource.rootFrequency), JsonMember "samples" (JsonArray (mapList (resource.samples, \s => JsonFloat s)))]
+
+    (** [STUDIO-VST-STATE] Encode the complete self-contained patch document, embedded samples included. *)
+    export saveState plugin =
+        use samples <- carry (embeddedSamples plugin.pluginGraph)
+        SongFiles::encodedAs (JsonObject [JsonMember "routing" (routingJson plugin.pluginRouting), JsonMember "samples" (JsonArray (mapList (samples, sampleJson)))], "patch state")
+
+    allKind (doc, kind, keys) = !ui::Lists::any (keys, \k => !synth::PluginDocuments::isKind (doc, k, kind))
+
+    allInts (doc, keys) = !ui::Lists::any (keys, \k => !synth::PluginDocuments::isInt (doc, k))
+
+    validObj (doc, fields, ints, texts, nums, lists, why) =
+        use _ <- carry (ChannelCables::require (Doc::kind doc == "object", why))
+        use _ <- carry (SongFiles::declared (doc, fields))
+        ChannelCables::require (allInts (doc, ints) && allKind (doc, "text", texts) && allKind (doc, "number", nums) && allKind (doc, "list", lists), why)
+
+    everyIn (doc, key, check) = synth::Outcomes::every (Doc::fieldItems (doc, key), check)
+
+    checkSetting doc = validObj (doc, ["key", "value", "follow"], [], ["key", "follow"], ["value"], [], "A patch setting needs key, value and follow.")
+
+    checkNode doc =
+        use _ <- carry (validObj (doc, ["identity", "component", "size", "seed", "asset", "settings"], ["identity", "size", "seed"], ["component", "asset"], [], ["settings"], "A patch node needs identity, component, size, seed, asset and settings."))
+        everyIn (doc, "settings", checkSetting)
+
+    checkCable doc = validObj (doc, ["source", "outlet", "destination", "inlet"], ["source", "outlet", "destination", "inlet"], [], [], [], "A patch cable needs integer endpoints.")
+
+    checkModulation doc = validObj (doc, ["source", "outlet", "destination", "key", "depth"], ["source", "outlet", "destination"], ["key"], ["depth"], [], "A patch modulation needs endpoints, key and numeric depth.")
+
+    checkRoutingDoc doc =
+        use _ <- carry (validObj (doc, ["nodes", "cables", "modulations", "controls", "attack", "release"], [], [], ["attack", "release"], ["nodes", "cables", "modulations"], "A patch routing needs nodes, cables, modulations, attack and release."))
+        use _ <- carry (everyIn (doc, "nodes", checkNode))
+        use _ <- carry (everyIn (doc, "cables", checkCable))
+        use _ <- carry (everyIn (doc, "modulations", checkModulation))
+        SongFiles::routing doc
+
+    readFloat item = match Doc::kind item == "number"
+        true => ok (Doc::real item)
+        false => refused "An embedded sample must contain only numbers."
+
+    readSample doc =
+        use _ <- carry (validObj (doc, ["name", "sampleRate", channelsKey, rootKey, "samples"], ["sampleRate", channelsKey], ["name"], [rootKey], ["samples"], "An embedded sample needs name, sampleRate, sourceChannels, rootFrequency and samples."))
+        use data <- carry (everyIn (doc, "samples", readFloat))
+        PatchVoices::told (synth::SampleResources::prepare (synth::SampleResource(name = Doc::text (doc, "name"), sampleRate = Doc::number (doc, "sampleRate"), sourceChannels = Doc::number (doc, channelsKey), rootFrequency = Doc::decimal (doc, rootKey), samples = data)))
+
+    uniqueSamples items = foldList (items, ok [], \(outcome, item) => carry (outcome, \acc =>
+        match ui::Lists::any (acc, \other => other.name == item.name)
+            true => refused "Duplicate embedded sample \"${item.name}\"."
+            false => ok (listAppend acc item)))
+
+    readSamples doc =
+        use parsed <- carry (everyIn (doc, "samples", readSample))
+        uniqueSamples parsed
+
+    (** [STUDIO-VST-STATE] Decode a self-contained patch state; damaged JSON, routing, controls or samples are refused. *)
+    export loadState text =
+        use doc <- carry (SongFiles::parsed text)
+        use _ <- carry (validObj (doc, ["routing", "samples"], [], [], [], ["samples"], "A patch state must be a JSON object with routing and samples."))
+        use routing <- carry (checkRoutingDoc (Doc::field (doc, "routing")))
+        use samples <- carry (readSamples doc)
+        fromRouting (routing, samples)
+
+    (** [STUDIO-VST-STATE] Load `text`, leaving `current` playing untouched on any refusal. *)
+    export restore (current, text) = match loadState text
+        Success next => ModularRestored(restoredPlugin = next, restoredError = "")
+        Error why => ModularRestored(restoredPlugin = current, restoredError = why)

@@ -4,12 +4,14 @@
 namespace synth
 
 (** Perception's one node-level block engine: every graph (`GraphClips` and `Renderer`) runs every node through
-    `BlockRenderer::channel`. Oscillator and LFO phase is closed form, recurrences
-    scan inside their node's block, and modulated nodes read their modulators' blocks directly.
+    `BlockRenderer::channel` [SYNTH-MODULES-BLOCKRENDERER] [SYNTH-RENDER-BLOCK]. Oscillator and LFO phase is closed
+    form, recurrences scan inside their node's block, and modulated nodes read their modulators' blocks directly.
+    Anchored phase-ramp partitions and 32-frame control-rate fallback sub-blocks are our own design.
 
-    Proof: its own code has none yet. Formulas it calls have proofs: [circuitSolved](../../proofs/synth/exact/VoiceMath.lean); [grainWeightedAndPlaced](../../proofs/synth/ProductionAudio.lean.in); [mixerLinearity, playbackRateUnity](../../proofs/synth/ProductionControl.lean.in); [interpolationEndpoints, interpolationInterior, interpolationWeights](../../proofs/synth/ProductionFft.lean.in).
+    Proof: `closedFormPhaseMatchesStepByStep` in [EngineMath.lean](../../proofs/synth/exact/EngineMath.lean); called
+    formulas also have proofs in [VoiceMath.lean](../../proofs/synth/exact/VoiceMath.lean).
 
-    Source: none recorded. *)
+    Source: [Puckette, Periodic Signals](https://msp.ucsd.edu/techniques/latest/book-html/node14.html). *)
 module BlockRenderer
     at (xs, i) = listGet xs i ?: 0.0
 
@@ -19,7 +21,7 @@ module BlockRenderer
     // frames since. Frame k of a block sits at anchor + (frames + k) × step whatever the earlier block sizes, so
     // every partition plays the same samples bit for bit: whole frames are added first, then multiplied once. A phase moved
     // from outside (a retrigger, a repatch) no longer matches its anchor and anchors afresh.
-    rampAt (r, step, k) = r.anchor + toFloat (satAdd r.frames k) * step
+    rampAt (r, step, k) = EngineMath::rampPhase (r.anchor, toFloat (satAdd r.frames k), step)
 
     fresh held = { anchor = held.phase, cycles = held.integratorOne, frames = 0 }
 
@@ -43,7 +45,7 @@ module BlockRenderer
 
     // @bound i in 0..9223372036854775807
     oscLoop (config, r, step, i, count, acc) = match i < count
-        true => oscLoop (config, r, step, satAdd i 1, count, listAppend acc (Waves::shaped (config.waveform, config.pulseWidth, Waves::wrap (rampAt (r, step, i)), step)))
+        true => oscLoop (config, r, step, satAdd i 1, count, listAppend acc (Oscillators::shaped (config.waveform, config.pulseWidth, Waves::wrap (rampAt (r, step, i)), step)))
         false => acc
 
     (** Render one oscillator channel for `count` samples using closed-form phase `wrap(p0 + i * step)` [SYNTH-RENDER-BLOCK].
@@ -245,7 +247,7 @@ module BlockRenderer
             c = listGet cs i ?: 0.0
             match Ranges::within (c, 0.0, 1.0)
                 false => Outcomes::invalid "Gain modulation must stay between zero and one."
-                true => modGainLoop (xs, cs, amount, satAdd i 1, count, listAppend acc (Waves::controlledGain (listGet xs i ?: 0.0, amount, c)))
+                true => modGainLoop (xs, cs, amount, satAdd i 1, count, listAppend acc ((listGet xs i ?: 0.0) * amount * c))
         false => Success(value = acc)
 
     modGainBlock (snapshot, held, outs, in0, in1, count) =

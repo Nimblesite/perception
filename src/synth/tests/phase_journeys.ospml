@@ -1,0 +1,73 @@
+// [SYNTH-MODULES-PHASEMATH] [SYNTH-MODULES-PHASEOPERATORS] Every phase shape against Smart's equations (DAFx25), worked out here by
+// hand, and a playing operator: its pitch, sync, feedback, level and refusals.
+import synth::PhaseOperators
+
+phaseTau = 6.283185307179586
+
+phasePulse (i, r, p) = synth::PulseControls(index = i, ratio = r, offset = p)
+
+plainOperator (rate, frequency) = synth::OperatorConfig(sampleRate = rate, frequency = frequency, shape = synth::PlainPhase, depth = 0.0, spread = 0.0, feedback = 0.0, amplitude = 1.0)
+
+// Equations (5), (7) and (9) written out for the first and the second segment.
+expectedWave (phase, d, first, second) = match phase < d
+    true => phase / (2.0 * d) + sin (phaseTau * 0.5 * phase / d) * first.index * sin (phaseTau * (first.ratio * phase / d + first.offset))
+    false =>
+        t = (phase - d) / (1.0 - d)
+        0.5 + 0.5 * t + sin (phaseTau * 0.5 * t) * second.index * sin (phaseTau * (second.ratio * t + second.offset))
+
+shapedAt (d, first, second, phase) =
+    near (PhaseOperators::shaped (synth::WavePulsePhase(breakpoint = d, first = first, second = second), phase), expectedWave (phase, d, first, second), 0.000000000001)
+    near (PhaseOperators::shaped (synth::DistortedPhase(breakpoint = d), phase), expectedWave (phase, d, phasePulse (0.0, 1.0, 0.0), phasePulse (0.0, 1.0, 0.0)), 0.000000000001)
+    near (PhaseOperators::shaped (synth::WindowedPhase(index = first.index, ratio = first.ratio), phase), phase + sin (phaseTau * 0.5 * phase) * first.index * sin (phaseTau * first.ratio * phase), 0.000000000001)
+    near (PhaseOperators::shaped (synth::DistortedPhase(breakpoint = 1.0 - d), 1.0 - phase), 1.0 - PhaseOperators::shaped (synth::DistortedPhase(breakpoint = d), phase), 0.000000000001)
+
+// Smart's figure 5 settings, and a ratio and offset that are no whole number.
+pulsePairs () = [{ one = phasePulse (0.75, 1.0, 0.5), two = phasePulse (0.0, 1.0, 0.0) }, { one = phasePulse (0.75, 1.0, 0.5), two = phasePulse (-0.75, 2.0, 0.0) }, { one = phasePulse (1.5, 1.3, 0.2), two = phasePulse (0.4, 3.7, 0.9) }]
+
+shapesAt d = forEachList (pulsePairs (), \pair => eachIndex (64, \i => shapedAt (d, pair.one, pair.two, toFloat i / 64.0)))
+
+// What `count` samples of `config` sound like, with `input i` on the modulation inlet and `sync i` on the sync inlet.
+samplesOf (config, count, input, sync) =
+    run = synth::Sequences::foldIndices (count, { held = PhaseOperators::initial, out = [] }, \(acc, i) =>
+        step = PhaseOperators::next (config, acc.held, input i, sync i)
+        { held = step.next, out = listAppend acc.out step.sample })
+    run.out
+
+eachSample (samples, expected) = eachIndex (length samples, \i => near (listGet samples i ?: 9.0, expected i, 0.000000001))
+
+still _ = 0.0
+
+operatorCarrier phase = 0.0 - cos (phaseTau * phase)
+
+// `after` from sample 37 on and `before` until then.
+atEdge (i, before, after) = match i >= 37
+    true => after
+    false => before
+
+// Pitch forwards and backwards at four rates, the phase and frequency inlets, and a sync edge that restarts the ramp at sample 37.
+operatorPitch (rate, frequency) =
+    config = plainOperator (rate, frequency)
+    eachSample (samplesOf (config, 200, still, still), \i => operatorCarrier (frequency * toFloat i / rate))
+    eachSample (samplesOf (config(amplitude = 0.25), 200, still, still), \i => 0.25 * operatorCarrier (frequency * toFloat i / rate))
+    eachSample (samplesOf (config(depth = 2.0), 200, \i => sin (toFloat i * 0.1), still), \i => operatorCarrier (frequency * toFloat i / rate + 2.0 * sin (toFloat i * 0.1)))
+    eachSample (samplesOf (config(spread = 100.0), 200, \_ => 0.5, still), \i => operatorCarrier ((frequency + 50.0) * toFloat i / rate))
+    eachSample (samplesOf (config, 200, still, \i => atEdge (i, 0.0, 1.0)), \i => operatorCarrier (frequency * toFloat (atEdge (i, i, satSub i 37)) / rate))
+
+// Feedback adds the mean of the last two unscaled samples, in cycles, so the level never changes the timbre.
+operatorFeedback amount =
+    config = plainOperator (48000.0, 440.0)
+    loud = samplesOf (config(feedback = amount), 300, still, still)
+    eachSample (loud, \i => operatorCarrier (440.0 * toFloat i / 48000.0 + amount * 0.5 * (sampleOf (loud, satSub i 1) + sampleOf (loud, satSub i 2))))
+    eachSample (samplesOf (config(feedback = amount, amplitude = 0.5), 300, still, still), \i => 0.5 * (listGet loud i ?: 9.0))
+
+operatorRefusals () =
+    config = plainOperator (48000.0, 440.0)
+    edge = phasePulse (16.0, 64.0, 1.0)
+    forEachList ([config, config(frequency = -21599.0), config(depth = -16.0), config(feedback = 1.0), config(shape = synth::DistortedPhase(breakpoint = 0.001)), config(shape = synth::WindowedPhase(index = -16.0, ratio = 64.0)), config(shape = synth::WavePulsePhase(breakpoint = 0.999, first = edge, second = edge))], \good => succeeds (PhaseOperators::configure good, \kept => sameStructure (kept, good)))
+    forEachList ([config(frequency = 21600.0), config(sampleRate = 0.0), config(depth = 16.1), config(spread = 21601.0), config(feedback = -0.1), config(feedback = 1.1), config(amplitude = 1.1), config(shape = synth::DistortedPhase(breakpoint = 0.0)), config(shape = synth::DistortedPhase(breakpoint = 1.0)), config(shape = synth::WindowedPhase(index = 16.1, ratio = 1.0)), config(shape = synth::WindowedPhase(index = 1.0, ratio = 64.1)), config(shape = synth::WavePulsePhase(breakpoint = 0.5, first = phasePulse (1.0, 1.0, 1.1), second = edge)), config(shape = synth::WavePulsePhase(breakpoint = 0.5, first = edge, second = phasePulse (17.0, 1.0, 0.0)))], \bad => renderRefused (PhaseOperators::configure bad))
+
+phaseJourney () =
+    forEachList ([0.001, 0.1, 0.3, 0.5, 0.75, 0.999], \d => shapesAt d)
+    forEachList ([{ at = 44100.0, hz = 440.0 }, { at = 48000.0, hz = 12000.0 }, { at = 96000.0, hz = -1234.5 }, { at = 192000.0, hz = 80000.0 }], \one => operatorPitch (one.at, one.hz))
+    forEachList ([0.1, 0.5, 1.0], \amount => operatorFeedback amount)
+    operatorRefusals ()

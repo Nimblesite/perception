@@ -23,7 +23,7 @@ theorem extremeMin : answer (-9223372036854775808) 9223372036854775807 =
 theorem extremeMax : answer 9223372036854775807 (-9223372036854775808) =
     some (.int (-9223372036854775808)) := by kernel_rfl
 
-/-- For every 64-bit signed input: the smaller of the two. -/
+/-- [SYNTH-MODULES-RANGES] [SYNTH-MODULES-GRAPHCLIPS] For every 64-bit signed input: the smaller of the two. -/
 theorem every (one other : Int) : answer one other =
     some (.int (if intLt (asSigned 64 one) (asSigned 64 other) then one else other)) := by every_input
 

@@ -15,7 +15,7 @@ test -s "$out/finder/piece.wav" || fail "bar 24 produced no audio"
 render() { TONE_DELAY_MS=$1 "$daw" "$2" "$out/$3" >"$out/$3.log" || { cat "$out/$3.log"; fail "the $3 render failed"; }; }
 render 0 "$song" fast & fast=$!
 render 400 "$song" slow & slow=$!
-wait "$fast" && wait "$slow"
+wait "$fast"; wait "$slow"
 cmp "$out/fast/song.wav" "$out/slow/song.wav" || fail "a slower model changed the song"
 [ "$(wc -c <"$out/fast/song.wav")" -gt 1000000 ] || fail "the song is too short"
 grep -q "at 0\.[0-9][0-9]x real time" "$out/slow.log" || fail "the slow render did not say its speed"

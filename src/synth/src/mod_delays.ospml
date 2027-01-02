@@ -2,11 +2,14 @@
 // built directly on DelayLines, Waves, NonlinearMath and Interpolation with bit-exact block splits.
 namespace synth
 
-(** Stereo quadrature BBD chorus/flanger and damped stereo ping-pong tape delay [SYNTH-DSP].
+(** Stereo quadrature BBD chorus/flanger and damped stereo ping-pong tape delay [SYNTH-DSP] [SYNTH-MODULES-MODDELAYS].
 
-    Proof: its own code has none yet. Formulas it calls have proofs: [energyFed](../../proofs/synth/exact/Crossfeeds.lean); [rotationConjugate](../../proofs/synth/ProductionFft.lean.in); [delayFullTraversal, delayPropagation](../../proofs/synth/ProductionSpectral.lean.in).
+    Proof: `chorusFeedbackContracts` in [DistortionMath.lean](../../proofs/synth/exact/DistortionMath.lean) and `energyFed`
+    in [Crossfeeds.lean](../../proofs/synth/exact/Crossfeeds.lean).
 
-    Source of those formulas: [Smith, Householder Feedback Matrix](https://www.dsprelated.com/freebooks/pasp/Householder_Feedback_Matrix.html). *)
+    Sources: [Dattorro, JAES 45(10), 1997](https://ccrma.stanford.edu/~dattorro/EffectDesignPart2.pdf);
+    [Laakso, Välimäki, Karjalainen and Laine, IEEE SPM 13(1), 1996](https://doi.org/10.1109/79.482137);
+    [Smith, One-Pole](https://www.dsprelated.com/freebooks/filters/One_Pole.html). *)
 module ModDelays
     msPerSec = 1000.0
 
@@ -16,9 +19,9 @@ module ModDelays
 
     stereoWhy = "A stereo modulated delay requires two aligned finite channels."
 
-    chorusValid (c: ChorusConfig) = Ranges::audioRate c.sampleRate && c.delayMs >= c.depthMs + 0.2 && Ranges::allWithin [[c.rateHz, 0.05, 10.0], [c.depthMs, 0.0, 15.0], [c.delayMs, 0.5, 30.0], [c.feedback, -0.95, 0.95], [c.mix, 0.0, 1.0]]
+    chorusValid (c: ChorusConfig) = Ranges::rated (c.sampleRate, [[c.rateHz, 0.05, 10.0], [c.depthMs, 0.0, 15.0], [c.delayMs, 0.5, 30.0], [c.feedback, -0.95, 0.95], [c.mix, 0.0, 1.0]]) && c.delayMs >= c.depthMs + 0.2
 
-    pingPongValid (c: PingPongConfig) = Ranges::audioRate c.sampleRate && (c.dampHz == 0.0 || Ranges::within (c.dampHz, 200.0, c.sampleRate * 0.45)) && Ranges::allWithin [[c.leftMs, 1.0, 2000.0], [c.rightMs, 1.0, 2000.0], [c.feedback, 0.0, 0.95], [c.crossFeed, 0.0, 1.0], [c.mix, 0.0, 1.0]]
+    pingPongValid (c: PingPongConfig) = Ranges::rated (c.sampleRate, [[c.leftMs, 1.0, 2000.0], [c.rightMs, 1.0, 2000.0], [c.feedback, 0.0, 0.95], [c.crossFeed, 0.0, 1.0], [c.mix, 0.0, 1.0]]) && (c.dampHz == 0.0 || Ranges::within (c.dampHz, 200.0, c.sampleRate * 0.45))
 
     msToCap (ms, rate) = satAdd (floatToInt (ceil (floatDiv (ms * rate, msPerSec))) ?: 2) 4
 
@@ -48,8 +51,8 @@ module ModDelays
         delL = floatDiv ((c.delayMs + c.depthMs * Waves::sine st.phase) * c.sampleRate, msPerSec)
         delR = floatDiv ((c.delayMs + c.depthMs * Waves::sine (Waves::wrap (st.phase + 0.25))) * c.sampleRate, msPerSec)
         wet = stereoTap (st.leftLine, st.rightLine, delL, delR)
-        nextL = DelayLines::push (st.leftLine, inL + c.feedback * wet.left)
-        nextR = DelayLines::push (st.rightLine, inR + c.feedback * wet.right)
+        nextL = DelayLines::push (st.leftLine, inL + DistortionMath::chorusFeedback (wet.left, c.feedback))
+        nextR = DelayLines::push (st.rightLine, inR + DistortionMath::chorusFeedback (wet.right, c.feedback))
         Channels::mixedFrame (ChorusState(leftLine = nextL, rightLine = nextR, phase = Waves::wrap (st.phase + stepPhase)), inL, inR, wet.left, wet.right, c.mix)
 
     (** Stream a stereo block `[left, right]` through quadrature BBD chorus/flanger state `prior`,
@@ -64,8 +67,7 @@ module ModDelays
     ```
     *)
     export chorusBlock (channels, prior: ChorusState, c: ChorusConfig) = Channels::checkedBlock (chorusValid c, chorusWhy, Channels::isStereo channels, stereoWhy, channels, \() =>
-        stepPhase = floatDiv (c.rateHz, c.sampleRate)
-        Channels::streamStereo (channels, prior, \(st, l, r) => stepChorus (st, l, r, c, stepPhase)))
+        Channels::streamLfo (channels, prior, c.rateHz, c.sampleRate, \(st, l, r, dp) => stepChorus (st, l, r, c, dp)))
 
     (** Allocate silent initial stereo ping-pong tape delay lines [SYNTH-DSP].
     # Examples

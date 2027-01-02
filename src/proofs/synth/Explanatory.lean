@@ -84,11 +84,11 @@ theorem overlapNormalizationNecessary {α : Type} (add mul : α → α → α) (
   exact (unchanged gains).symm.trans (reconstruct one)
 
 /-- EXPLANATORY ONLY. A handmade model, not compiled into any module.
-    Code: Interpolation.linear.
+    Code: Interpolation.linear (generated from src/synth/src/interpolation.lean).
     Mismatch: The model evaluates `a + (b - a) * 1` and calls it `b`; in binary64 that can miss `b`. THE MODEL
-      IS WRONG: the code returns each endpoint directly.
-    Cannot generate the code: Generated code would lose the endpoint the hand-written code keeps.
-    Proof on the code: ProductionFft.interpolationEndpoints.
+      IS WRONG: the generated code evaluates `(1 - fraction) * a + fraction * b`, which returns both finite endpoints exactly.
+    Cannot generate the code: Superseded by the generated formula in src/synth/src/interpolation.lean.
+    Proof on the code: Exact.synth.Interpolation.linearExact.
     Source: Smith, Linear Interpolation, equation (5.1). -/
 theorem interpolatorEndpoints {α : Type} (add sub mul : α → α → α) (zero one a b : α)
     (timesZero : ∀ x, mul x zero = zero) (timesOne : ∀ x, mul x one = x)

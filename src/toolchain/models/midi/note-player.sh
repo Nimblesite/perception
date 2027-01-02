@@ -10,7 +10,9 @@ settings=$HOME/.perception/notes/settings
 [ -n "${NOTE_PYTHON:-}" ] || [ ! -r "$settings" ] || . "$settings"
 # The models end with this process, however it ends.
 NOTE_PLAYER=$$
-export NOTE_PLAYER NOTES_OSC_PORT NOTES_OSC_TO NOTE_PYTHON MIDI_LLM_GGUF NOTES_CHAT_URL NOTES_CHAT_MODEL NOTES_CHAT_KEY
+export NOTE_PLAYER NOTES_OSC_PORT NOTES_OSC_TO NOTE_PYTHON MIDI_LLM_GGUF NOTES_CHAT_URL NOTES_CHAT_MODEL NOTES_CHAT_KEY NOTE_ABANDONED_MS
+poll_seconds=${NOTE_POLL_SECONDS:-0.5}
+stall_ticks=${NOTE_STALL_TICKS:-40}
 
 adapter() {
   case $1 in
@@ -35,19 +37,38 @@ fi
 rm -rf "$folder"/notes.??????/
 : > "$started"
 
+# Stop these processes for sure: one that is only just starting can lose a signal, so each is told until it has gone.
+end() {
+  for pid in "$@"; do
+    told_times=0
+    while kill "$pid" 2>/dev/null; do
+      [ "$told_times" -lt 50 ] || { kill -9 "$pid"; break; }
+      told_times=$((told_times + 1))
+      sleep 0.02
+    done
+  done
+}
+
 # One model for one track, until its conductor ends it. A model that stopped by itself says why on the card.
 conduct() {
   track=$1 id=$2
   file=$(adapter "$id") || { refused "$track" "$id" "No model is called $id."; return; }
   pipe=$(mktemp -d "$folder/notes.XXXXXX") || return
-  trap 'kill "$conductor" "$writer" 2>/dev/null; rm -rf "$pipe"; exit' TERM
+  writer='' conductor=''
+  # `$!` too: a stop may come before the one just started has its name.
+  trap 'end $! $writer $conductor; rm -rf "$pipe"; exit' TERM
   mkfifo "$pipe/events" "$pipe/orders"
+  # Every end is opened here, where nothing waits: opening one end waits for the other, for good when its owner has died.
+  # Both ways first (3, 4), which never waits, then each end alone (5 to 8), so a side still hears the other close.
+  exec 3<>"$pipe/events" 4<>"$pipe/orders"
+  exec 5<"$pipe/events" 7<"$pipe/orders"
+  exec 6>"$pipe/events" 8>"$pipe/orders" 3>&- 4>&-
   # The sound and the screen come before the model.
-  nice -n 10 "${NOTE_PYTHON:-python3}" "$here/$file" < "$pipe/orders" > "$pipe/events" 2> "$pipe/errors" &
+  nice -n 10 "${NOTE_PYTHON:-python3}" "$here/$file" <&7 >&6 2> "$pipe/errors" 5<&- 6>&- 7<&- 8>&- &
   writer=$!
-  # Each side opens the orders first: a pipe opens only once both its ends do.
-  "$daw" "$project" "$folder" "$from" "$beats" notes "$track" "$controls" > "$pipe/orders" < "$pipe/events" &
+  "$daw" "$project" "$folder" "$from" "$beats" notes "$track" "$controls" <&5 >&8 5<&- 6>&- 7<&- 8>&- &
   conductor=$!
+  exec 5<&- 6>&- 7<&- 8>&-
   printf '%s\n%s\n' "$writer" "$conductor" >> "$started"
   wait "$conductor"
   conducted=$?
@@ -60,16 +81,17 @@ conduct() {
   rm -rf "$pipe"
 }
 
+# Before anything starts, so a stop at any moment ends all of it.
+bridge='' running=" " told=
+trap 'end $bridge $!; for one in $running; do end "${one#*:}"; done; exit' TERM INT
 # [DAW-OSC-PEERS] Other apps talk to the play for as long as it lasts.
 "${NOTE_PYTHON:-python3}" "$here/osc_bridge.py" "$controls" &
 bridge=$!
 echo "$bridge" >> "$started"
-running=" " told=
-trap 'kill "$bridge" 2>/dev/null; for one in $running; do kill "${one#*:}" 2>/dev/null; done; exit' TERM INT
 still=0 clock="" parent=$(ps -o ppid= -p $$)
 # The play is over when its clock says so, or has stood still for twenty seconds. It reads 0 until the song starts, which
 # may take minutes when an instrument is made first: until then the play lasts as long as whoever started it.
-while [ "$still" -lt 40 ]; do
+while [ "$still" -lt "$stall_ticks" ]; do
   now=$(cat "$controls.at" 2>/dev/null)
   [ "$now" = -1 ] && break
   if [ "$now" = 0 ]; then
@@ -93,7 +115,7 @@ while [ "$still" -lt 40 ]; do
 $wanted
 EOF
   fi
-  sleep 0.5
+  sleep "$poll_seconds"
 done
 kill "$bridge" 2>/dev/null
 # A model that never answers would hold its conductor for good: what has not ended five seconds after the play is ended here.
@@ -103,7 +125,7 @@ while [ "$patience" -gt 0 ]; do
   for one in $running; do kill -0 "${one#*:}" 2>/dev/null && left=yes; done
   [ -n "$left" ] || break
   patience=$((patience - 1))
-  sleep 0.5
+  sleep "$poll_seconds"
 done
 for one in $running; do kill "${one#*:}" 2>/dev/null; done
 wait

@@ -5,8 +5,9 @@ open Field Exact
 namespace Exact.synth.LoopLosses
 variable {R : Type} [Field R]
 
-/-- The gain is `gain` at 0 Hz and `gain · brightness` at half the rate, where the input alternates in sign. Between
-    those, samples no larger than `peak` come out no larger than `gain · peak`, so the loop cannot grow. -/
+/-- [SYNTH-MODULES-LOOPLOSSES] [SYNTH-MODULES-LOSSFILTERS] [SYNTH-MODULES-WAVEGUIDES] The gain is `gain` at 0 Hz and
+    `gain · brightness` at half the rate, where the input alternates in sign. Between those, samples no larger than
+    `peak` come out no larger than `gain · peak`, so the loop cannot grow. -/
 theorem neverGrows (x p g b peak : R) (g0 : 0 ≤ g) (b0 : 0 ≤ b) (b1 : b ≤ 1)
     (lx : -peak ≤ x) (hx : x ≤ peak) (lp : -peak ≤ p) (hp : p ≤ peak) :
     lost x x g (smoothing b) = g * x ∧ lost x (-x) g (smoothing b) = g * b * x ∧

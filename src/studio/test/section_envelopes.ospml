@@ -30,6 +30,48 @@ liveFrom (song, from) =
         expect (after.notes, before.notes)
         expect (after.envelopes, before.envelopes)))
 
+// [DAW-STORE-WATCH] `song`, 64 frames in, then told of `changes` one at a time: the blocks of 64 frames that follow, joined.
+liveThrough (name, song, changes, check) =
+    path = "${madeRoom name}/controls"
+    use _ <- succeeds (daw::LiveControls::reset (path, ""))
+    use _, opened <- playedLive (song, 64)
+    heard = foldList (synth::Sequences::mapIndexed (changes, \(i, change) => { revision = satAdd i 2, song = change }), Success(value = { stream = opened, left = [] }), \(held, step) =>
+        use sofar <- synth::Outcomes::carried held
+        use body <- synth::Outcomes::carried (daw::SongFiles::encode (daw::LiveControls::settings step.song))
+        use _ <- synth::Outcomes::carried (writeFile "${path}.${step.revision % 2}" "${step.revision}\n0\n${body}")
+        use _ <- synth::Outcomes::carried (writeFile path "${step.revision}\n")
+        use told <- synth::Outcomes::carried (daw::LiveControls::receive (path, sofar.stream))
+        use block <- synth::Outcomes::carried (daw::Playback::step (told.controlScore, told.playing, 64))
+        Success(value = { stream = told(playing = block.playing), left = listConcat sofar.left block.left }))
+    succeeds (heard, \all => check all.left)
+
+// Tracks and buses renamed, removed, added and moved while the song plays never stop it: what is still there sounds on, what is gone falls silent.
+liveTracksJourney () =
+    whole = muteSong ()
+    renamed = \(song, was, name) => song(tracks = mapList (song.tracks, \t => ui::Pick::either (t.name == was, t(name = name), t)), cables = mapList (song.cables, \c => ui::Pick::either (c.source == was, c(source = name), c)))
+    without = \(song, gone) => song(tracks = filterList (song.tracks, \t => t.name != gone), cables = filterList (song.cables, \c => c.source != gone))
+    busNamed = whole(buses = mapList (whole.buses, \b => b(name = "Total")), cables = mapList (whole.cables, \c => c(source = ui::Pick::either (c.source == rcSum (), "Total", c.source), destination = ui::Pick::either (c.destination == rcSum (), "Total", c.destination))))
+    busGone = whole(buses = [], cables = filterList (whole.cables, \c => c.source != rcSum () && c.destination != rcSum ()))
+    added = whole(tracks = listAppend whole.tracks (cableTrack ("three", 72)), cables = listAppend whole.cables (rcWire (false, "three", "", 1.0)))
+    moved = whole(tracks = listReverse whole.tracks)
+    alikeThrough = \(name, changes, wanted) => liveThrough ("${name}-a", whole, changes, \got => liveThrough ("${name}-b", whole, wanted, \want =>
+        audible got
+        soundsAlike (got, want)))
+    first = renamed (whole, rcOne (), "lead")
+    forEachList ([
+    { name = "live-rename", changes = [first, first], wanted = [whole, whole] },
+    { name = "live-rename-twice", changes = [first, renamed (first, "lead", "bell")], wanted = [whole, whole] },
+    { name = "live-rename-back", changes = [first, whole], wanted = [whole, whole] },
+    { name = "live-swap", changes = [moved, whole], wanted = [whole, whole] },
+    { name = "live-add", changes = [added, added], wanted = [whole, whole] },
+    { name = "live-remove", changes = [without (whole, rcTwo ()), without (whole, rcTwo ())], wanted = [onlyWired (whole, [rcOne (), rcSum ()]), onlyWired (whole, [rcOne (), rcSum ()])] },
+    { name = "live-remove-first", changes = [without (whole, rcOne ()), without (whole, rcOne ())], wanted = [onlyWired (whole, [rcTwo ()]), onlyWired (whole, [rcTwo ()])] },
+    { name = "live-bus-rename", changes = [busNamed, busNamed], wanted = [whole, whole] },
+    { name = "live-bus-remove", changes = [busGone, busGone], wanted = [busGone, busGone] }], \row => alikeThrough (row.name, row.changes, row.wanted))
+    // Undo brings a removed track back in the same play.
+    alikeThrough ("live-remove-undo", [without (whole, rcTwo ()), whole], [onlyWired (whole, [rcOne (), rcSum ()]), whole])
+    liveThrough ("live-none", whole, [whole(tracks = [], cables = [])], \quiet => expect (loudest quiet, 0.0))
+
 // A long swept pad under short notes: at beats 3 and 6.5 the pad is sounding, at 9 nothing is.
 paddedSong () =
     song = sungSong ()

@@ -8,6 +8,23 @@ const SIGNATURES: &[(&str, &[Signature])] = &[
     ),
     ("DialMath", &[("moved", &["α", "α"], "α")]),
     (
+        "AllpassStages",
+        &[("first", &["α", "α", "α", "α"], "α")],
+    ),
+    (
+        "DistortionMath",
+        &[("adaaQuotient", &["α", "α", "α", "α"], "α")],
+    ),
+    (
+        "GranularMath",
+        &[("uniformDraw", &["α", "α", "α"], "α")],
+    ),
+    (
+        "PhysicalExact",
+        &[("strikeDelay", &["α", "α", "α"], "α")],
+    ),
+    ("SpectralExact", &[("wolaScale", &["α", "α"], "α")]),
+    (
         "Ranges",
         &[
             ("within", &["α", "α", "α"], "Bool"),
@@ -46,10 +63,7 @@ const SIGNATURES: &[(&str, &[Signature])] = &[
         "PhysicalMath",
         &[
             ("pitchInBand", &["α", "α", "α", "α"], "Bool"),
-            ("decayGain", &["α", "α", "α"], "α"),
             ("omega", &["α", "α"], "α"),
-            ("allpassDelay", &["α"], "α"),
-            ("loopDelay", &["α", "α", "α", "α"], "α"),
         ],
     ),
     (
@@ -59,20 +73,14 @@ const SIGNATURES: &[(&str, &[Signature])] = &[
             ("coefficient", &["α", "α"], "α"),
             ("meanSquare", &["α", "α", "α"], "α"),
             ("detected", &["α", "α", "α"], "α"),
-            ("curve", &["α", "α", "α", "α"], "α"),
-            ("reduction", &["α", "α", "α", "α"], "α"),
             ("expansion", &["α", "α", "α"], "α"),
             ("smoothed", &["α", "α", "α", "α"], "α"),
             ("programmed", &["α", "α"], "α"),
-            ("makeup", &["α", "α", "α", "α"], "α"),
             ("blended", &["α", "α", "α"], "α"),
             ("tapPosition", &["α", "α", "α"], "α"),
-            ("required", &["α", "α"], "α"),
             ("held", &["α", "α"], "α"),
             ("averaged", &["α", "α", "α", "α"], "α"),
-            ("ceilinged", &["α", "α"], "α"),
             ("accumulated", &["α", "α", "α"], "α"),
-            ("limitedSample", &["α", "α", "α"], "α"),
         ],
     ),
     (
@@ -83,31 +91,6 @@ const SIGNATURES: &[(&str, &[Signature])] = &[
             ("panGain", &["α", "α", "α"], "α"),
             ("playbackRate", &["α", "α", "α", "α"], "α"),
             ("seconds", &["α", "α"], "α"),
-        ],
-    ),
-    (
-        "EqMath",
-        &[
-            ("alpha", &["α", "α"], "α"),
-            ("amplitude", &["α"], "α"),
-            ("normalised", &["α", "α", "α", "α", "α", "α"], "Biquad α"),
-            ("bell", &["α", "α", "α"], "Biquad α"),
-            ("shelf", &["α", "α", "α", "α"], "Biquad α"),
-            ("lowShelf", &["α", "α", "α"], "Biquad α"),
-            ("highShelf", &["α", "α", "α"], "Biquad α"),
-            ("notch", &["α", "α"], "Biquad α"),
-            ("bandPass", &["α", "α"], "Biquad α"),
-            ("allPass", &["α", "α"], "Biquad α"),
-            ("lowPass", &["α", "α"], "Biquad α"),
-            ("highPass", &["α", "α"], "Biquad α"),
-            ("firstLowPass", &["α"], "Biquad α"),
-            ("firstHighPass", &["α"], "Biquad α"),
-            ("tilt", &["α", "α"], "Biquad α"),
-            ("part", &["α", "α", "α", "α"], "α"),
-            ("quadrature", &["α", "α", "α"], "α"),
-            ("output", &["Biquad α", "α", "α"], "α"),
-            ("firstState", &["Biquad α", "α", "α", "α"], "α"),
-            ("secondState", &["Biquad α", "α", "α"], "α"),
         ],
     ),
     (
@@ -133,24 +116,6 @@ const SIGNATURES: &[(&str, &[Signature])] = &[
         ],
     ),
     (
-        "PhaseMath",
-        &[
-            ("carrier", &["α"], "α"),
-            ("window", &["α"], "α"),
-            ("windowedPhase", &["α", "α", "α"], "α"),
-            ("modulated", &["α", "α", "α", "α", "α", "α"], "α"),
-            ("instantaneous", &["α", "α", "α"], "α"),
-        ],
-    ),
-    (
-        "PhaseOperators",
-        &[
-            ("basePhase", &["α", "α"], "α"),
-            ("pulse", &["α", "Pulse α"], "α"),
-            ("shaped", &["PhaseShape α", "α"], "α"),
-        ],
-    ),
-    (
         "GrainMath",
         &[
             ("leftGain", &["α"], "α"),
@@ -161,8 +126,6 @@ const SIGNATURES: &[(&str, &[Signature])] = &[
             ("summed", &["α", "α"], "α"),
             ("density", &["α", "α"], "α"),
             ("uniform", &["α", "α", "α"], "α"),
-            ("spreadLow", &["α", "α", "α"], "α"),
-            ("spreadHigh", &["α", "α", "α"], "α"),
         ],
     ),
     (
@@ -172,7 +135,6 @@ const SIGNATURES: &[(&str, &[Signature])] = &[
             ("value", &["Envelope α", "Nat", "Nat"], "α"),
         ],
     ),
-    ("Interpolation", &[("linear", &["α", "α", "α"], "α")]),
     (
         "NonlinearMath",
         &[
@@ -219,24 +181,6 @@ const SIGNATURES: &[(&str, &[Signature])] = &[
         ],
     ),
     (
-        "TableMath",
-        &[
-            ("harmonic", &["α", "α", "α", "α"], "α"),
-            ("nyquistFade", &["α", "α"], "α"),
-            ("countGain", &["α", "α"], "α"),
-            ("stiffRatio", &["α", "α", "α"], "α"),
-            ("tilt", &["α", "α"], "α"),
-            ("parity", &["α", "α"], "α"),
-            ("normalised", &["α", "α", "α"], "α"),
-            ("squareAmplitude", &["α"], "α"),
-            ("octaveScale", &["α", "α"], "α"),
-        ],
-    ),
-    (
-        "Wavetables",
-        &[("value", &["List (Harmonic α)", "α", "α"], "α")],
-    ),
-    (
         "SpectralMath",
         &[
             ("power", &["α", "α"], "α"),
@@ -255,7 +199,6 @@ const SIGNATURES: &[(&str, &[Signature])] = &[
             ("polarRe", &["α", "α"], "α"),
             ("polarIm", &["α", "α"], "α"),
             ("formantGain", &["α", "α"], "α"),
-            ("logBlend", &["α", "α", "α"], "α"),
             ("donorWeight", &["α", "α", "α"], "α"),
             ("envelopeMorph", &["α", "α", "α"], "α"),
             ("peakOffset", &["α", "α", "α"], "α"),

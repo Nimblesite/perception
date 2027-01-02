@@ -1,6 +1,7 @@
-/-! A filter that removes a constant offset [SYNTH-DSP-PROOFS-GENERATED]. This file is the code: the compiler generates the
-Osprey from it.
-Proofs: src/proofs/synth/exact/DcBlockers.lean. Source: Smith, DC Blocker, https://www.dsprelated.com/freebooks/filters/DC_Blocker.html. -/
+/-! A filter that removes a constant offset [SYNTH-MODULES-DCBLOCKERS] [SYNTH-DSP-PROOFS-GENERATED]. This file is the
+code: the compiler generates the Osprey from it.
+Proofs: src/proofs/synth/exact/DcBlockers.lean.
+Source: [Smith, DC Blocker](https://www.dsprelated.com/freebooks/filters/DC_Blocker.html). -/
 namespace synth.DcBlockers
 
 /-- One sample: `x[n] - x[n-1] + coefficient y[n-1]`.

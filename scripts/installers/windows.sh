@@ -7,7 +7,6 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 version=$1
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "'$version' is not a version such as 1.2.3" >&2; exit 1; }
-extension=$(bash scripts/project-extension.sh)
 out=target/installers/windows
 app=$out/app
 rm -rf "$out"
@@ -23,16 +22,16 @@ export OSPREY_BIN OSPREY_NATIVE_HOME
 osprey-native hosts add ferroui
 kit=$HOME/.osprey/hosts/ferroui/$(osprey-native --version | tr -d '\r' | awk '{print $2}')
 grep -q "\"osprey\": \"$kit_osprey\"" "$kit/kit.json" || { echo "the FerroUI kit is not for osprey $kit_osprey: $(cat "$kit/kit.json")" >&2; exit 1; }
-"$compiler" build src/studio/.osprey/build --target=windows-x64 --no-warnings -o "$(cygpath -m "$PWD/$app/app.dll")"
-"$(bash scripts/osprey-compiler.sh)" build src/studio/render --memory=arc --quiet -o "$(cygpath -m "$PWD/$app/daw.exe")"
+"$compiler" build src/studio/.osprey/build --target=windows-x64 --no-warnings -o "$(cygpath -m "$PWD/$app/app.dll")" & p_app=$!
+"$compiler" build src/studio/render --memory=arc --quiet -o "$(cygpath -m "$PWD/$app/daw.exe")" & p_daw=$!
+wait "$p_app"; wait "$p_daw"
 cp "$kit/bin/ferroui_capi.dll" "$app/"
 cp "$kit/bin/ferroui-osprey-native.exe" "$app/Perception Studio.exe"
 # The MinGW libraries the two programs load; Windows has the rest.
 for built in "$app/app.dll" "$app/daw.exe"; do
     ldd "$built" | awk '$3 ~ /^\/ucrt64\// { print $3 }'
 done | sort -u | while read -r library; do cp "$library" "$app/"; done
-cp src/osprey/packages/signal_flow/signal_flow.machine.json "src/studio/tracks/codex-version.$extension" "$app/"
-sed "s/@extension@/$extension/" src/studio/windows/launch.cmd > "$app/launch.cmd"
+cp src/osprey/packages/signal_flow/signal_flow.machine.json src/studio/windows/launch.cmd "$app/"
 cp -R src/studio/skins "$app/skins"
 unix2dos -q "$app/launch.cmd"
 magick src/studio/skins/perception/logo.png -background none -define icon:auto-resize=256,128,64,48,32,16 "$app/Perception Studio.ico"
