@@ -36,13 +36,14 @@ mutated() {
 }
 export -f written mutated
 order=(Osprey)
-while IFS= read -r each; do order+=("$each"); done < <(python3 -I -c '
+ordered=$(python3 -I -c '
 import pathlib, re, sys
-left = {p.stem: set(re.findall(r"^import (\w+)$", p.read_text(), re.M)) - {"Osprey"} for p in sorted(pathlib.Path(sys.argv[1]).glob("*.lean")) if p.stem != "Osprey"}
+left = {p.stem: set(re.findall(r"^import (\w+)$", p.read_text(), re.MULTILINE)) - {"Osprey"} for p in sorted(pathlib.Path(sys.argv[1]).glob("*.lean")) if p.stem != "Osprey"}
 while left:
     ready = [name for name, needs in left.items() if not needs & set(left)]
     print("\n".join(ready))
     left = {name: needs for name, needs in left.items() if name not in ready}' "$proofs")
+while IFS= read -r each; do [[ -z "$each" ]] || order+=("$each"); done <<< "$ordered"
 for module in "${order[@]}"; do
     if [[ "$module" == Osprey ]]; then cp "$proofs/Osprey.lean" "$out/Osprey.lean"; else written "$module" > "$out/$module.lean"; fi
     checked "$module"
@@ -51,7 +52,7 @@ theorems() { sed -n 's/^theorem \([A-Za-z0-9]*\).*/\1/p' "$proofs/$1.lean"; }
 if [[ "$mode" == --lean ]]; then
     { printf 'import %s\n' "${order[@]:1}"; for module in "${order[@]:1}"; do theorems "$module" | sed 's/^/#print axioms synth./'; done; } > "$out/Axioms.lean"
     LEAN_PATH="$out:$lean_path" "$lean_bin" --root="$out" "$out/Axioms.lean" | tee "$out/axioms"
-    ! grep -v 'does not depend on any axioms$' "$out/axioms"
+    if grep -v 'does not depend on any axioms$' "$out/axioms"; then exit 1; fi
     exit
 fi
 if [[ "$mode" == --mutants ]]; then
@@ -61,7 +62,7 @@ if [[ "$mode" == --mutants ]]; then
         count=$(written "$module" --mutants)
         for ((at = 0; at < count; at++)); do printf '%s\0%s\0' "$module" "$at"; done
     done | xargs -0 -P "${MUTANT_JOBS:-4}" -n 2 bash -c 'mutated "$1" "$2"' _ | tee "$out/mutants.log"
-    ! grep -E '^(SURVIVED|UNDECIDED)' "$out/mutants.log"
+    if grep -E '^(SURVIVED|UNDECIDED)' "$out/mutants.log"; then exit 1; fi
     exit
 fi
 names=()
