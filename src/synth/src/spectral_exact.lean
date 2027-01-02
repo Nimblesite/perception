@@ -123,7 +123,7 @@ print "${SpectralExact::lockedNeighborPhase (1.0, 0.5, 0.25)}"
 ```
 -/
 def lockedNeighborPhase (peakSynth neighborAnal peakAnal : Float) : Float :=
-  peakSynth + (neighborAnal - peakAnal)
+  peakSynth + neighborAnal - peakAnal
 
 /-- Log-domain partial morph between `main` and `side` at `amount` in `[0, 1]`.
 # Examples

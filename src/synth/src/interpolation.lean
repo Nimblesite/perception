@@ -4,7 +4,8 @@ Proofs: src/proofs/synth/exact/Interpolation.lean.
 Source: [Smith, Linear Interpolation, equation (5.1)](https://www.dsprelated.com/freebooks/pasp/Linear_Interpolation.html). -/
 namespace synth.Interpolation
 
-/-- Two-point convex linear interpolation `(1 - fraction) * a + fraction * b`, preserving exact finite endpoints at `0.0` and `1.0`.
+/-- From `a` to `b` in a straight line: `a + (b - a) * fraction`, Smith's one-multiply form. `0.0` and `1.0` give `a` and `b`
+themselves, to the last bit.
 # Examples
 ```osprey
 print "${Interpolation::linear (0.25, 0.75, 0.0)} ${Interpolation::linear (0.25, 0.75, 1.0)} ${Interpolation::linear (0.25, 0.75, 0.5)}"
@@ -14,6 +15,6 @@ print "${Interpolation::linear (0.25, 0.75, 0.0)} ${Interpolation::linear (0.25,
 ```
 -/
 def linear (a b fraction : Float) : Float :=
-  (1 - fraction) * a + fraction * b
+  if fraction == 0 then a else if fraction == 1 then b else a + (b - a) * fraction
 
 end synth.Interpolation

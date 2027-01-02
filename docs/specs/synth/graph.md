@@ -129,3 +129,5 @@ This is producer-side, allocating reference execution. It does not establish all
 ### Block-rate rendering [SYNTH-RENDER-BLOCK]
 
 `BlockRenderer`, `BlockKernels`, `BlockInstrumentKernels` and `BlockTableKernels` render whole blocks of frames in one pass using closed-form oscillator phase anchored at a whole frame count and chunked delay-line shifts, matching the per-sample DSP contracts across arbitrary block splits (`Renderer::sooner` picks automation and note split points).
+
+A Studio note reads its controls once a tick of 64 frames, counted from its own onset, so the same note sounds the same wherever in the song it starts and whatever blocks a device asks for. What a tick makes past a block's end waits for the next block. v0.10.0 counted ticks from each 8,192-frame block, so a note's sweep moved with its place in the song.

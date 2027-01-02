@@ -51,6 +51,9 @@ lean_bin=$(lake env which lean)
 lean() { LEAN_PATH="$out:$lean_path" "$lean_bin" --root="$out" "$@"; }
 cp "$tools/Synthesis.lean" "$out/Synthesis.lean"
 lean -o "$out/Synthesis.olean" "$out/Synthesis.lean"
+# What `Sequences::halved` gives, proven on the shipped loop by halvingJoinsBothPasses in src/proofs/osprey/Sequences.lean.
+cp "$root/src/proofs/osprey/Halves.lean" "$out/Halves.lean"
+lean -o "$out/Halves.olean" "$out/Halves.lean"
 cp "$tools/Explanatory.lean" "$out/Explanatory.lean"
 reflect
 lean -o "$out/Explanatory.olean" "$out/Explanatory.lean" & p_exp=$!
