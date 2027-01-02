@@ -86,7 +86,7 @@ theorem overlapNormalizationNecessary {α : Type} (add mul : α → α → α) (
 /-- EXPLANATORY ONLY. A handmade model, not compiled into any module.
     Code: Interpolation.linear (generated from src/synth/src/interpolation.lean).
     Mismatch: The model evaluates `a + (b - a) * 1` and calls it `b`; in binary64 that can miss `b`. THE MODEL
-      IS WRONG: the generated code evaluates `(1 - fraction) * a + fraction * b`, which returns both finite endpoints exactly.
+      IS WRONG: the generated code returns `a` at 0 and `b` at 1 directly by a branch, and evaluates `a + (b - a) * fraction` elsewhere.
     Cannot generate the code: Superseded by the generated formula in src/synth/src/interpolation.lean.
     Proof on the code: Exact.synth.Interpolation.linearExact.
     Source: Smith, Linear Interpolation, equation (5.1). -/
