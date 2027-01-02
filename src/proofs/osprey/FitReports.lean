@@ -27,7 +27,8 @@ def Usable (clip : FitReference) : Prop :=
   Ffts.valid (length clip.samples) = true ∧ Ranges.normalised clip.samples = true
 
 /-- [SYNTH-MODULES-FITREPORTS] A report comes only from two usable clips with different names and different sound. The fit is given the training
-    clip alone, and the score is the winning settings measured on the spectrum of the other clip; the report names both clips as they were given. -/
+    clip alone, and the score is the winning settings measured on the spectrum of the other clip; the report names both clips as they were given,
+    and the method and licence it was made with. -/
 theorem theScoreIsFromAClipTheFitNeverSaw (graph : Graph) (config : FitConfig) (training evaluation : FitReference) (report : FitReport FitConfig FitResult)
     (h : FitReports.fit graph config training evaluation = .Success report) :
     Usable training ∧ Usable evaluation ∧ (training.source.identifier != evaluation.source.identifier) = true ∧
@@ -35,7 +36,8 @@ theorem theScoreIsFromAClipTheFitNeverSaw (graph : Graph) (config : FitConfig) (
     Fitting.fit graph config training.samples = .Success report.result ∧
     (∃ powers score, Fitting.spectrum evaluation.samples = .Success powers ∧
       Fitting.evaluate graph config powers report.result.best.values = .Success score ∧ report.evaluationLoss = score.loss) ∧
-    report.training = training.source ∧ report.evaluation = evaluation.source ∧ report.config = config := by
+    report.training = training.source ∧ report.evaluation = evaluation.source ∧ report.config = config ∧
+    report.algorithm = "osprey-synth/log-spectrum-es-v1" ∧ report.algorithmLicence = "MIT" := by
   have usable : ∀ clip, FitReports.valid clip = true → Usable clip := by
     intro clip h
     have ⟨a, scale⟩ := both (a := _ && _) h
@@ -73,6 +75,6 @@ theorem theScoreIsFromAClipTheFitNeverSaw (graph : Graph) (config : FitConfig) (
           | Error _ => rw [scored] at h; exact Result.noConfusion h
           | Success score =>
             rw [scored] at h; cases h
-            exact ⟨usable _ (both good).1, usable _ (both good).2, names, differ, rfl, ⟨powers, score, rfl, scored, rfl⟩, rfl, rfl, rfl⟩
+            exact ⟨usable _ (both good).1, usable _ (both good).2, names, differ, rfl, ⟨powers, score, rfl, scored, rfl⟩, rfl, rfl, rfl, rfl, rfl⟩
 
 end synth

@@ -70,6 +70,7 @@ WRONG = {
 REFUSALS = {
     "Outcomes::invalid",
     "Outcomes::misfit",
+    "Outcomes::missing",
     "Outcomes::unsound",
     "Outcomes::requiring",
     "Ranges::checked",

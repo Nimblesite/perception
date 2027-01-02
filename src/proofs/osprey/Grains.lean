@@ -134,18 +134,29 @@ section
 --! Grains::canAdmit (pool : GrainPool) : Bool
 --! Grains::trigger (pool : GrainPool) (settings : GrainControls) : Result GrainAdmission Fault
 
-/-- [SYNTH-MODULES-GRAINS] A full pool refuses a new grain and keeps every grain it has; only its revision moves. A pool with room adds the
-    new grain after the others, at its first sample and under the next identity. So a pool never holds more than its capacity. -/
+/-- [SYNTH-MODULES-GRAINS] A grain is asked for only from a sound pool, at a start inside its region, with sound controls and while both counters
+    can still move. A full pool refuses it and keeps every grain it has; only its revision moves. A pool with room adds the new grain after
+    the others, at its first sample and under the next identity, and moves both counters by one. So a pool never holds more than its capacity. -/
 theorem aFullPoolKeepsItsGrains (pool : GrainPool) (settings : GrainControls) (capacity : Nat) (answer : GrainAdmission)
     (size : pool.capacity = capacity) (fits : pool.voices.length ≤ capacity)
     (given : Grains.trigger pool settings = .Success answer) :
+    (Grains.layout pool = true ∧ Grains.inside pool.region settings.start = true ∧ Grains.controls pool.source.length settings = true ∧
+      Compared.less pool.revision 9223372036854775807 = true ∧ Compared.less pool.nextIdentity 9223372036854775807 = true) ∧
     answer.pool.voices.length ≤ capacity ∧
-    (answer.accepted = true → answer.pool.voices = pool.voices ++ [⟨pool.region, pool.nextIdentity, settings, settings.start, 0⟩]) ∧
+    (answer.accepted = true → answer.pool = { pool with
+      voices := pool.voices ++ [⟨pool.region, pool.nextIdentity, settings, settings.start, 0⟩]
+      revision := satAdd pool.revision 1, nextIdentity := satAdd pool.nextIdentity 1 }) ∧
     (answer.accepted = false → answer.pool = { pool with revision := satAdd pool.revision 1 } ∧ pool.voices.length = capacity) := by
   unfold Grains.trigger at given
   split at given
   · exact Result.noConfusion given
-  · cases room : Grains.canAdmit pool with
+  next sound =>
+    have ⟨rest, identities⟩ := both sound
+    have ⟨rest, revisions⟩ := both rest
+    have ⟨rest, controlled⟩ := both rest
+    have ⟨laid, within_⟩ := both rest
+    refine ⟨⟨laid, within_, controlled, revisions, identities⟩, ?_⟩
+    cases room : Grains.canAdmit pool with
     | false =>
       rw [room] at given; cases given
       refine ⟨fits, fun no => Bool.noConfusion no, fun _ => ⟨rfl, Nat.le_antisymm fits ?_⟩⟩

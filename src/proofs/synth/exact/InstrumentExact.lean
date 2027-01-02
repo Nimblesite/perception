@@ -157,7 +157,7 @@ theorem equalDivisionMultipliesToPeriod (rootHz periodCents steps c1 c2 : R) (hs
     edoDegreeCents (3 : R) 1200 12 = 300 ∧
     centsFrequency rootHz 0 = rootHz ∧
     centsFrequency rootHz 1200 = 2 * rootHz ∧
-    centsFrequency (1 : R) 0.6 ≤ 2 ∧
+    centsFrequency (1 : R) 0.03 ≤ 2 ∧
     centsFrequency rootHz (c1 + c2) = centsFrequency rootHz c1 * centsFrequency 1 c2 ∧
     centsFrequency rootHz c1 * centsFrequency rootHz (-c1) = rootHz * rootHz ∧
     centsFrequency rootHz (1200 * (Exact.log (3 : R) / Exact.log (2 : R))) = 3 * rootHz := by
@@ -180,10 +180,10 @@ theorem equalDivisionMultipliesToPeriod (rootHz periodCents steps c1 c2 : R) (hs
   · unfold centsFrequency; rw [zeroCents, pow_zero _ two_pos]; ring
   · unfold centsFrequency; rw [show (1200 : R) / 1200 = 1 by exact div_of h1200 (by ring), pow_one _ two_pos]; ring
   · unfold centsFrequency
-    have within := exp_mono (0.0005 * Exact.log (2 : R)) (Exact.log 2)
-      (le_by (mul_nonneg _ _ log2_nonneg (show (0 : R) ≤ 0.9995 from sci_nonneg 9995 4)) (by ring))
+    have within := exp_mono (0.000025 * Exact.log (2 : R)) (Exact.log 2)
+      (le_by (mul_nonneg _ _ log2_nonneg (show (0 : R) ≤ 0.999975 from sci_nonneg 999975 6)) (by ring))
     rw [exp_log _ two_pos] at within
-    rw [show (0.6 : R) / 1200 = 0.0005 by exact div_of h1200 (by ring), pow_eq _ _ two_pos]
+    rw [show (0.03 : R) / 1200 = 0.000025 by exact div_of h1200 (by ring), pow_eq _ _ two_pos]
     exact le_by (sub_nonneg within) (by ring)
   · unfold centsFrequency
     rw [show (c1 + c2) / 1200 = c1 / 1200 + c2 / 1200 by rw [div_eq, div_eq, div_eq]; ring, pow_add _ _ _ two_pos]; ring

@@ -113,4 +113,25 @@ theorem everyRuleHasAControlInput (n : Node) (key name : String) (index : Int) (
     · exact replacing _
     · exact none_
 
+/-- [SYNTH-MODULES-DESCRIPTORS] How each setting is moved. A wavetable's position is replaced, its loudness multiplied, and its pitch moved by
+    two octaves each way; both filters' cutoff and a gain's level are multiplied; a hosted plugin's setting is replaced through the input of its own name. -/
+theorem everySettingMovesInItsOwnWay (n : Node) (key : String) :
+    (∀ table, n.processor = .TableOscillator table →
+      ((key == "position") = true → Descriptors.modulation n key = Descriptors.ruled n "position" .Replacing) ∧
+      ((key == "position") = false → (key == "amplitude") = true → Descriptors.modulation n key = Descriptors.ruled n "amplitude" .Multiplying) ∧
+      ((key == "position") = false → (key == "amplitude") = false → (key == "frequency") = true →
+        Descriptors.modulation n key = Descriptors.ruled n "pitch" (.Exponential · (Flt.lit 2 0)))) ∧
+    (n.processor = .Filter ∨ n.processor = .HighPassFilter → (key == "cutoff") = true →
+      Descriptors.modulation n key = Descriptors.ruled n "cutoff" .Multiplying) ∧
+    (n.processor = .ModulatedGain → (key == "gain") = true → Descriptors.modulation n key = Descriptors.ruled n "control" .Multiplying) ∧
+    (∀ path state, n.processor = .External path state → Descriptors.modulation n key = Descriptors.ruled n key .Replacing) := by
+  unfold Descriptors.modulation Descriptors.multiplying
+  refine ⟨fun _ is => ⟨fun a => ?_, fun a b => ?_, fun a b c => ?_⟩, fun is a => ?_, fun is a => ?_, fun _ _ is => ?_⟩
+  · rw [is, a]
+  · rw [is, a, b]
+  · rw [is, a, b, c]
+  · cases is with | inl is => rw [is, a] | inr is => rw [is, a]
+  · rw [is, a]
+  · rw [is]
+
 end synth

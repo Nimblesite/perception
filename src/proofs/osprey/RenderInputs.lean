@@ -56,4 +56,17 @@ theorem noBadSampleLeaves (xs out : List Flt) (x y : Flt) (room : Indexable xs) 
   unfold RenderInputs.checkedSamples RenderInputs.checkedSample; rw [all]
   exact ⟨(nothingPassesUnchecked (β := Nothing) _ _ _ (.Error ()) _).1, (nothingPassesUnchecked (β := Nothing) _ _ _ (.Error ()) _).1⟩
 
+/-- [SYNTH-MODULES-RENDERINPUTS] A setting the snapshot does not have is refused as missing, never made up; a sample past the end of a block is
+    judged as silence. -/
+theorem whatIsMissingIsSaidToBe (snapshot : Observation) (identity : Int) (key : String) (why : Fault) (x : Flt) :
+    (RenderInputs.parameter snapshot identity key = .Error why → why = .MissingResource "Required render parameter is missing.") ∧
+    RenderInputs.inRange [x] 1 2 = Ranges.finite (Flt.lit 0 0) := by
+  refine ⟨fun h => ?_, ?_⟩
+  · unfold RenderInputs.parameter Parameters.valueIn at h
+    cases found : Seek.first snapshot.parameters (fun p => Parameters.names p identity key) with
+    | Error _ => rw [found] at h; exact (Result.Error.inj h).symm
+    | Success _ => rw [found] at h; exact Result.noConfusion h
+  · show (Ranges.finite (Flt.lit 0 0) && true) = _
+    cases Ranges.finite (Flt.lit 0 0) <;> rfl
+
 end synth

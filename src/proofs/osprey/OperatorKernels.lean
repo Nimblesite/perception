@@ -43,6 +43,12 @@ theorem everyControlIsReadByName (snapshot : Observation) (identity : Int) (c : 
     cases h
     exact ⟨ha, hb, hd, he, hf, hg, hi, hj, hk, hl, hm, hn, ho, hp⟩
 
+/-- [SYNTH-MODULES-OPERATORKERNELS] Any other shape number is refused with the sentence that lists the four. -/
+theorem anotherShapeIsRefused (selector breakpoint : Flt) (first second : PulseControls) (why : Fault)
+    (h : OperatorKernels.shape selector breakpoint first second = .Error why) :
+    why = .InvalidConfiguration "Shape must be 0 plain, 1 PD, 2 windowed PM or 3 WPPM." :=
+  (aSelectorPicksItsOption _ _ _ .PlainPhase why 0).2.2 h
+
 --? PhaseOperators::configure : OperatorConfig → Result OperatorConfig Fault
 --! OperatorKernels::configured (rate : Flt) (c : OperatorControls) : Result OperatorConfig Fault
 

@@ -59,6 +59,11 @@ theorem aBodyIsReadByName (rate : Flt) (snapshot : Observation) (identity : Int)
       | 3, there => cases there; exact .inr (.inr (.inr ⟨rfl, rfl⟩))
       | _ + 4, there => exact Option.noConfusion there
 
+/-- [SYNTH-MODULES-PHYSICALKERNELS] Any other body number is refused with the sentence that lists the four. -/
+theorem anotherBodyIsRefused (selector : Flt) (why : Fault) (h : PhysicalKernels.body selector = .Error why) :
+    why = .InvalidConfiguration "Body must be 0 string, 1 bar, 2 membrane or 3 bell." :=
+  (aSelectorPicksItsOption _ _ _ .HarmonicModes why 0).2.2 h
+
 --? Waveguides::configure : WaveguideConfig → Result WaveguideConfig Fault
 --! PhysicalKernels::configureGuide (rate : Flt) (snapshot : Observation) (identity : Int) (capacity : Int) : Result WaveguideConfig Fault
 
