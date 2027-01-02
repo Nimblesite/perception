@@ -11,24 +11,24 @@ Most important first. One section of the Studio plan is one feature.
 
 | # | Plan | Why it comes here |
 |---|---|---|
-| 1 | [Installers](studio/studio.md#installers-release-installers) | 🛑 Nobody can install Studio: no release is published, so on 31 December 2026 the installer links and the [download page](https://perceptionsynth.studio/download/) answered 404. CI builds and tests all three installers; what remains is merging [PR #60](https://github.com/Nimblesite/perception/pull/60) and running [`/release`](../../.agents/skills/release/SKILL.md). Signing does not hold it up |
-| 2 | [Every synth module, sourced and proven](synth/modules.md) | Most modules don't say which paper their maths comes from, and only 32 of 156 have a proof of their own code. The plan lists the papers to check and what each module lacks. Start with the vocoder, whose header credits the wrong paper |
-| 3 | [Project file](studio/studio.md#project-file-daw-project) | Preserve external edits during autosave, manual Save and file refresh (#98, #69, #74) |
-| 4 | [Real-time play](studio/studio.md#real-time-play-daw-transport-live) and [continuous playback](studio/studio.md#continuous-playback-and-the-device-queue-studio-routing-audio-studio-routing-sessions-studio-routing-continuous-studio-routing-throughput-studio-routing-grains) | A DAW that drops out is useless. Start with cold-start dropouts; latency is deferred |
-| 5 | [Envelopes](studio/studio.md#midi-clip-envelopes-daw-midi-envelopes) and [clips](studio/studio.md#midi-clips-daw-clips) | Show live knob values and which placements share an edit. Check seeks and fader moves (#67, #71, #72) against the [editor design](../designs/studio-timeline/clips-and-envelopes.png) |
-| 6 | [Reference checks](studio/studio.md#reference-mix-checks-daw-reference), [analysis](studio/studio.md#analysis-and-mix-advice-daw-analysis), [Spectral Goldens](studio/spectral-goldens.md) and [dynamics, buses and EQ](studio/studio.md#dynamics-buses-and-eq-daw-dynamics-daw-mix-bus-daw-mix-bus-eq) | Flag unexpected track silence on the Timeline [DAW-ANALYSIS-TRACK-SILENCE]. Verify reference isolation and true peak in Studio. Check the vocal entrance at bar 52, the last growl at bar 108 and the drop dynamics |
-| 7 | [Live Play on Windows](studio/studio.md#arrangements-synth-arrangement) | The Windows app cannot play songs live |
-| 8 | [Window layout](studio/studio.md#window-layout-daw-layout-fill), [patch windows and routing](studio/studio.md#patch-windows-and-routing-interactions-daw-pages-patch-window) and [review regressions](studio/studio.md#native-review-regressions-daw-pages-regressions) | Most user reports are here |
-| 9 | [Plug-in data](studio/plugin-data.md) | A song is stuck when its VST3 is replaced by a newer version. Do step 1 early: songs saved before it can't name a plug-in that has gone missing |
-| 10 | [Incremental builds](ci/builds.md) | Speeds up every other plan |
-| 11 | [One graph](studio/studio.md#one-graph-daw-graph) and [controls while playing](studio/studio.md#controls-while-playing-daw-mix-drag) | Under routing, buses and live controls |
-| 12 | The rest of the [Studio plan](studio/studio.md), in its own order | Instruments, prompting, OSC, singing and commands |
-| 13 | [Released Osprey only](repo-split/released-osprey.md) and [guarantees upstream](synth/guarantees-upstream.md) | Upkeep, partly awaiting Osprey releases |
-| 14 | [Advanced synthesis](synth/advanced.md) | Once the DAW is dependable |
-| 15 | [Perception Modular](studio/studio.md#perception-modular-as-a-vst3-plug-in-studio-vst) | The VST3 for other DAWs. No release after v0.10.0 ships without its installers |
-| 16 | [Pocket Orchestra](orchestra/pocket-orchestra.md) | A separate product, played into Studio over OSC |
+| 1 | [Installers](studio/studio.md#installers-release-installers) | v0.10.0 is out with Studio for Mac, Windows and Linux. What remains is the next release, which adds Perception Modular, the VST3 for other DAWs, for Mac and Windows: [PR #99](https://github.com/Nimblesite/perception/pull/99), then [`/release`](../../.agents/skills/release/SKILL.md) |
+| 2 | [Project file](studio/studio.md#project-file-daw-project) | Preserve external edits during autosave, manual Save and file refresh (#98, #69, #74) |
+| 3 | [Real-time play](studio/studio.md#real-time-play-daw-transport-live) and [continuous playback](studio/studio.md#continuous-playback-and-the-device-queue-studio-routing-audio-studio-routing-sessions-studio-routing-continuous-studio-routing-throughput-studio-routing-grains) | A DAW that drops out is useless. Start with cold-start dropouts; latency is deferred |
+| 4 | [Envelopes](studio/studio.md#midi-clip-envelopes-daw-midi-envelopes) and [clips](studio/studio.md#midi-clips-daw-clips) | Show live knob values and which placements share an edit. Check seeks and fader moves (#67, #71, #72) against the [editor design](../designs/studio-timeline/clips-and-envelopes.png) |
+| 5 | [Reference checks](studio/studio.md#reference-mix-checks-daw-reference), [analysis](studio/studio.md#analysis-and-mix-advice-daw-analysis), [Spectral Goldens](studio/spectral-goldens.md) and [dynamics, buses and EQ](studio/studio.md#dynamics-buses-and-eq-daw-dynamics-daw-mix-bus-daw-mix-bus-eq) | Flag unexpected track silence on the Timeline [DAW-ANALYSIS-TRACK-SILENCE]. Verify reference isolation and true peak in Studio. Check the vocal entrance at bar 52, the last growl at bar 108 and the drop dynamics |
+| 6 | [Live Play on Windows](studio/studio.md#arrangements-synth-arrangement) | The Windows app cannot play songs live |
+| 7 | [Window layout](studio/studio.md#window-layout-daw-layout-fill), [patch windows and routing](studio/studio.md#patch-windows-and-routing-interactions-daw-pages-patch-window) and [review regressions](studio/studio.md#native-review-regressions-daw-pages-regressions) | Most user reports are here |
+| 8 | [Plug-in data](studio/plugin-data.md) | A song is stuck when its VST3 is replaced by a newer version. Do step 1 early: songs saved before it can't name a plug-in that has gone missing |
+| 9 | [Incremental builds](ci/builds.md) | Speeds up every other plan |
+| 10 | [One graph](studio/studio.md#one-graph-daw-graph) and [controls while playing](studio/studio.md#controls-while-playing-daw-mix-drag) | Under routing, buses and live controls |
+| 11 | The rest of the [Studio plan](studio/studio.md), in its own order | Instruments, prompting, OSC, singing and commands |
+| 12 | [Released Osprey only](repo-split/released-osprey.md) and [guarantees upstream](synth/guarantees-upstream.md) | Upkeep, partly awaiting Osprey releases |
+| 13 | [Advanced synthesis](synth/advanced.md) | Once the DAW is dependable |
+| 14 | [Perception Modular](studio/studio.md#perception-modular-as-a-vst3-plug-in-studio-vst) | The VST3 for other DAWs. No release after v0.10.0 ships without its installers |
+| 15 | [Pocket Orchestra](orchestra/pocket-orchestra.md) | A separate product, played into Studio over OSC |
 | ⏸️ | [Perception device](device/device.md) | Waits for the user to lift stabilisation mode |
 | ✅ | [One engine](synth/one-engine.md) | Done. Delete once a release proves it |
+| ✅ | [Every synth module, sourced and proven](synth/modules.md) | Done: all 192. Delete once a release proves it |
 
 Delete a finished, proven plan with its row.
 

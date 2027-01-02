@@ -11,23 +11,12 @@ Every module must have all six of these. It is done, and its row ticked ✅, onl
 | **Proof** | A theorem about that definition, for every input, that Mutant Kit calls REAL |
 | **Tests** | A test that names the module and its spec ID |
 
-## Where it stands on 1 January 2027
+## Where it stands on 2 January 2027
 
-161 Osprey modules and 16 Lean formula files. **None is done.** The table below was counted before the check in `make lint` found GrainCapture, PitchMarks, Graphs, FitReports and Timelines.
+✅ **All 192 modules have all six parts**, checked by `make lint` on every change. This plan goes once a release proves it.
 
-| Part | Have it | Partly | Missing |
-|---|---|---|---|
-| Own spec ID | 0 | 156 share a general ID, such as `SYNTH-DSP`, or have none | |
-| Paper link in the code | 49 | 10 link only papers for formulas they borrow | 97 |
-| Paper link on the website | 0 | | 156 |
-| Website page | 0 list their papers | 78 have a card | 78 |
-| Definition | 156: the Osprey is the code | | |
-| Proof of its own code | 32 | 70 only call proven formulas | 54 |
-| Tests | 0 cite their own ID | 133 are named in a test | 23 are named in none |
-
-- ✅ means it is there, 🟡 partly, ☐ missing. A ✅ proof may cover only one function, or hold in exact arithmetic only.
-- "Named in no test" means no test calls the module directly. Another module's test may still run it.
-- **The papers below are where to look, not proof that the code follows them.** Each publication was found in a catalogue, on its publisher's site or in our specs. The equations have not been compared with our code. What each module was first built from, by chat and commit, is in [origins.md](../../specs/synth/origins.md) [SYNTH-RESEARCH-ORIGINS]. The vocoder has no source there. The 44 December modules were written from a model's memory, with no paper opened, so check those formulas hardest.
+- A ✅ proof may cover only one of a module's functions, or hold in exact arithmetic only, without a float's rounding. Each module's section in [the spec](../../specs/synth/modules/README.md) says what its proof covers.
+- What each module was first built from, by chat and commit, is in [origins.md](../../specs/synth/origins.md) [SYNTH-RESEARCH-ORIGINS].
 
 ## First: make it stick
 
