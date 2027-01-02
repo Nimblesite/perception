@@ -52,11 +52,11 @@ Three band-passes side by side that sound like a vowel, gliding through A, E, I,
 
 ### EqMath [SYNTH-MODULES-EQMATH]
 
-Puts the coefficients of each EQ section together and divides by the first, runs a section over samples, and gives its response for the drawn curve. The tilt, and the three points at which the matched bell and shelf meet the analogue level, are our own design.
+Puts the coefficients of each EQ section together and divides by the first, and runs a section over samples. The tilt, and the three points at which the matched bell and shelf meet the analogue level, are our own design.
 
 - **Papers:** [Bristow-Johnson, Audio EQ Cookbook](https://www.w3.org/TR/audio-eq-cookbook/): every bilinear section; [Vicanek 2016](https://www.vicanek.de/articles/BiquadFits.pdf), eqs. (12) and (24)–(29): the matched sections
 - **Definition:** [eq_math.ospml](../../../../src/synth/src/eq_math.ospml): the sections, from the formulas of `BiquadMath` and `MatchedMath`
-- **Proof:** `prototypes`, `bellPrototype`, `shelfPrototypes`, `firstOrder`, `differenceEquation`, `curveIsResponse` in [BiquadMath.lean](../../../../src/proofs/synth/exact/BiquadMath.lean), and `fitted`, `edges`, `prototypePowers` in [MatchedMath.lean](../../../../src/proofs/synth/exact/MatchedMath.lean): each section is its analogue prototype, and a matched one has the analogue level at 0 Hz, at the band and at half the rate whenever any section can; leaves out floating-point rounding, and the choice to invert the opposite fit for cuts and shelf boosts, which has tests only
+- **Proof:** `prototypes`, `bellPrototype`, `shelfPrototypes`, `firstOrder`, `differenceEquation` in [BiquadMath.lean](../../../../src/proofs/synth/exact/BiquadMath.lean), and `fitted`, `edges`, `prototypePowers` in [MatchedMath.lean](../../../../src/proofs/synth/exact/MatchedMath.lean): each section is its analogue prototype, and a matched one has the analogue level at 0 Hz, at the band and at half the rate whenever any section can; leaves out floating-point rounding, and the choice to invert the opposite fit for cuts and shelf boosts, which has tests only
 - **Test:** [eq_journeys.ospml](../../../../src/synth/tests/eq_journeys.ospml) and [dynamic_eq_journeys.ospml](../../../../src/synth/tests/dynamic_eq_journeys.ospml)
 
 ### BiquadMath [SYNTH-MODULES-BIQUADMATH]

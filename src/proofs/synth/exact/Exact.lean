@@ -93,6 +93,36 @@ instance machine : Ops Float where
   log10 := Float.log10
   atan2 := Float.atan2
 
+/-- 64-bit whole numbers, for a formula file written on `Int64`. Such a file only adds, subtracts, multiplies and
+    compares, and `formula.py` refuses `/` and `%`. The operations it cannot use answer 0. As rounding is for `Float`,
+    wrapping past 64 bits is outside the theorems. -/
+instance words : Ops Int64 where
+  add a b := a + b
+  sub a b := a - b
+  mul a b := a * b
+  div _ _ := 0
+  neg a := -a
+  pow _ _ := 0
+  nat n := OfNat.ofNat n
+  sci _ _ _ := 0
+  le a b := a ≤ b
+  lt a b := a < b
+  decLe a b := inferInstanceAs (Decidable (a ≤ b))
+  decLt a b := inferInstanceAs (Decidable (a < b))
+  beq a b := a == b
+  sqrt _ := 0
+  exp _ := 0
+  log _ := 0
+  sin _ := 0
+  cos _ := 0
+  tan _ := 0
+  floor _ := 0
+  ceil _ := 0
+  abs _ := 0
+  log2 _ := 0
+  log10 _ := 0
+  atan2 _ _ := 0
+
 /-- The laws of an ordered field, as the real numbers have them. `tenth` gives decimal literals their value. -/
 class Field (R : Type) extends Ops R where
   add_comm : ∀ a b : R, a + b = b + a

@@ -29,7 +29,7 @@ Monophonic, last-note-priority ADSR patch-graph module gated by its note-event i
 - **Papers:** [Puckette, Continuous and discontinuous control changes](https://msp.ucsd.edu/techniques/latest/book-html/node61.html): gated piecewise control envelope
 - **Definition:** [envelope_modules.ospml](../../../../src/synth/src/envelope_modules.ospml) and [modulator_math.lean](../../../../src/synth/src/modulator_math.lean): `weight` evaluates `ModulatorMath::velocityWeight`, `event` enforces last-note priority, and `run` drives `Envelopes::next`
 - **Proof:** `velocityWeightUnit` in [ModulatorMath.lean](../../../../src/proofs/synth/exact/ModulatorMath.lean): velocity weighting stays inside `[1 - amount, 1] ⊆ [0, 1]`, equals 1 at zero depth and equals `velocity` at full depth; leaves out event-ownership dispatch and block rendering
-- **Test:** [main.ospml](../../../../src/synth/tests/main.ospml)
+- **Test:** [envelope_journeys.ospml](../../../../src/synth/tests/envelope_journeys.ospml)
 
 ### MultiEnvelopes [SYNTH-MODULES-MULTIENVELOPES]
 
@@ -38,7 +38,7 @@ Monophonic, last-note-priority ADSR patch-graph module gated by its note-event i
 - **Papers:** [Puckette, Continuous and discontinuous control changes](https://msp.ucsd.edu/techniques/latest/book-html/node61.html): multi-segment control envelopes
 - **Definition:** [multi_envelopes.ospml](../../../../src/synth/src/multi_envelopes.ospml) and [modulator_math.lean](../../../../src/synth/src/modulator_math.lean): `shaped` evaluates `ModulatorMath::curveBlend` over `ModulatorMath::curvePower`
 - **Proof:** `multiEnvelopeCurveUnit` in [ModulatorMath.lean](../../../../src/proofs/synth/exact/ModulatorMath.lean): for every positive exponent and `t ∈ (0, 1]`, `curvePower` stays in `[0, 1]` (equalling 1 at `t = 1` and `t` at exponent 1) and `curveBlend` keeps the segment inside `[low, high]`; leaves out segment looping and zero-duration hop settling
-- **Test:** [main.ospml](../../../../src/synth/tests/main.ospml)
+- **Test:** [modulator_journeys.ospml](../../../../src/synth/tests/modulator_journeys.ospml)
 
 ### EnvelopeFollowers [SYNTH-MODULES-ENVELOPEFOLLOWERS]
 
@@ -47,7 +47,7 @@ Peak/RMS envelope follower with independent attack and release smoothing, multic
 - **Papers:** [Giannoulis 2012](https://aes.org/publications/elibrary-page/?id=16354), eqs. (16)–(17): decoupled one-pole attack/release peak and RMS level detectors
 - **Definition:** [envelope_followers.ospml](../../../../src/synth/src/envelope_followers.ospml) and [modulator_math.lean](../../../../src/synth/src/modulator_math.lean): `stepOne` combines `DynamicsMath::meanSquare`, `Glides::followed` and `ModulatorMath::unitClip`
 - **Proof:** `followerUnitBounded` in [ModulatorMath.lean](../../../../src/proofs/synth/exact/ModulatorMath.lean): every emitted control sample stays within `[0, 1]`, passes in-range levels unchanged and clamps out-of-range values at 0 and 1; leaves out the RMS mean-square loop (attack/release envelope bounds are also proved in `Glides.lean`)
-- **Test:** [main.ospml](../../../../src/synth/tests/main.ospml)
+- **Test:** [modulator_journeys.ospml](../../../../src/synth/tests/modulator_journeys.ospml)
 
 ### LfoShapes [SYNTH-MODULES-LFOSHAPES]
 
@@ -57,7 +57,7 @@ Seven closed-form unipolar LFO shapes (sine, triangle, ramp up, ramp down, pulse
 - **Papers:** [Puckette, Periodic Signals](https://msp.ucsd.edu/techniques/latest/book-html/node14.html): periodic LFO waveform generators; [Park and Miller 1988](https://doi.org/10.1145/63039.63042): seeded minimal-standard PRNG for per-cycle random draws
 - **Definition:** [lfo_shapes.ospml](../../../../src/synth/src/lfo_shapes.ospml) and [modulator_math.lean](../../../../src/synth/src/modulator_math.lean): `shaped` dispatches to `ModulatorMath::lfoSine`, `lfoTriangle`, `lfoRampDown`, `lfoSquare` and `lfoDrift`, and `cycles` calls `ModulatorMath::stepPosition`
 - **Proof:** `lfoShapesUnit` in [ModulatorMath.lean](../../../../src/proofs/synth/exact/ModulatorMath.lean): sine, triangle, downward ramp, square and smoothed random drift all stay within `[0, 1]` and hit their exact boundary values; leaves out Park–Miller PRNG uniformity and polarity scaling
-- **Test:** [main.ospml](../../../../src/synth/tests/main.ospml)
+- **Test:** [lfo_journeys.ospml](../../../../src/synth/tests/lfo_journeys.ospml)
 
 ### Smoothers [SYNTH-MODULES-SMOOTHERS]
 
@@ -76,7 +76,7 @@ Tempo-synced 1-to-64-step control sequencer with exponential glide and exact rat
 - **Papers:** [Giannoulis 2012](https://aes.org/publications/elibrary-page/?id=16354), eq. (7): one-pole exponential glide coefficient
 - **Definition:** [step_sequencers.ospml](../../../../src/synth/src/step_sequencers.ospml) and [modulator_math.lean](../../../../src/synth/src/modulator_math.lean): `stepTarget` computes exact step position with `ModulatorMath::stepPosition`, and `stepOne` glides via `Glides::toward`
 - **Proof:** `stepSequencerZeroDrift` in [ModulatorMath.lean](../../../../src/proofs/synth/exact/ModulatorMath.lean): rational step position advances linearly with absolute frame count (zero cumulative drift across arbitrary block splits) and advances by exact 1 step per beat-division period; leaves out integer floor wrapping modulo step count
-- **Test:** [main.ospml](../../../../src/synth/tests/main.ospml)
+- **Test:** [modulator_journeys.ospml](../../../../src/synth/tests/modulator_journeys.ospml)
 
 ### Arpeggiators [SYNTH-MODULES-ARPEGGIATORS]
 
@@ -85,7 +85,7 @@ Zero-drift tempo-synced musical arpeggiator across 8 note-ordering patterns, 1�
 - **Papers:** [MIDI 1.0](https://midi.org/midi-1-0-detailed-specification): MIDI note-on/note-off pitch range 0–127 and event ordering
 - **Definition:** [arpeggiators.ospml](../../../../src/synth/src/arpeggiators.ospml) and [modulator_math.lean](../../../../src/synth/src/modulator_math.lean): `stepStartFrame` positions every step via `ModulatorMath::arpPosition`
 - **Proof:** `arpZeroDrift` in [ModulatorMath.lean](../../../../src/proofs/synth/exact/ModulatorMath.lean): even steps land on exact `stepIndex * stepLen` with zero cumulative drift across arbitrary block splits, and odd-step swing adds exact `swing * stepLen`; leaves out pattern expansion and nearest-frame integer rounding
-- **Test:** [main.ospml](../../../../src/synth/tests/main.ospml)
+- **Test:** [arpeggiator_journeys.ospml](../../../../src/synth/tests/arpeggiator_journeys.ospml)
 
 ### ChordEngines [SYNTH-MODULES-CHORDENGINES]
 
@@ -94,7 +94,7 @@ Harmonic chord generator across 14 qualities, inversions, Drop-2/Drop-3/Open voi
 - **Papers:** [Tymoczko 2006](https://doi.org/10.1126/science.1126287): minimum-motion voice-leading distance across chord voicings
 - **Definition:** [chord_engines.ospml](../../../../src/synth/src/chord_engines.ospml) and [modulator_math.lean](../../../../src/synth/src/modulator_math.lean): `pickBetter` compares candidate voice-leading motion costs through `ModulatorMath::lesserCost`
 - **Proof:** `minimumMotionAndMonotoneFit` in [ModulatorMath.lean](../../../../src/proofs/synth/exact/ModulatorMath.lean): `lesserCost` never exceeds either candidate cost and always selects the smaller cost, so folding over all candidate inversions and octaves minimizes total semitone motion; leaves out candidate enumeration and voicing construction
-- **Test:** [main.ospml](../../../../src/synth/tests/main.ospml)
+- **Test:** [chord_engine_journeys.ospml](../../../../src/synth/tests/chord_engine_journeys.ospml)
 
 ### EuclideanRhythms [SYNTH-MODULES-EUCLIDEANRHYTHMS]
 
@@ -103,7 +103,7 @@ Bjorklund Euclidean rhythm generator `E(k, n)` with cyclic rotation, polymetric 
 - **Papers:** [Toussaint 2005](http://cgm.cs.mcgill.ca/~godfried/publications/banff.pdf): Bjorklund's pairing algorithm for maximally even musical rhythms
 - **Definition:** [euclidean_rhythms.ospml](../../../../src/synth/src/euclidean_rhythms.ospml) and [modulator_math.lean](../../../../src/synth/src/modulator_math.lean): `bjorklundLoop` pairs `Ranges::smallerInt` head/remainder groups in exact integer arithmetic, and `schedule` computes step length via `ModulatorMath::grooveStepSamples`
 - **Proof:** `grooveStepSpacingZeroDrift` in [ModulatorMath.lean](../../../../src/proofs/synth/exact/ModulatorMath.lean): groove step spacing multiplies by `stepsPerBeat` to exact one beat `60 * rate / bpm` with zero cumulative drift, stays strictly positive and halves when BPM doubles (integer pairing minimum `Ranges::smallerInt` is proven on the compiled LLVM IR in `EmittedSmallerInt.lean`); leaves out cyclic rotation, LCM and jitter clamping
-- **Test:** [main.ospml](../../../../src/synth/tests/main.ospml)
+- **Test:** [euclidean_journeys.ospml](../../../../src/synth/tests/euclidean_journeys.ospml)
 
 ### MidiClocks [SYNTH-MODULES-MIDICLOCKS]
 
@@ -112,7 +112,7 @@ Sample-accurate 24-PPQN MIDI timing-clock generator with zero drift, MIDI 1.0 Sy
 - **Papers:** [MIDI 1.0](https://midi.org/midi-1-0-detailed-specification): 24 pulses per quarter note timing clock, System Realtime status bytes and 14-bit Song Position Pointer
 - **Definition:** [midi_clocks.ospml](../../../../src/synth/src/midi_clocks.ospml) and [modulator_math.lean](../../../../src/synth/src/modulator_math.lean): `tickFrame` positions every clock tick via `ModulatorMath::clockTickPosition`
 - **Proof:** `midiClock24PpqnZeroDrift` in [ModulatorMath.lean](../../../../src/proofs/synth/exact/ModulatorMath.lean): tick 0 lands at sample 0 and every span of 24 ticks equals exact one beat `60 * rate / bpm` with zero cumulative drift; leaves out ceil frame rounding, byte encoding and PLL tracking
-- **Test:** [main.ospml](../../../../src/synth/tests/main.ospml)
+- **Test:** [midi_clock_journeys.ospml](../../../../src/synth/tests/midi_clock_journeys.ospml)
 
 ### Macros [SYNTH-MODULES-MACROS]
 
@@ -121,7 +121,7 @@ Pure macro controller mapping one normalised knob amount (0–1) onto 1–32 aut
 - **Papers:** none, our own design: power-curve macro mapping onto typed parameter ranges
 - **Definition:** [macros.ospml](../../../../src/synth/src/macros.ospml) and [modulator_math.lean](../../../../src/synth/src/modulator_math.lean): `valued` and `curved` map knob amounts onto `[minimum, maximum]` through `ModulatorMath::curveBlend`
 - **Proof:** `multiEnvelopeCurveUnit` in [ModulatorMath.lean](../../../../src/proofs/synth/exact/ModulatorMath.lean): `curveBlend` hits both endpoints (`low` at 0, `high` at 1) and stays inside `[low, high]` for every curved factor in `[0, 1]`; leaves out parameter-list graph rewriting (reflected proofs `macroLow`, `macroHigh`, `macroMonotone` and `macroInRange` also live in `ProductionSpectral.lean.in`)
-- **Test:** [main.ospml](../../../../src/synth/tests/main.ospml)
+- **Test:** [modulator_journeys.ospml](../../../../src/synth/tests/modulator_journeys.ospml)
 
 ### Modulations [SYNTH-MODULES-MODULATIONS]
 
@@ -149,7 +149,7 @@ Offline parameter-fitting mathematics: Park–Miller global exploration, log-spe
 - **Papers:** [Beyer and Schwefel 2002](https://doi.org/10.1023/A:1015059928466), §4.2.1: evolution-strategy step-size adaptation; [Park and Miller 1988](https://doi.org/10.1145/63039.63042): minimal-standard PRNG for exploration and perturbation
 - **Definition:** [fit_math.ospml](../../../../src/synth/src/fit_math.ospml) and [modulator_math.lean](../../../../src/synth/src/modulator_math.lean): `adapted` delegates directly to `ModulatorMath::esStepAdapt`
 - **Proof:** `evolutionStepAdapt` in [ModulatorMath.lean](../../../../src/proofs/synth/exact/ModulatorMath.lean): positive step size strictly grows by `1.5` on improvement and strictly shrinks by `0.82` (staying positive) on failure or zero; leaves out PRNG distribution and binary64 rounding (clip, normalisation and logarithmic endpoints also have reflected proofs in `ProductionControl.lean.in`)
-- **Test:** [fit_journey.ospml](../../../../src/synth/tests/fit_journey.ospml)
+- **Test:** [modulation_journeys.ospml](../../../../src/synth/tests/modulation_journeys.ospml)
 
 ### Fitting [SYNTH-MODULES-FITTING]
 

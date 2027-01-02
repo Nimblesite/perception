@@ -9,8 +9,8 @@ private theorem small_pos : (0 : R) < 0.000001 := lt_of_le_ne (by
   rw [show (0.000001 : R) = 0.001 * 0.001 by ring]; exact square_nonneg _) (fun e => zero_ne_one (R := R) (by
   rw [show (1 : R) = 1000000 * 0.000001 by ring, ← e]; ring))
 
-/-- For levels that are not negative, the lead is from 0 up to but not including 1, is 0 when there is none, and is
-    otherwise the difference as a share of the leading level. -/
+/-- [SYNTH-MODULES-ONSETSHARES] [SYNTH-MODULES-TRANSIENTSHAPERS] For levels that are not negative, the lead is from 0 up
+    to but not including 1, is 0 when there is none, and is otherwise the difference as a share of the leading level. -/
 theorem leadIsShare (one other : R) (h : 0 ≤ one) (k : 0 ≤ other) :
     0 ≤ lead one other ∧ lead one other < 1 ∧ (one ≤ other → lead one other = 0) ∧
     (other < one → lead one other * (one + 0.000001) = one - other) := by

@@ -1,6 +1,7 @@
-/-! One-pole movement toward a target [SYNTH-DSP-PROOFS-GENERATED]. This file is the code: the compiler generates the
-Osprey from it.
-Proofs: src/proofs/synth/exact/Glides.lean. Source: Giannoulis, Massberg and Reiss, Digital Dynamic Range Compressor Design, JAES 60(6), 2012. -/
+/-! One-pole movement toward a target [SYNTH-MODULES-GLIDES] [SYNTH-DSP-PROOFS-GENERATED]. This file is the code: the
+compiler generates the Osprey from it.
+Proofs: src/proofs/synth/exact/Glides.lean.
+Source: [Giannoulis, Massberg and Reiss, JAES 60(6), eqs. (16)–(17), 2012](https://aes.org/publications/elibrary-page/?id=16354). -/
 namespace synth.Glides
 
 /-- One step from `held` toward `target`, keeping the share `keep` of the distance: 0 arrives at once, 1 never moves.

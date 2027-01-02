@@ -1,6 +1,6 @@
-/-! How much one envelope leads another [SYNTH-DSP-PROOFS-GENERATED]. This file is the code: the compiler generates the
-Osprey from it.
-Proofs: src/proofs/synth/exact/OnsetShares.lean. Source: none found; the detector is Perception's own design. -/
+/-! How much one envelope leads another [SYNTH-MODULES-ONSETSHARES] [SYNTH-DSP-PROOFS-GENERATED]. This file is the code:
+the compiler generates the Osprey from it.
+Proofs: src/proofs/synth/exact/OnsetShares.lean. Source: none, our own design; normalized differential envelope lead. -/
 namespace synth.OnsetShares
 
 /-- The share of `one` by which it exceeds `other`: 0 when it does not, and always below 1.

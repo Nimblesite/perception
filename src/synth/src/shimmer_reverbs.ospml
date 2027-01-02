@@ -3,14 +3,16 @@
 namespace synth
 
 (** Stereo shimmer reverb pairing a 4-line Householder FDN tank with a click-free dual-tap Hann
-    pitch shifter inside the feedback loop, mathematically guaranteed stable across all settings [SYNTH-DSP].
+    pitch shifter inside the feedback loop [SYNTH-MODULES-SHIMMERREVERBS] [SYNTH-DSP]. Prime tank
+    lengths, the 512-sample dual-tap pitch shifter inside the loop, the stereo tap matrix and the
+    `cathedral` preset are our own design.
 
-    Proof: its own code has none yet. Formulas it calls have proofs: [towardStays](../../proofs/synth/exact/Glides.lean); [physicalDecayAndOmega](../../proofs/synth/ProductionAudio.lean.in); [fitClipBounds](../../proofs/synth/ProductionControl.lean.in); [interpolationEndpoints, interpolationInterior, interpolationWeights, rotationConjugate](../../proofs/synth/ProductionFft.lean.in); [delayFullTraversal, delayPropagation](../../proofs/synth/ProductionSpectral.lean.in).
+    Proof: [sixtyDecibels](../../proofs/synth/exact/PhysicalExact.lean); [linearExact](../../proofs/synth/exact/Interpolation.lean); [energyKept](../../proofs/synth/exact/Reflections.lean); [towardStays](../../proofs/synth/exact/Glides.lean).
 
-    Source: [Smith, Householder Feedback Matrix](https://www.dsprelated.com/freebooks/pasp/Householder_Feedback_Matrix.html). *)
+    Sources: [Jot and Chaigne, AES 90, paper 3030, 1991](https://aes2.org/publications/elibrary-page/?id=5663);
+    [Smith, Householder Feedback Matrix](https://www.dsprelated.com/freebooks/pasp/Householder_Feedback_Matrix.html);
+    [Harris, Proc. IEEE 66(1), 1978](https://doi.org/10.1109/PROC.1978.10837). *)
 module ShimmerReverbs
-    tau = 6.283185307179586
-
     baseLengths = [251, 353, 467, 587]
 
     shifterWindow = 512
@@ -19,7 +21,7 @@ module ShimmerReverbs
 
     stateWhy = "A shimmer reverb block requires two aligned finite stereo channels and a 4-line shimmer state."
 
-    validConfig (c: ShimmerConfig) = Ranges::audioRate c.sampleRate && Ranges::allWithin [[c.size, 0.5, 2.0], [c.decay, 0.1, 30.0], [c.damping, 0.0, 0.95], [c.shimmer, 0.0, 1.0], [c.shiftSemitones, -12.0, 12.0], [c.width, 0.0, 1.0], [c.mix, 0.0, 1.0]]
+    validConfig (c: ShimmerConfig) = Ranges::rated (c.sampleRate, [[c.size, 0.5, 2.0], [c.decay, 0.1, 30.0], [c.damping, 0.0, 0.95], [c.shimmer, 0.0, 1.0], [c.shiftSemitones, -12.0, 12.0], [c.width, 0.0, 1.0], [c.mix, 0.0, 1.0]])
 
     (** Lush +12 semitone octave-up stereo shimmer preset [SYNTH-DSP].
     # Examples
@@ -50,15 +52,13 @@ module ShimmerReverbs
             Outcomes::carried (DelayLines::prepare (satAdd shifterWindow 4), \sLine =>
                 Success(value = ShimmerState(lines = lines, damped = [0.0, 0.0, 0.0, 0.0], shifterLine = sLine, shifterPhase = 0.0)))))
 
-    hannAt p = 0.5 - 0.5 * cos (tau * p)
-
     stepShifter (line, phase, x, phaseStep) =
         span = toFloat (satSub shifterWindow 2)
         pA = phase
         pB = Waves::wrap (phase + 0.5)
         a = DelayLines::tap (line, 1.0 + pA * span) ?: 0.0
         b = DelayLines::tap (line, 1.0 + pB * span) ?: 0.0
-        sig = a * hannAt pA + b * hannAt pB
+        sig = Interpolation::linear (b, a, KernelWindows::hann (pA - 0.5, 0.5))
         { line = DelayLines::push (line, PhysicalMath::flushed x), phase = Waves::wrap (phase + phaseStep), sig = sig }
 
     emptyLine () = DelayLine(samples = [0.0, 0.0])
@@ -85,7 +85,7 @@ module ShimmerReverbs
 
     runBlock (channels, prior, c) =
         delays = mapList (baseLengths, \b => lineDelay (c, b))
-        gains = mapList (delays, \d => PhysicalMath::decayGain (c.decay, d, c.sampleRate))
+        gains = mapList (delays, \d => PhysicalExact::decayGain (c.decay, d, c.sampleRate))
         ratio = SpectralMath::semitoneRatio (c.shiftSemitones, 0.0)
         phaseStep = floatDiv (1.0 - ratio, toFloat shifterWindow)
         Channels::streamStereo (channels, prior, \(st, l, r) => stepFrame (st, l, r, delays, gains, phaseStep, c))

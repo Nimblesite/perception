@@ -1,0 +1,66 @@
+// [SYNTH-MODULES-DYNAMICSEXACT] [SYNTH-MODULES-DYNAMICSMATH] [SYNTH-MODULES-COMPRESSORS]
+// [SYNTH-MODULES-LIMITERS] [SYNTH-MODULES-MULTIBANDS] [SYNTH-MODULES-GATES]
+// [SYNTH-MODULES-CHANNELS] [SYNTH-MODULES-ONSETSHARES] [SYNTH-MODULES-STEREOFIELD]
+// [SYNTH-MODULES-GLIDES]
+// E2E journeys for the dynamics, mixing and mastering family's generated formulas, linked
+// compression, brick-wall limiting, multiband unity reconstruction, gate hysteresis, glides and Mid/Side.
+import synth::Channels
+import synth::Compressors
+import synth::DynamicsExact
+import synth::Gates
+import synth::Glides
+import synth::Limiters
+import synth::Multibands
+import synth::OnsetShares
+import synth::StereoField
+
+dynamicsExactAndPrimitives () =
+    leadVal = OnsetShares::lead (1.0, 0.25)
+    expect (leadVal > 0.7 && leadVal < 1.0, true)
+    m = StereoField::mid (0.8, -0.2)
+    s = StereoField::side (0.8, -0.2)
+    mono = Channels::stereoWidth (0.8, -0.2, 0.0)
+    nearList ([
+    [DynamicsExact::curve (-23.0, -20.0, 4.0, 6.0), -23.0], [DynamicsExact::curve (-17.0, -20.0, 4.0, 6.0), -19.25],
+    [DynamicsExact::curve (-20.0, -20.0, 4.0, 0.0), -20.0], [DynamicsExact::makeup (-20.0, 4.0, 6.0, 0.5), 7.5],
+    [DynamicsExact::required (0.5, 1.0), 1.0], [DynamicsExact::required (2.0, 1.0), 0.5],
+    [DynamicsExact::ceilinged (1.5, 0.95), 0.95], [DynamicsExact::ceilinged (-1.5, 0.95), -0.95], [OnsetShares::lead (0.5, 0.5), 0.0],
+    [StereoField::left (m, s, 1.0), 0.8], [StereoField::right (m, s, 1.0), -0.2], [mono.left, mono.right],
+    [Glides::toward (1.0, 0.0, 0.75), 0.75],
+    [Glides::followed (0.0, 1.0, 0.25, 0.75), 0.75], [Glides::followed (1.0, 0.0, 0.25, 0.75), 0.75]
+    ], 0.000000000001)
+    // A shut gate opens at the threshold, an open one shuts more than the hysteresis below it.
+    expect ([DynamicsExact::opens (false, -20.0, -20.0, 6.0), DynamicsExact::opens (false, -20.1, -20.0, 6.0), DynamicsExact::opens (true, -26.0, -20.0, 6.0), DynamicsExact::opens (true, -26.1, -20.0, 6.0)], [true, false, true, false])
+
+dynamicsLinkedLimiterMultibandGate () =
+    // Compressors apply one shared gain to linked channels so the stereo ratio holds.
+    compCfg = synth::CompressorConfig(sampleRate = rate, threshold = -20.0, ratio = 4.0, knee = 6.0, attack = 0.0, release = 0.05, window = 0.001, detector = 0.0, makeup = 0.0)
+    succeeds (Compressors::gains ([[0.8, 0.8], [0.4, 0.4]], compCfg), \gs =>
+        succeeds (Compressors::applied ([0.8, 0.8], gs, 1.0), \outL =>
+            succeeds (Compressors::applied ([0.4, 0.4], gs, 1.0), \outR =>
+                near (sampleOf (outL, 0), sampleOf (outR, 0) * 2.0, 0.000000000001))))
+    // Limiters clamp every sample strictly inside [-ceiling, ceiling].
+    succeeds (Limiters::applied ([2.0, -2.0, 0.5], [1.0, 1.0, 1.0], 0.9), \lim =>
+        near (sampleOf (lim, 0), 0.9, 0.000000000001)
+        near (sampleOf (lim, 1), -0.9, 0.000000000001)
+        near (sampleOf (lim, 2), 0.5, 0.000000000001))
+    // Multibands::summed adds idle bands back sample-for-sample.
+    sum = Multibands::summed [[[0.25, -0.5]], [[0.5, 0.25]], [[0.1, 0.25]]]
+    near (sampleOf (ch0 sum, 0), 0.85, 0.000000000001)
+    near (sampleOf (ch0 sum, 1), 0.0, 0.000000000001)
+    // Gates hysteresis: stays open inside [threshold - hysteresis, threshold) without chattering.
+    gateCfg = synth::GateConfig(sampleRate = rate, threshold = -20.0, hysteresis = 6.0, ratio = 10.0, floorDb = -60.0, attack = 0.0, hold = 0.0, release = 0.05, highPass = 0.0)
+    succeeds (Gates::initial (1, gateCfg), \g0 =>
+        // Closed gate ignores -23 dB (0.07 linear) inside hysteresis band.
+        succeeds (Gates::block ([[0.07]], g0, gateCfg), \closed =>
+            expect (closed.next.open, false)
+            // Loud impulse (0.5 => -6 dB > -20 dB) opens gate; then -23 dB keeps it open!
+            succeeds (Gates::block ([[0.5]], g0, gateCfg), \opened =>
+                expect (opened.next.open, true)
+                succeeds (Gates::block ([[0.07]], opened.next, gateCfg), \held =>
+                    expect (held.next.open, true)))))
+
+registerDynamicsModuleJourney () =
+    test ("[SYNTH-MODULES-DYNAMICSEXACT] [SYNTH-MODULES-DYNAMICSMATH] [SYNTH-MODULES-COMPRESSORS] [SYNTH-MODULES-LIMITERS] [SYNTH-MODULES-MULTIBANDS] [SYNTH-MODULES-GATES] [SYNTH-MODULES-CHANNELS] [SYNTH-MODULES-ONSETSHARES] [SYNTH-MODULES-STEREOFIELD] [SYNTH-MODULES-GLIDES] dynamics formulas, linked compression, brick-wall limiting, multiband reconstruction, chatter-free gate hysteresis, one-pole glides, onset shares and Mid/Side stereo satisfy all proven invariants", \() => arithmetic (\() =>
+        dynamicsExactAndPrimitives ()
+        dynamicsLinkedLimiterMultibandGate ()))

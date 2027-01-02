@@ -25,7 +25,7 @@ theorem ordinaryBytesAllowed :
     [some (.int 0), some (.int 0), some (.int 0), some (.int 0),
      some (.int 0), some (.int 0), some (.int 0)] := by kernel_rfl
 
-/-- For every input: a space or one of `#*,?[]{}`, and nothing else. -/
+/-- [SYNTH-MODULES-OSCINPUTS] For every input: a space or one of `#*,?[]{}`, and nothing else. -/
 theorem every (byte : Int) : answer byte =
     some (.int (if intEq (asSigned 64 byte) 32 || intEq (asSigned 64 byte) 35 || intEq (asSigned 64 byte) 42 || intEq (asSigned 64 byte) 44 || intEq (asSigned 64 byte) 63 ||
         intEq (asSigned 64 byte) 91 || intEq (asSigned 64 byte) 93 || intEq (asSigned 64 byte) 123 || intEq (asSigned 64 byte) 125 then 1 else 0)) := by every_input

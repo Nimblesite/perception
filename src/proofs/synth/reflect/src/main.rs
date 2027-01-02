@@ -1,6 +1,8 @@
 //! Reflect the production FFT's pure ML bodies into the synthesis proof environment.
 
+mod formulas;
 mod signatures;
+use formulas::GENERATED;
 use osprey_ast::{Expr, Pattern, Stmt};
 use osprey_syntax::{parse_program_with_flavor, Flavor};
 use signatures::signatures;
@@ -104,20 +106,17 @@ fn callee(e: &Expr, module: &str) -> Result<String, String> {
     let Expr::Identifier(name) = e else {
         if let Expr::Path(path) = e {
             if let [module, op] = path.segments.as_slice() {
-                if module == "NonlinearMath"
+                if (module == "NonlinearMath" || GENERATED.contains(&module.as_str()))
                     && signatures(module)?
                         .iter()
                         .any(|(member, _, _)| member == op)
                 {
-                    return Ok(format!("NonlinearMath.{} ops", ident(op)?));
+                    return Ok(format!("{module}.{} ops", ident(op)?));
                 }
             }
             return match path.to_string().as_str() {
                 "Ranges::audioRate" => Ok("Ranges.audioRate ops".into()),
                 "FitMath::clip" => Ok("FitMath.clip ops".into()),
-                "DistortionMath::adaaQuotient" => {
-                    Ok("(fun fCur fPrev cur prev => ops.divide (ops.minus fCur fPrev) (ops.minus cur prev))".into())
-                }
                 "GrainMath::asr" => Ok("GrainMath.asr ops".into()),
                 "DelayLines::push" => Ok("DelayLines.push ops".into()),
                 "DelayLines::tap" => Ok("ops.tap".into()),
@@ -389,7 +388,8 @@ fn term(e: &Expr, module: &str) -> Result<String, String> {
 }
 
 fn reflect(file: &str) -> Result<(), String> {
-    let source = fs::read_to_string(file).map_err(|e| e.to_string())?;
+    let text = fs::read_to_string(file).map_err(|e| e.to_string())?;
+    let source = formulas::osprey(&text)?.unwrap_or(text);
     let parsed = parse_program_with_flavor(&source, Flavor::Ml);
     if !parsed.errors.is_empty() {
         return Err(format!("{:?}", parsed.errors));

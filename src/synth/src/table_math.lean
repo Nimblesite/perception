@@ -98,7 +98,7 @@ def parity (number balance : Float) : Float :=
 /-- Partial `number` reaches -60 dB after `decay / (1 + damping (number - 1))` seconds.
 # Examples
 ```osprey
-print "${TableMath::partialDecay (48000, 1.0, 0.0, 1.0, 48000.0)} ${TableMath::partialDecay (48000, 1.0, 1.0, 2.0, 48000.0)}"
+print "${TableMath::partialDecay (48000.0, 1.0, 0.0, 1.0, 48000.0)} ${TableMath::partialDecay (48000.0, 1.0, 1.0, 2.0, 48000.0)}"
 ```
 ```output
 0.001 1e-06

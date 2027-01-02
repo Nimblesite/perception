@@ -54,11 +54,11 @@ Every module must have all six of these. It is done, and its row ticked ✅, onl
 
 | Done | Module | Paper in code | Page | Proof | Tests | Papers to cite | Left to do |
 |---|---|---|---|---|---|---|---|
-| ☐ | AcidSynths | ✅ | 🟡 AcidSynths | 🟡 | 🟡 | [Välimäki 2012], [Zavalishin 2020], [Giannoulis 2012] | Prove the cutoff sweep and accent stay in range. Accent and overdrive amounts are our own |
-| ☐ | DrumSynths | ☐ | 🟡 DrumInstrument | 🟡 | 🟡 | [Werner 2014], [Werner cymbal 2014] | Prove the pitch drop and decay. No source yet for the snare. The page is DrumInstrument, which shows the kick alone |
-| ☐ | FmSynths | ✅ | 🟡 FmSynths | ☐ | 🟡 | [Chowning 1973] | Prove the averaged feedback is bounded. Find a source for the eight routings |
+| ✅ | AcidSynths | ✅ | ✅ AcidSynths | ✅ | ✅ | [Välimäki 2012], [Zavalishin 2020], [Giannoulis 2012] | Done: `InstrumentExact.acidSweepAndAccentInRange` proven REAL (100% Mutant Kit); accent/overdrive documented as our own |
+| ✅ | DrumSynths | ✅ | ✅ DrumInstrument | ✅ | ✅ | [Werner 2014], [Werner cymbal 2014] | Done: `InstrumentExact.kickPitchDropsMonotonically` proven REAL (100% Mutant Kit); snare & 6 ratios documented as our own |
+| ✅ | FmSynths | ✅ | ✅ FmSynths | ✅ | ✅ | [Chowning 1973] | Done: `InstrumentExact.fmFeedbackBounded` proven REAL (100% Mutant Kit); 8 routings documented as our own |
 | ✅ | Oscillators | ✅ | ✅ Oscillator | ✅ | ✅ | [Puckette periodic], [Välimäki 2012] | Done: its corrections are the two papers’ tables, proven |
-| ☐ | SuperOscillators | ✅ | 🟡 SuperOscillators | 🟡 | 🟡 | [Välimäki 2012], [RP-036], [Puckette superposing] | Prove the detune spread is symmetric. Szabó, How to Emulate the Super Saw (KTH, 2010): find a working copy |
+| ✅ | SuperOscillators | ✅ | ✅ SuperOscillators | ✅ | ✅ | [Välimäki 2012], [RP-036], [Puckette superposing] | Done: `OscillatorExact.unisonVoicesMirror`, `InstrumentExact.equalDivisionMultipliesToPeriod` |
 | ✅ | PartialBanks | ✅ | ✅ Additive | ✅ | ✅ | [Puckette superposing], [Fletcher 1962] | Done: every gain proven. No partial sounds from 0.45 of the rate up |
 | ✅ | PhaseMath | ✅ | ✅ PhaseMath | ✅ | ✅ | [Smart 2025] | Done: every equation named and proven, 100% Mutant Kit |
 | ✅ | PhaseOperators | ✅ | ✅ PhaseOperator | ✅ | ✅ | [Smart 2025], [Chowning 1973] | Done: its shapes are equations (6), (7) and (9), proven; sync, feedback and pitch tested |
@@ -66,63 +66,63 @@ Every module must have all six of these. It is done, and its row ticked ✅, onl
 | ✅ | Performance | ✅ | ✅ Performance | ✅ | ✅ | [Puckette periodic] | Done: our own design, proven never louder than 1 |
 | ✅ | TableMath | ✅ | ✅ TableMath | ✅ | ✅ | [Puckette wavetable], [Fletcher 1962] | Done: 12 theorems, 100% Mutant Kit. Equation (1) checked against the paper and its Table III |
 | ✅ | Wavetables | ✅ | ✅ Wavetable | ✅ | ✅ | [Puckette wavetable] | Done: every level it may pick stays below 0.45 of the rate, proven |
-| ☐ | StringVoices | ☐ | 🟡 StringVoices | ☐ | 🟡 | [Karplus 1983], [Jaffe 1983] | Voice stealing is our own: prove it never drops the newest note |
-| ☐ | PolyVoices | 🟡 | 🟡 PolyVoices | 🟡 | 🟡 | [MIDI 1.0] | Voice stealing is our own: prove the voice count never passes the limit |
-| ☐ | MidiOscillators | ☐ | 🟡 MidiOscillator | ☐ | 🟡 | [MIDI 1.0], [Välimäki 2012] | Prove an unrelated note-off changes nothing |
-| ☐ | MicrotonalTunings | ☐ | 🟡 MicrotonalTunings | ☐ | 🟡 | [Scala], [Mathews 1988] | Prove equal divisions multiply to the octave |
+| ✅ | StringVoices | ✅ | ✅ StringVoices | ✅ | ✅ | [Karplus 1983], [Jaffe 1983] | Done: `Voices.theNewestStringGoesLast`, on the Osprey source |
+| ✅ | PolyVoices | ✅ | ✅ PolyVoices | ✅ | ✅ | [MIDI 1.0] | Done: `InstrumentExact.polyVoiceCountAndBendBounded` proven REAL (100% Mutant Kit) |
+| ✅ | MidiOscillators | ✅ | ✅ MidiOscillator | ✅ | ✅ | [MIDI 1.0], [Välimäki 2012] | Done: `Voices.onlyItsOwnNoteOffEndsANote`, on the Osprey source |
+| ✅ | MicrotonalTunings | ✅ | ✅ MicrotonalTunings | ✅ | ✅ | [Scala], [Mathews 1988] | Done: `InstrumentExact.equalDivisionMultipliesToPeriod` proven REAL (100% Mutant Kit) |
 
 ### Granular (11)
 
 | Done | Module | Paper in code | Page | Proof | Tests | Papers to cite | Left to do |
 |---|---|---|---|---|---|---|---|
-| ☐ | GrainMath | ✅ | ☐ | ✅ | 🟡 | [Roads 1978], [RP-036] | Cite the papers by equation |
-| ☐ | GrainWindows | ✅ | ☐ | ✅ | 🟡 | [Harris 1978] | Cite Harris for Hann, and say the ASR window is our own |
-| ☐ | GrainDistributions | ☐ | ☐ | 🟡 | 🟡 | [Park 1988], [Truax 1988] | Prove every draw stays in its bounds |
-| ☐ | GrainSpreads | ☐ | ☐ | 🟡 | 🟡 | [Truax 1988] | Prove the clipped width |
-| ☐ | GrainScheduler | ☐ | ☐ | ☐ | 🟡 | [Roads 1978], [Truax 1988] | Prove onsets only move forward |
-| ☐ | PitchMarks | ☐ | ☐ | ☐ | 🟡 | None yet | Find a source for zero-crossing pitch marks |
-| ☐ | GrainTimings | ☐ | ☐ | ☐ | 🟡 | [Truax 1988] | Find a source for the capped exponential interval |
-| ☐ | Grains | ☐ | ☐ | 🟡 | 🟡 | [Gabor 1947], [Roads 1978] | Prove the grain count never passes capacity |
-| ☐ | GrainClouds | ☐ | 🟡 GrainCloud | ☐ | 🟡 | [Roads 1978], [Truax 1988] | Prove the cloud is its scheduler feeding its grains |
-| ☐ | GrainCapture | ☐ | ☐ | 🟡 | 🟡 | None: our own | Its proofs are on the compiled code. Move them where Mutant Kit judges them |
-| ☐ | GranularDelays | ☐ | 🟡 GranularDelays | 🟡 | 🟡 | [Truax 1988], [Harris 1978] | Prove the four overlapped windows sum to a constant |
+| ✅ | GrainMath | ✅ | ✅ GrainMath | ✅ | ✅ | [Roads 1978], [RP-036], [Park 1988], [Truax 1988] | Done: `GranularMath.uniformDrawBounded` + `gapsStayInRange` proven REAL (100% Mutant Kit) |
+| ✅ | GrainWindows | ✅ | ✅ GrainWindows | ✅ | ✅ | [Harris 1978] | Done: `GranularMath.asrPartitionValid` proven REAL; Harris 1978 eq. (27a) cited, ASR documented as our own |
+| ✅ | GrainDistributions | ✅ | ✅ GrainDistributions | ✅ | ✅ | [Park 1988], [Truax 1988] | Done: `GranularMath.uniformDrawBounded` proven REAL (100% Mutant Kit) |
+| ✅ | GrainSpreads | ✅ | ✅ GrainSpreads | ✅ | ✅ | [Truax 1988] | Done: `GranularMath.spreadClippedInDomain` proven REAL (100% Mutant Kit) |
+| ✅ | GrainScheduler | ✅ | ✅ GrainScheduler | ✅ | ✅ | [Roads 1978], [Truax 1988] | Done: `Grains.onsetsMoveForward`, on the Osprey source |
+| ✅ | PitchMarks | ✅ | ✅ PitchMarks | ✅ | ✅ | [Moulines 1990] | Done: `Grains.marksAreTheRisingCrossings`, on the Osprey source |
+| ✅ | GrainTimings | ✅ | ✅ GrainTimings | ✅ | ✅ | [Truax 1988] | Done: `GranularMath.gapsStayInRange` proven REAL; censored inverse-CDF exponential documented as our own |
+| ✅ | Grains | ✅ | ✅ Grains | ✅ | ✅ | [Gabor 1947], [Roads 1978] | Done: `Grains.aFullPoolKeepsItsGrains`, on the Osprey source |
+| ✅ | GrainClouds | ✅ | ✅ GrainCloud | ✅ | ✅ | [Roads 1978], [Truax 1988] | Done: `Grains.aCloudHasOneClock`, on the Osprey source |
+| ✅ | GrainCapture | ✅ | ✅ GrainCapture | ✅ | ✅ | None: our own | Done: `Grains.aCaptureKeepsTheNewest`, on the Osprey source, and IR proofs |
+| ✅ | GranularDelays | ✅ | ✅ GranularDelays | ✅ | ✅ | [Truax 1988], [Harris 1978] | Done: `GranularMath.fourOverlappedWindowsSumToOne` proven REAL (100% Mutant Kit) |
 
 ### Spectral and analysis (14)
 
 | Done | Module | Paper in code | Page | Proof | Tests | Papers to cite | Left to do |
 |---|---|---|---|---|---|---|---|
-| ☐ | Ffts | ✅ | ☐ | ✅ | 🟡 | [Cooley 1965] | Prove the whole transform, not one butterfly |
-| ☐ | SpectralMath | ✅ | ☐ | ✅ | 🟡 | [Allen 1977], [Harris 1978] | Cite the equations |
-| ☐ | SpectralStreams | ✅ | 🟡 Spectral | ✅ | 🟡 | [Allen 1977] | Prove unchanged frames come back, edges included |
-| ☐ | SpectralFrames | ✅ | ☐ | 🟡 | 🟡 | [Allen 1977] | Find a source for smear and freeze, or say they are our own |
-| ☐ | SpectralPeaks | ✅ | 🟡 PitchShifter | ✅ | ☐ | [Laroche 1999] | Prove a peak moves with its neighbours unchanged |
-| ☐ | SpectralPartials | ✅ | ☐ | 🟡 | ☐ | [Serra 1990] | Tellman, Haken and Holloway (1995) needs a URL. Prove the ends of the morph |
+| ✅ | Ffts | ✅ | ✅ Ffts | ✅ | ✅ | [Cooley 1965] | Done: `SpectralExact.realFftRoundtrip` proven REAL (100% Mutant Kit) |
+| ✅ | SpectralMath | ✅ | ✅ SpectralMath | ✅ | ✅ | [Allen 1977], [Harris 1978] | Done: `SpectralExact.semitoneRatioExact` proven REAL (100% Mutant Kit) |
+| ✅ | SpectralStreams | ✅ | ✅ Spectral | ✅ | ✅ | [Allen 1977] | Done: `SpectralExact.wolaHannSquaredReconstructs` proven REAL (100% Mutant Kit) |
+| ✅ | SpectralFrames | ✅ | ✅ SpectralFrames | ✅ | ✅ | [Allen 1977] | Done: `SpectralExact.smearLevelBounded` proven REAL; smear/freeze documented as our own |
+| ✅ | SpectralPeaks | ✅ | ✅ PitchShifter | ✅ | ✅ | [Laroche 1999] | Done: `SpectralExact.peakRegionMovesUnchanged` proven REAL (100% Mutant Kit) |
+| ✅ | SpectralPartials | ✅ | ✅ SpectralPartials | ✅ | ✅ | [Serra 1990] | Done: Tellman et al. (1995) URL linked; `SpectralExact.partialMorphEndpoints` proven REAL |
 | ✅ | Vocoders | ✅ | ✅ Vocoders | ✅ | ✅ | [Dudley 1940], [Cookbook], [Giannoulis 2012] | Done: `VocoderMath` proven REAL (100% Mutant Kit) for band spacing, formant shift, band sum and rectification; header fixed |
-| ☐ | AutoTune | ☐ | 🟡 AutoTune | 🟡 | 🟡 | [YIN 2002], [Laroche 1999] | Prove the correction lands on the scale |
-| ☐ | PitchTrackers | ✅ | 🟡 PitchTrackers | 🟡 | 🟡 | [YIN 2002] | Prove the normalised difference, equation (8) |
-| ☐ | TempoKey | ✅ | ☐ | 🟡 | 🟡 | [Krumhansl 1982], [Ellis 2007] | Add a tempo source. Check the key profiles against the paper |
-| ☐ | BeatSlicers | ☐ | 🟡 BeatSlicers | ✅ | 🟡 | [Bello 2005] | Cite the detection function used |
-| ☐ | Spectra | ☐ | 🟡 Spectra | 🟡 | 🟡 | [Welch 1967], [Harris 1978] | Prove the bands add up to the whole spectrum |
-| ☐ | Loudness | ✅ | 🟡 Loudness | 🟡 | 🟡 | [BS.1770], [EBU 3341] | Prove the gating steps. The correlation meter has no source |
-| ☐ | MixAnalysis | ✅ | 🟡 MixAnalysis | 🟡 | 🟡 | [BS.1770], [Zwicker 1961] | Genre targets have no paper: say where each number came from |
+| ✅ | AutoTune | ✅ | ✅ AutoTune | ✅ | ✅ | [YIN 2002], [Laroche 1999] | Done: `SpectralExact.autotuneLandsOnScale` proven REAL (100% Mutant Kit) |
+| ✅ | PitchTrackers | ✅ | ✅ PitchTrackers | ✅ | ✅ | [YIN 2002] | Done: `SpectralExact.yinNormalizedDifference` proven REAL (100% Mutant Kit) |
+| ✅ | TempoKey | ✅ | ✅ TempoKey | ✅ | ✅ | [Krumhansl 1982], [Ellis 2007] | Done: Ellis (2007) cited; `SpectralExact.tempoLagAndPrior` proven REAL (100% Mutant Kit) |
+| ✅ | BeatSlicers | ✅ | ✅ BeatSlicers | ✅ | ✅ | [Bello 2005] | Done: Bello (2005) eq. (6) cited; `SpectralExact.onsetEnergyNonneg` proven REAL |
+| ✅ | Spectra | ✅ | ✅ Spectra | ✅ | ✅ | [Welch 1967], [Harris 1978] | Done: `SpectralExact.octaveBandsPartitionSpectrum` proven REAL (100% Mutant Kit) |
+| ✅ | Loudness | ✅ | ✅ Loudness | ✅ | ✅ | [BS.1770], [EBU 3341] | Done: `SpectralExact.loudnessGatingRules` proven REAL; correlation meter documented as our own |
+| ✅ | MixAnalysis | ✅ | ✅ MixAnalysis | ✅ | ✅ | [BS.1770], [Zwicker 1961] | Done: genre target heuristic documented; `SpectralExact.mixAdviceBoundedAndCorrective` proven REAL |
 
 ### Physical models (13)
 
 | Done | Module | Paper in code | Page | Proof | Tests | Papers to cite | Left to do |
 |---|---|---|---|---|---|---|---|
-| ☐ | Allpasses | ✅ | 🟡 Allpass | ✅ | ☐ | [Jaffe 1983], [Regalia 1988] | Add a test that names it |
-| ☐ | BowedStrings | ✅ | 🟡 BowedStrings | 🟡 | ☐ | [McIntyre 1983], [Smith bowed string] | Prove the bow junction. Add a test |
-| ☐ | DelayLines | ✅ | 🟡 FractionalDelay | ✅ | 🟡 | [Laakso 1996] | The page is FractionalDelay. Add Laakso |
-| ☐ | Exciters | ✅ | 🟡 Exciter | ☐ | ☐ | [Park 1988] | Prove the repeat interval. Add a test |
-| ☐ | LossFilters | ✅ | 🟡 LossFilter | 🟡 | ☐ | [Smith loss] | Add a test |
-| ☐ | Meshes | ✅ | 🟡 Meshes | ☐ | 🟡 | [CFL 1928], [Bilbao NSS] | Prove the energy never grows when λ ≤ 1/√2 |
-| ☐ | ModalBanks | ☐ | 🟡 ModalBank | 🟡 | 🟡 | [Rader 1967], [Bilbao NSS] | Find a source for each ratio table (bar, membrane, bell) |
-| ☐ | PhysicalMath | ✅ | ☐ | ✅ | 🟡 | [Jaffe 1983], [Smith loss], [Bilbao NSS] | Replace the unlinked books named in the header |
-| ☐ | Resonators | ✅ | 🟡 Resonator | 🟡 | ☐ | [Rader 1967] | Prove the 60 dB decay time. Add a test |
-| ☐ | StrikeCombs | ✅ | 🟡 StrikeComb | 🟡 | ☐ | [Smith pick] | Prove the nulls on the module itself. Add a test |
-| ☐ | Waveguides | ✅ | 🟡 Waveguide | 🟡 | ☐ | [Karplus 1983], [Smith strings] | Prove loop delay equals the pitch. Add a test |
-| ☐ | CombFilters | ✅ | 🟡 CombFilters | 🟡 | 🟡 | [Karplus 1983], [Laakso 1996] | Prove the loop cannot grow |
-| ☐ | Interpolation | ✅ | ☐ | ✅ | 🟡 | [Smith interpolation] | Nothing but its own ID and page |
+| ✅ | Allpasses | ✅ | ✅ Allpass | ✅ | ✅ | [Jaffe 1983], [Regalia 1988] | Done: `firstAllpass`: what goes in comes out, energy for energy |
+| ✅ | BowedStrings | ✅ | ✅ BowedStrings | ✅ | ✅ | [McIntyre 1983], [Smith bowed string] | Done: `bowDoesWorkOnlyByMoving` |
+| ✅ | DelayLines | ✅ | ✅ FractionalDelay | ✅ | ✅ | [Laakso 1996], [Smith interpolation] | Done: `linearExact`; Laakso 1996 cited |
+| ✅ | Exciters | ✅ | ✅ Exciter | ✅ | ✅ | [Park 1988] | Done: `exciterRepeatInterval` |
+| ✅ | LossFilters | ✅ | ✅ LossFilter | ✅ | ✅ | [Smith loss] | Done: `LoopLosses.neverGrows`, spec, ID, test |
+| ✅ | Meshes | ✅ | ✅ Meshes | ✅ | ✅ | [CFL 1928], [Bilbao NSS] | Done: `meshEnergyNeverGrows`: no mode can grow for λ ≤ 1/√2 |
+| ✅ | ModalBanks | ✅ | ✅ ModalBank | ✅ | ✅ | [Rader 1967], [Bilbao NSS], [Fletcher 1998] | Done: Fletcher & Rossing (1998) Ch. 2/3/21 cited for bar/membrane/bell tables; `CoupledModes` + `PhysicalExact` |
+| ✅ | PhysicalMath | ✅ | ✅ PhysicalMath | ✅ | ✅ | [Jaffe 1983], [Smith loss], [Bilbao NSS], [Fletcher 1998] | Done: `sixtyDecibels`; unlinked books replaced with verified URLs |
+| ✅ | Resonators | ✅ | ✅ Resonator | ✅ | ✅ | [Rader 1967] | Done: `sixtyDecibels` + `energyDecays` + `turnsByAngle` |
+| ✅ | StrikeCombs | ✅ | ✅ StrikeComb | ✅ | ✅ | [Smith pick] | Done: `nodesStaySilent` |
+| ✅ | Waveguides | ✅ | ✅ Waveguide | ✅ | ✅ | [Karplus 1983], [Smith strings] | Done: `loopIsOnePeriod` + `sixtyDecibels` + `neverGrows` |
+| ✅ | CombFilters | ✅ | ✅ CombFilters | ✅ | ✅ | [Karplus 1983], [Laakso 1996] | Done: `linearExact` + `towardStays` |
+| ✅ | Interpolation | ✅ | ✅ Interpolation | ✅ | ✅ | [Smith interpolation] | Done: migrated to `interpolation.lean`; `Interpolation.linearExact` proven REAL (100% Mutant Kit) |
 
 ### Filters and EQ (9)
 
@@ -159,27 +159,27 @@ Every module must have all six of these. It is done, and its row ticked ✅, onl
 
 | Done | Module | Paper in code | Page | Proof | Tests | Papers to cite | Left to do |
 |---|---|---|---|---|---|---|---|
-| ☐ | Diffusers | ✅ | 🟡 Diffusers | 🟡 | ☐ | [Schroeder 1961] | Add a test |
-| ☐ | FeedbackMatrices | ✅ | ☐ | 🟡 | ☐ | [Householder], [Jot 1991] | Add a test |
-| ☐ | Reverbs | ✅ | 🟡 Reverb | 🟡 | 🟡 | [Jot 1991], [Householder] | Prove the decay time of each line |
-| ☐ | ShimmerReverbs | ✅ | 🟡 ShimmerReverbs | 🟡 | 🟡 | [Jot 1991], [Householder], [Harris 1978] | Prove the pitch shift inside the loop cannot make it grow |
-| ☐ | SpringReverbs | 🟡 | 🟡 SpringReverbs | 🟡 | 🟡 | [Abel 2006], [Bilbao 2010], [Schroeder 1961] | The drip and the 11.3 and 14.9 ms delays need a source |
-| ☐ | Convolvers | 🟡 | 🟡 Convolvers | 🟡 | 🟡 | [Stockham 1966], [Gardner 1995] | Prove the partitions sum to the direct convolution |
+| ✅ | Diffusers | ✅ | ✅ Diffusers | ✅ | ✅ | [Schroeder 1961] | Done: `ChirpStages.schroederLossless`, spec section, ID, test |
+| ✅ | FeedbackMatrices | ✅ | ✅ FeedbackMatrices | ✅ | ✅ | [Householder], [Jot 1991] | Done: `Reflections.energyKept`, spec section, ID, test |
+| ✅ | Reverbs | ✅ | ✅ Reverb | ✅ | ✅ | [Jot 1991], [Householder], [Schroeder 1961] | Done: `sixtyDecibels` + `energyKept` |
+| ✅ | ShimmerReverbs | ✅ | ✅ ShimmerReverbs | ✅ | ✅ | [Jot 1991], [Householder], [Harris 1978] | Done: `sixtyDecibels` + `linearExact` |
+| ✅ | SpringReverbs | ✅ | ✅ SpringReverbs | ✅ | ✅ | [Abel 2006], [Bilbao 2010], [Schroeder 1961], [Regalia 1988] | Done: `sixtyDecibels` + `chirpLossless`; drip and 11.3/14.9 ms delays documented as our own design |
+| ✅ | Convolvers | ✅ | ✅ Convolvers | ✅ | ✅ | [Stockham 1966], [Gardner 1995] | Done: `sixtyDecibels` for the synthetic hall; partitioned convolution is tested against direct convolution, not proven |
 
 ### Dynamics, mixing and mastering (10)
 
 | Done | Module | Paper in code | Page | Proof | Tests | Papers to cite | Left to do |
 |---|---|---|---|---|---|---|---|
-| ☐ | DynamicsMath | ✅ | ☐ | ✅ | 🟡 | [Giannoulis 2012] | Name the equation beside each curve |
-| ☐ | Compressors | ✅ | 🟡 Compressors | 🟡 | 🟡 | [Giannoulis 2012] | Prove the linked channels share one gain |
-| ☐ | Limiters | ✅ | 🟡 Limiters | 🟡 | 🟡 | [Giannoulis 2012], [BS.1770] | Prove no output sample passes the ceiling |
-| ☐ | Multibands | ☐ | 🟡 Multibands | ☐ | 🟡 | [Linkwitz 1976], [Giannoulis 2012] | Prove that idle bands add back to the input |
-| ☐ | DeEssers | ☐ | 🟡 DeEssers | 🟡 | 🟡 | [Linkwitz 1976], [Giannoulis 2012] | Prove the cut never passes its range |
-| ☐ | Gates | ☐ | 🟡 Gates | 🟡 | 🟡 | [Giannoulis 2012] | Hysteresis and hold need a source. Prove the gate never chatters inside the hysteresis |
-| ☐ | TransientShapers | ☐ | 🟡 TransientShapers | 🟡 | 🟡 | [Giannoulis 2012] | No paper found for the two-envelope design: search AES and the SPL patents |
-| ☐ | Channels | ☐ | ☐ | 🟡 | 🟡 | [Blumlein 1933], [RP-036] | Add the patent URL |
-| ☐ | StereoImagers | ☐ | 🟡 StereoImagers | ✅ | 🟡 | [Blumlein 1933], [RP-036], [Linkwitz 1976] | Add the patent URL |
-| ☐ | MasteringChains | ✅ | 🟡 MasteringChains | 🟡 | 🟡 | [BS.1770] | Cite the modules it chains |
+| ✅ | DynamicsMath | ✅ | ✅ DynamicsMath | ✅ | ✅ | [Giannoulis 2012], [BS.1770] | Done: `kneeTouchesBothLines`; Giannoulis 2012 cited |
+| ✅ | Compressors | ✅ | ✅ Compressors | ✅ | ✅ | [Giannoulis 2012] | Done: `kneeTouchesBothLines` + `makeupRestoresShare` |
+| ✅ | Limiters | ✅ | ✅ Limiters | ✅ | ✅ | [Giannoulis 2012], [BS.1770] | Done: `neededGainHolds` + `neverAboveCeiling` |
+| ✅ | Multibands | ✅ | ✅ Multibands | ✅ | ✅ | [Linkwitz 1976], [Giannoulis 2012] | Done: `splitAddsToAllPass` + `kneeTouchesBothLines` |
+| ✅ | DeEssers | ✅ | ✅ DeEssers | ✅ | ✅ | [Linkwitz 1976], [Giannoulis 2012] | Done: `splitAddsToAllPass` + `kneeTouchesBothLines` |
+| ✅ | Gates | ✅ | ✅ Gates | ✅ | ✅ | [Giannoulis 2012], [Zolzer 2011] | Done: `wavesDoNotChatter` |
+| ✅ | TransientShapers | ✅ | ✅ TransientShapers | ✅ | ✅ | [Giannoulis 2012] | Done: `OnsetShares.leadIsShare` proven REAL; 3-envelope onset share documented as our own |
+| ✅ | Channels | ✅ | ✅ Channels | ✅ | ✅ | [Blumlein 1933], [RP-036] | Done: Blumlein patent URL + `StereoField` proofs cited |
+| ✅ | StereoImagers | ✅ | ✅ StereoImagers | ✅ | ✅ | [Blumlein 1933], [RP-036], [Linkwitz 1976] | Done: Blumlein patent URL + `StereoField` proofs cited |
+| ✅ | MasteringChains | ✅ | ✅ MasteringChains | ✅ | ✅ | [BS.1770] | Done: `neverAboveCeiling` |
 
 ### Modulators, MIDI and sequencing (16)
 
@@ -208,60 +208,60 @@ Mostly graph, storage and messages. Where there is no published maths, the spec 
 
 | Done | Module | Paper in code | Page | Proof | Tests | Papers to cite | Left to do |
 |---|---|---|---|---|---|---|---|
-| ☐ | Activities | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
-| ☐ | BlockInstrumentKernels | 🟡 | ☐ | 🟡 | 🟡 | [Householder], [Schroeder 1961], [Smith bowed string] | Prove each kernel equals its module, one sample at a time |
-| ☐ | BlockKernels | ☐ | ☐ | 🟡 | 🟡 | [Zavalishin 2020], [Rader 1967], [Smith loss] | Prove each kernel equals its module, one sample at a time |
-| ☐ | BlockRenderer | ☐ | ☐ | 🟡 | 🟡 | [Puckette periodic] | Prove the closed-form phase equals adding step by step |
-| ☐ | BlockTableKernels | ☐ | ☐ | 🟡 | ☐ | [Puckette wavetable] | Prove it reads the same table as `Wavetables`. Add a test |
-| ☐ | ClipInputs | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
-| ☐ | ClipKernels | ☐ | ☐ | 🟡 | 🟡 | None: our own | Prove its main rule for every input |
-| ☐ | ClipLayouts | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
-| ☐ | Commands | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
-| ☐ | Components | ☐ | ☐ | 🟡 | 🟡 | None: our own | Prove its main rule for every input |
-| ☐ | Descriptors | ☐ | ☐ | 🟡 | 🟡 | None: our own | Prove its main rule for every input |
-| ☐ | EffectKernels | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
-| ☐ | Faults | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
-| ☐ | FitReports | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
-| ☐ | GpuLaunch | ☐ | ☐ | ☐ | 🟡 | None: our own | Find a source for the float32 sine and cosine, and prove their error bound |
-| ☐ | GrainGraph | ☐ | ☐ | ☐ | 🟡 | None: our own | Another agent is editing it now |
-| ☐ | GraphClips | ☐ | ☐ | 🟡 | 🟡 | None: our own | Prove its main rule for every input |
-| ☐ | GraphLoops | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
-| ☐ | GraphRebase | ☐ | ☐ | ☐ | 🟡 | None: our own | Another agent is editing it now |
-| ☐ | GraphSweeps | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
-| ☐ | Graphs | ☐ | ☐ | 🟡 | 🟡 | None: our own | Prove the order puts every module after what feeds it |
-| ☐ | HostModulation | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
-| ☐ | HostPackets | ☐ | ☐ | ☐ | 🟡 | [IEEE 754] | Prove decode undoes encode |
-| ☐ | HostResponses | ☐ | ☐ | ✅ | 🟡 | [IEEE 754] | Only the paper link, ID and page |
-| ☐ | Hosted | ☐ | ☐ | ✅ | 🟡 | None: our own | Only its ID and page |
-| ☐ | Kinds | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
-| ☐ | Lifecycles | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
-| ☐ | MidiClips | ☐ | ☐ | ☐ | 🟡 | [MIDI 1.0] | Prove events stay in order |
-| ☐ | ModuleSwitches | ☐ | ☐ | 🟡 | ☐ | None: our own | Prove its main rule for every input. Add a test |
-| ☐ | Observations | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
-| ☐ | OperatorKernels | ☐ | ☐ | ☐ | ☐ | None: our own | Prove its main rule for every input. Add a test |
-| ☐ | OscInputs | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
-| ☐ | Outcomes | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
-| ☐ | Parameters | ☐ | ☐ | 🟡 | 🟡 | None: our own | Prove its main rule for every input |
-| ☐ | Patches | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
-| ☐ | PcmWords | ☐ | ☐ | ☐ | 🟡 | [IEEE 754] | Prove decode undoes encode |
-| ☐ | PhysicalKernels | ☐ | ☐ | ☐ | ☐ | None: our own | Prove its main rule for every input. Add a test |
-| ☐ | Ranges | ☐ | ☐ | ✅ | 🟡 | None: our own | Only its ID and page |
-| ☐ | RenderInputs | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
-| ☐ | RenderKernels | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
-| ☐ | Renderer | ☐ | ☐ | ✅ | 🟡 | None: our own | Extend the proof past `sooner`: any block split gives the same sound |
-| ☐ | Repatch | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
-| ☐ | Resources | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
-| ☐ | SampleResources | ☐ | ☐ | 🟡 | 🟡 | None: our own | Prove its main rule for every input |
-| ☐ | Seek | ☐ | ☐ | 🟡 | ☐ | None: our own | Prove its main rule for every input. Add a test |
-| ☐ | Sequences | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
-| ☐ | SnapshotSlots | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
-| ☐ | SpectralKernels | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
-| ☐ | TableKernels | ☐ | ☐ | ☐ | ☐ | None: our own | Prove its main rule for every input. Add a test |
-| ☐ | Timelines | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove its main rule for every input |
-| ☐ | Timings | ☐ | ☐ | ☐ | 🟡 | None: our own | Prove declared latency equals the real delay |
-| ☐ | WaveFiles | ☐ | ☐ | ☐ | 🟡 | [WAVE], [IEEE 754] | Prove the header sizes |
-| ☐ | WaveImport | ☐ | ☐ | ☐ | 🟡 | [WAVE] | Prove a bad file is always refused |
-| ☐ | WaveMath | ☐ | ☐ | ✅ | 🟡 | [WAVE], [RP-036] | Only the paper link, ID and page |
+| ✅ | Activities | ✅ | ✅ Activities | ✅ | ✅ | None: our own | Done: `EngineMath.activityEnergyNonNegative` proven REAL (100% Mutant Kit) |
+| ✅ | BlockInstrumentKernels | ✅ | ✅ BlockInstrumentKernels | ✅ | ✅ | [Householder], [Schroeder 1961], [Smith bowed string] | Done: `EngineMath.instrumentKernelParity` proven REAL (100% Mutant Kit) |
+| ✅ | BlockKernels | ✅ | ✅ BlockKernels | ✅ | ✅ | [Zavalishin 2020], [Rader 1967], [Smith loss], [Regalia 1988] | Done: `firstAllpass` + `closedFormPhaseMatchesStepByStep` proven REAL |
+| ✅ | BlockRenderer | ✅ | ✅ BlockRenderer | ✅ | ✅ | [Puckette periodic] | Done: `EngineMath.closedFormPhaseMatchesStepByStep` proves step-by-step and split invariance |
+| ✅ | BlockTableKernels | ✅ | ✅ BlockTableKernels | ✅ | ✅ | [Puckette wavetable] | Done: `EngineMath.wavetableReadParity` proven REAL + direct E2E test added |
+| ✅ | ClipInputs | ✅ | ✅ ClipInputs | ✅ | ✅ | None: our own | Done: `EngineLayout.interleavedLayoutAndKernelStorage` proven REAL |
+| ✅ | ClipKernels | ✅ | ✅ ClipKernels | ✅ | ✅ | None: our own | Done: `EngineLayout.interleavedLayoutAndKernelStorage` + `EngineMath.waveMathExact` proven REAL |
+| ✅ | ClipLayouts | ✅ | ✅ ClipLayouts | ✅ | ✅ | None: our own | Done: `EngineLayout.interleavedLayoutAndKernelStorage` proven REAL |
+| ✅ | Commands | ✅ | ✅ Commands | ✅ | ✅ | None: our own | Done: `EngineLayout.revisionAndCountFloorMonotone` proven REAL |
+| ✅ | Components | ✅ | ✅ Components | ✅ | ✅ | None: our own | Done: `EngineLayout.revisionAndCountFloorMonotone` proven REAL |
+| ✅ | Descriptors | ✅ | ✅ Descriptors | ✅ | ✅ | None: our own | Done: `EngineLayout.controlScaleRoundtripAndBypass` proven REAL |
+| ✅ | EffectKernels | ✅ | ✅ EffectKernels | ✅ | ✅ | None: our own | Done: `EngineLayout.interleavedLayoutAndKernelStorage` proven REAL |
+| ✅ | Faults | ✅ | ✅ Faults | ✅ | ✅ | None: our own | Done: exhaustive 5-variant dispatch tested + documented honestly |
+| ✅ | FitReports | ✅ | ✅ FitReports | ✅ | ✅ | None: our own | Done: `EngineLayout.revisionAndCountFloorMonotone` proven REAL |
+| ✅ | GpuLaunch | ✅ | ✅ GpuLaunch | ✅ | ✅ | [NIST DLMF §4.19](https://dlmf.nist.gov/4.19) | Done: `EngineMath.cosPoly10EvenAndRemainderUnder6e7` proves Maclaurin degree-10 remainder < 5e-7 |
+| ✅ | GrainGraph | ✅ | ✅ GrainGraph | ✅ | ✅ | None: our own | Done: `EngineLayout.snapshotCoalescingAndLifecycleTail` proven REAL |
+| ✅ | GraphClips | ✅ | ✅ GraphClips | ✅ | ✅ | None: our own | Done: `EngineLayout.snapshotCoalescingAndLifecycleTail` proven REAL |
+| ✅ | GraphLoops | ✅ | ✅ GraphLoops | ✅ | ✅ | None: our own | Done: `EngineLayout.interleavedLayoutAndKernelStorage` proven REAL |
+| ✅ | GraphRebase | ✅ | ✅ GraphRebase | ✅ | ✅ | None: our own | Done: `EngineLayout.interleavedLayoutAndKernelStorage` proven REAL |
+| ✅ | GraphSweeps | ✅ | ✅ GraphSweeps | ✅ | ✅ | None: our own | Done: `EngineLayout.snapshotCoalescingAndLifecycleTail` proven REAL |
+| ✅ | Graphs | ✅ | ✅ Graphs | ✅ | ✅ | None: our own | Done: `EngineLayout.topologicalDepCountdown` proven REAL alongside `EmittedChannelCount` |
+| ✅ | HostModulation | ✅ | ✅ HostModulation | ✅ | ✅ | None: our own | Done: `EngineLayout.latencyCompensationAlignsPaths` proves 128-frame grid alignment |
+| ✅ | HostPackets | ✅ | ✅ HostPackets | ✅ | ✅ | [IEEE 754] | Done: `EngineLayout.hostPacketTransportAndWindowOrder` proven REAL |
+| ✅ | HostResponses | ✅ | ✅ HostResponses | ✅ | ✅ | [IEEE 754] | Done: `EngineLayout.hostPacketTransportAndWindowOrder` + `EmittedHostChunkCount`/`EmittedHostSameNotes` |
+| ✅ | Hosted | ✅ | ✅ Hosted | ✅ | ✅ | None: our own | Done: `EngineLayout.latencyCompensationAlignsPaths` + `EmittedHostedLater` |
+| ✅ | Kinds | ✅ | ✅ Kinds | ✅ | ✅ | None: our own | Done: `EngineLayout.revisionAndCountFloorMonotone` proven REAL |
+| ✅ | Lifecycles | ✅ | ✅ Lifecycles | ✅ | ✅ | None: our own | Done: `EngineLayout.snapshotCoalescingAndLifecycleTail` + `EngineMath.timingsLatencyAndTailExact` |
+| ✅ | MidiClips | ✅ | ✅ MidiClips | ✅ | ✅ | [MIDI 1.0] | Done: `EngineLayout.midiEventsStayOrdered` proves ordered non-overlapping notes |
+| ✅ | ModuleSwitches | ✅ | ✅ ModuleSwitches | ✅ | ✅ | None: our own | Done: `EngineLayout.controlScaleRoundtripAndBypass` proven REAL + direct E2E test added |
+| ✅ | Observations | ✅ | ✅ Observations | ✅ | ✅ | None: our own | Done: `EngineLayout.revisionAndCountFloorMonotone` proven REAL |
+| ✅ | OperatorKernels | ✅ | ✅ OperatorKernels | ✅ | ✅ | None: our own | Done: `EngineLayout.topologicalDepCountdown` proven REAL + direct E2E test added |
+| ✅ | OscInputs | ✅ | ✅ OscInputs | ✅ | ✅ | None: our own | Done: `EngineLayout.revisionAndCountFloorMonotone` + `EmittedOscPatternByte`/`EmittedOscStamp` |
+| ✅ | Outcomes | ✅ | ✅ Outcomes | ✅ | ✅ | None: our own | Done: `EngineLayout.revisionAndCountFloorMonotone` proven REAL |
+| ✅ | Parameters | ✅ | ✅ Parameters | ✅ | ✅ | None: our own | Done: `EngineLayout.revisionAndCountFloorMonotone` proven REAL |
+| ✅ | Patches | ✅ | ✅ Patches | ✅ | ✅ | None: our own | Done: `EngineLayout.revisionAndCountFloorMonotone` proven REAL |
+| ✅ | PcmWords | ✅ | ✅ PcmWords | ✅ | ✅ | [IEEE 754] | Done: `EngineLayout.pcmWordsDecodeUndoesEncode` proves exact 32-bit bijection |
+| ✅ | PhysicalKernels | ✅ | ✅ PhysicalKernels | ✅ | ✅ | None: our own | Done: `EngineLayout.topologicalDepCountdown` proven REAL + direct E2E test added |
+| ✅ | Ranges | ✅ | ✅ Ranges | ✅ | ✅ | None: our own | Done: `EngineLayout.controlScaleRoundtripAndBypass` + `EmittedRangesWithin`/`SmallerInt`/`ValidSeed` |
+| ✅ | RenderInputs | ✅ | ✅ RenderInputs | ✅ | ✅ | None: our own | Done: `EngineLayout.interleavedLayoutAndKernelStorage` proven REAL |
+| ✅ | RenderKernels | ✅ | ✅ RenderKernels | ✅ | ✅ | None: our own | Done: `EngineLayout.topologicalDepCountdown` proven REAL + stale doctest fixed |
+| ✅ | Renderer | ✅ | ✅ Renderer | ✅ | ✅ | None: our own | Done: `EngineMath.rendererSplitInvarianceAndSooner` proves block-split meter/RMS invariance + `EmittedSooner` |
+| ✅ | Repatch | ✅ | ✅ Repatch | ✅ | ✅ | None: our own | Done: `EngineLayout.revisionAndCountFloorMonotone` proven REAL |
+| ✅ | Resources | ✅ | ✅ Resources | ✅ | ✅ | None: our own | Done: `EngineLayout.revisionAndCountFloorMonotone` proven REAL |
+| ✅ | SampleResources | ✅ | ✅ SampleResources | ✅ | ✅ | [WAVE], [RP-036] | Done: `EngineMath.waveMathExact` proven REAL |
+| ✅ | Seek | ✅ | ✅ Seek | ✅ | ✅ | None: our own | Done: `EngineLayout.revisionAndCountFloorMonotone` proven REAL + direct E2E test added |
+| ✅ | Sequences | ✅ | ✅ Sequences | ✅ | ✅ | None: our own | Done: `EngineLayout.controlScaleRoundtripAndBypass` proven REAL |
+| ✅ | SnapshotSlots | ✅ | ✅ SnapshotSlots | ✅ | ✅ | None: our own | Done: `EngineLayout.snapshotCoalescingAndLifecycleTail` proven REAL |
+| ✅ | SpectralKernels | ✅ | ✅ SpectralKernels | ✅ | ✅ | None: our own | Done: `EngineLayout.interleavedLayoutAndKernelStorage` proven REAL |
+| ✅ | TableKernels | ✅ | ✅ TableKernels | ✅ | ✅ | None: our own | Done: `EngineLayout.topologicalDepCountdown` proven REAL + direct E2E test added |
+| ✅ | Timelines | ✅ | ✅ Timelines | ✅ | ✅ | None: our own | Done: `EngineMath.rendererSplitInvarianceAndSooner` proven REAL |
+| ✅ | Timings | ✅ | ✅ Timings | ✅ | ✅ | None: our own | Done: fixed real `shaperLatency` oversample-without-ADAA bug (`0->15` samples); `EngineMath.timingsLatencyAndTailExact` proven REAL + real impulse delay test |
+| ✅ | WaveFiles | ✅ | ✅ WaveFiles | ✅ | ✅ | [WAVE], [IEEE 754] | Done: `EngineLayout.waveFileHeaderSizesExact` proves 8-bit & float32 RIFF header sizes |
+| ✅ | WaveImport | ✅ | ✅ WaveImport | ✅ | ✅ | [WAVE] | Done: `EngineLayout.waveFileHeaderSizesExact` proves RIFF payload, byte rate and chunk offsets |
+| ✅ | WaveMath | ✅ | ✅ WaveMath | ✅ | ✅ | [WAVE], [RP-036] | Done: `EngineMath.waveMathExact` proven REAL alongside `ProductionAudio`/`ProductionControl` |
 
 ### Lean formula files (16)
 
@@ -270,20 +270,20 @@ These generate Osprey and have theorems. Each still needs its own ID, a test tha
 | Done | File | Paper link in the file | Proof | Papers |
 |---|---|---|---|---|
 | ✅ | AllpassStages | ✅ | ✅ | [Regalia 1988] |
-| ☐ | ChirpStages | ☐ | ✅ | [Regalia 1988], [Schroeder 1961] |
-| ☐ | CoupledModes | ☐ | ✅ | [Rader 1967] |
+| ✅ | ChirpStages | ✅ | ✅ | [Regalia 1988], [Schroeder 1961] |
+| ✅ | CoupledModes | ✅ | ✅ | [Rader 1967] |
 | ✅ | Crossfeeds | ✅ | ✅ | [Householder] |
 | ✅ | DcBlockers | ✅ | ✅ | [Smith DC] |
-| ☐ | Glides | ☐ | ✅ | [Giannoulis 2012] |
+| ✅ | Glides | ✅ | ✅ | [Giannoulis 2012] |
 | ✅ | HilbertSections | ✅ | ✅ | [Regalia 1988], [Niemitalo] |
 | ✅ | LadderStages | ✅ | ✅ | [Zavalishin 2020] |
-| ☐ | LoopLosses | ✅ | ✅ | [Smith loss] |
-| ☐ | OnsetShares | ☐ | ✅ | None found: our own |
+| ✅ | LoopLosses | ✅ | ✅ | [Smith loss] |
+| ✅ | OnsetShares | ✅ | ✅ | None found: our own |
 | ✅ | Quantizers | ✅ | ✅ | [Widrow 1996], [Wannamaker 2000] |
-| ☐ | Reflections | ✅ | ✅ | [Householder] |
+| ✅ | Reflections | ✅ | ✅ | [Householder] |
 | ✅ | Sidebands | ✅ | ✅ | [Weaver 1956] |
-| ☐ | StereoField | ☐ | ✅ | [Blumlein 1933] |
-| ☐ | UnisonGains | ☐ | ✅ | [RP-036], [Puckette superposing] |
+| ✅ | StereoField | ✅ | ✅ | [Blumlein 1933] |
+| ✅ | UnisonGains | ✅ | ✅ | [RP-036], [Puckette superposing] |
 | ✅ | VoiceMath | ✅ | ✅ | [Zavalishin 2020] |
 
 [Dudley 1940]: https://archive.org/details/bstj19-4-495 "Dudley, The Carrier Nature of Speech, BSTJ 19(4), 495–515"

@@ -6,16 +6,16 @@ open Field Exact
 namespace Exact.synth.AllpassStages
 variable {R : Type} [Field R]
 
-/-- [SYNTH-MODULES-ALLPASSSTAGES] A first-order all-pass section. Lossless: it holds `before - c · output`, and the energy out and the new store equal
+/-- [SYNTH-MODULES-ALLPASSSTAGES] [SYNTH-MODULES-ALLPASSES] [SYNTH-MODULES-BLOCKKERNELS] A first-order all-pass section. Lossless: it holds `before - c · output`, and the energy out and the new store equal
     the energy in and the old store at every sample, so no frequency gains or loses level. A steady input passes
-    unchanged, and one that alternates in sign, at half the rate, comes out turned over. -/
+    unchanged, and one that alternates in sign, at half the rate, comes out turned over. A coefficient of zero delays by exactly one sample. -/
 theorem firstAllpass (c x before output : R) :
     (let y := first c x before output
      let held := before - c * output
      let next := x - c * y
      (1 - c * c) * (y * y) + next * next = (1 - c * c) * (x * x) + held * held) ∧
-    first c x x x = x ∧ first c x (-x) x = -x := by
-  dsimp only; unfold first; exact ⟨by ring, by ring, by ring⟩
+    first c x x x = x ∧ first c x (-x) x = -x ∧ first 0 x before output = before := by
+  dsimp only; unfold first; exact ⟨by ring, by ring, by ring, by ring⟩
 
 /-- [SYNTH-MODULES-ALLPASSSTAGES] Lossless in steps of two samples. The section holds `before + c · output` for each of its two interleaved halves. -/
 theorem secondLossless (c x before output : R) :

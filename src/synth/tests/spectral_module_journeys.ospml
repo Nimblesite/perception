@@ -1,0 +1,60 @@
+// [SYNTH-MODULES-SPECTRALEXACT] [SYNTH-MODULES-SPECTRALMATH] [SYNTH-MODULES-SPECTRALSTREAMS]
+// [SYNTH-MODULES-SPECTRALFRAMES] [SYNTH-MODULES-SPECTRALPEAKS] [SYNTH-MODULES-SPECTRALPARTIALS]
+// Exact formula journeys for SpectralExact and streaming FFT/WOLA/peak/partial transforms
+// (Ffts, AutoTune, PitchTrackers, TempoKey, BeatSlicers, Spectra, Loudness and MixAnalysis run
+// their full E2E journeys in main.ospml).
+import synth::Ffts
+import synth::Sequences
+import synth::SpectralExact
+import synth::SpectralFrames
+import synth::SpectralMath
+import synth::SpectralPartials
+import synth::SpectralPeaks
+import synth::SpectralStreams
+
+spectralSineWave (freq, count, sampleRate) = mapList (toList (range (0, count)), \i => 0.5 * sin (6.283185307179586 * freq * toFloat i / sampleRate))
+
+spectralExactFormulas () =
+    splitRe = SpectralExact::realFftSplitRe (2.0, 0.0, 2.0, 0.0, 1.0, 0.0)
+    splitIm = SpectralExact::realFftSplitIm (2.0, 4.0, 0.0, 2.0, 0.0, 1.0)
+    joinRe = SpectralExact::realFftJoinRe (2.0, 4.0, 0.0, 2.0, 0.0, 1.0)
+    joinIm = SpectralExact::realFftJoinIm (2.0, 4.0, 0.0, 2.0, 1.0, 0.0)
+    nearList ([
+    [splitRe + splitIm, 6.0], [joinRe + joinIm, 4.0],
+    [SpectralExact::pitchShiftRatio (12.0, 0.0) + SpectralExact::pitchShiftRatio (0.0, 1200.0), 4.0],
+    [SpectralExact::wolaScale (64.0, 16.0), 2.0 / 3.0],
+    [SpectralExact::smearLevel (1.0, 0.0, 0.5) + SpectralExact::lockedNeighborPhase (1.0, 0.5, 0.25), 1.75],
+    [SpectralExact::fadeOutWeight (2.0, 0.25) + SpectralExact::fadeInWeight (2.0, 0.25), 2.0],
+    [SpectralExact::yinCmndf (0.0, 4.0, 10.0) + SpectralExact::yinCmndf (2.0, 3.0, 4.0), 1.5],
+    [SpectralExact::autotuneShift (60.0, 62.0, 0.5) + SpectralExact::tempoFromLag (2.0, 1.0), 121.0],
+    [SpectralExact::tempoPriorGain 120.0 + SpectralExact::onsetEnergyTerm (1.0, -1.0), 3.58],
+    [SpectralExact::absGatePass (-70.0) + SpectralExact::absGatePass (-60.0), 1.0],
+    [SpectralExact::relGateThreshold (-14.0) + SpectralExact::relGatePass (-20.0, -14.0), -23.0],
+    [SpectralExact::mixEqDelta (20.0, 0.0, 0.0) - SpectralExact::mixEqDelta (-20.0, 0.0, 0.0), -12.0],
+    [SpectralMath::semitoneRatio (12.0, 0.0), 2.0]
+    ], 0.000000000001)
+    near (SpectralExact::partialMorph (1.0, 4.0, 0.0) + SpectralExact::partialMorph (1.0, 4.0, 1.0), 5.0, 0.000000001)
+    near (SpectralExact::octaveUpper 500.0, SpectralExact::octaveLower 1000.0, 0.000000001)
+
+fftStreamAndFrameTransforms () =
+    expect (SpectralMath::inOctave (1000.0, 1000.0) && !(SpectralMath::inOctave (1500.0, 1000.0)), true)
+    cfg = synth::SpectralConfig(sampleRate = rate, size = 64, hop = 16, transform = synth::SpectralPass, mix = 1.0)
+    succeeds (SpectralStreams::configure cfg, \accepted =>
+        wave = spectralSineWave (750.0, 256, rate)
+        succeeds (SpectralStreams::block (accepted, SpectralStreams::initial accepted, wave, Sequences::zeros 256, 256), \res =>
+            near (listGet res.samples 180 ?: 9.0, listGet wave (180 - 63) ?: 0.0, 0.0001))
+        smearCfg = accepted(transform = synth::SpectralSmear(amount = 0.5))
+        succeeds (Ffts::forward (Sequences::take (wave, 64)), \bins =>
+            succeeds (SpectralFrames::apply (smearCfg, bins, bins, SpectralStreams::initial smearCfg), \smeared => expect (length smeared.bins, 33))
+            polar = mapList (bins, \c => { m = SpectralMath::magnitude (c.re, c.im), a = SpectralMath::angle (c.re, c.im) })
+            st0 = SpectralStreams::initial accepted
+            shifted = SpectralPeaks::shiftedFlat (accepted, mapList (polar, \p => p.m), mapList (polar, \p => p.a), Sequences::mapIndices (length bins, toFloat), st0.motion, 2.0, 1.0)
+            frame0 = synth::SpectralFrame(bins = bins, memory = st0.memory, motion = st0.motion, captured = false)
+            morphed0 = SpectralPartials::morphed (accepted, bins, bins, frame0, 0.0)
+            morphed1 = SpectralPartials::morphed (accepted, bins, bins, frame0, 1.0)
+            exactPairs [[length shifted.bins, 33], [length morphed0.bins, 33], [length morphed1.bins, 33]]))
+
+registerSpectralModuleJourney () =
+    test ("[SYNTH-MODULES-SPECTRALEXACT] [SYNTH-MODULES-SPECTRALMATH] [SYNTH-MODULES-SPECTRALSTREAMS] [SYNTH-MODULES-SPECTRALFRAMES] [SYNTH-MODULES-SPECTRALPEAKS] [SYNTH-MODULES-SPECTRALPARTIALS] spectral exact formulas, WOLA reconstruction, smear, peak-locked shifting and partial morphing", \() => arithmetic (\() =>
+        spectralExactFormulas ()
+        fftStreamAndFrameTransforms ()))

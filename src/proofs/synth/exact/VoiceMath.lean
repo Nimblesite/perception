@@ -6,7 +6,7 @@ open Field Elementary Exact
 namespace Exact.synth.VoiceMath
 variable {R : Type}
 
-/-- [SYNTH-MODULES-VOICEMATH] [SYNTH-MODULES-FILTERS] The shipped coefficients solve the circuit for every state and input: the band is the first integrator driven by the
+/-- [SYNTH-MODULES-VOICEMATH] [SYNTH-MODULES-FILTERS] [SYNTH-MODULES-RENDERKERNELS] The shipped coefficients solve the circuit for every state and input: the band is the first integrator driven by the
     high, the low is the second driven by the band, and both integrators move on by twice what drives them. -/
 theorem circuitSolved [Field R] (g k one two x : R) (h : 1 + g * (g + k) ≠ 0) :
     let b := bandpass (gainOne g k) (gainTwo g k) one two x
@@ -35,7 +35,7 @@ theorem circuitSolved [Field R] (g k one two x : R) (h : 1 + g * (g + k) ≠ 0) 
   have next (v s : R) : integrated v s = s + 2 * (v - s) := by unfold integrated; ring
   exact ⟨band, low, by rw [drivenBand]; exact next _ _, by rw [drivenLow]; exact next _ _⟩
 
-/-- [SYNTH-MODULES-VOICEMATH] [SYNTH-MODULES-FILTERS] The integrator gain is `tan (π fc / fs)`, the bilinear transform's prewarping. -/
+/-- [SYNTH-MODULES-VOICEMATH] [SYNTH-MODULES-FILTERS] [SYNTH-MODULES-RENDERKERNELS] The integrator gain is `tan (π fc / fs)`, the bilinear transform's prewarping. -/
 theorem prewarped [Elementary R] (cutoff rate : R) :
     warped cutoff rate = tan (3.141592653589793 * cutoff / rate) := by unfold warped; exact (tan_eq _).symm
 

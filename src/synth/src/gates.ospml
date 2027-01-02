@@ -3,19 +3,22 @@
 // floor attenuation range, 1-pole sidechain high-pass filter and streaming block state.
 namespace synth
 
-(** Linked multichannel noise gate and downward expander: opens at `threshold`, stays open down to
-    `threshold - hysteresis`, holds for `hold` seconds, then closes toward `DynamicsMath::expansion`
-    floored at `floorDb`. Reuses `DynamicsMath` and `NonlinearMath` [DAW-DYNAMICS].
+(** Linked multichannel noise gate and downward expander [SYNTH-MODULES-GATES] [DAW-DYNAMICS]. Opens at
+    `threshold`, stays open down to `threshold - hysteresis`, holds for `hold` seconds, then closes toward
+    `DynamicsMath::expansion` floored at `floorDb`. Downward expansion and decoupled smoothing follow
+    Giannoulis, Massberg and Reiss (2012); separate open/close hysteresis thresholds and hold time follow
+    Zolzer (DAFX, Ch. 4, 2011). The one-pole sidechain HPF and streaming state are our own design.
 
-    Proof: its own code has none yet. Formulas it calls have proofs: [offsetDies](../../proofs/synth/exact/DcBlockers.lean); [dynamicsEndpoints](../../proofs/synth/ProductionControl.lean.in); [dynamicsExpansionGate, dynamicsInstantCoefficient, dynamicsSmoothedDetector](../../proofs/synth/ProductionDynamics.lean.in).
+    Proof: [wavesDoNotChatter](../../proofs/synth/exact/DynamicsExact.lean); also [offsetDies](../../proofs/synth/exact/DcBlockers.lean).
 
-    Source: none recorded. *)
+    Sources: [Giannoulis, Massberg and Reiss, JAES 60(6), 2012](https://aes.org/publications/elibrary-page/?id=16354);
+    [Zolzer, DAFX 2nd ed., Ch. 4, 2011](https://doi.org/10.1002/9781119991298). *)
 module Gates
     why = "A gate needs at least one aligned channel, rate 8 to 384 kHz, threshold -80 to 0 dB, hysteresis 0 to 24 dB, ratio 1 to 100, floor -120 to 0 dB, attack 0 to 1 s, hold 0 to 2 s, release 1 ms to 5 s and high-pass 0 or 20 Hz to 0.45 of rate."
 
     stateWhy = "A streaming gate needs aligned finite channels matching the gate state channel count."
 
-    validConfig (c: GateConfig) = Ranges::audioRate c.sampleRate && Ranges::allWithin [[c.threshold, -80.0, 0.0], [c.hysteresis, 0.0, 24.0], [c.ratio, 1.0, 100.0], [c.floorDb, -120.0, 0.0], [c.attack, 0.0, 1.0], [c.hold, 0.0, 2.0], [c.release, 0.001, 5.0]] && (c.highPass == 0.0 || Ranges::within (c.highPass, 20.0, c.sampleRate * 0.45))
+    validConfig (c: GateConfig) = Ranges::rated (c.sampleRate, [[c.threshold, -80.0, 0.0], [c.hysteresis, 0.0, 24.0], [c.ratio, 1.0, 100.0], [c.floorDb, -120.0, 0.0], [c.attack, 0.0, 1.0], [c.hold, 0.0, 2.0], [c.release, 0.001, 5.0]]) && (c.highPass == 0.0 || Ranges::within (c.highPass, 20.0, c.sampleRate * 0.45))
 
     (** Silent initial streaming gate state for `channelCount` channels, starting closed at `config.floorDb` [DAW-DYNAMICS].
     # Examples
@@ -30,13 +33,11 @@ module Gates
     // @bound channelCount in 0..9223372036854775807
     export initial (channelCount, c: GateConfig) = Ranges::checked (channelCount >= 1 && validConfig c, why, \() => GateState(open = false, holdRemaining = 0, gainDb = c.floorDb, sideIn = Sequences::zeros channelCount, sideOut = Sequences::zeros channelCount))
 
-    nextPhase (prior: GateState, levelDb, c: GateConfig, holdSamples) = match levelDb >= c.threshold
+    nextPhase (prior: GateState, levelDb, c: GateConfig, holdSamples) = match DynamicsExact::opens (prior.open, levelDb, c.threshold, c.hysteresis)
         true => { open = true, hold = holdSamples }
-        false => match prior.open && levelDb >= c.threshold - c.hysteresis
-            true => { open = true, hold = holdSamples }
-            false => match prior.open && prior.holdRemaining > 0
-                true => { open = true, hold = satSub prior.holdRemaining 1 }
-                false => { open = false, hold = 0 }
+        false => match prior.open && prior.holdRemaining > 0
+            true => { open = true, hold = satSub prior.holdRemaining 1 }
+            false => { open = false, hold = 0 }
 
     targetGainDb (isOpen, levelDb, c: GateConfig) = match isOpen
         true => 0.0

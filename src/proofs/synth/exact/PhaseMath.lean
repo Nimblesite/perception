@@ -60,7 +60,7 @@ private theorem wholeCycle (d : R) (h : 0 < d) (k : d < 1) : distorted 0 d = 0 �
 private theorem distortedTie (d : R) (h : 0 < d) : d / (2 * d) = 0.5 + (d - d) / (2 * (1 - d)) := by
   rw [show d / (2 * d) = 0.5 from div_of (mul_ne (ne_of_lt two_pos) (ne_of_lt h)) (by ring), div_eq (d - d)]; ring
 
-/-- [SYNTH-MODULES-PHASEMATH] [SYNTH-MODULES-PHASEOPERATORS] Equation (7) and §2.3: a distorted cycle starts at 0, passes
+/-- [SYNTH-MODULES-PHASEMATH] [SYNTH-MODULES-PHASEOPERATORS] [SYNTH-MODULES-OPERATORKERNELS] Equation (7) and §2.3: a distorted cycle starts at 0, passes
     one half at the breakpoint and ends at 1. A breakpoint of one half leaves the phase as it was, and moving it from `d`
     to `1 - d` gives the mirror image. -/
 theorem distortsAroundTheBreakpoint (phase d : R) (h : 0 < d) (k : d < 1) :
@@ -121,7 +121,7 @@ private theorem wavePulseTie (d i r p j q s : R) (h : 0 < d) (k : d < 1) :
     pulse (segment d d) i r p = pulse (segment d d) j q s := by
   rw [(segmentDrivesBoth d d h k).2.2.1, (pulseStartsAtZeroAndIsBounded 0 i r p).1, (pulseStartsAtZeroAndIsBounded 0 j q s).1]
 
-/-- [SYNTH-MODULES-PHASEMATH] [SYNTH-MODULES-PHASEOPERATORS] Equation (9): each pulse sounds in its own segment alone,
+/-- [SYNTH-MODULES-PHASEMATH] [SYNTH-MODULES-PHASEOPERATORS] [SYNTH-MODULES-OPERATORKERNELS] Equation (9): each pulse sounds in its own segment alone,
     and with an index of zero it leaves the distorted phase of equation (7). Whatever the controls, the cycle still starts at 0 and passes one half at the
     breakpoint, so neither pulse breaks the phase there. -/
 theorem pulsesKeepTheirSegments (phase d i r p j q s : R) (h : 0 < d) (k : d < 1) :

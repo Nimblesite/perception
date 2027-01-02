@@ -29,21 +29,24 @@ playedKeys () =
     up = mapList (playedFrames (), \row => daw::PlayedKey(keyAt = satAdd (playedAt (row, 1)) (playedAt (row, 2)), keyPitch = playedAt (row, 0), keyVelocity = 0.0))
     listSortBy (listConcat up down, \(one, other) => satSub one.keyAt other.keyAt)
 
-// `total` frames in blocks of `size`, each with the keys that fall in it.
-keyBlocks (player, keys, size, total) = foldList (toList (range (0, intDiv (satAdd total (satSub size 1)) size)), Success(value = { player = player, left = [], right = [] }), \(outcome, i) =>
+// Render `total` frames in blocks of `size`, threading player state and joining left/right buffers.
+renderedBlocks (initial, size, total, step) = foldList (toList (range (0, intDiv (satAdd total (satSub size 1)) size)), Success(value = { player = initial, left = [], right = [] }), \(outcome, i) =>
     use held <- synth::Outcomes::carried outcome
     from = satMul i size
     frames = min size (satSub total from)
-    mine = filterList (keys, \key => key.keyAt >= from && key.keyAt < satAdd from frames)
-    use next <- synth::Outcomes::carried (daw::PatchPlayer::advanced (held.player, mapList (mine, \key => key(keyAt = satSub key.keyAt from)), frames))
+    use next <- synth::Outcomes::carried (step (held.player, from, frames))
     Success(value = { player = next.playing, left = listConcat held.left next.left, right = listConcat held.right next.right }))
+
+// `total` frames in blocks of `size`, each with the keys that fall in it.
+keyBlocks (player, keys, size, total) = renderedBlocks (player, size, total, \(held, from, frames) =>
+    mine = filterList (keys, \key => key.keyAt >= from && key.keyAt < satAdd from frames)
+    daw::PatchPlayer::advanced (held, mapList (mine, \key => key(keyAt = satSub key.keyAt from)), frames))
 
 // Studio's own `total` frames of `song` in blocks of `size`.
 studioBlocks (song, size, total) = synth::Outcomes::carried (daw::Playback::start song, \playing =>
-    foldList (toList (range (0, intDiv (satAdd total (satSub size 1)) size)), Success(value = { player = playing, left = [], right = [] }), \(outcome, i) =>
-        use held <- synth::Outcomes::carried outcome
-        use next <- synth::Outcomes::carried (daw::Playback::step (song, held.player, min size (satSub total (satMul i size))))
-        Success(value = { player = next.playing, left = listConcat held.left next.left, right = listConcat held.right next.right })))
+    renderedBlocks (playing, size, total, \(held, _, frames) => daw::Playback::step (song, held, frames)))
+
+playedC (at, vel) = daw::PlayedKey(keyAt = at, keyPitch = 60, keyVelocity = vel)
 
 // No sample is a trillionth of full scale away: what rounding leaves when a filter or reverb meets its blocks elsewhere.
 roundedAlike (one, other) = expect (length one == length other && !ui::Lists::any (synth::Sequences::mapIndexed (one, \(i, x) => abs (x - (listGet other i ?: 9.0)) > 0.000000000001), \off => off), true)
@@ -64,7 +67,7 @@ playedAs (routing, total) =
 
 // A key held for longer than any written note can last sounds until it is let go, and then stops.
 heldKeyJourney routing =
-    key = daw::PlayedKey(keyAt = 5, keyPitch = 60, keyVelocity = 1.0)
+    key = playedC (5, 1.0)
     use player <- succeeds (daw::PatchPlayer::opened (routing, 8000, 120.0))
     use first <- succeeds (daw::PatchPlayer::advanced (player, [key], 64))
     expect (ui::Lists::slice (first.left, 0, 5), synth::Sequences::zeros 5)
@@ -80,7 +83,7 @@ heldKeyJourney routing =
 
 // A turn that lands where the knob already was, at any frame of a tick, leaves every patch sounding as if nobody touched it.
 idleTurnJourney routing =
-    keys = [daw::PlayedKey(keyAt = 5, keyPitch = 60, keyVelocity = 0.8)]
+    keys = [playedC (5, 0.8)]
     use player <- succeeds (daw::PatchPlayer::opened (routing, 48000, 120.0))
     forEachList ([6, 69, 1000, 2117], \frames =>
         use first <- succeeds (daw::PatchPlayer::advanced (player, keys, frames))
@@ -95,14 +98,13 @@ idleTurnJourney routing =
 turnedKnobJourney () =
     routing = daw::TrackPatches::routing ((keysTrack ()).instrument)
     quiet = routing(nodes = [piece (1, "sine", [setting ("frequency", 2.0, daw::Pitched)]), piece (2, "gain", [setting ("gain", 0.25, daw::Struck)]), piece (3, "output", [])])
-    keys = [daw::PlayedKey(keyAt = 0, keyPitch = 60, keyVelocity = 1.0)]
     use player <- succeeds (daw::PatchPlayer::opened (routing, 48000, 120.0))
-    use first <- succeeds (daw::PatchPlayer::advanced (player, keys, 1000))
+    use first <- succeeds (daw::PatchPlayer::advanced (player, [playedC (0, 1.0)], 1000))
     use same <- succeeds (daw::PatchPlayer::advanced (first.playing, [], 3000))
     use turned <- succeeds (daw::PatchPlayer::turned (first.playing, quiet))
     use after <- succeeds (daw::PatchPlayer::advanced (turned, [], 3000))
     soundsAlike (after.left, mapList (same.left, \x => x * 0.5))
-    use off <- succeeds (daw::PatchPlayer::advanced (after.playing, [daw::PlayedKey(keyAt = 0, keyPitch = 60, keyVelocity = 0.0)], 4801))
+    use off <- succeeds (daw::PatchPlayer::advanced (after.playing, [playedC (0, 0.0)], 4801))
     audible off.left
     expect (mapList (off.playing.tracks, \t => length t.sounding), [0])
 
@@ -114,7 +116,7 @@ refusedHostJourney () =
     forEachList ([routing(nodes = []), routing(nodes = [piece (1, "nonsense", [])], cables = []), routing(cables = [cabled (1, 0, 9, 0)]), routing(release = 21.0)], \broken => errs (daw::PatchPlayer::opened (broken, 48000, 120.0)))
     use player <- succeeds (daw::PatchPlayer::opened (routing, 48000, 120.0))
     forEachList ([0, -1, 65537], \frames => errs (daw::PatchPlayer::advanced (player, [], frames)))
-    good = daw::PlayedKey(keyAt = 0, keyPitch = 60, keyVelocity = 0.5)
+    good = playedC (0, 0.5)
     forEachList ([good(keyAt = -1), good(keyAt = 64), good(keyPitch = -1), good(keyPitch = 128), good(keyVelocity = -0.1), good(keyVelocity = 1.1), good(keyVelocity = floatDiv (0.0, 0.0))], \bad => errs (daw::PatchPlayer::advanced (player, [good, bad], 64)))
     use quiet <- succeeds (daw::PatchPlayer::advanced (player, [good(keyVelocity = 0.0)], 64))
     expect (quiet.left, synth::Sequences::zeros 64)

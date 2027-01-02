@@ -7,63 +7,6 @@ open Field Elementary Exact
 namespace Exact.synth.ModulatorMath
 variable {R : Type} [Elementary R]
 
-private theorem le_max_l (a b : R) : a ≤ max a b := by
-  change a ≤ if a ≤ b then b else a
-  split
-  · assumption
-  · exact le_refl a
-
-private theorem le_max_r (a b : R) : b ≤ max a b := by
-  change b ≤ if a ≤ b then b else a
-  split
-  · exact le_refl b
-  · exact le_of_lt (lt_of_not_le a b ‹¬ a ≤ b›)
-
-private theorem min_le_l (a b : R) : min a b ≤ a := by
-  change (if a ≤ b then a else b) ≤ a
-  split
-  · exact le_refl a
-  · exact le_of_lt (lt_of_not_le a b ‹¬ a ≤ b›)
-
-private theorem min_le_r (a b : R) : min a b ≤ b := by
-  change (if a ≤ b then a else b) ≤ b
-  split
-  · assumption
-  · exact le_refl b
-
-private theorem le_min_of {a b c : R} (ha : c ≤ a) (hb : c ≤ b) : c ≤ min a b := by
-  change c ≤ if a ≤ b then a else b
-  split
-  · exact ha
-  · exact hb
-
-private theorem max_le_of {a b c : R} (ha : a ≤ c) (hb : b ≤ c) : max a b ≤ c := by
-  change (if a ≤ b then b else a) ≤ c
-  split
-  · exact hb
-  · exact ha
-
-private theorem max_eq_r {a b : R} (h : a ≤ b) : max a b = b := by
-  change (if a ≤ b then b else a) = b; rw [if_pos h]
-
-private theorem max_eq_l {a b : R} (h : b ≤ a) : max a b = a := by
-  change (if a ≤ b then b else a) = a
-  by_cases k : a ≤ b
-  · rw [if_pos k]; exact le_antisymm b a h k
-  · rw [if_neg k]
-
-private theorem min_eq_l {a b : R} (h : a ≤ b) : min a b = a := by
-  change (if a ≤ b then a else b) = a; rw [if_pos h]
-
-private theorem min_eq_r {a b : R} (h : b ≤ a) : min a b = b := by
-  change (if a ≤ b then a else b) = b
-  by_cases k : a ≤ b
-  · rw [if_pos k]; exact le_antisymm a b k h
-  · rw [if_neg k]
-
-private theorem three_pos : (0 : R) < 3 := by
-  rw [show (3 : R) = 1 + 2 by ring]; exact add_pos one_pos (le_of_lt two_pos)
-
 private theorem nine_pos : (0 : R) < 9 := by
   rw [show (9 : R) = 3 * 3 by ring]; exact mul_pos three_pos three_pos
 

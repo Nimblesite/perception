@@ -1,6 +1,7 @@
-/-! One mode of a body as a turning, shrinking vector [SYNTH-DSP-PROOFS-GENERATED]. This file is the code: the compiler generates the
-Osprey from it.
-Proofs: src/proofs/synth/exact/CoupledModes.lean. Source: Rader and Gold, 1967, doi:10.1109/proc.1967.5634. -/
+/-! One mode of a body as a turning, shrinking vector [SYNTH-MODULES-COUPLEDMODES] [SYNTH-DSP-PROOFS-GENERATED].
+This file is the code: the compiler generates the Osprey from it.
+Proofs: src/proofs/synth/exact/CoupledModes.lean.
+Source: [Rader and Gold, Proc. IEEE 55(5), 1967](https://doi.org/10.1109/PROC.1967.5634). -/
 namespace synth.CoupledModes
 
 /-- Cosine part of a turn by `angle` that shrinks by `radius`.

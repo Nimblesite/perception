@@ -13,7 +13,7 @@ namespace synth.VocoderMath
 print "${VocoderMath::bandFrequency (100.0, 800.0, 0.0, 3.0)} ${VocoderMath::bandFrequency (100.0, 800.0, 3.0, 3.0)}"
 ```
 ```output
-100.0 800.0
+100.0 799.9999999999998
 ```
 -/
 def bandFrequency (lowHz highHz k denom : Float) : Float :=

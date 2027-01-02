@@ -1,0 +1,150 @@
+// [SYNTH-MODULES] Direct end-to-end journeys for all Engine modules, including EngineMath, EngineLayout,
+// BlockTableKernels, ModuleSwitches, OperatorKernels, PhysicalKernels, Seek, TableKernels and fixed shaper latency.
+import synth::BlockRenderer
+import synth::BlockTableKernels
+import synth::Components
+import synth::EffectKernels
+import synth::EngineLayout
+import synth::EngineMath
+import synth::Faults
+import synth::GpuLaunch
+import synth::Graphs
+import synth::Kinds
+import synth::ModuleSwitches
+import synth::OperatorKernels
+import synth::Outcomes
+import synth::Parameters
+import synth::PcmWords
+import synth::PhysicalKernels
+import synth::Ranges
+import synth::RenderInputs
+import synth::Seek
+import synth::Sequences
+import synth::SpectralKernels
+import synth::TableKernels
+import synth::Timings
+import synth::Wavetables
+
+snapFor nodes = Parameters::initial (synth::Graph(nodes = nodes, cables = [], modulations = []))
+
+zeroTolPairs pairs = forEachList (pairs, \p => near (p.got, p.want, 0.0))
+
+engineMathDirectChecks () =
+    near (GpuLaunch::cosApprox 1.0, cos 1.0, 0.000001)
+    expect (GpuLaunch::cosErrorBound 1.5708 < 0.0000006, true)
+    zeroTolPairs [
+    { got = GpuLaunch::cosApprox 0.0, want = 1.0 },
+    { got = EngineMath::rampPhase (0.25, 4.0, 0.125), want = 0.75 },
+    { got = EngineMath::tapPosition (8.0, 2.5), want = 5.5 },
+    { got = EngineMath::bowSectionDelay (0.25, 100.0) + EngineMath::bowSectionDelay (0.75, 100.0), want = 100.0 },
+    { got = EngineMath::pickDelay (100.0, 0.25), want = 75.0 },
+    { got = EngineMath::tableReadPos (0.25, 2048.0), want = 512.0 },
+    { got = EngineMath::tableLerpScaled (0.5, 2.0, 4.0, 0.5), want = 1.5 }
+    ]
+    zeroTolPairs [
+    { got = EngineMath::rmsFromEnergy (EngineMath::mergedEnergy (EngineMath::sampleEnergy 1.0, EngineMath::sampleEnergy (-1.0)), 2.0), want = 1.0 },
+    { got = EngineMath::modeEnergy (3.0, 4.0), want = 25.0 },
+    { got = EngineMath::shaperLatency (1.0, 0.0, 15.0, 0.5), want = 15.0 },
+    { got = EngineMath::pcmNorm8 200.0, want = 0.5625 },
+    { got = EngineMath::monoDownmix (0.5, -0.5), want = 0.0 },
+    { got = EngineMath::playbackStep (48000.0, 48000.0, 440.0, 440.0), want = 1.0 },
+    { got = EngineMath::tailAtRate (48000.0, 24000.0), want = 24000.0 }
+    ]
+
+engineLayoutDirectChecks () = forEachList ([
+{ got = PcmWords::signed 4294967295, want = -1 },
+{ got = PcmWords::signed 2147483648, want = -2147483648 },
+{ got = PcmWords::signed 2147483647, want = 2147483647 },
+{ got = EngineLayout::riffSize8 (3, 1), want = 40 },
+{ got = EngineLayout::riffSizeFloat32 2, want = 58 },
+{ got = EngineLayout::wavByteRate (48000, 2, 4), want = 384000 },
+{ got = EngineLayout::packetBytes (1, 1, 1, 1), want = 56 },
+{ got = EngineLayout::chunkCap256 300, want = 256 },
+{ got = EngineLayout::alignWait (512, 128), want = 384 },
+{ got = EngineLayout::gridAlign128 30, want = 98 },
+{ got = EngineLayout::coalescedSkipped (9007199254740995, 9007199254740992), want = 2 },
+{ got = EngineLayout::releaseNext (100, 64), want = 36 },
+{ got = EngineLayout::atLeastOne 0, want = 1 }
+], \row => expect (row.got, row.want))
+
+prepares lookahead = match Graphs::prepare (synth::Graph(nodes = [Components::limiter (1, 0.891, lookahead)], cables = [], modulations = []))
+    synth::Invalid _ => false
+    synth::Valid _ => true
+
+// A limiter's lookahead is part of the patch, so a hostile one is refused before any storage is sized from it.
+hostileLookaheadChecks () = forEachList ([
+{ lookahead = 1, ok = true },
+{ lookahead = 1024, ok = true },
+{ lookahead = 0, ok = false },
+{ lookahead = 1025, ok = false },
+{ lookahead = 6148914691236517205, ok = false }
+], \row => expect (prepares row.lookahead, row.ok))
+
+engineTableAndSwitchChecks () =
+    succeeds (Wavetables::classic (64, 4), \tbl =>
+        node = Components::wavetable (1, tbl, 440.0)
+        succeeds (BlockTableKernels::tableBlock (48000.0, snapFor [node], RenderInputs::initialState node, tbl, -1, -1, -1, -1, [], 16), \r =>
+            expect (length r.samples, 16)
+            expect (abs (listGet r.samples 4 ?: 0.0) > 0.0, true)))
+    offParam = synth::Parameter(key = "enabled", label = "Enabled", unit = synth::Ratio, minimum = 0.0, maximum = 1.0, initial = 0.0, automatable = true)
+    panner = Components::panner (2, 2, -1.0)
+    near (ModuleSwitches::panAt (panner, 2, 1, -1.0), 0.0, 0.000001)
+    near (ModuleSwitches::panAt (panner(parameters = listAppend panner.parameters offParam), 2, 1, -1.0), 1.0, 0.0)
+    succeeds (Seek::first ([3, 5, 7], \x => x > 4), \found => expect (found, 5))
+    expect (Seek::count ([3, 5, 7], \x => x > 4), 2)
+
+engineUntestedKernelChecks () =
+    emptySnap = Parameters::initial Graphs::empty
+    succeeds (OperatorKernels::configure (48000.0, snapFor [Components::phaseOperator (3, 220.0, 2.0)], 3), \cfg => expect (cfg.config.frequency, 220.0))
+    expect (OperatorKernels::prepare (48000.0, emptySnap, 3), synth::LiveOperator)
+    physSnap = snapFor [Components::exciter (4, 7), Components::modalBank (5, 220.0, 3.0), Components::waveguide (6, 110.0, 480)]
+    succeeds (PhysicalKernels::configureExciter (physSnap, 4), \cfg => expect (cfg.duration, 96))
+    succeeds (PhysicalKernels::configureModal (48000.0, physSnap, 5), \cfg => expect (cfg.count, 8))
+    succeeds (PhysicalKernels::configureGuide (48000.0, physSnap, 6, 480), \cfg => expect (cfg.capacity, 480))
+    succeeds (TableKernels::configure (48000.0, snapFor [Components::additive (7, 220.0)], 7), \cfg => expect (cfg.config.count, 16.0))
+    expect (TableKernels::prepare (48000.0, emptySnap, 7), synth::DynamicPartials)
+
+engineFaultAndShaperDelayChecks () =
+    forEachList ([
+    { f = synth::InvalidConfiguration(detail = "c"), d = "c" },
+    { f = synth::ExhaustedCapacity(detail = "e"), d = "e" },
+    { f = synth::MissingResource(detail = "m"), d = "m" },
+    { f = synth::IncompatibleLayout(detail = "l"), d = "l" },
+    { f = synth::NumericalFailure(detail = "n"), d = "n" }
+    ], \row => expect (Faults::detail row.f, row.d))
+    shaper = withSetting (withSetting (Components::shaper (1, 0.0, 1.0), "oversample", 1.0), "antialias", 0.0)
+    succeeds (Timings::latency shaper, \lat => near (lat, 15.0, 0.0))
+    g = synth::Graph(nodes = [shaper], cables = [], modulations = [])
+    plan = synth::Prepared(graph = g, order = [1], feedback = [])
+    impulse = listPrepend (Sequences::zeros 31) 1.0
+    succeeds (BlockRenderer::channel (plan, 48000.0, Parameters::initial g, RenderInputs::initialState shaper, [impulse], [{ sourceId = 0, orderIdx = 0 }], 0, -1, 32), \ran =>
+        expect (Sequences::highest (Sequences::indices 32, 0, \i => abs (listGet ran.samples i ?: 0.0)), 15))
+    expect (Kinds::compatible (synth::Resonator, "synth.resonator", 2) && !(Kinds::compatible (synth::Resonator, "synth.resonator", 1)), true)
+    succeeds (Outcomes::counted (4.0, "whole"), \v => expect (v, 4))
+    expect (SpectralKernels::cost (256, 64), 96)
+    expect (EffectKernels::limiterStorage 48, 171)
+
+// Both ends of every range, and the values just past them.
+rangeChecks () =
+    forEachList ([{ v = 0, ok = true }, { v = 127, ok = true }, { v = -1, ok = false }, { v = 128, ok = false }], \row => expect (Ranges::midiNote row.v, row.ok))
+    forEachList ([{ v = 1, ok = true }, { v = 2147483646, ok = true }, { v = 0, ok = false }, { v = 2147483647, ok = false }], \row => expect (Ranges::validSeed row.v, row.ok))
+    forEachList ([{ v = 8000.0, ok = true }, { v = 384000.0, ok = true }, { v = 7999.0, ok = false }, { v = 384001.0, ok = false }], \row => expect (Ranges::audioRate row.v, row.ok))
+    forEachList ([{ v = 1000000.0, ok = true }, { v = -1000000.0, ok = true }, { v = 1000001.0, ok = false }], \row => expect (Ranges::finite row.v, row.ok))
+    expect (Ranges::normalised [-1.0, 0.0, 1.0] && Ranges::normalised [] && !(Ranges::normalised [0.0, 1.5]), true)
+    expect (Ranges::withinOrZero (0.0, 5.0, 9.0) && !(Ranges::withinOrZero (1.0, 5.0, 9.0)), true)
+    sameStructure (mapList ([1, 64, 65, 128], \n => Ranges::ceilDiv (n, 64)), [1, 1, 2, 2])
+    sameStructure (mapList ([2.4, 2.5, -2.6], \v => Ranges::nearest (v, 9)), [2, 3, -3])
+    near (Ranges::shareOf (3.0, 4.0), 0.75, 0.0)
+    near (Ranges::shareOf (3.0, 0.0), 1.0, 0.0)
+    succeeds (Ranges::zeroToOne (1.0, "mix"), \v => near (v, 1.0, 0.0))
+    refusedWith (Ranges::zeroToOne (1.5, "mix"), "mix")
+
+registerEngineModuleJourney () =
+    test ("[SYNTH-MODULES-ENGINEMATH] [SYNTH-MODULES-ENGINELAYOUT] [SYNTH-MODULES-BLOCKRENDERER] [SYNTH-MODULES-BLOCKTABLEKERNELS] [SYNTH-MODULES-COMPONENTS] [SYNTH-MODULES-EFFECTKERNELS] [SYNTH-MODULES-FAULTS] [SYNTH-MODULES-GPULAUNCH] [SYNTH-MODULES-GRAPHS] [SYNTH-MODULES-KINDS] [SYNTH-MODULES-MODULESWITCHES] [SYNTH-MODULES-OPERATORKERNELS] [SYNTH-MODULES-OUTCOMES] [SYNTH-MODULES-PARAMETERS] [SYNTH-MODULES-PCMWORDS] [SYNTH-MODULES-PHYSICALKERNELS] [SYNTH-MODULES-RANGES] [SYNTH-MODULES-RENDERINPUTS] [SYNTH-MODULES-RENDERER] [SYNTH-MODULES-SEEK] [SYNTH-MODULES-SEQUENCES] [SYNTH-MODULES-SPECTRALKERNELS] [SYNTH-MODULES-TABLEKERNELS] engine formulas, kernels, switches, PCM words, WAV headers and real 15-sample shaper oversampling delay match exact specs", \() => arithmetic (\() =>
+        engineMathDirectChecks ()
+        engineLayoutDirectChecks ()
+        hostileLookaheadChecks ()
+        rangeChecks ()
+        engineTableAndSwitchChecks ()
+        engineUntestedKernelChecks ()
+        engineFaultAndShaperDelayChecks ()))

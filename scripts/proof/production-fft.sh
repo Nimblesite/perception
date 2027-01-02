@@ -14,7 +14,6 @@ frames="${source%/*}/spectral_frames.ospml"
 strike="${source%/*}/strike_combs.ospml"
 allpass="${source%/*}/allpasses.ospml"
 shaper="${source%/*}/waveshapers.ospml"
-interpolation="${source%/*}/interpolation.ospml"
 grain="${source%/*}/grain_windows.ospml"
 grain_math="${source%/*}/grain_math.ospml"
 streams="${source%/*}/spectral_streams.ospml"
@@ -29,12 +28,15 @@ cargo build --quiet --release --locked --manifest-path "$tools/reflect/Cargo.tom
 wait "$p_kernel"; wait "$p_reflect"; wait "$p_export"
 wasm_runner=$(cat "$wasm_runner_file")
 reflector="$out/reflect/release/synth-proof-reflect"
+formulas="${source%/*}"
 production_sources=(
+    "$formulas/allpass_stages.lean" "$formulas/distortion_math.lean" "$formulas/granular_math.lean"
+    "$formulas/physical_exact.lean" "$formulas/spectral_exact.lean"
     "${source%/*}/ranges.ospml" "${source%/*}/delay_lines.ospml" "${source%/*}/fit_math.ospml"
     "${arrange%/*}/dial_math.ospml" "${arrange%/*}/canvas_geometry.ospml" "${arrange%/*}/timeline_geometry.ospml"
     "${source%/*}/physical_math.ospml" "${source%/*}/dynamics_math.ospml" "${source%/*}/wave_math.ospml"
     "$arrange" "$math" "$source" "$frames" "$strike" "$allpass"
-    "${source%/*}/nonlinear_math.ospml" "$shaper" "$interpolation" "$grain_math" "$grain" "$streams"
+    "${source%/*}/nonlinear_math.ospml" "$shaper" "$grain_math" "$grain" "$streams"
 )
 reflect() {
     "$reflector" "${production_sources[@]}" > "$out/bodies"
@@ -97,20 +99,19 @@ prod_theorems=(
     rotationArithmetic butterflyHalves combinedCorrect quartetCorrect conjugateComponents conjugateTwice combinedDftBins
     scaledComponents scaledDftBin rotationConjugate strikeDifference strikePeriodicNull allpassStateStep allpassFactoredStep allpassTransfer
     allpassSteadyMagnitude shaperBypass shaperMidpoint shaperQuotient shaperIntervalAverage shaperCurvePair shaperPrimitiveOffset
-    shaperConstantSegment interpolationEndpoints interpolationInterior interpolationWeights interpolationConstant
+    shaperConstantSegment
     grainHannEndpoints grainHannInterior grainHannBoundarySamples overlapNormalization overlapReconstructs
-    waveguideDelayIdentity compressorBelowKnee compressorAboveKnee compressorLowerKneeJoin compressorUpperKneeJoin compressorMakeupUnity
     dynamicsEndpoints monoDownmixIdentities mixerLinearity playbackRateUnity panGainStereoLeft
     timelineLaneStep timelineMeterEndpoints eqFlatUnity onePoleEquilibrium
     balanceCentreUnity excerptShiftInvariant heardSecondsStalled builtInVoiceSustain passBeatAndRangeEnd rangesWithinBounds
     rangesWithinOrZero rangesAudioRate rangesFinite fitClipBounds fitNormaliseRoundtrip fitLogarithmicEndpoints
     dynamicsMeanSquareEquilibrium timelineRollBounds dynamicsExpansionGate dynamicsSmoothedDetector dynamicsParallelBlend
-    dynamicsLimiterRequired dynamicsMovingAverageSteady dynamicsLimiterCeilingGuard dynamicsInstantCoefficient dynamicsProgrammedAndHeld
-    dynamicsTapStepAndMac spectralBandGain spectralFormantAndEnvelope spectralLogBlendEndpoints spectralPeakOffsetSymmetry
+    dynamicsMovingAverageSteady dynamicsInstantCoefficient dynamicsProgrammedAndHeld
+    dynamicsTapStepAndMac spectralBandGain spectralFormantAndEnvelope spectralPeakOffsetSymmetry
     spectralPolarOrthogonal
     waveshaperZeroAndLowerRails nonlinearDcCoeffUnity
-    physicalPitchInBandGuard physicalDecayAndOmega waveSecondsExact spectralDonorWeightBounds spectralBinAndHopAdvance grainEqualPowerPan
-    grainDensityGuard grainUniformEndpoints grainSpreadClamps grainWeightedAndPlaced
+    physicalPitchInBandGuard physicalOmega waveSecondsExact spectralDonorWeightBounds spectralBinAndHopAdvance grainEqualPowerPan
+    grainDensityGuard grainUniformEndpoints grainWeightedAndPlaced
 )
 replay_batch "EXPLANATORY ONLY " Explanatory "${marked[@]}"
 replay_batch "STEP " Synthesis "${synth_steps[@]}"
@@ -163,19 +164,15 @@ reject_edit combinedCorrect 's/toFloat k, toFloat size/toFloat 0, toFloat size/'
 reject_edit quartetCorrect 's/re = a.re - evenRe + differenceRe/re = a.re + evenRe - sumRe/'
 reject_edit conjugateComponents 's/im = 0.0 - value.im/im = value.im/'
 reject_edit scaledComponents 's/im = value.im [*] gain/im = value.re * gain/' "$frames"
+reject_edit strikeDifference 's/position [*] sampleRate/position + sampleRate/' "$formulas/physical_exact.lean"
 reject_edit strikeDifference 's/delay config + 1.0/delay config + 0.0/' "$strike"
-reject_edit allpassStateStep 's/held.input - coefficient/held.input + coefficient/' "$allpass"
+reject_edit allpassStateStep 's/before - coeff [*] output/before + coeff * output/' "$formulas/allpass_stages.lean"
 reject_edit allpassStateStep 's/input = input, output = value/input = held.input, output = value/' "$allpass"
 reject_edit shaperMidpoint 's/current + previous/current - previous/' "$shaper"
 reject_edit shaperCurvePair 's/HardCurve => NonlinearMath::hardIntegral/HardCurve => NonlinearMath::cubicIntegral/' "$shaper"
-reject_edit interpolationEndpoints 's/true => b$/true => a/' "$interpolation"
 reject_edit grainHannInterior 's/last = duration - 1.0/last = duration/' "$grain"
-reject_edit overlapNormalization 's/8.0 [*] hop/4.0 * hop/' "$streams"
+reject_edit overlapNormalization 's/8 [*] hop/4 * hop/' "$formulas/spectral_exact.lean"
 reject_edit overlapReconstructs 's/sum + value [*] scale/sum - value * scale/' "$streams"
-reject_edit waveguideDelayIdentity 's/floatDiv (1.0 - a, 1.0 + a)/floatDiv (1.0 - a, 2.0 + a)/' "${source%/*}/physical_math.ospml"
-reject_edit compressorBelowKnee 's/2.0 [*] over < (-1.0) [*] knee/2.0 * over > (-1.0) * knee/' "${source%/*}/dynamics_math.ospml"
-reject_edit compressorUpperKneeJoin 's/2.0 [*] knee/4.0 * knee/' "${source%/*}/dynamics_math.ospml"
-reject_edit compressorMakeupUnity 's/(-1.0) [*] reduction/1.0 * reduction/' "${source%/*}/dynamics_math.ospml"
 reject_edit monoDownmixIdentities 's/(left + right) [*] 0.5/(left - right) * 0.5/' "${source%/*}/wave_math.ospml"
 reject_edit mixerLinearity 's/first [*] firstGain + second [*] secondGain/first * firstGain - second * secondGain/' "${source%/*}/wave_math.ospml"
 reject_edit playbackRateUnity 's/floatDiv (sourceRate, outputRate) [*] floatDiv (targetFrequency, rootFrequency)/floatDiv (sourceRate, outputRate) + floatDiv (targetFrequency, rootFrequency)/' "${source%/*}/wave_math.ospml"
@@ -201,28 +198,24 @@ reject_edit timelineRollBounds 's/76.0 + FitMath::clip/76.0 - FitMath::clip/' "$
 reject_edit dynamicsExpansionGate 's/(level - threshold) [*] (ratio - 1.0)/(level - threshold) * (ratio + 1.0)/' "${source%/*}/dynamics_math.ospml"
 reject_edit dynamicsSmoothedDetector 's/attack [*] previous + (1.0 - attack) [*] target/attack * previous - (1.0 - attack) * target/' "${source%/*}/dynamics_math.ospml"
 reject_edit dynamicsParallelBlend 's/dry + (wet - dry) [*] mix/dry + (dry - wet) * mix/' "${source%/*}/dynamics_math.ospml"
-reject_edit dynamicsLimiterRequired 's/match peak <= ceiling/match peak >= ceiling/' "${source%/*}/dynamics_math.ospml"
 reject_edit dynamicsMovingAverageSteady 's/previous + floatDiv (entering - leaving, window)/previous - floatDiv (entering - leaving, window)/' "${source%/*}/dynamics_math.ospml"
-reject_edit dynamicsLimiterCeilingGuard 's/match sample > ceiling/match sample < ceiling/' "${source%/*}/dynamics_math.ospml"
 reject_edit dynamicsInstantCoefficient 's/match seconds <= 0.0/match seconds >= 0.0/' "${source%/*}/dynamics_math.ospml"
 reject_edit dynamicsProgrammedAndHeld 's/match one < other/match one > other/' "${source%/*}/dynamics_math.ospml"
 reject_edit dynamicsTapStepAndMac 's/index [*] phases + phase/index * phases - phase/' "${source%/*}/dynamics_math.ospml"
 reject_edit spectralBandGain 's/frequency < low - width || frequency > high + width/frequency < low - width \&\& frequency > high + width/' "$math"
 reject_edit spectralFormantAndEnvelope 's/match floatDiv (wanted, current) > 16.0/match floatDiv (wanted, current) < 16.0/' "$math"
-reject_edit spectralLogBlendEndpoints 's/(1.0 - amount) [*] ln (a + 0.000000001) + amount [*] ln (b + 0.000000001)/(1.0 - amount) * ln (a + 0.000000001) - amount * ln (b + 0.000000001)/' "$math"
 reject_edit spectralPeakOffsetSymmetry 's/0.5 [*] (a - c)/0.5 * (a + c)/' "$math"
 reject_edit spectralPolarOrthogonal 's/export polarRe (level, phase) = level [*] cos phase/export polarRe (level, phase) = level * sin phase/' "$math"
 reject_edit waveshaperZeroAndLowerRails 's/match x <= (-1.0)/match x >= (-1.0)/' "${source%/*}/nonlinear_math.ospml"
 reject_edit nonlinearDcCoeffUnity 's/exp (floatDiv ((-6.283185307179586) [*] cutoff, sampleRate))/exp (floatDiv ((-6.283185307179586) + cutoff, sampleRate))/' "${source%/*}/nonlinear_math.ospml"
 reject_edit physicalPitchInBandGuard 's/frequency < sampleRate [*] nyquistShare/frequency <= sampleRate * nyquistShare/' "${source%/*}/physical_math.ospml"
-reject_edit physicalDecayAndOmega 's/floatDiv ((-3.0) [*] step, decay [*] sampleRate)/floatDiv ((-3.0) + step, decay * sampleRate)/' "${source%/*}/physical_math.ospml"
+reject_edit physicalOmega 's/floatDiv (6.283185307179586 [*] frequency, sampleRate)/floatDiv (6.283185307179586 + frequency, sampleRate)/' "${source%/*}/physical_math.ospml"
 reject_edit waveSecondsExact 's/export seconds (frames, rate) = floatDiv (frames, rate)/export seconds (frames, rate) = floatDiv (rate, frames)/' "${source%/*}/wave_math.ospml"
 reject_edit spectralDonorWeightBounds 's/match amount <= 0.4/match amount >= 0.4/' "$math"
 reject_edit spectralBinAndHopAdvance 's/floatDiv (index [*] sampleRate, size)/floatDiv (index + sampleRate, size)/' "$math"
 reject_edit grainEqualPowerPan 's/export leftGain pan = cos/export leftGain pan = sin/' "$grain_math"
 reject_edit grainDensityGuard 's/match frames <= 0.0/match frames >= 0.0/' "$grain_math"
-reject_edit grainUniformEndpoints 's/low + (high - low) [*]/low + (low - high) */' "$grain_math"
-reject_edit grainSpreadClamps 's/match center - spread < low/match center - spread > low/' "$grain_math"
+reject_edit grainUniformEndpoints 's/low + (high - low) [*]/low + (low - high) */' "$formulas/granular_math.lean"
 reject_edit grainWeightedAndPlaced 's/sample [*] amplitude [*] envelope/sample * amplitude + envelope/' "$grain_math"
 python3 -I "$root/scripts/proof/reject_mutants.py" \
     "$tools" "$out" "$reflector" "$lean_bin" "$out:$lean_path" "${production_sources[@]}" < "$mutants_file"

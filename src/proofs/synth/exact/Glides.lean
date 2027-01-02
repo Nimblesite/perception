@@ -6,7 +6,7 @@ open Field Exact
 namespace Exact.synth.Glides
 variable {R : Type} [Field R]
 
-/-- [SYNTH-MODULES-GLIDES] [SYNTH-MODULES-POLYVOICES] Each step keeps exactly the share `keep` of the distance to the target. It never overshoots: whatever range holds
+/-- [SYNTH-MODULES-GLIDES] [SYNTH-MODULES-POLYVOICES] [SYNTH-MODULES-COMBFILTERS] Each step keeps exactly the share `keep` of the distance to the target. It never overshoots: whatever range holds
     both the old value and the target holds the new value too. -/
 theorem towardStays (held target keep low high : R) (h0 : 0 ≤ keep) (h1 : keep ≤ 1)
     (a : low ≤ held) (b : held ≤ high) (c : low ≤ target) (d : target ≤ high) :

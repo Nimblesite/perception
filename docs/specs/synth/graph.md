@@ -41,7 +41,11 @@ Four graph components handle channels, and nothing else changes channel count:
 
 A cable connects ports of identical layout only. Converting stereo to 5.1, downmixing a WAV or upmixing a voice is a visible Route or Mix node in the graph, so no channel is silently dropped. A project track declares its output layout, and Master's layout is the project's. Every node carries the project's layout, stereo by default, from source to Master.
 
-All canonical public data models are declared in typeDiagram and generated into Osprey/host representations. Stored patches include schema and component versions; unsupported versions return an explicit error. No silently substituted component or zero-valued parameter hides a failed load.
+All canonical public data models are declared in typeDiagram and generated into Osprey/host representations ([CONV-OSPREY]). Stored patches include schema and component versions; unsupported versions return an explicit error. No silently substituted component or zero-valued parameter hides a failed load.
+
+#### TypeDiagram Osprey code generation [CONV-OSPREY]
+
+Every canonical model schema (`*.td`) is compiled into immutable Osprey records, tagged unions and JSON/wire codecs by `scripts/make/osprey-schema.mjs` (or typeDiagram's own emitters). Generated files carry a `@generated` banner citing `[CONV-OSPREY]` and are never edited by hand.
 
 In Perception Studio’s Add component picker, choose **Channel split** for a separate mono port per lane, **Channel join** to assemble them, or **Channel route** to reorder lanes. The default route swaps left and right. `Components.routeChannels(id, width, map)` takes one input index per output lane, with −1 for silence. **Mixer** combines two inputs of equal width, with independent linear gains from 0 to 1. **Panner** spreads one mono input across the prepared output order at equal power. Position −1 selects the first lane, +1 the last, and intermediate positions blend adjacent lanes. `Components.mix` and `Components.panner` accept widths from 1 to 64.
 
@@ -121,3 +125,7 @@ Invalid configuration is rejected before activation. Runtime failures return a t
 `GraphClips.start`, `next` and `replied` schedule those states across complete acyclic graph blocks. A typed pending request owns the frozen graph, current block buffers and kernel states; only its named external node can supply the checked response. The graph clock advances once the entire block completes. MIDI note ownership and the 128-frame automation grid use that absolute clock, including unequal block sizes and positions beyond the bounded whole-clip window. A continuing graph that loses or duplicates required kernel state is rejected.
 
 This is producer-side, allocating reference execution. It does not establish allocation-free device callbacks, persistent VST sessions in Perception, graph-wide streaming scheduling or uninterrupted device playback; those integration steps remain required.
+
+### Block-rate rendering [SYNTH-RENDER-BLOCK]
+
+`BlockRenderer`, `BlockKernels`, `BlockInstrumentKernels` and `BlockTableKernels` render whole blocks of frames in one pass using closed-form oscillator phase anchored at a whole frame count and chunked delay-line shifts, matching the per-sample DSP contracts across arbitrary block splits (`Renderer::sooner` picks automation and note split points).

@@ -5,10 +5,12 @@
 import { existsSync, globSync, readFileSync } from 'node:fs'
 import { dirname, join, normalize, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { about, definitions, emitted, exercised, functions, reaches, translated, unused } from './module-code.mjs'
 
 const ROOT = resolve(import.meta.dirname, '..')
 const SPECS = 'docs/specs/synth/modules'
 const PARTS = ['Papers', 'Definition', 'Proof', 'Test']
+const PROOFS = ['src/proofs/synth/exact', 'src/proofs/osprey', 'src/proofs/ir']
 const OWN_DESIGN = /^none, our own design\b/
 const LINK = /\[([^\]]+)\]\(([^)\s]+)\)/g
 
@@ -39,8 +41,9 @@ export const planned = (text) => new Map([...text.matchAll(/^\| (☐|✅) \| (\w
 
 const DOC = { ospml: (text, module) => text.match(new RegExp(`\\(\\*\\*((?:(?!\\*\\))[^])*)\\*\\)\\s*module ${module}\\b`))?.[1], lean: (text) => text.match(/^\/-!([^]*?)-\//)?.[1] }
 
-// What a section lacks. `read` gives a repository file's text, or nothing when there is none.
-export const lacks = (section, source, read) => {
+// What a section lacks. `read` gives a repository file's text, or nothing when there is none; `runs` says whether the module runs what a
+// theorem of a proof file is about, and `calls` whether a test's text calls the module or one that calls it.
+export const lacks = (section, source, read, runs, calls) => {
   const { module, id, bullets, file } = section
   const at = (url) => normalize(join(dirname(file), url.split('#')[0]))
   const linked = (part) => links(bullets[part] ?? '').map(({ url }) => at(url))
@@ -49,7 +52,7 @@ export const lacks = (section, source, read) => {
   const theorems = [...(bullets.Proof ?? '').split('](')[0].matchAll(/`(\w+)`/g)].map(([, name]) => name)
   const proofs = linked('Proof').map((path) => [path, read(path) ?? ''])
   // A theorem's comment is the one that ends right above it.
-  const isProof = (path) => path.startsWith('src/proofs/synth/exact/') || path.startsWith('src/proofs/ir/')
+  const isProof = (path) => PROOFS.some((folder) => path.startsWith(`${folder}/`))
   const cited = (name) => proofs.some(([path, text]) => isProof(path) && new RegExp(`/--(?:(?!-/)[^])*\\[${id}\\](?:(?!-/)[^])*-/\\s*theorem ${name}\\b`).test(text))
   return [
     [id === specId(module), `its ID must be ${specId(module)}`],
@@ -60,12 +63,14 @@ export const lacks = (section, source, read) => {
     [doc.includes(`[${id}]`), `its doc comment does not cite [${id}]`],
     [linked('Definition').includes(source), `its Definition does not link ${source}`],
     [theorems.length, 'its Proof names no theorem'],
-    ...theorems.map((name) => [cited(name), `no theorem ${name} whose comment cites [${id}] in the files of src/proofs/synth/exact or src/proofs/ir its Proof links`]),
+    ...theorems.map((name) => [cited(name), `no theorem ${name} whose comment cites [${id}] in the files of ${PROOFS.join(', ')} its Proof links`]),
+    ...theorems.filter(cited).map((name) => [proofs.some(([path]) => runs(module, path, name)), `theorem ${name} is not about any code it runs`]),
     [linked('Test').some((path) => path.startsWith('src/synth/tests/') && read(path) !== undefined), 'its Test links no file of src/synth/tests'],
+    [linked('Test').some((path) => calls(read(path) ?? '', module)), `no file its Test links calls ${module}:: or a module that does`],
   ].flatMap(([ok, why]) => (ok ? [] : [why]))
 }
 
-export const problems = ({ sources, specs, plan, limit, tests, read }) => {
+export const problems = ({ sources, specs, plan, limit, tests, read, runs, calls, idle = [] }) => {
   const done = planned(plan)
   const all = specs.flatMap(([file, text]) => sections(text, file))
   const names = all.map(({ module }) => module)
@@ -75,12 +80,13 @@ export const problems = ({ sources, specs, plan, limit, tests, read }) => {
     ...names.filter((name, at) => names.indexOf(name) !== at).map((name) => `${name} has two sections`),
     ...names.filter((name) => !sources.has(name)).map((name) => `${name} has a section and no module`),
     ...[...done.keys()].filter((name) => !sources.has(name)).map((name) => `${name} has a row in the plan and no module`),
+    ...idle.map((name) => `${name} is a formula no program runs`),
     ...(open.length > limit ? [`${open.length} modules are open and scripts/modules-open allows ${limit}: it only goes down`] : []),
     ...(open.length < limit ? [`${open.length} modules are open: lower scripts/modules-open from ${limit}`] : []),
     ...[...sources].filter(([module]) => !open.includes(module)).flatMap(([module, source]) => {
       const section = all.find((each) => each.module === module)
       if (!section) return [`${module} has no section in ${SPECS}`]
-      return [...lacks(section, source, read), ...(named(specId(module)) ? [] : [`no test's name cites [${specId(module)}]`])].map((why) => `${module}: ${why}`)
+      return [...lacks(section, source, read, runs, calls), ...(named(specId(module)) ? [] : [`no test's name cites [${specId(module)}]`])].map((why) => `${module}: ${why}`)
     }),
   ]
 }
@@ -97,10 +103,27 @@ const shipped = () => new Map([
 export const specs = () => files(`${SPECS}/*.md`).filter((path) => !path.endsWith('/README.md')).map((path) => [path, text(path)])
 export const plan = () => text('docs/plans/synth/modules.md') ?? ''
 
+// Whether a module runs what a theorem is about: one of its formulas, a compiled function it is or calls, or its own translated code.
+export const runner = ({ code, formulas, checks, read }) => {
+  const reached = reaches(code, formulas)
+  const own = (module) => [...formulas.keys()].filter((name) => name.startsWith(`${module}::`))
+  const written = (module) => code.some(([name]) => name.startsWith(`${module}::`))
+  return (module, path, theorem) => {
+    if (path.startsWith('src/proofs/osprey/')) return translated(read(path), theorem, module)
+    if (path.startsWith('src/proofs/ir/')) return emitted(checks, path.split('/').pop().replace('.lean', '')).some((name) => reached.direct(module).has(name))
+    return about(read(path), theorem, written(module) ? reached.formulas(module) : own(module))
+  }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const sources = shipped()
   const limit = Number(text('scripts/modules-open'))
-  const found = problems({ sources, specs: specs(), plan: plan(), limit, tests: files('src/synth/tests/*.ospml').map(text).join('\n'), read: text })
+  const code = files('src/synth/src/*.ospml').flatMap((path) => functions(text(path)))
+  const formulas = new Map(files('src/synth/src/*.lean').flatMap((path) => definitions(text(path))))
+  const programs = files('src/*/{src,render,plugin,worker}/**/*.ospml').map(text)
+  const runs = runner({ code, formulas, checks: text('scripts/proof/ir-lean.sh'), read: text })
+  const calls = exercised(code, formulas)
+  const found = problems({ sources, specs: specs(), plan: plan(), limit, tests: files('src/synth/tests/*.ospml').map(text).join('\n'), read: text, runs, calls, idle: unused(programs, formulas) })
   for (const line of found) console.error(`[SYNTH-MODULES] ${line}`)
   if (found.length) process.exit(1)
   console.log(`[SYNTH-MODULES] ${sources.size - limit} of ${sources.size} modules have all their parts; ${limit} are open in the plan.`)

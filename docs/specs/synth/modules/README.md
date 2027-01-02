@@ -31,7 +31,9 @@ What it does, in a sentence or two, and which choices are our own design.
 
 - **The ID** is `SYNTH-MODULES-` and the module's name in capitals. The module's own doc comment, the comment right above each theorem, and the test's name cite it. The website never shows it.
 - **Papers** are also linked from the module's doc comment. An equation number is written only by someone who has read it in the paper. Without one, write `none, our own design` and a reason.
-- **Proofs** are in `src/proofs/synth/exact`, where Mutant Kit judges them ([SYNTH-DSP-PROOFS-RULES](../dsp.md#what-counts-as-a-proof-synth-dsp-proofs-rules)).
+- **A theorem** is in `src/proofs/synth/exact`, `src/proofs/osprey` or `src/proofs/ir` and has to be about code the module runs ([SYNTH-DSP-PROOFS-RULES](../dsp.md#what-counts-as-a-proof-synth-dsp-proofs-rules)).
+- **A test** counts when a linked file calls the module, or a module that calls it directly.
+- **A formula** that no program runs is refused.
 
 ## Generated models [CONV-OSPREY]
 

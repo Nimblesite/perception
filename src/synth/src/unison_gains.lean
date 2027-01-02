@@ -1,6 +1,7 @@
-/-! Gains of a unison's voices [SYNTH-DSP-PROOFS-GENERATED]. This file is the code: the compiler generates the
-Osprey from it.
-Proofs: src/proofs/synth/exact/UnisonGains.lean. Source: none recorded for the panning law. -/
+/-! Gains of a unison's voices [SYNTH-MODULES-UNISONGAINS] [SYNTH-DSP-PROOFS-GENERATED]. This file is the code: the
+compiler generates the Osprey from it.
+Proofs: src/proofs/synth/exact/UnisonGains.lean.
+Source: [MIDI Association, RP-036 Default Pan Formula](https://midi.org/default-pan-formula); [Puckette, Superposing Signals, §1.6](https://msp.ucsd.edu/techniques/latest/book-html/node13.html). -/
 namespace synth.UnisonGains
 
 /-- The gain of each of `voices` voices that keeps their joint power at one.

@@ -182,12 +182,14 @@ spectral-judge:
 .PHONY: generated-proofs
 generated-proofs:
 	OSPREY_BIN="$(abspath $(BIN))" bash scripts/proof/generated.sh
+	OSPREY_BIN="$(abspath $(BIN))" bash scripts/proof/osprey.sh
 
 ## proof-mutants: [SYNTH-DSP-PROOFS-FAKES] [SYNTH-DSP-PROOFS-MUTANTS] Mutant Kit refuses every generated-formula theorem
 ##                 that stays true for useless code, then breaks the formulas. FORMULA=<stem> picks files. Needs Lean and mutantkit.
 .PHONY: proof-mutants
 proof-mutants:
 	bash scripts/proof/mutants.sh $(FORMULA)
+	$(if $(FORMULA),,OSPREY_BIN="$(abspath $(BIN))" bash scripts/proof/osprey.sh --mutants)
 
 .PHONY: synth-proofs
 synth-proofs:

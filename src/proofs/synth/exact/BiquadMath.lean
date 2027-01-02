@@ -151,7 +151,7 @@ theorem butterworthFactor (k n angle y : R) (h : n ≠ 0) (s : sin angle ≠ 0) 
     rw [show (0 : R) + y = 4 * (sin angle * sin angle) * y * (g * g) by rw [← y1]; ring]
     exact byUnit (-(2 * y) * (g * g)) u (by ring)
 
-/-- [SYNTH-MODULES-BIQUADMATH] [SYNTH-MODULES-CROSSOVERS] A Linkwitz-Riley split adds back to an all-pass: two low-passes
+/-- [SYNTH-MODULES-BIQUADMATH] [SYNTH-MODULES-CROSSOVERS] [SYNTH-MODULES-MULTIBANDS] [SYNTH-MODULES-DEESSERS] A Linkwitz-Riley split adds back to an all-pass: two low-passes
     in a row plus two high-passes in a row, all at `meetingQ ½`, are the all-pass over the same poles. Written without the
     division: `low² + high² = allpass · poles`. Source: Linkwitz, Crossovers, allpass crossovers, step 6. -/
 theorem splitAddsToAllPass (w v : R) :

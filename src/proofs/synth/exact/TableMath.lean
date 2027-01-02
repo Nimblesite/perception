@@ -9,10 +9,6 @@ variable {R : Type} [Elementary R]
 private theorem notLt {a b : R} (h : b ≤ a) : ¬ a < b := fun e => not_le_of_lt _ _ e h
 private theorem notLe {a b : R} (h : b < a) : ¬ a ≤ b := not_le_of_lt _ _ h
 private theorem one_ne : (1 : R) ≠ 0 := fun e => zero_ne_one e.symm
-private theorem powAdd (a b c : R) (h : 0 < a) : a ^ (b + c) = a ^ b * a ^ c := by
-  rw [pow_eq _ _ h, pow_eq _ _ h, pow_eq _ _ h, show (b + c) * log a = b * log a + c * log a by ring, exp_add]
-private theorem powOne (a : R) (h : 0 < a) : a ^ (1 : R) = a := by rw [pow_eq _ _ h, show 1 * log a = log a by ring, exp_log _ h]
-private theorem powZero (a : R) (h : 0 < a) : a ^ (0 : R) = 1 := by rw [pow_eq _ _ h, show 0 * log a = 0 by ring, exp_zero]
 private theorem logOne : log (1 : R) = 0 := by rw [← exp_zero (R := R), log_exp]
 
 /-- [SYNTH-MODULES-TABLEMATH] [SYNTH-MODULES-WAVETABLES] One term of Puckette's Fourier series: `phase` turns a harmonic by that
@@ -99,7 +95,7 @@ theorem countFadesItsLastPartial (c i : R) :
   · have z : c - i ≤ 0 := le_by (sub_nonneg h) (by ring)
     rw [if_neg (fun e => none (le_trans _ _ _ e z)), if_pos z]
 
-/-- [SYNTH-MODULES-TABLEMATH] [SYNTH-MODULES-PARTIALBANKS] Equation (1) of Fletcher, Blackham and Stratton, squared:
+/-- [SYNTH-MODULES-TABLEMATH] [SYNTH-MODULES-PARTIALBANKS] [SYNTH-MODULES-TABLEKERNELS] Equation (1) of Fletcher, Blackham and Stratton, squared:
     `(f / f0)² = n² (1 + B n²)`. Our own stretch multiplies the partial's number by itself that many times and leaves the first alone. -/
 theorem stiffRatioIsEquationOne (n b s t : R) (h : 0 < n) (k : 0 ≤ b) :
     stiffRatio n b 1 * stiffRatio n b 1 = n * n * (1 + b * (n * n)) ∧ 0 ≤ stiffRatio n b 1 ∧
@@ -107,19 +103,19 @@ theorem stiffRatioIsEquationOne (n b s t : R) (h : 0 < n) (k : 0 ≤ b) :
   have pos : 0 ≤ 1 + b * n * n := add_nonneg zero_le_one (le_by (mul_nonneg _ _ k (square_nonneg n)) (by ring))
   have ones (x : R) : (1 : R) ^ x = 1 := by rw [pow_eq _ _ one_pos, logOne, show x * 0 = 0 by ring, exp_zero]
   unfold stiffRatio
-  refine ⟨?_, ?_, by rw [powAdd _ _ _ h]; ring, by rw [ones, ones]⟩
-  · rw [powOne n h, show n * sqrt (1 + b * n * n) * (n * sqrt (1 + b * n * n)) = n * n * (sqrt (1 + b * n * n) * sqrt (1 + b * n * n)) by ring,
+  refine ⟨?_, ?_, by rw [pow_add _ _ _ h]; ring, by rw [ones, ones]⟩
+  · rw [pow_one n h, show n * sqrt (1 + b * n * n) * (n * sqrt (1 + b * n * n)) = n * n * (sqrt (1 + b * n * n) * sqrt (1 + b * n * n)) by ring,
       sqrt_sq _ pos]; ring
-  · rw [powOne n h]; exact mul_nonneg _ _ (le_of_lt h) (sqrt_nonneg _)
+  · rw [pow_one n h]; exact mul_nonneg _ _ (le_of_lt h) (sqrt_nonneg _)
 
 /-- [SYNTH-MODULES-TABLEMATH] [SYNTH-MODULES-PARTIALBANKS] Our own tilt: 0 is flat, 1 is a sawtooth's fall of one over the number,
     and two slopes one after the other are their sum. -/
 theorem tiltIsAPowerLaw (n a b : R) (h : 0 < n) :
     tilt n 0 = 1 ∧ tilt n 1 * n = 1 ∧ tilt n (a + b) = tilt n a * tilt n b := by
   unfold tilt
-  refine ⟨by rw [show (-1 : R) * 0 = 0 by ring, powZero n h], ?_, by rw [show -1 * (a + b) = -1 * a + -1 * b by ring, powAdd _ _ _ h]⟩
-  have e := powAdd n (-1) 1 h
-  rw [show (-1 : R) + 1 = 0 by ring, powZero n h, powOne n h] at e
+  refine ⟨by rw [show (-1 : R) * 0 = 0 by ring, pow_zero n h], ?_, by rw [show -1 * (a + b) = -1 * a + -1 * b by ring, pow_add _ _ _ h]⟩
+  have e := pow_add n (-1) 1 h
+  rw [show (-1 : R) + 1 = 0 by ring, pow_zero n h, pow_one n h] at e
   rw [show (-1 : R) * 1 = -1 by ring, ← e]
 
 /-- At 0 both halves leave the partial alone. -/
@@ -162,10 +158,10 @@ theorem decayReachesMinusSixty (a b d damping n rate : R) (h : 0 < d) (k : 0 < r
   unfold partialDecay
   refine ⟨?_, ?_, by rw [show -3 * (a * (1 + damping * (n - 1))) * (1 + damping * (1 - 1)) = -3 * a * (1 + damping * (n - 1)) by ring]⟩
   · rw [show -3 * (d * rate) * (1 + 0 * (n - 1)) / (d * rate) = -3 from div_of m (by ring)]
-    have e := powAdd (10 : R) (-3) (1 + 1 + 1) ten
-    rw [show (-3 : R) + (1 + 1 + 1) = 0 by ring, powZero _ ten, powAdd _ _ _ ten, powAdd _ _ _ ten, powOne _ ten] at e
+    have e := pow_add (10 : R) (-3) (1 + 1 + 1) ten
+    rw [show (-3 : R) + (1 + 1 + 1) = 0 by ring, pow_zero _ ten, pow_add _ _ _ ten, pow_add _ _ _ ten, pow_one _ ten] at e
     rw [e]; ring
-  · rw [← powAdd _ _ _ ten]
+  · rw [← pow_add _ _ _ ten]
     refine congrArg (fun x => (10 : R) ^ x) ?_
     rw [div_eq, div_eq, div_eq]; ring
 
@@ -229,8 +225,8 @@ theorem octavesMirror (c octaves : R) :
     octaveScale (0.5 : R) octaves = 1 ∧ octaveScale (1 : R) 1 = 2 ∧ octaveScale c octaves * octaveScale (1 - c) octaves = 1 ∧
     octaveScale c (octaves + 1) = octaveScale c octaves * octaveScale c 1 := by
   unfold octaveScale
-  refine ⟨by rw [show octaves * (2 * 0.5 - 1) = 0 by ring, powZero _ two_pos], by rw [show (1 : R) * (2 * 1 - 1) = 1 by ring, powOne _ two_pos], ?_, ?_⟩
-  · rw [← powAdd _ _ _ two_pos, show octaves * (2 * c - 1) + octaves * (2 * (1 - c) - 1) = 0 by ring, powZero _ two_pos]
-  · rw [← powAdd _ _ _ two_pos, show octaves * (2 * c - 1) + 1 * (2 * c - 1) = (octaves + 1) * (2 * c - 1) by ring]
+  refine ⟨by rw [show octaves * (2 * 0.5 - 1) = 0 by ring, pow_zero _ two_pos], by rw [show (1 : R) * (2 * 1 - 1) = 1 by ring, pow_one _ two_pos], ?_, ?_⟩
+  · rw [← pow_add _ _ _ two_pos, show octaves * (2 * c - 1) + octaves * (2 * (1 - c) - 1) = 0 by ring, pow_zero _ two_pos]
+  · rw [← pow_add _ _ _ two_pos, show octaves * (2 * c - 1) + 1 * (2 * c - 1) = (octaves + 1) * (2 * c - 1) by ring]
 
 end Exact.synth.TableMath

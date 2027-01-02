@@ -3,11 +3,16 @@
 // Reverb (800x fewer line copies), Waveguide, Bowed, and PhaseOperator.
 namespace synth
 
-(** Chunked delay-line helpers and native block kernels for Reverb, Waveguide, Bowed and PhaseOperator.
+(** Chunked delay-line helpers and native block kernels for Reverb, Waveguide, Bowed and PhaseOperator
+    [SYNTH-MODULES-BLOCKINSTRUMENTKERNELS] [SYNTH-RENDER-BLOCK]. Chunked `listDrop` read-only delay views are our own design.
 
-    Proof: its own code has none yet. Formulas it calls have proofs: [chirpLossless, schroederLossless](../../proofs/synth/exact/ChirpStages.lean); [towardStays](../../proofs/synth/exact/Glides.lean); [neverGrows](../../proofs/synth/exact/LoopLosses.lean); [energyKept](../../proofs/synth/exact/Reflections.lean); [phaseCarrierPolarity, phaseInstantaneousZero, phaseModulatedPassAndAverage, physicalDecayAndOmega](../../proofs/synth/ProductionAudio.lean.in); [interpolationEndpoints, interpolationInterior, interpolationWeights, phasePulse, wavePulseSegments, wavePulseZeroIndices](../../proofs/synth/ProductionFft.lean.in).
+    Proof: `instrumentKernelParity` in [EngineMath.lean](../../proofs/synth/exact/EngineMath.lean); called formulas also have
+    proofs in [ChirpStages.lean](../../proofs/synth/exact/ChirpStages.lean), [Glides.lean](../../proofs/synth/exact/Glides.lean),
+    [LoopLosses.lean](../../proofs/synth/exact/LoopLosses.lean) and [Reflections.lean](../../proofs/synth/exact/Reflections.lean).
 
-    Source of those formulas: [Giannoulis, Massberg and Reiss, JAES 60(6), 2012](https://aes.org/publications/elibrary-page/?id=16354); [Regalia, Mitra and Vaidyanathan, 1988](https://doi.org/10.1109/5.3286). *)
+    Sources: [Smith, PASP, Householder Feedback Matrix](https://www.dsprelated.com/freebooks/pasp/Householder_Feedback_Matrix.html);
+    [Schroeder and Logan, IRE Trans. Audio 9(6), 1961](https://doi.org/10.1109/tau.1961.1166351);
+    [Smith, PASP, Digital Waveguide Bowed-String](https://www.dsprelated.com/freebooks/pasp/Digital_Waveguide_Bowed_String.html). *)
 module BlockInstrumentKernels
     outsideLine = InvalidConfiguration(detail = "Delay read is outside the prepared line.")
 
@@ -21,7 +26,7 @@ module BlockInstrumentKernels
     ```
     *)
     export tapPrep (len, delay) =
-        pos = toFloat len - delay
+        pos = EngineMath::tapPosition (toFloat len, delay)
         match inLine (len, delay)
             false => Error(message = outsideLine)
             true =>
@@ -52,7 +57,7 @@ module BlockInstrumentKernels
     *)
     // @bound i in 0..9223372036854775807
     export tapped (xs, len, i, delay) =
-        pos = toFloat len - delay
+        pos = EngineMath::tapPosition (toFloat len, delay)
         older = floatToInt (floor pos) ?: 0
         frac = GrainMath::fraction pos
         a = listGet xs (satAdd i older) ?: 0.0
@@ -142,12 +147,14 @@ module BlockInstrumentKernels
             diffuserChunk (xs, a, b, tp, diff, satAdd i 1, n, listAppend written inner, listAppend out (ChirpStages::passed (diff, inner, del)))
         false => { written = written, out = out }
 
+    chunkStep (count, off, cap) = min (satSub count off) cap
+
     // One Schroeder diffuser over the whole block, in chunks no longer than its own delay.
     // Each chunk writes a list of its own: one handed on from chunk to chunk is shared, and every append would copy it.
     // @bound count in 0..9223372036854775807
     diffuserLoop (xs, line, tp, diff, cap, off, count, out) = match off < count
         true =>
-            n = min (satSub count off) cap
+            n = chunkStep (count, off, cap)
             view = tapSlice (line, tp)
             step = diffuserChunk (listDrop xs off, view.a, view.b, tp, diff, 0, n, [], [])
             diffuserLoop (xs, shiftChunk (line, n, step.written), tp, diff, cap, satAdd off n, count, listConcat out step.out)
@@ -180,7 +187,7 @@ module BlockInstrumentKernels
     // @bound count in 0..9223372036854775807
     reverbLoop (xs, ds, s0, s1, s2, s3, tps, cfg, cap, d0, d1, d2, d3, off, count, out) = match off < count
         true =>
-            n = min (satSub count off) cap
+            n = chunkStep (count, off, cap)
             vs0 = tapSlice (s0, tps.t0)
             vs1 = tapSlice (s1, tps.t1)
             vs2 = tapSlice (s2, tps.t2)
@@ -206,7 +213,7 @@ module BlockInstrumentKernels
         true => yes
         false => no
 
-    reverbGain (config, delay) = pickFloat (config.freeze, 1.0, PhysicalMath::decayGain (config.decay, delay, config.sampleRate))
+    reverbGain (config, delay) = pickFloat (config.freeze, 1.0, PhysicalExact::decayGain (config.decay, delay, config.sampleRate))
 
     (** Initialize idle `KernelMemory` or unwrap an active variant, reporting `detail` on layout mismatch [SYNTH-RENDER-BLOCK].
     # Examples
@@ -290,7 +297,7 @@ module BlockInstrumentKernels
     // @bound count in 0..9223372036854775807
     guideChunks (xs, line, c, smooth, tp, pickTp, cap, lPrev, aIn, aOut, off, count, out) = match off < count
         true =>
-            n = min (satSub count off) cap
+            n = chunkStep (count, off, cap)
             rv = tapSlice (line, tp)
             pv = tapSlice (line, pickTp)
             step = guideChunk (listDrop xs off, rv.a, rv.b, pv.a, pv.b, c, smooth, tp, pickTp, lPrev, aIn, aOut, 0, n, [], [])
@@ -302,7 +309,7 @@ module BlockInstrumentKernels
         true => Success(value = { line = held.delay, lPrev = held.integratorOne, aIn = held.integratorTwo, aOut = held.phase, samples = [] })
         false =>
             len = length held.delay
-            pickDelay = c.tuning * (1.0 - c.pickup)
+            pickDelay = EngineMath::pickDelay (c.tuning, c.pickup)
             use tp <- Outcomes::carried (tapPrep (len, c.tuning))
             use pickTp <- Outcomes::carried (tapPrep (len, pickDelay))
             cap = chunkCap (pickFloat (c.pickup == 0.0, c.tuning, min c.tuning pickDelay))
@@ -349,7 +356,7 @@ module BlockInstrumentKernels
     // @bound count in 0..9223372036854775807
     bowLoop (neck, bridge, nTp, bTp, cfg, cap, lPrev, off, count, out) = match off < count
         true =>
-            n = min (satSub count off) cap
+            n = chunkStep (count, off, cap)
             nv = tapSlice (neck, nTp)
             bv = tapSlice (bridge, bTp)
             step = bowChunk (nv.a, nv.b, bv.a, bv.b, nTp, bTp, cfg.gain, cfg.smooth, cfg.slope, cfg.vel, lPrev, 0, n, [], [], [])
@@ -391,7 +398,7 @@ module BlockInstrumentKernels
                 use bow <- Outcomes::carried (bowMemory (held, config))
                 smooth = LoopLosses::smoothing config.brightness
                 loopD = config.sampleRate / config.frequency - smooth
-                cfg = { neckD = (1.0 - config.position) * loopD, bridgeD = config.position * loopD, gain = PhysicalMath::decayGain (config.decay, config.sampleRate / config.frequency, config.sampleRate), smooth = smooth, slope = PhysicalMath::bowSlope config.pressure, vel = config.velocity }
+                cfg = { neckD = EngineMath::bowSectionDelay (1.0 - config.position, loopD), bridgeD = EngineMath::bowSectionDelay (config.position, loopD), gain = PhysicalExact::decayGain (config.decay, config.sampleRate / config.frequency, config.sampleRate), smooth = smooth, slope = PhysicalMath::bowSlope config.pressure, vel = config.velocity }
                 use ran <- Outcomes::carried (bowRun (bow, cfg, count))
                 BlockKernels::withMemory (held, BowRunning(bow = ran.bow), ran.samples)
             _ => BlockKernels::incompleteParam

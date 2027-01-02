@@ -8,6 +8,23 @@ const SIGNATURES: &[(&str, &[Signature])] = &[
     ),
     ("DialMath", &[("moved", &["α", "α"], "α")]),
     (
+        "AllpassStages",
+        &[("first", &["α", "α", "α", "α"], "α")],
+    ),
+    (
+        "DistortionMath",
+        &[("adaaQuotient", &["α", "α", "α", "α"], "α")],
+    ),
+    (
+        "GranularMath",
+        &[("uniformDraw", &["α", "α", "α"], "α")],
+    ),
+    (
+        "PhysicalExact",
+        &[("strikeDelay", &["α", "α", "α"], "α")],
+    ),
+    ("SpectralExact", &[("wolaScale", &["α", "α"], "α")]),
+    (
         "Ranges",
         &[
             ("within", &["α", "α", "α"], "Bool"),
@@ -46,10 +63,7 @@ const SIGNATURES: &[(&str, &[Signature])] = &[
         "PhysicalMath",
         &[
             ("pitchInBand", &["α", "α", "α", "α"], "Bool"),
-            ("decayGain", &["α", "α", "α"], "α"),
             ("omega", &["α", "α"], "α"),
-            ("allpassDelay", &["α"], "α"),
-            ("loopDelay", &["α", "α", "α", "α"], "α"),
         ],
     ),
     (
@@ -59,20 +73,14 @@ const SIGNATURES: &[(&str, &[Signature])] = &[
             ("coefficient", &["α", "α"], "α"),
             ("meanSquare", &["α", "α", "α"], "α"),
             ("detected", &["α", "α", "α"], "α"),
-            ("curve", &["α", "α", "α", "α"], "α"),
-            ("reduction", &["α", "α", "α", "α"], "α"),
             ("expansion", &["α", "α", "α"], "α"),
             ("smoothed", &["α", "α", "α", "α"], "α"),
             ("programmed", &["α", "α"], "α"),
-            ("makeup", &["α", "α", "α", "α"], "α"),
             ("blended", &["α", "α", "α"], "α"),
             ("tapPosition", &["α", "α", "α"], "α"),
-            ("required", &["α", "α"], "α"),
             ("held", &["α", "α"], "α"),
             ("averaged", &["α", "α", "α", "α"], "α"),
-            ("ceilinged", &["α", "α"], "α"),
             ("accumulated", &["α", "α", "α"], "α"),
-            ("limitedSample", &["α", "α", "α"], "α"),
         ],
     ),
     (
@@ -118,8 +126,6 @@ const SIGNATURES: &[(&str, &[Signature])] = &[
             ("summed", &["α", "α"], "α"),
             ("density", &["α", "α"], "α"),
             ("uniform", &["α", "α", "α"], "α"),
-            ("spreadLow", &["α", "α", "α"], "α"),
-            ("spreadHigh", &["α", "α", "α"], "α"),
         ],
     ),
     (
@@ -129,7 +135,6 @@ const SIGNATURES: &[(&str, &[Signature])] = &[
             ("value", &["Envelope α", "Nat", "Nat"], "α"),
         ],
     ),
-    ("Interpolation", &[("linear", &["α", "α", "α"], "α")]),
     (
         "NonlinearMath",
         &[
@@ -194,7 +199,6 @@ const SIGNATURES: &[(&str, &[Signature])] = &[
             ("polarRe", &["α", "α"], "α"),
             ("polarIm", &["α", "α"], "α"),
             ("formantGain", &["α", "α"], "α"),
-            ("logBlend", &["α", "α", "α"], "α"),
             ("donorWeight", &["α", "α", "α"], "α"),
             ("envelopeMorph", &["α", "α", "α"], "α"),
             ("peakOffset", &["α", "α", "α"], "α"),
