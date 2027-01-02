@@ -149,13 +149,15 @@ theorem polyBentNoteBounded (currentNote pitchBend bendRange : R)
 
 /-- [SYNTH-MODULES-INSTRUMENTEXACT] [SYNTH-MODULES-MICROTONALTUNINGS] [SYNTH-MODULES-SUPEROSCILLATORS]
     Scala format & Mathews et al. (1988): `steps` equal divisions add up to the whole period, and cents multiply frequencies: 1200 double
-    one, `1200 log 3 / log 2` (the Bohlen–Pierce tritave) triple it, intervals add, and as many cents up as down meet in the root. -/
+    one, `1200 log 3 / log 2` (the Bohlen–Pierce tritave) triple it, intervals add, as many cents up as down meet in the root,
+    and a fraction of a cent stays within the octave. -/
 theorem equalDivisionMultipliesToPeriod (rootHz periodCents steps c1 c2 : R) (hs : 0 < steps) :
     edoDegreeCents steps periodCents steps = periodCents ∧
     edoDegreeCents 0 periodCents steps = 0 ∧
     edoDegreeCents (3 : R) 1200 12 = 300 ∧
     centsFrequency rootHz 0 = rootHz ∧
     centsFrequency rootHz 1200 = 2 * rootHz ∧
+    centsFrequency (1 : R) 0.6 ≤ 2 ∧
     centsFrequency rootHz (c1 + c2) = centsFrequency rootHz c1 * centsFrequency 1 c2 ∧
     centsFrequency rootHz c1 * centsFrequency rootHz (-c1) = rootHz * rootHz ∧
     centsFrequency rootHz (1200 * (Exact.log (3 : R) / Exact.log (2 : R))) = 3 * rootHz := by
@@ -166,13 +168,23 @@ theorem equalDivisionMultipliesToPeriod (rootHz periodCents steps c1 c2 : R) (hs
     rw [none, exp_zero] at two
     exact ne_of_lt (lt_by one_pos (by ring) : (1 : R) < 2) two.symm
   have zeroCents : (0 : R) / 1200 = 0 := by rw [div_eq]; ring
-  refine ⟨?_, by unfold edoDegreeCents; ring, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  have log2_nonneg : 0 ≤ Exact.log (2 : R) := le_of_not_lt fun under => by
+    have below := exp_mono _ _ (le_of_lt under)
+    rw [exp_log _ two_pos, exp_zero] at below
+    exact not_le_of_lt _ _ (lt_by one_pos (by ring) : (1 : R) < 2) below
+  refine ⟨?_, by unfold edoDegreeCents; ring, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · unfold edoDegreeCents edoStepCents
     rw [div_eq, show steps * (periodCents * inv steps) = periodCents * (steps * inv steps) by ring, mul_inv _ (ne_of_lt hs)]; ring
   · unfold edoDegreeCents edoStepCents
     rw [show (1200 : R) / 12 = 100 by exact div_of h12 (by ring)]; ring
   · unfold centsFrequency; rw [zeroCents, pow_zero _ two_pos]; ring
   · unfold centsFrequency; rw [show (1200 : R) / 1200 = 1 by exact div_of h1200 (by ring), pow_one _ two_pos]; ring
+  · unfold centsFrequency
+    have within := exp_mono (0.0005 * Exact.log (2 : R)) (Exact.log 2)
+      (le_by (mul_nonneg _ _ log2_nonneg (show (0 : R) ≤ 0.9995 from sci_nonneg 9995 4)) (by ring))
+    rw [exp_log _ two_pos] at within
+    rw [show (0.6 : R) / 1200 = 0.0005 by exact div_of h1200 (by ring), pow_eq _ _ two_pos]
+    exact le_by (sub_nonneg within) (by ring)
   · unfold centsFrequency
     rw [show (c1 + c2) / 1200 = c1 / 1200 + c2 / 1200 by rw [div_eq, div_eq, div_eq]; ring, pow_add _ _ _ two_pos]; ring
   · unfold centsFrequency
